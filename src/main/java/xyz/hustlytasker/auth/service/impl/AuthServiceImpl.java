@@ -1,0 +1,434 @@
+package xyz.hustlytasker.auth.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.auth.dto.request.*;
+import xyz.hustlytasker.auth.dto.response.AuthResponse;
+import xyz.hustlytasker.auth.dto.response.VerifyOtpResponse;
+import xyz.hustlytasker.auth.entity.*;
+import xyz.hustlytasker.auth.repository.*;
+import xyz.hustlytasker.auth.service.AuthService;
+import xyz.hustlytasker.auth.service.AuthMetrics;
+import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.user.dto.response.UserResponse;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.service.UserService;
+
+import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AuthServiceImpl implements AuthService {
+
+    private static final Logger AUDIT_LOG = LoggerFactory.getLogger("AUTH_AUDIT");
+
+    private final UserService userService;
+    private final SessionRepository sessionRepository;
+    private final LoginAttemptRepository loginAttemptRepository;
+    private final PasswordResetOTPRepository passwordResetOTPRepository;
+    private final EmailVerificationTokenRepository emailVerificationTokenRepository;
+
+    private final PasswordEncoder passwordEncoder;
+    private final JwtUtil jwtUtil;
+    private final RateLimitService rateLimitService;
+    private final EmailService emailService;
+    private final AuthMetrics authMetrics;
+
+    private static final Pattern PASSWORD_PATTERN =
+            Pattern.compile("^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&])[A-Za-z\\d@$!%*?&]{8,}$");
+
+    private static final Set<String> PASSWORD_BLACKLIST = Set.of(
+            "Password123!", "Admin@123", "12345678@Aa", "QWERTY@123", "P@ssw0rd123!"
+    );
+
+    @Override
+    @Transactional
+    public AuthResponse login(LoginRequest request, ClientType clientType, String ipAddress, String userAgent) {
+        if (!rateLimitService.isLoginIpAllowed(ipAddress)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        String emailOrUsername = request.getEmailOrUsername().toLowerCase().trim();
+        User user = userService.findByEmail(emailOrUsername)
+                .or(() -> userService.findByUsername(emailOrUsername))
+                .orElse(null);
+
+        if (user != null && Boolean.FALSE.equals(user.getEmailVerified())) {
+            throw new AppException(ErrorCode.EMAIL_NOT_VERIFIED);
+        }
+
+        // B2. Lockout check BEFORE BCrypt evaluation
+        if (user != null && user.getLockedUntil() != null) {
+            if (user.getLockedUntil().isAfter(LocalDateTime.now())) {
+                AUDIT_LOG.warn("event=ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
+                throw new AppException(ErrorCode.ACCOUNT_LOCKED);
+            } else {
+                user.setLockedUntil(null);
+                user.setFailedLoginAttempts(0);
+            }
+        }
+
+        // Validate password
+        if (user == null || user.getPassword() == null || !passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+            if (user != null) {
+                int failed = user.getFailedLoginAttempts() + 1;
+                user.setFailedLoginAttempts(failed);
+                if (failed >= 5) {
+                    user.setLockedUntil(LocalDateTime.now().plusMinutes(15));
+                    authMetrics.recordAccountLocked();
+                    AUDIT_LOG.warn("event=ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
+                }
+                userService.save(user);
+            }
+
+            loginAttemptRepository.save(LoginAttempt.builder()
+                    .emailTried(emailOrUsername)
+                    .ipAddress(ipAddress)
+                    .success(false)
+                    .failReason("Invalid credentials")
+                    .build());
+
+            authMetrics.recordLoginFailed();
+            if (user != null) {
+                AUDIT_LOG.warn("event=LOGIN_FAILED userId={} email={} ip={} reason=Invalid_credentials", user.getId(), emailOrUsername, ipAddress);
+            } else {
+                AUDIT_LOG.warn("event=LOGIN_FAILED email={} ip={} reason=Invalid_credentials", emailOrUsername, ipAddress);
+            }
+
+            throw new AppException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
+        // Login success
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
+        user.setLastLoginAt(LocalDateTime.now());
+        user.setLastLoginIp(ipAddress);
+        userService.save(user);
+
+        loginAttemptRepository.save(LoginAttempt.builder()
+                .emailTried(emailOrUsername)
+                .ipAddress(ipAddress)
+                .success(true)
+                .build());
+
+        authMetrics.recordLoginSuccess();
+        AUDIT_LOG.info("event=LOGIN_SUCCESS userId={} ip={} clientType={}", user.getId(), ipAddress, clientType);
+
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent);
+    }
+
+    @Override
+    @Transactional
+    public AuthResponse refresh(String rawRefreshToken, ClientType clientType, String ipAddress, String userAgent) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+
+        String refreshTokenHash = jwtUtil.hashToken(rawRefreshToken);
+        Session session = sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(refreshTokenHash)
+                .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
+
+        if (!session.isValid()) {
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+
+        User user = userService.findById(session.getUserId())
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        // Rotate refresh token: revoke current session
+        session.setRevokedAt(LocalDateTime.now());
+        sessionRepository.save(session);
+
+        // Issue new session and tokens
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent);
+    }
+
+    @Override
+    @Transactional
+    public void logout(String rawRefreshToken, String userId) {
+        if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
+            String hash = jwtUtil.hashToken(rawRefreshToken);
+            sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(hash)
+                    .ifPresent(session -> {
+                        session.setRevokedAt(LocalDateTime.now());
+                        sessionRepository.save(session);
+                        AUDIT_LOG.info("event=SESSION_REVOKE userId={}", session.getUserId());
+                    });
+        }
+        if (userId != null) {
+            sessionRepository.findByUserIdAndRevokedAtIsNull(userId)
+                    .stream().findFirst()
+                    .ifPresent(s -> {
+                        s.setRevokedAt(LocalDateTime.now());
+                        sessionRepository.save(s);
+                        AUDIT_LOG.info("event=SESSION_REVOKE userId={}", s.getUserId());
+                    });
+        }
+    }
+
+    @Override
+    @Transactional
+    public void logoutAllDevices(String userId) {
+        User user = userService.findById(userId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        // Increment sessionVersion to instantly invalidate all JWT tokens
+        user.setSessionVersion(user.getSessionVersion() + 1);
+        userService.save(user);
+
+        // Revoke all sessions in DB
+        sessionRepository.revokeAllByUserId(userId, LocalDateTime.now());
+        
+        AUDIT_LOG.info("event=LOGOUT_ALL_DEVICES userId={}", user.getId());
+    }
+
+    @Override
+    @Transactional
+    public void signup(SignupRequest request, String baseUrl) {
+        String email = request.getEmail().toLowerCase().trim();
+        String username = request.getUsername().toLowerCase().trim();
+
+        if (userService.findByEmail(email).isPresent() || userService.findByUsername(username).isPresent()) {
+            throw new AppException(ErrorCode.USER_ALREADY_EXISTS);
+        }
+
+        validatePasswordPolicy(request.getPassword());
+
+        User user = User.builder()
+                .username(username)
+                .email(email)
+                .password(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getDisplayName() != null ? request.getDisplayName() : username)
+                .role(UserRole.USER)
+                .emailVerified(false)
+                .authProvider("email")
+                .sessionVersion(0)
+                .failedLoginAttempts(0)
+                .build();
+
+        User savedUser = userService.save(user);
+
+        // Generate email verification token
+        String rawToken = UUID.randomUUID().toString();
+        String tokenHash = jwtUtil.hashToken(rawToken);
+
+        EmailVerificationToken verificationToken = EmailVerificationToken.builder()
+                .userId(savedUser.getId())
+                .email(email)
+                .tokenHash(tokenHash)
+                .purpose("EMAIL_VERIFICATION")
+                .expiresAt(LocalDateTime.now().plusHours(24))
+                .build();
+
+        emailVerificationTokenRepository.save(verificationToken);
+
+        String verifyUrl = baseUrl + "/api/auth/verify-email?token=" + rawToken;
+        emailService.sendVerificationEmail(email, verifyUrl);
+    }
+
+    @Override
+    @Transactional
+    public void verifyEmail(String rawToken) {
+        String tokenHash = jwtUtil.hashToken(rawToken);
+        EmailVerificationToken token = emailVerificationTokenRepository.findByTokenHashAndUsedAtIsNull(tokenHash)
+                .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
+
+        if (token.isExpired()) {
+            throw new AppException(ErrorCode.EXPIRED_TOKEN);
+        }
+
+        token.setUsedAt(LocalDateTime.now());
+        emailVerificationTokenRepository.save(token);
+
+        User user = userService.findById(token.getUserId())
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        user.setEmailVerified(true);
+        user.setEmailVerifiedAt(LocalDateTime.now());
+        userService.save(user);
+    }
+
+    @Override
+    @Transactional
+    public void forgotPassword(ForgotPasswordRequest request) {
+        String email = request.getEmail().toLowerCase().trim();
+
+        if (!rateLimitService.isOtpRequestAllowed(email)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        userService.findByEmail(email).ifPresent(user -> {
+            passwordResetOTPRepository.invalidateAllActiveForEmail(email, LocalDateTime.now());
+
+            String rawOtp = generate6DigitOtp();
+            String otpHash = jwtUtil.hashToken(rawOtp);
+
+            PasswordResetOTP otp = PasswordResetOTP.builder()
+                    .userId(user.getId())
+                    .email(email)
+                    .otpHash(otpHash)
+                    .attemptCount(0)
+                    .expiresAt(LocalDateTime.now().plusMinutes(10))
+                    .build();
+
+            passwordResetOTPRepository.save(otp);
+            emailService.sendOtpEmail(email, rawOtp);
+        });
+        // Note: Generic response prevents email enumeration attacks
+    }
+
+    @Override
+    @Transactional
+    public VerifyOtpResponse verifyOtp(VerifyOtpRequest request) {
+        String email = request.getEmail().toLowerCase().trim();
+        String rawOtp = request.getOtp().trim();
+
+        PasswordResetOTP otp = passwordResetOTPRepository.findLatestActiveOtpForUpdate(email, LocalDateTime.now())
+                .orElseThrow(() -> new AppException(ErrorCode.INVALID_OTP));
+
+        String inputOtpHash = jwtUtil.hashToken(rawOtp);
+        if (!otp.getOtpHash().equals(inputOtpHash)) {
+            int attempts = otp.getAttemptCount() + 1;
+            otp.setAttemptCount(attempts);
+            if (attempts >= 5) {
+                otp.setInvalidatedAt(LocalDateTime.now());
+            }
+            passwordResetOTPRepository.save(otp);
+            throw new AppException(ErrorCode.INVALID_OTP);
+        }
+
+        // Correct OTP
+        otp.setConsumedAt(LocalDateTime.now());
+        passwordResetOTPRepository.save(otp);
+
+        // Create exchange reset token (valid 5 minutes)
+        String rawResetToken = UUID.randomUUID().toString();
+        String resetTokenHash = jwtUtil.hashToken(rawResetToken);
+
+        EmailVerificationToken resetExchangeToken = EmailVerificationToken.builder()
+                .userId(otp.getUserId())
+                .email(email)
+                .tokenHash(resetTokenHash)
+                .purpose("PASSWORD_RESET")
+                .expiresAt(LocalDateTime.now().plusMinutes(5))
+                .build();
+
+        emailVerificationTokenRepository.save(resetExchangeToken);
+
+        return VerifyOtpResponse.builder()
+                .resetToken(rawResetToken)
+                .message("Xác thực OTP thành công. Vui lòng sử dụng resetToken để đổi mật khẩu.")
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public void resetPassword(ResetPasswordRequest request) {
+        String rawResetToken = request.getResetToken();
+        validatePasswordPolicy(request.getNewPassword());
+
+        String resetTokenHash = jwtUtil.hashToken(rawResetToken);
+        EmailVerificationToken exchangeToken = emailVerificationTokenRepository.findByTokenHashAndUsedAtIsNull(resetTokenHash)
+                .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
+
+        if (exchangeToken.isExpired() || !"PASSWORD_RESET".equals(exchangeToken.getPurpose())) {
+            throw new AppException(ErrorCode.EXPIRED_TOKEN);
+        }
+
+        exchangeToken.setUsedAt(LocalDateTime.now());
+        emailVerificationTokenRepository.save(exchangeToken);
+
+        User user = userService.findById(exchangeToken.getUserId())
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        if (passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
+            throw new AppException(ErrorCode.PASSWORD_ALREADY_USED);
+        }
+
+        // Update password with BCrypt(strength 12)
+        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        user.setLastPasswordChangedAt(LocalDateTime.now());
+
+        // Increment sessionVersion and revoke all sessions
+        user.setSessionVersion(user.getSessionVersion() + 1);
+        userService.save(user);
+
+        sessionRepository.revokeAllByUserId(user.getId(), LocalDateTime.now());
+
+        // Send alert notification
+        emailService.sendPasswordChangedNotification(user.getEmail());
+        
+        AUDIT_LOG.info("event=PASSWORD_RESET userId={} ip=unknown", user.getId()); // Without HttpServletRequest, IP is unknown here unless passed from controller
+    }
+
+    private AuthResponse createSessionAndGenerateTokens(User user, ClientType clientType, String ipAddress, String userAgent) {
+        String rawRefreshToken = jwtUtil.generateRandomRefreshToken();
+        String refreshTokenHash = jwtUtil.hashToken(rawRefreshToken);
+
+        Session session = Session.builder()
+                .userId(user.getId())
+                .clientType(clientType)
+                .refreshTokenHash(refreshTokenHash)
+                .ipAddress(ipAddress)
+                .userAgent(userAgent)
+                .expiresAt(LocalDateTime.now().plusNanos(jwtUtil.getRefreshTokenExpirationMs() * 1_000_000))
+                .build();
+
+        sessionRepository.save(session);
+
+        String accessToken = jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+
+        UserResponse userDto = UserResponse.builder()
+                .id(user.getId())
+                .username(user.getUsername())
+                .email(user.getEmail())
+                .displayName(user.getDisplayName())
+                .role(user.getRole())
+                .emailVerified(user.getEmailVerified())
+                .avatarUrl(user.getAvatarUrl())
+                .build();
+
+        return AuthResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(rawRefreshToken)
+                .expiresIn(jwtUtil.getAccessTokenExpirationMs() / 1000)
+                .user(userDto)
+                .build();
+    }
+
+    private void validatePasswordPolicy(String password) {
+        if (password == null || password.length() < 8) {
+            throw new AppException(ErrorCode.PASSWORD_POLICY_VIOLATION);
+        }
+        if (!PASSWORD_PATTERN.matcher(password).matches()) {
+            log.debug("Password fails strength complexity check");
+            throw new AppException(ErrorCode.PASSWORD_POLICY_VIOLATION);
+        }
+        if (PASSWORD_BLACKLIST.contains(password)) {
+            log.debug("Password fails blacklist check");
+            throw new AppException(ErrorCode.PASSWORD_POLICY_VIOLATION);
+        }
+    }
+
+    private String generate6DigitOtp() {
+        SecureRandom random = new SecureRandom();
+        int num = 100000 + random.nextInt(900000);
+        return String.valueOf(num);
+    }
+}

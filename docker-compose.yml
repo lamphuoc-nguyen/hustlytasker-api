@@ -25,6 +25,8 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-hustlytasker}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-hustly}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+#      Dung khi deploy:
+      SPRING_PROFILES_ACTIVE: prod
       TZ: UTC
     depends_on:
       db:

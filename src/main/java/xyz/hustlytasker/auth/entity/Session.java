@@ -1,0 +1,63 @@
+package xyz.hustlytasker.auth.entity;
+
+import jakarta.persistence.*;
+import lombok.*;
+
+import java.time.LocalDateTime;
+
+@Entity
+@Table(name = "\"Session\"", schema = "public")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class Session {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    @Column(name = "id", updatable = false, nullable = false, columnDefinition = "text")
+    private String id;
+
+    @Column(name = "\"userId\"", nullable = false, columnDefinition = "text")
+    private String userId;
+
+    @Column(name = "\"refreshTokenHash\"", columnDefinition = "text")
+    private String refreshTokenHash;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "\"clientType\"", nullable = false)
+    @Builder.Default
+    private ClientType clientType = ClientType.WEB;
+
+    @Column(name = "\"deviceInfo\"", columnDefinition = "text")
+    private String deviceInfo;
+
+    @Column(name = "\"ipAddress\"", columnDefinition = "text")
+    private String ipAddress;
+
+    @Column(name = "\"userAgent\"", columnDefinition = "text")
+    private String userAgent;
+
+    @Column(name = "\"createdAt\"", nullable = false, updatable = false)
+    @Builder.Default
+    private LocalDateTime createdAt = LocalDateTime.now();
+
+    @Column(name = "\"expiresAt\"")
+    private LocalDateTime expiresAt;
+
+    @Column(name = "\"revokedAt\"")
+    private LocalDateTime revokedAt;
+
+    public boolean isExpired() {
+        return expiresAt != null && expiresAt.isBefore(LocalDateTime.now());
+    }
+
+    public boolean isRevoked() {
+        return revokedAt != null;
+    }
+
+    public boolean isValid() {
+        return !isRevoked() && !isExpired();
+    }
+}
