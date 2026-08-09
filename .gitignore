@@ -33,3 +33,5 @@ build/
 .vscode/
 ### production ###
 .env
+.txt
+.md

@@ -1,62 +1,84 @@
 package xyz.hustlytasker.auth.service.impl;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.MediaType;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
 import xyz.hustlytasker.auth.service.EmailService;
+
+import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
+@ConditionalOnProperty(name = "app.email.mock", havingValue = "false", matchIfMissing = true)
 public class EmailServiceImpl implements EmailService {
 
-    private final JavaMailSender mailSender;
+    private final RestClient restClient;
+    private final String fromAddress;
+
+    public EmailServiceImpl(
+            @Value("${resend.api-key}") String apiKey,
+            @Value("${resend.from-email}") String fromEmail,
+            @Value("${resend.sender-name}") String senderName
+    ) {
+        this.restClient = RestClient.builder()
+                .baseUrl("https://api.resend.com")
+                .defaultHeader("Authorization", "Bearer " + apiKey)
+                .build();
+        this.fromAddress = senderName + " <" + fromEmail + ">";
+    }
 
     @Async
     @Override
     public void sendOtpEmail(String toEmail, String otpCode) {
-        log.info("[EMAIL OTP] Sending OTP code {} to email: {}", otpCode, toEmail);
-        try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setTo(toEmail);
-            message.setSubject("Mã OTP khôi phục mật khẩu - HustlyTasker");
-            message.setText("Mã OTP khôi phục mật khẩu của bạn là: " + otpCode + ". Mã này có hiệu lực trong 10 phút.");
-            mailSender.send(message);
-        } catch (Exception e) {
-            log.error("Failed to send OTP email to {}: {}", toEmail, e.getMessage());
-        }
+        String subject = "Mã OTP khôi phục mật khẩu - HustlyTasker";
+        String html = "<p>Mã OTP khôi phục mật khẩu của bạn là: <b>" + otpCode + "</b>. "
+                + "Mã này có hiệu lực trong 10 phút.</p>";
+        send(toEmail, subject, html, "OTP"); // KHÔNG log otpCode (D8)
     }
 
     @Async
     @Override
     public void sendVerificationEmail(String toEmail, String verificationUrl) {
-        log.info("[EMAIL VERIFICATION] Sending verification link {} to email: {}", verificationUrl, toEmail);
-        try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setTo(toEmail);
-            message.setSubject("Xác thực tài khoản - HustlyTasker");
-            message.setText("Vui lòng nhấp vào liên kết sau để xác thực tài khoản của bạn: " + verificationUrl);
-            mailSender.send(message);
-        } catch (Exception e) {
-            log.error("Failed to send verification email to {}: {}", toEmail, e.getMessage());
-        }
+        String subject = "Xác thực tài khoản - HustlyTasker";
+        String html = "<p>Vui lòng nhấp vào liên kết sau để xác thực tài khoản của bạn: "
+                + "<a href=\"" + verificationUrl + "\">Xác thực ngay</a></p>";
+        send(toEmail, subject, html, "VERIFICATION"); // KHÔNG log raw token/URL chứa token
     }
 
     @Async
     @Override
     public void sendPasswordChangedNotification(String toEmail) {
-        log.info("[EMAIL NOTIFICATION] Sending password change alert to email: {}", toEmail);
+        String subject = "Cảnh báo an toàn: Mật khẩu đã được thay đổi - HustlyTasker";
+        String html = "<p>Mật khẩu tài khoản của bạn vừa được thay đổi thành công. "
+                + "Nếu bạn không thực hiện thay đổi này, vui lòng liên hệ bộ phận hỗ trợ ngay lập tức.</p>";
+        send(toEmail, subject, html, "PASSWORD_CHANGED");
+    }
+
+    private void send(String toEmail, String subject, String html, String type) {
+        // Chỉ log loại email + người nhận, KHÔNG log nội dung (OTP, token, link chứa token).
+        log.info("[EMAIL {}] Sending to: {}", type, toEmail);
         try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setTo(toEmail);
-            message.setSubject("Cảnh báo an toàn: Mật khẩu đã được thay đổi - HustlyTasker");
-            message.setText("Mật khẩu tài khoản của bạn vừa được thay đổi thành công. Nếu bạn không thực hiện thay đổi này, vui lòng liên hệ bộ phận hỗ trợ ngay lập tức.");
-            mailSender.send(message);
+            Map<String, Object> body = Map.of(
+                    "from", fromAddress,
+                    "to", List.of(toEmail),
+                    "subject", subject,
+                    "html", html
+            );
+
+            restClient.post()
+                    .uri("/emails")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .toBodilessEntity();
         } catch (Exception e) {
-            log.error("Failed to send password changed notification email to {}: {}", toEmail, e.getMessage());
+            log.error("Failed to send {} email to {}: {}", type, toEmail, e.getMessage());
         }
     }
 }

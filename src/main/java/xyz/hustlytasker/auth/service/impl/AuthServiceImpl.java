@@ -57,6 +57,11 @@ public class AuthServiceImpl implements AuthService {
             "Password123!", "Admin@123", "12345678@Aa", "QWERTY@123", "P@ssw0rd123!"
     );
 
+    // Hash bcrypt giả cố định (cost=12) — dùng để burn CPU khi user không tồn tại
+    // hoặc không có password local, tránh timing attack lộ email tồn tại hay không.
+    private static final String DUMMY_PASSWORD_HASH =
+            "$2b$12$TtazEHrtoxHWmvzZtdUgxuyxY2sojDMTjvfURdJTkvbIOdj99IiBq";
+
     @Override
     @Transactional
     public AuthResponse login(LoginRequest request, ClientType clientType, String ipAddress, String userAgent) {
@@ -69,10 +74,6 @@ public class AuthServiceImpl implements AuthService {
                 .or(() -> userService.findByUsername(emailOrUsername))
                 .orElse(null);
 
-        if (user != null && Boolean.FALSE.equals(user.getEmailVerified())) {
-            throw new AppException(ErrorCode.EMAIL_NOT_VERIFIED);
-        }
-
         // B2. Lockout check BEFORE BCrypt evaluation
         if (user != null && user.getLockedUntil() != null) {
             if (user.getLockedUntil().isAfter(LocalDateTime.now())) {
@@ -84,8 +85,16 @@ public class AuthServiceImpl implements AuthService {
             }
         }
 
-        // Validate password
-        if (user == null || user.getPassword() == null || !passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+        // Luôn chạy đúng 1 lần bcrypt.matches(), kể cả khi user không tồn tại hoặc
+        // không có password (OAuth-only) — để thời gian phản hồi không tiết lộ
+        // việc email có tồn tại hay không (timing attack).
+        String hashToCompare = (user != null && user.getPassword() != null)
+                ? user.getPassword()
+                : DUMMY_PASSWORD_HASH;
+        boolean passwordMatches = passwordEncoder.matches(request.getPassword(), hashToCompare);
+        boolean credentialsValid = (user != null && user.getPassword() != null && passwordMatches);
+
+        if (!credentialsValid) {
             if (user != null) {
                 int failed = user.getFailedLoginAttempts() + 1;
                 user.setFailedLoginAttempts(failed);
@@ -112,6 +121,12 @@ public class AuthServiceImpl implements AuthService {
             }
 
             throw new AppException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
+        // Chỉ tiết lộ "email chưa verify" SAU KHI password đã được xác nhận đúng —
+        // tránh dùng error code này làm oracle dò email mà không cần biết password.
+        if (Boolean.FALSE.equals(user.getEmailVerified())) {
+            throw new AppException(ErrorCode.EMAIL_NOT_VERIFIED);
         }
 
         // Login success
@@ -194,15 +209,23 @@ public class AuthServiceImpl implements AuthService {
 
         // Revoke all sessions in DB
         sessionRepository.revokeAllByUserId(userId, LocalDateTime.now());
-        
+
         AUDIT_LOG.info("event=LOGOUT_ALL_DEVICES userId={}", user.getId());
     }
 
     @Override
     @Transactional
-    public void signup(SignupRequest request, String baseUrl) {
+    public void signup(SignupRequest request, String ipAddress, String baseUrl) {
+        if (!rateLimitService.isSignupIpAllowed(ipAddress)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
         String email = request.getEmail().toLowerCase().trim();
         String username = request.getUsername().toLowerCase().trim();
+
+        if (!rateLimitService.isSignupEmailAllowed(email)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
 
         if (userService.findByEmail(email).isPresent() || userService.findByUsername(username).isPresent()) {
             throw new AppException(ErrorCode.USER_ALREADY_EXISTS);
@@ -373,8 +396,24 @@ public class AuthServiceImpl implements AuthService {
 
         // Send alert notification
         emailService.sendPasswordChangedNotification(user.getEmail());
-        
+
         AUDIT_LOG.info("event=PASSWORD_RESET userId={} ip=unknown", user.getId()); // Without HttpServletRequest, IP is unknown here unless passed from controller
+    }
+
+    @Override
+    @Transactional
+    public AuthResponse loginWithOAuth2(String userId, ClientType clientType, String ipAddress, String userAgent) {
+        User user = userService.findById(userId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        user.setLastLoginAt(LocalDateTime.now());
+        user.setLastLoginIp(ipAddress);
+        userService.save(user);
+
+        authMetrics.recordLoginSuccess();
+        AUDIT_LOG.info("event=LOGIN_SUCCESS_OAUTH2 userId={} ip={} clientType={}", user.getId(), ipAddress, clientType);
+
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent);
     }
 
     private AuthResponse createSessionAndGenerateTokens(User user, ClientType clientType, String ipAddress, String userAgent) {

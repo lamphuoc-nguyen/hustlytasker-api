@@ -9,13 +9,15 @@ public interface AuthService {
 
     AuthResponse login(LoginRequest request, ClientType clientType, String ipAddress, String userAgent);
 
+    AuthResponse loginWithOAuth2(String userId, ClientType clientType, String ipAddress, String userAgent);
+
     AuthResponse refresh(String refreshToken, ClientType clientType, String ipAddress, String userAgent);
 
     void logout(String refreshToken, String userId);
 
     void logoutAllDevices(String userId);
 
-    void signup(SignupRequest request, String baseUrl);
+    void signup(SignupRequest request, String ipAddress, String baseUrl);
 
     void verifyEmail(String token);
 

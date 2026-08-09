@@ -29,7 +29,10 @@ public class WebAuthController {
     @PostMapping("/signup")
     public ResponseEntity<ApiResponse<String>> signup(@Valid @RequestBody SignupRequest request, HttpServletRequest httpRequest) {
         String baseUrl = getBaseUrl(httpRequest);
-        authService.signup(request, baseUrl);
+        String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(httpRequest);
+
+        authService.signup(request, ipAddress, baseUrl);
+
         return ResponseEntity.ok(ApiResponse.<String>builder()
                 .code(200)
                 .message("Đăng ký tài khoản thành công. Vui lòng kiểm tra email để xác thực.")
