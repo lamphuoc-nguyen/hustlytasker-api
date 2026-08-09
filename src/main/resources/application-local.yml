@@ -8,3 +8,11 @@ spring:
       ddl-auto: validate
   flyway:
     baseline-on-migrate: true
+
+  resend:
+    api-key: ${RESEND_API_KEY}
+    from-email: ${RESEND_FROM_EMAIL:notification@hustlytasker.xyz}
+    sender-name: ${EMAIL_SENDER_NAME:HustlyTasker}
+  app:
+    email:
+      mock: true
