@@ -45,9 +45,11 @@ public class RateLimitService {
             return count != null && count <= limit;
         } catch (Exception e) {
             log.error("Redis error checking rate limit for key: {}", key, e);
-            // Fail open if Redis is down? Or fail closed? Usually fail closed for security, but fail open for resilience.
-            // Since this is rate limit, we return true to not block legitimate users if Redis is temporarily down.
-            return true;
+            // Fail CLOSED: đây là control chống brute-force/credential-stuffing, không phải
+            // tính năng thông thường — nếu Redis down (kể cả do bị attacker dí sập), mất
+            // rate-limit hoàn toàn nguy hiểm hơn nhiều so với việc chặn nhầm user hợp lệ
+            // trong lúc Redis đang gián đoạn.
+            return false;
         }
     }
 }

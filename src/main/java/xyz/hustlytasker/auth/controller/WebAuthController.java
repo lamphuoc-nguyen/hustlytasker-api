@@ -167,10 +167,4 @@ public class WebAuthController {
         }
         return scheme + "://" + serverName + ":" + serverPort;
     }
-
-    // Temporary endpoint for testing GlobalExceptionHandler 500
-    @GetMapping("/test-500")
-    public ResponseEntity<Void> test500() {
-        throw new RuntimeException("Cố tình gây lỗi để test 500 Exception Handler");
-    }
 }
