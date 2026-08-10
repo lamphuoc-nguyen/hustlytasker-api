@@ -63,7 +63,12 @@ public class AuthServiceImpl implements AuthService {
             "$2b$12$TtazEHrtoxHWmvzZtdUgxuyxY2sojDMTjvfURdJTkvbIOdj99IiBq";
 
     @Override
-    @Transactional
+    // noRollbackFor = AppException: các nhánh lỗi (sai password, account bị khóa) vẫn
+    // cần PERSIST được failedLoginAttempts/lockedUntil/LoginAttempt trước khi throw để
+    // báo lỗi cho controller — mặc định Spring rollback toàn bộ transaction khi gặp
+    // RuntimeException, xóa mất chính những ghi nhận chống brute-force này. Đây là bug
+    // khiến B2/B3 (khóa tài khoản sau 5 lần sai) không thực sự hoạt động dù logic đọc đúng.
+    @Transactional(noRollbackFor = AppException.class)
     public AuthResponse login(LoginRequest request, ClientType clientType, String ipAddress, String userAgent) {
         if (!rateLimitService.isLoginIpAllowed(ipAddress)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
@@ -74,25 +79,43 @@ public class AuthServiceImpl implements AuthService {
                 .or(() -> userService.findByUsername(emailOrUsername))
                 .orElse(null);
 
-        // B2. Lockout check BEFORE BCrypt evaluation
+        // B2. Lockout check — không throw sớm ở đây nữa (xem giải thích bên dưới),
+        // chỉ đánh dấu trạng thái để vẫn chạy bcrypt phía sau cho đồng đều thời gian
+        // phản hồi, và để response trả về client giống hệt case sai password.
+        boolean isLocked = false;
         if (user != null && user.getLockedUntil() != null) {
             if (user.getLockedUntil().isAfter(LocalDateTime.now())) {
-                AUDIT_LOG.warn("event=ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
-                throw new AppException(ErrorCode.ACCOUNT_LOCKED);
+                isLocked = true;
             } else {
                 user.setLockedUntil(null);
                 user.setFailedLoginAttempts(0);
             }
         }
 
-        // Luôn chạy đúng 1 lần bcrypt.matches(), kể cả khi user không tồn tại hoặc
-        // không có password (OAuth-only) — để thời gian phản hồi không tiết lộ
-        // việc email có tồn tại hay không (timing attack).
+        // Luôn chạy đúng 1 lần bcrypt.matches(), kể cả khi user không tồn tại, không có
+        // password (OAuth-only), hoặc đang bị khóa — để thời gian phản hồi không tiết lộ
+        // việc email có tồn tại hay không, hay tài khoản có đang bị lock hay không
+        // (timing attack + error-code enumeration).
         String hashToCompare = (user != null && user.getPassword() != null)
                 ? user.getPassword()
                 : DUMMY_PASSWORD_HASH;
         boolean passwordMatches = passwordEncoder.matches(request.getPassword(), hashToCompare);
-        boolean credentialsValid = (user != null && user.getPassword() != null && passwordMatches);
+        boolean credentialsValid = (user != null && user.getPassword() != null && passwordMatches && !isLocked);
+
+        if (isLocked) {
+            // Client chỉ thấy INVALID_CREDENTIALS chung chung — KHÔNG dùng ACCOUNT_LOCKED
+            // ở đây vì bản thân error code đó đã là oracle xác nhận tài khoản tồn tại và
+            // đang bị khóa. Lý do khóa vẫn được ghi đầy đủ ở audit log nội bộ.
+            AUDIT_LOG.warn("event=ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
+            authMetrics.recordLoginFailed();
+            loginAttemptRepository.save(LoginAttempt.builder()
+                    .emailTried(emailOrUsername)
+                    .ipAddress(ipAddress)
+                    .success(false)
+                    .failReason("Account locked")
+                    .build());
+            throw new AppException(ErrorCode.INVALID_CREDENTIALS);
+        }
 
         if (!credentialsValid) {
             if (user != null) {
@@ -156,7 +179,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         String refreshTokenHash = jwtUtil.hashToken(rawRefreshToken);
-        Session session = sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(refreshTokenHash)
+        Session session = sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate(refreshTokenHash)
                 .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
 
         if (!session.isValid()) {
@@ -317,7 +340,9 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    @Transactional
+    // Cùng lý do như login(): nhánh OTP sai phải PERSIST attemptCount/invalidatedAt
+    // trước khi throw INVALID_OTP, nếu không giới hạn 5 lần thử sẽ không bao giờ có hiệu lực.
+    @Transactional(noRollbackFor = AppException.class)
     public VerifyOtpResponse verifyOtp(VerifyOtpRequest request) {
         String email = request.getEmail().toLowerCase().trim();
         String rawOtp = request.getOtp().trim();
@@ -380,7 +405,9 @@ public class AuthServiceImpl implements AuthService {
         User user = userService.findById(exchangeToken.getUserId())
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        if (passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
+        // user.getPassword() có thể null với tài khoản chỉ đăng nhập qua Google — trường
+        // hợp này không có "password cũ" để so sánh, coi như luôn được phép đặt password mới.
+        if (user.getPassword() != null && passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
             throw new AppException(ErrorCode.PASSWORD_ALREADY_USED);
         }
 

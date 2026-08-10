@@ -2,12 +2,15 @@ package xyz.hustlytasker.auth.oauth2;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService;
 import org.springframework.security.oauth2.client.userinfo.OAuth2UserRequest;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.auth.repository.SessionRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.service.UserService;
@@ -21,7 +24,10 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class CustomOAuth2UserService extends DefaultOAuth2UserService {
 
+    private static final Logger AUDIT_LOG = LoggerFactory.getLogger("AUTH_AUDIT");
+
     private final UserService userService;
+    private final SessionRepository sessionRepository;
 
    @Override
 @Transactional
@@ -46,7 +52,22 @@ public OAuth2User loadUser(OAuth2UserRequest userRequest) throws OAuth2Authentic
     User user;
     if (existingUserOpt.isPresent()) {
         user = existingUserOpt.get();
-        if (user.getGoogleId() == null) {
+        boolean isNewLinkViaEmail = user.getGoogleId() == null;
+
+        // Account pre-hijacking guard: nếu account cục bộ này chưa từng verify email
+        // và có password (tức là được tạo qua /signup, có thể do kẻ tấn công tự đăng ký
+        // trước bằng email của nạn nhân để chờ chiếm quyền), thì việc Google xác thực
+        // chủ sở hữu thật của email KHÔNG được kế thừa password cũ đó. Vô hiệu hoá
+        // password cũ + bump sessionVersion + thu hồi toàn bộ session hiện có trước khi
+        // đánh dấu verified, để không ai dùng được password đã đặt trước đó nữa.
+        if (isNewLinkViaEmail && Boolean.FALSE.equals(user.getEmailVerified()) && user.getPassword() != null) {
+            user.setPassword(null);
+            user.setSessionVersion(user.getSessionVersion() + 1);
+            sessionRepository.revokeAllByUserId(user.getId(), LocalDateTime.now());
+            AUDIT_LOG.warn("event=OAUTH_LINK_STALE_PASSWORD_INVALIDATED userId={} email={}", user.getId(), normalizedEmail);
+        }
+
+        if (isNewLinkViaEmail) {
             user.setGoogleId(googleId);
         }
         if (user.getAvatarUrl() == null && picture != null) {

@@ -1,6 +1,8 @@
 package xyz.hustlytasker.auth.repository;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -15,6 +17,13 @@ import java.util.Optional;
 public interface SessionRepository extends JpaRepository<Session, String> {
 
     Optional<Session> findByRefreshTokenHashAndRevokedAtIsNull(String refreshTokenHash);
+
+    // PESSIMISTIC_WRITE để tránh race condition: 2 request refresh đồng thời cùng
+    // 1 refresh token phải bị serialize, không được cả 2 cùng đọc thấy session
+    // "chưa revoke" rồi cùng phát sinh session mới (mất khả năng phát hiện reuse).
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM Session s WHERE s.refreshTokenHash = :refreshTokenHash AND s.revokedAt IS NULL")
+    Optional<Session> findByRefreshTokenHashAndRevokedAtIsNullForUpdate(@Param("refreshTokenHash") String refreshTokenHash);
 
     List<Session> findByUserIdAndRevokedAtIsNull(String userId);
 
