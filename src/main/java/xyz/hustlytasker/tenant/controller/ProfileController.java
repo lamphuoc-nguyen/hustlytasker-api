@@ -9,7 +9,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
@@ -37,18 +36,18 @@ public class ProfileController {
     @Operation(summary = "Tạo Profile mới cho user hiện tại, tự động gán quyền OWNER")
     public ResponseEntity<ApiResponse<ProfileResponse>> createProfile(
             @Valid @RequestBody CreateProfileRequest request,
-            @AuthenticationPrincipal CustomUserDetails userDetails
+            @AuthenticationPrincipal(expression = "id") String userId
     ) {
-        ProfileResponse response = profileService.createProfile(userDetails.getId(), request);
+        ProfileResponse response = profileService.createProfile(userId, request);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
     @GetMapping("/me")
     @Operation(summary = "Liệt kê tất cả Profile mà user hiện tại có quyền truy cập, kèm role")
     public ResponseEntity<ApiResponse<List<ProfileResponse>>> getMyProfiles(
-            @AuthenticationPrincipal CustomUserDetails userDetails
+            @AuthenticationPrincipal(expression = "id") String userId
     ) {
-        List<ProfileResponse> response = profileService.getMyProfiles(userDetails.getId());
+        List<ProfileResponse> response = profileService.getMyProfiles(userId);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -56,14 +55,16 @@ public class ProfileController {
     @Operation(summary = "Chuyển Profile đang active — re-sign access token với claim activeProfileId mới")
     public ResponseEntity<ApiResponse<SelectProfileResponse>> selectProfile(
             @Valid @RequestBody SelectProfileRequest request,
-            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @AuthenticationPrincipal(expression = "user.role.name()") String role,
+            @AuthenticationPrincipal(expression = "sessionVersion") Integer sessionVersion,
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse
     ) {
         SelectProfileResponse response = profileService.selectProfile(
-                userDetails.getId(),
-                userDetails.getUser().getRole().name(),
-                userDetails.getSessionVersion(),
+                userId,
+                role,
+                sessionVersion,
                 request.getProfileId());
 
         // Web client (cookie-based): re-set cookie ngay để các request tiếp theo dùng token mới.
@@ -80,9 +81,9 @@ public class ProfileController {
     @Operation(summary = "Liệt kê Workspace đang ACTIVE của 1 Profile mà user có quyền xem")
     public ResponseEntity<ApiResponse<List<WorkspaceResponse>>> getProfileWorkspaces(
             @PathVariable String profileId,
-            @AuthenticationPrincipal CustomUserDetails userDetails
+            @AuthenticationPrincipal(expression = "id") String userId
     ) {
-        List<WorkspaceResponse> response = profileService.getProfileWorkspaces(userDetails.getId(), profileId);
+        List<WorkspaceResponse> response = profileService.getProfileWorkspaces(userId, profileId);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -91,9 +92,9 @@ public class ProfileController {
     public ResponseEntity<ApiResponse<WorkspaceResponse>> createWorkspace(
             @PathVariable String profileId,
             @Valid @RequestBody CreateWorkspaceRequest request,
-            @AuthenticationPrincipal CustomUserDetails userDetails
+            @AuthenticationPrincipal(expression = "id") String userId
     ) {
-        WorkspaceResponse response = profileService.createWorkspace(userDetails.getId(), profileId, request);
+        WorkspaceResponse response = profileService.createWorkspace(userId, profileId, request);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -101,9 +102,9 @@ public class ProfileController {
     @Operation(summary = "Liệt kê Workspace đã xoá mềm (SOFT_DELETED) của Profile — chỉ OWNER của Profile xem được")
     public ResponseEntity<ApiResponse<List<WorkspaceResponse>>> getWorkspaceTrash(
             @PathVariable String profileId,
-            @AuthenticationPrincipal CustomUserDetails userDetails
+            @AuthenticationPrincipal(expression = "id") String userId
     ) {
-        List<WorkspaceResponse> response = profileService.getWorkspaceTrash(userDetails.getId(), profileId);
+        List<WorkspaceResponse> response = profileService.getWorkspaceTrash(userId, profileId);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 }
