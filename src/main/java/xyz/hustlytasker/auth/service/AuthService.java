@@ -21,7 +21,7 @@ public interface AuthService {
 
     void verifyEmail(String token);
 
-    void forgotPassword(ForgotPasswordRequest request);
+    void forgotPassword(ForgotPasswordRequest request, String ipAddress);
 
     VerifyOtpResponse verifyOtp(VerifyOtpRequest request);
 

@@ -18,6 +18,8 @@ public class RateLimitService {
     private static final int OTP_LIMIT_PER_MINUTE = 5;
     private static final int SIGNUP_IP_LIMIT_PER_HOUR = 5;
     private static final int SIGNUP_EMAIL_LIMIT_PER_HOUR = 3;
+    private static final int PROFILE_CREATE_LIMIT_PER_HOUR = 10;
+    private static final int WORKSPACE_CREATE_LIMIT_PER_HOUR = 20;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -33,6 +35,14 @@ public class RateLimitService {
 
     public boolean isSignupEmailAllowed(String email) {
         return checkRateLimit("ratelimit:signup:email:" + email, SIGNUP_EMAIL_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isProfileCreateAllowed(String userId) {
+        return checkRateLimit("ratelimit:profile:create:" + userId, PROFILE_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isWorkspaceCreateAllowed(String userId) {
+        return checkRateLimit("ratelimit:workspace:create:" + userId, WORKSPACE_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

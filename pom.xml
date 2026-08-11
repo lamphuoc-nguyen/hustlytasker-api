@@ -182,6 +182,30 @@
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
 			</plugin>
+			<!--
+			 Không bind vào lifecycle mặc định (không có <executions>) để `mvn package`/
+			 build Docker image không bị chậm vì phải tải NVD CVE database mỗi lần.
+			 Chạy thủ công: ./mvnw org.owasp:dependency-check-maven:check
+			 CI chạy bước này riêng, xem .github/workflows/ci.yml
+			-->
+			<plugin>
+				<groupId>org.owasp</groupId>
+				<artifactId>dependency-check-maven</artifactId>
+				<version>10.0.4</version>
+				<configuration>
+					<suppressionFiles>
+						<suppressionFile>${project.basedir}/dependency-check-suppressions.xml</suppressionFile>
+					</suppressionFiles>
+					<failBuildOnCVSS>7</failBuildOnCVSS>
+					<nvdApiKey>${env.NVD_API_KEY}</nvdApiKey>
+					<formats>
+						<format>HTML</format>
+						<format>JSON</format>
+					</formats>
+					<skipTestScope>true</skipTestScope>
+					<skipProvidedScope>true</skipProvidedScope>
+				</configuration>
+			</plugin>
 		</plugins>
 	</build>
 
