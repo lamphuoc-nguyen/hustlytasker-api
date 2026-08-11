@@ -1,4 +1,2 @@
-@ApplicationModule(type = ApplicationModule.Type.OPEN)
+@org.springframework.modulith.ApplicationModule
 package xyz.hustlytasker.common;
-
-import org.springframework.modulith.ApplicationModule;
