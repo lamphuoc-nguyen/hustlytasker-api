@@ -8,7 +8,11 @@ spring:
 
 app:
   jwt:
-    secret: ${JWT_SECRET:c3VwZXItc2VjcmV0LWtleS1mb3ItYXV0aGVudGljYXRpb24tc2Fhcy1tdXN0LWJlLWF0LWxlYXN0LTI1Ni1iaXRzLWxvbmc=}
+    # KHÔNG đặt default ở đây: mọi profile phải tự cung cấp JWT_SECRET của riêng mình
+    # (xem application-local.yml cho dev). Một default dùng chung, đã commit vào git,
+    # là public key — bất kỳ môi trường nào chạy thiếu SPRING_PROFILES_ACTIVE=prod sẽ
+    # âm thầm ký token bằng key ai cũng đọc được trên GitHub.
+    secret: ${JWT_SECRET}
     access-token-expiration-ms: ${JWT_ACCESS_EXPIRATION:900000} # 15 minutes
     refresh-token-expiration-ms: ${JWT_REFRESH_EXPIRATION:604800000} # 7 days
   cors:

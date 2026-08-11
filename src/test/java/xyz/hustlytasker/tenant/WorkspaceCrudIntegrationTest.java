@@ -1,0 +1,414 @@
+package xyz.hustlytasker.tenant;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.tenant.entity.*;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@AutoConfigureMockMvc
+@Testcontainers
+public class WorkspaceCrudIntegrationTest {
+
+    @Container
+    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private JwtUtil jwtUtil;
+
+    @Autowired
+    private ProfileRepository profileRepository;
+
+    @Autowired
+    private ProfileAccessRepository profileAccessRepository;
+
+    @Autowired
+    private WorkspaceRepository workspaceRepository;
+
+    @Autowired
+    private WorkspaceMemberRepository workspaceMemberRepository;
+
+    private String bearerFor(User user) {
+        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    private User newUser(String username) {
+        return userRepository.save(User.builder()
+                .username(username)
+                .email(username + "@example.com")
+                .role(UserRole.USER)
+                .sessionVersion(0)
+                .build());
+    }
+
+    // D1: OWNER/ADMIN of Profile can create a Workspace, auto-granted WorkspaceMember(OWNER).
+    @Test
+    void createWorkspace_asProfileOwner_succeedsAndGrantsOwnerMembership() throws Exception {
+        User owner = newUser("d1_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D1Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+
+        var result = mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Thang 1/2026\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.name").value("Thang 1/2026"))
+                .andReturn();
+
+        String workspaceId = result.getResponse().getContentAsString().split("\"id\":\"")[1].split("\"")[0];
+        var member = workspaceMemberRepository.findByUserIdAndWorkspaceId(owner.getId(), workspaceId);
+        org.junit.jupiter.api.Assertions.assertTrue(member.isPresent());
+        org.junit.jupiter.api.Assertions.assertEquals(WorkspaceRole.OWNER, member.get().getRole());
+    }
+
+    // #4 fix: DB-level partial unique index (profileId, name) WHERE status=ACTIVE (V4 migration) rejects
+    // a second ACTIVE workspace with the same name in the same Profile, even without an app-level pre-check.
+    @Test
+    void createWorkspace_duplicateActiveNameInProfile_isRejected() throws Exception {
+        User owner = newUser("d1_dup_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D1DupProfile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+
+        mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Duplicate\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Duplicate\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1107));
+    }
+
+    // D1 + D6: plain USER role in Profile (below ADMIN) cannot create a Workspace -> generic 403.
+    @Test
+    void createWorkspace_asProfileMember_returnsForbidden() throws Exception {
+        User member = newUser("d1_member_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D1MemberProfile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(member.getId()).profileId(profile.getId()).role(ProfileRole.USER).build());
+
+        mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(member))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Nope\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1102));
+    }
+
+    // D2: any WorkspaceMember (MEMBER+) can list members; non-member gets generic 403 same as random UUID.
+    @Test
+    void getMembers_nonMember_returnsSameGenericForbiddenAsRandomUuid() throws Exception {
+        User outsider = newUser("d2_outsider_" + UUID.randomUUID());
+        User owner = newUser("d2_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D2Profile").build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("D2Ws").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        var realResult = mockMvc.perform(get("/api/v1/workspaces/" + workspace.getId() + "/members")
+                        .header("Authorization", bearerFor(outsider)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        var randomResult = mockMvc.perform(get("/api/v1/workspaces/" + UUID.randomUUID() + "/members")
+                        .header("Authorization", bearerFor(outsider)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                realResult.getResponse().getContentAsString(),
+                randomResult.getResponse().getContentAsString());
+    }
+
+    // D3 + D5 + F1: OWNER soft-deletes a workspace -> disappears from switcher (B3) but appears in trash (D5).
+    @Test
+    void deleteWorkspace_asOwner_movesToTrashAndOutOfSwitcher() throws Exception {
+        User owner = newUser("d3_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D3Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("D3Ws").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        mockMvc.perform(delete("/api/v1/workspaces/" + workspace.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+
+        mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/workspaces/trash")
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(workspace.getId()))
+                .andExpect(jsonPath("$.data[0].status").value("SOFT_DELETED"));
+    }
+
+    // D3 + D6: MEMBER role cannot delete -> generic 403.
+    @Test
+    void deleteWorkspace_asMember_returnsForbidden() throws Exception {
+        User owner = newUser("d3b_owner_" + UUID.randomUUID());
+        User member = newUser("d3b_member_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D3bProfile").build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("D3bWs").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(member.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+
+        mockMvc.perform(delete("/api/v1/workspaces/" + workspace.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(member)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1103));
+
+        Workspace unchanged = workspaceRepository.findById(workspace.getId()).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertEquals(WorkspaceStatus.ACTIVE, unchanged.getStatus());
+    }
+
+    // D4: OWNER restores within the 30-day window -> back to ACTIVE, gone from trash, back in switcher.
+    @Test
+    void restoreWorkspace_withinWindow_succeeds() throws Exception {
+        User owner = newUser("d4_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D4Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder()
+                .name("D4Ws").profileId(profile.getId())
+                .status(WorkspaceStatus.SOFT_DELETED)
+                .deletedAt(LocalDateTime.now().minusDays(1))
+                .hardDeleteAfter(LocalDateTime.now().plusDays(29))
+                .build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/restore")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk());
+
+        Workspace restored = workspaceRepository.findById(workspace.getId()).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertEquals(WorkspaceStatus.ACTIVE, restored.getStatus());
+        org.junit.jupiter.api.Assertions.assertNull(restored.getDeletedAt());
+        org.junit.jupiter.api.Assertions.assertNull(restored.getHardDeleteAfter());
+    }
+
+    // D4: restore attempted after the 30-day window has expired -> rejected, stays SOFT_DELETED.
+    @Test
+    void restoreWorkspace_afterWindowExpired_isRejected() throws Exception {
+        User owner = newUser("d4b_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D4bProfile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder()
+                .name("D4bWs").profileId(profile.getId())
+                .status(WorkspaceStatus.SOFT_DELETED)
+                .deletedAt(LocalDateTime.now().minusDays(31))
+                .hardDeleteAfter(LocalDateTime.now().minusDays(1))
+                .build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/restore")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1105));
+
+        Workspace unchanged = workspaceRepository.findById(workspace.getId()).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertEquals(WorkspaceStatus.SOFT_DELETED, unchanged.getStatus());
+    }
+
+    // D5: only Profile OWNER sees the trash listing, ADMIN of the same Profile is rejected.
+    @Test
+    void getWorkspaceTrash_asProfileAdmin_returnsForbidden() throws Exception {
+        User admin = newUser("d5_admin_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D5Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+
+        mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/workspaces/trash")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1102));
+    }
+
+    // G6: D1 - real-but-foreign profileId vs. random UUID -> byte-identical generic response.
+    @Test
+    void createWorkspace_foreignProfileVsRandomUuid_returnsSameGenericResponse() throws Exception {
+        User intruder = newUser("g6_d1_intruder_" + UUID.randomUUID());
+        User owner = newUser("g6_d1_owner_" + UUID.randomUUID());
+        Profile realProfile = profileRepository.save(Profile.builder().name("G6D1Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(realProfile.getId()).role(ProfileRole.OWNER).build());
+
+        var realResult = mockMvc.perform(post("/api/v1/profiles/" + realProfile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(intruder))
+                        .contentType("application/json")
+                        .content("{\"name\":\"X\"}"))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        var randomResult = mockMvc.perform(post("/api/v1/profiles/" + UUID.randomUUID() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(intruder))
+                        .contentType("application/json")
+                        .content("{\"name\":\"X\"}"))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                realResult.getResponse().getContentAsString(),
+                randomResult.getResponse().getContentAsString());
+    }
+
+    // G6: D3 - real-but-foreign workspaceId vs. random UUID -> byte-identical generic response.
+    @Test
+    void deleteWorkspace_foreignWorkspaceVsRandomUuid_returnsSameGenericResponse() throws Exception {
+        User intruder = newUser("g6_d3_intruder_" + UUID.randomUUID());
+        User owner = newUser("g6_d3_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("G6D3Profile").build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("G6D3Ws").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        var realResult = mockMvc.perform(delete("/api/v1/workspaces/" + workspace.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(intruder)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        var randomResult = mockMvc.perform(delete("/api/v1/workspaces/" + UUID.randomUUID())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(intruder)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                realResult.getResponse().getContentAsString(),
+                randomResult.getResponse().getContentAsString());
+    }
+
+    // G6: D4 - real-but-foreign workspaceId vs. random UUID -> byte-identical generic response.
+    @Test
+    void restoreWorkspace_foreignWorkspaceVsRandomUuid_returnsSameGenericResponse() throws Exception {
+        User intruder = newUser("g6_d4_intruder_" + UUID.randomUUID());
+        User owner = newUser("g6_d4_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("G6D4Profile").build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder()
+                .name("G6D4Ws").profileId(profile.getId())
+                .status(WorkspaceStatus.SOFT_DELETED)
+                .deletedAt(LocalDateTime.now().minusDays(1))
+                .hardDeleteAfter(LocalDateTime.now().plusDays(29))
+                .build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        var realResult = mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/restore")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(intruder)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        var randomResult = mockMvc.perform(post("/api/v1/workspaces/" + UUID.randomUUID() + "/restore")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(intruder)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                realResult.getResponse().getContentAsString(),
+                randomResult.getResponse().getContentAsString());
+    }
+
+    // G6: D5 - real-but-foreign profileId vs. random UUID -> byte-identical generic response.
+    @Test
+    void getWorkspaceTrash_foreignProfileVsRandomUuid_returnsSameGenericResponse() throws Exception {
+        User intruder = newUser("g6_d5_intruder_" + UUID.randomUUID());
+        User owner = newUser("g6_d5_owner_" + UUID.randomUUID());
+        Profile realProfile = profileRepository.save(Profile.builder().name("G6D5Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(realProfile.getId()).role(ProfileRole.OWNER).build());
+
+        var realResult = mockMvc.perform(get("/api/v1/profiles/" + realProfile.getId() + "/workspaces/trash")
+                        .header("Authorization", bearerFor(intruder)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        var randomResult = mockMvc.perform(get("/api/v1/profiles/" + UUID.randomUUID() + "/workspaces/trash")
+                        .header("Authorization", bearerFor(intruder)))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                realResult.getResponse().getContentAsString(),
+                randomResult.getResponse().getContentAsString());
+    }
+
+    // G1: Profile-create rate limit rejects once per-user hourly cap is exceeded.
+    @Test
+    void createProfile_exceedsRateLimit_returnsTooManyRequests() throws Exception {
+        User user = newUser("g1_profile_" + UUID.randomUUID());
+
+        for (int i = 0; i < 10; i++) {
+            mockMvc.perform(post("/api/v1/profiles")
+                            .with(csrf())
+                            .header("Authorization", bearerFor(user))
+                            .contentType("application/json")
+                            .content("{\"name\":\"P" + i + "\"}"))
+                    .andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/api/v1/profiles")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(user))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Overflow\"}"))
+                .andExpect(status().isTooManyRequests());
+    }
+}

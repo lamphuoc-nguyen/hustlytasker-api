@@ -109,8 +109,10 @@ public class AuthServiceImpl implements AuthService {
             AUDIT_LOG.warn("event=ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
             authMetrics.recordLoginFailed();
             loginAttemptRepository.save(LoginAttempt.builder()
+                    .userId(user.getId())
                     .emailTried(emailOrUsername)
                     .ipAddress(ipAddress)
+                    .userAgent(userAgent)
                     .success(false)
                     .failReason("Account locked")
                     .build());
@@ -130,8 +132,10 @@ public class AuthServiceImpl implements AuthService {
             }
 
             loginAttemptRepository.save(LoginAttempt.builder()
+                    .userId(user != null ? user.getId() : null)
                     .emailTried(emailOrUsername)
                     .ipAddress(ipAddress)
+                    .userAgent(userAgent)
                     .success(false)
                     .failReason("Invalid credentials")
                     .build());
@@ -160,8 +164,10 @@ public class AuthServiceImpl implements AuthService {
         userService.save(user);
 
         loginAttemptRepository.save(LoginAttempt.builder()
+                .userId(user.getId())
                 .emailTried(emailOrUsername)
                 .ipAddress(ipAddress)
+                .userAgent(userAgent)
                 .success(true)
                 .build());
 
@@ -312,10 +318,10 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     @Transactional
-    public void forgotPassword(ForgotPasswordRequest request) {
+    public void forgotPassword(ForgotPasswordRequest request, String ipAddress) {
         String email = request.getEmail().toLowerCase().trim();
 
-        if (!rateLimitService.isOtpRequestAllowed(email)) {
+        if (!rateLimitService.isOtpRequestAllowed(email) || !rateLimitService.isOtpRequestAllowed(ipAddress)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
@@ -329,6 +335,8 @@ public class AuthServiceImpl implements AuthService {
                     .userId(user.getId())
                     .email(email)
                     .otpHash(otpHash)
+                    .purpose("PASSWORD_RESET")
+                    .ipAddress(ipAddress)
                     .attemptCount(0)
                     .expiresAt(LocalDateTime.now().plusMinutes(10))
                     .build();

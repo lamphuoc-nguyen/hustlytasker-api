@@ -28,6 +28,12 @@ public class PasswordResetOTP {
     @Column(name = "\"otpHash\"", nullable = false, columnDefinition = "text")
     private String otpHash;
 
+    // PASSWORD_RESET hoặc EMAIL_MIGRATION (dùng chung cơ chế OTP cho luồng migrate email
+    // tài khoản cũ) — hiện AuthServiceImpl chỉ phát sinh PASSWORD_RESET.
+    @Column(name = "purpose", nullable = false, columnDefinition = "text")
+    @Builder.Default
+    private String purpose = "PASSWORD_RESET";
+
     @Column(name = "\"attemptCount\"", nullable = false)
     @Builder.Default
     private Integer attemptCount = 0;
@@ -40,6 +46,9 @@ public class PasswordResetOTP {
 
     @Column(name = "\"invalidatedAt\"")
     private LocalDateTime invalidatedAt;
+
+    @Column(name = "\"ipAddress\"", columnDefinition = "text")
+    private String ipAddress;
 
     @Column(name = "\"createdAt\"", nullable = false, updatable = false)
     @Builder.Default

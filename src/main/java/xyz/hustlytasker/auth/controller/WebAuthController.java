@@ -122,8 +122,9 @@ public class WebAuthController {
     }
 
     @PostMapping("/forgot-password")
-    public ResponseEntity<ApiResponse<Void>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
-        authService.forgotPassword(request);
+    public ResponseEntity<ApiResponse<Void>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request, HttpServletRequest httpRequest) {
+        String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(httpRequest);
+        authService.forgotPassword(request, ipAddress);
         return ResponseEntity.ok(ApiResponse.<Void>builder()
                 .code(200)
                 .message("Nếu email tồn tại trong hệ thống, mã OTP đã được gửi đến email của bạn.")
