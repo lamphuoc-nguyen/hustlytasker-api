@@ -28,6 +28,12 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<!-- Spring Boot 4.1.0's BOM còn kéo bản netty/tomcat dính CVE >= 7.0
+		     (netty-transport 4.2.15.Final, tomcat-embed-core 11.0.22) — override
+		     thủ công tới bản đã vá cho tới khi có Boot patch release mới hơn.
+		     Xem dependency-check report / CI job "OWASP Dependency-Check". -->
+		<netty.version>4.2.16.Final</netty.version>
+		<tomcat.version>11.0.24</tomcat.version>
 	</properties>
 	<dependencies>
         <dependency>
