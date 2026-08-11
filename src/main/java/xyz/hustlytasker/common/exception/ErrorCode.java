@@ -18,6 +18,8 @@ public enum ErrorCode {
     USER_NOT_FOUND(1001, "Tài khoản không tồn tại", HttpStatus.NOT_FOUND),
     USER_ALREADY_EXISTS(1002, "Tài khoản đã tồn tại trong hệ thống", HttpStatus.BAD_REQUEST),
     INVALID_CREDENTIALS(1003, "Email/tên đăng nhập hoặc mật khẩu không chính xác", HttpStatus.UNAUTHORIZED),
+    // Không dùng cho response client thông thường (tránh lộ oracle qua login) —
+    // dành riêng cho các endpoint admin/nội bộ cần biết lý do khoá cụ thể.
     ACCOUNT_LOCKED(1004, "Tài khoản bị tạm khóa do nhập sai nhiều lần. Vui lòng thử lại sau 15 phút.", HttpStatus.FORBIDDEN),
     INVALID_TOKEN(1005, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn", HttpStatus.UNAUTHORIZED),
     EXPIRED_TOKEN(1006, "Mã xác thực đã hết hạn", HttpStatus.BAD_REQUEST),
