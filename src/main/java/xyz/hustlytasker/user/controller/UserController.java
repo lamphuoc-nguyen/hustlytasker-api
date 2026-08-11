@@ -6,7 +6,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.user.dto.response.UserPublicResponse;
 import xyz.hustlytasker.user.dto.response.UserResponse;
@@ -23,8 +22,8 @@ public class UserController {
 
     @GetMapping("/me")
     @Operation(summary = "Lấy thông tin đầy đủ của chính user đang đăng nhập")
-    public ResponseEntity<ApiResponse<UserResponse>> getCurrentUser(@AuthenticationPrincipal CustomUserDetails userDetails) {
-        UserResponse responseData = UserResponse.fromEntity(userDetails.getUser());
+    public ResponseEntity<ApiResponse<UserResponse>> getCurrentUser(@AuthenticationPrincipal(expression = "user") User user) {
+        UserResponse responseData = UserResponse.fromEntity(user);
         return ResponseEntity.ok(ApiResponse.success(responseData));
     }
 
