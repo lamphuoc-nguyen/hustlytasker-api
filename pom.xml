@@ -204,6 +204,11 @@
 					</suppressionFiles>
 					<failBuildOnCVSS>7</failBuildOnCVSS>
 					<nvdApiKey>${env.NVD_API_KEY}</nvdApiKey>
+					<!-- Sonatype OSS Index bắt buộc xác thực cho mọi request kể từ ~09/2025,
+					     không còn hỗ trợ anonymous access. Chưa cấu hình credentials riêng
+					     cho nguồn dữ liệu bổ sung này, nên tắt hẳn — NVD CVE Analyzer (nguồn
+					     chính, dùng NVD_API_KEY ở trên) vẫn chạy đầy đủ không bị ảnh hưởng. -->
+					<ossindexAnalyzerEnabled>false</ossindexAnalyzerEnabled>
 					<formats>
 						<format>HTML</format>
 						<format>JSON</format>
