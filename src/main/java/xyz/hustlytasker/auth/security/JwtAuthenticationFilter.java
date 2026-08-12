@@ -44,6 +44,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 CustomUserDetails userDetails = (CustomUserDetails) userDetailsService.loadUserById(userId);
 
                 if (tokenSessionVersion != null && tokenSessionVersion.equals(userDetails.getSessionVersion())) {
+                    userDetails.setActiveProfileId(jwtUtil.extractActiveProfileId(jwt));
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                             userDetails,
                             null,

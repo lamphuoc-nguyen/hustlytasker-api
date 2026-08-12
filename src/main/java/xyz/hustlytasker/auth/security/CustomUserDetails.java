@@ -15,6 +15,11 @@ public class CustomUserDetails implements UserDetails {
 
     private final User user;
 
+    // Claim tuỳ chọn từ JWT (F02) — Profile mà user đang chọn làm active context.
+    // Không thuộc entity User, chỉ tồn tại trong phạm vi request/token hiện tại.
+    @lombok.Setter
+    private String activeProfileId;
+
     public CustomUserDetails(User user) {
         this.user = user;
     }

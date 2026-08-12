@@ -28,6 +28,12 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<!-- Spring Boot 4.1.0's BOM còn kéo bản netty/tomcat dính CVE >= 7.0
+		     (netty-transport 4.2.15.Final, tomcat-embed-core 11.0.22) — override
+		     thủ công tới bản đã vá cho tới khi có Boot patch release mới hơn.
+		     Xem dependency-check report / CI job "OWASP Dependency-Check". -->
+		<netty.version>4.2.16.Final</netty.version>
+		<tomcat.version>11.0.24</tomcat.version>
 	</properties>
 	<dependencies>
         <dependency>
@@ -181,6 +187,35 @@
 			<plugin>
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
+			</plugin>
+			<!--
+			 Không bind vào lifecycle mặc định (không có <executions>) để `mvn package`/
+			 build Docker image không bị chậm vì phải tải NVD CVE database mỗi lần.
+			 Chạy thủ công: ./mvnw org.owasp:dependency-check-maven:check
+			 CI chạy bước này riêng, xem .github/workflows/ci.yml
+			-->
+			<plugin>
+				<groupId>org.owasp</groupId>
+				<artifactId>dependency-check-maven</artifactId>
+				<version>10.0.4</version>
+				<configuration>
+					<suppressionFiles>
+						<suppressionFile>${project.basedir}/dependency-check-suppressions.xml</suppressionFile>
+					</suppressionFiles>
+					<failBuildOnCVSS>7</failBuildOnCVSS>
+					<nvdApiKey>${env.NVD_API_KEY}</nvdApiKey>
+					<!-- Sonatype OSS Index bắt buộc xác thực cho mọi request kể từ ~09/2025,
+					     không còn hỗ trợ anonymous access. Chưa cấu hình credentials riêng
+					     cho nguồn dữ liệu bổ sung này, nên tắt hẳn — NVD CVE Analyzer (nguồn
+					     chính, dùng NVD_API_KEY ở trên) vẫn chạy đầy đủ không bị ảnh hưởng. -->
+					<ossindexAnalyzerEnabled>false</ossindexAnalyzerEnabled>
+					<formats>
+						<format>HTML</format>
+						<format>JSON</format>
+					</formats>
+					<skipTestScope>true</skipTestScope>
+					<skipProvidedScope>true</skipProvidedScope>
+				</configuration>
 			</plugin>
 		</plugins>
 	</build>

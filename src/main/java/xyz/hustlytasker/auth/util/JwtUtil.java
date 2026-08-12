@@ -41,17 +41,26 @@ public class JwtUtil {
     }
 
     public String generateAccessToken(String userId, String role, Integer sessionVersion) {
+        return generateAccessToken(userId, role, sessionVersion, null);
+    }
+
+    // activeProfileId là claim tuỳ chọn (F02) — null nếu user chưa chọn Profile.
+    public String generateAccessToken(String userId, String role, Integer sessionVersion, String activeProfileId) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + accessTokenExpirationMs);
 
-        return Jwts.builder()
+        JwtBuilder builder = Jwts.builder()
                 .subject(userId)
                 .claim("role", role)
                 .claim("sessionVersion", sessionVersion)
                 .issuedAt(now)
-                .expiration(expiryDate)
-                .signWith(secretKey)
-                .compact();
+                .expiration(expiryDate);
+
+        if (activeProfileId != null) {
+            builder.claim("activeProfileId", activeProfileId);
+        }
+
+        return builder.signWith(secretKey).compact();
     }
 
     public Claims extractClaims(String token) {
@@ -77,6 +86,10 @@ public class JwtUtil {
 
     public String extractRole(String token) {
         return extractClaims(token).get("role", String.class);
+    }
+
+    public String extractActiveProfileId(String token) {
+        return extractClaims(token).get("activeProfileId", String.class);
     }
 
     public boolean validateAccessToken(String token) {
