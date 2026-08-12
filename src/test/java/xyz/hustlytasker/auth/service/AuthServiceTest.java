@@ -109,17 +109,27 @@ class AuthServiceTest {
     }
 
     @Test
-    void shouldBlockLoginIfUserIsLocked() {
+    void shouldReturnGenericErrorWhenAccountIsLocked() {
+        // Account bị khoá phải trả về CÙNG error code với sai password (INVALID_CREDENTIALS),
+        // không dùng ACCOUNT_LOCKED riêng — tránh error code trở thành oracle xác nhận tài
+        // khoản tồn tại và đang bị khoá. Xem giải thích trong AuthServiceImpl.login().
         LoginRequest request = new LoginRequest("test@example.com", "Password123!");
         testUser.setLockedUntil(LocalDateTime.now().plusMinutes(10));
 
         when(rateLimitService.isLoginIpAllowed(any())).thenReturn(true);
         when(userService.findByEmail("test@example.com")).thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches(any(), any())).thenReturn(false);
 
         AppException exception = assertThrows(AppException.class, () ->
                 authService.login(request, ClientType.WEB, "127.0.0.1", "Mozilla"));
 
-        assertEquals(ErrorCode.ACCOUNT_LOCKED, exception.getErrorCode());
-        verify(passwordEncoder, never()).matches(any(), any());
+        assertEquals(ErrorCode.INVALID_CREDENTIALS, exception.getErrorCode());
+        // Bcrypt vẫn phải được gọi kể cả khi đã biết tài khoản bị khoá — giữ thời gian
+        // phản hồi đồng đều với case sai password, chống timing attack.
+        verify(passwordEncoder, times(1)).matches(any(), any());
+        // Lý do khoá vẫn phải được ghi lại nội bộ dù client chỉ thấy lỗi chung chung —
+        // đây là phần bù đắp cho việc giấu thông tin khỏi client.
+        verify(loginAttemptRepository, times(1)).save(argThat(attempt ->
+                "Account locked".equals(attempt.getFailReason()) && !attempt.getSuccess()));
     }
 }

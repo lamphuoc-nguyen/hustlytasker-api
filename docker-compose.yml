@@ -8,11 +8,16 @@ services:
     image: postgres:18-alpine
     container_name: hustlytasker-local-db
     environment:
-      POSTGRES_DB: hustlytasker
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: 779c2eb7d50939efed4dc70df82b8457ef781a1290f6054cf23a0d4594d51604
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${POSTGRES_DB:-hustlytasker}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      # Đọc từ .env cạnh file này (docker-compose tự nạp .env để interpolate ${...} ở
+      # đây, không cần khai báo env_file riêng) — KHÔNG hardcode giá trị thật vào đây,
+      # tránh lặp lại lỗi từng bị commit vào git trước đó.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+    # Không publish 5432 ra host: api/caddy đã cùng docker network nội bộ, publish ra
+    # ngoài chỉ tăng bề mặt tấn công cho VPS public-facing mà không phục vụ mục đích gì.
+    volumes:
+      - pgdata:/var/lib/postgresql
 
   # ---------------------------------------------------------------------------
   # 2. Backend (Spring Boot API)
@@ -23,7 +28,10 @@ services:
     env_file: .env
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-hustlytasker}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-hustly}
+      # Default trước đây là "hustly" trong khi service db ở trên tạo user mặc định
+      # "postgres" — nếu POSTGRES_USER không được set thì 2 bên sẽ lệch user, connect
+      # thất bại. Đồng bộ lại default cho khớp.
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
 #      Dung khi deploy:
       SPRING_PROFILES_ACTIVE: prod
