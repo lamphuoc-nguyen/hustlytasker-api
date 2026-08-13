@@ -24,6 +24,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceService;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
+import xyz.hustlytasker.tenant.util.WorkspaceMemberGuard;
 
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -46,6 +47,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceAccessService workspaceAccessService;
+    private final WorkspaceMemberGuard workspaceMemberGuard;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -240,5 +242,57 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         }
 
         return deletedCount;
+    }
+
+    @Override
+    @Transactional
+    public void changeMemberRole(String callerId, String workspaceId, String targetUserId, WorkspaceRole newRole) {
+        // D1: yêu cầu ADMIN+ của Workspace, cùng generic WORKSPACE_ACCESS_DENIED như D2-D4.
+        workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
+
+        WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
+
+        // D3: chỉ cần chặn khi thật sự hạ role khỏi OWNER — giữ nguyên/thăng lên OWNER không cần guard.
+        if (newRole != WorkspaceRole.OWNER) {
+            workspaceMemberGuard.ensureNotLastOwner(target);
+        }
+
+        target.setRole(newRole);
+        workspaceMemberRepository.save(target);
+
+        AUDIT_LOG.info("event=MEMBER_ROLE_CHANGED userId={} workspaceId={} newRole={} by callerId={}",
+                targetUserId, workspaceId, newRole, callerId);
+    }
+
+    @Override
+    @Transactional
+    public void removeMember(String callerId, String workspaceId, String targetUserId) {
+        // D2: ADMIN+, hard-delete WorkspaceMember (khác soft-delete/trash của Workspace ở F02).
+        workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
+
+        WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
+
+        workspaceMemberGuard.ensureNotLastOwner(target);
+
+        workspaceMemberRepository.delete(target);
+
+        AUDIT_LOG.info("event=MEMBER_REMOVED userId={} workspaceId={} by callerId={}", targetUserId, workspaceId, callerId);
+    }
+
+    @Override
+    @Transactional
+    public void leaveWorkspace(String callerId, String workspaceId) {
+        // D4: tự rời, không yêu cầu ADMIN — chỉ cần đang là member. Không phải member/workspace không
+        // tồn tại đều rơi vào cùng lỗi generic WORKSPACE_ACCESS_DENIED, giống pattern C5.
+        WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+
+        workspaceMemberGuard.ensureNotLastOwner(member);
+
+        workspaceMemberRepository.delete(member);
+
+        AUDIT_LOG.info("event=MEMBER_LEFT userId={} workspaceId={}", callerId, workspaceId);
     }
 }

@@ -14,11 +14,19 @@ import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.tenant.dto.request.CreateProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.SelectProfileRequest;
+import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
+import xyz.hustlytasker.tenant.dto.response.ProfileAccessRequestResponse;
+import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.SelectProfileResponse;
+import xyz.hustlytasker.tenant.dto.response.WorkspaceInvitationResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
+import xyz.hustlytasker.tenant.entity.InvitationStatus;
+import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
 import xyz.hustlytasker.tenant.service.ProfileService;
+import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
 
 import java.util.List;
 
@@ -29,6 +37,8 @@ import java.util.List;
 public class ProfileController {
 
     private final ProfileService profileService;
+    private final WorkspaceInvitationService workspaceInvitationService;
+    private final CrossTeamAccessService crossTeamAccessService;
     private final CookieUtil cookieUtil;
     private final JwtUtil jwtUtil;
 
@@ -106,5 +116,70 @@ public class ProfileController {
     ) {
         List<WorkspaceResponse> response = profileService.getWorkspaceTrash(userId, profileId);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/{profileId}/workspaces/{workspaceId}/invitations")
+    @Operation(summary = "B1: Mời user vào 1 Workspace cụ thể trong Profile (alias nested-route của POST /workspaces/{workspaceId}/invitations)")
+    public ResponseEntity<ApiResponse<InviteToWorkspaceResponse>> inviteToWorkspaceViaProfile(
+            @PathVariable String profileId,
+            @PathVariable String workspaceId,
+            @Valid @RequestBody InviteToWorkspaceRequest request,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        InviteToWorkspaceResponse response = workspaceInvitationService.inviteToWorkspaceViaProfile(userId, profileId, workspaceId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/{profileId}/workspaces/{workspaceId}/invitations")
+    @Operation(summary = "F1: Lịch sử mọi lời mời của 1 Workspace (mọi status, không chỉ PENDING) — ADMIN+, filter theo status optional")
+    public ResponseEntity<ApiResponse<List<WorkspaceInvitationResponse>>> getInvitationHistory(
+            @PathVariable String profileId,
+            @PathVariable String workspaceId,
+            @RequestParam(required = false) InvitationStatus status,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        List<WorkspaceInvitationResponse> response = workspaceInvitationService.getInvitationHistory(callerId, profileId, workspaceId, status);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/{profileId}/members")
+    @Operation(summary = "B4: Roster của Profile — mọi user có ProfileAccess trong Profile này, kèm username/displayName/avatarUrl")
+    public ResponseEntity<ApiResponse<List<ProfileMemberResponse>>> getProfileMembers(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        List<ProfileMemberResponse> response = profileService.getProfileMembers(userId, profileId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/{targetProfileId}/cross-team-requests")
+    @Operation(summary = "E1: Xin quyền cross-team vào Profile khác — caller phải đang là OWNER/ADMIN của ít nhất 1 Profile")
+    public ResponseEntity<ApiResponse<ProfileAccessRequestResponse>> requestCrossTeamAccess(
+            @PathVariable String targetProfileId,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        ProfileAccessRequestResponse response = crossTeamAccessService.requestCrossTeamAccess(callerId, targetProfileId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/{profileId}/cross-team-requests")
+    @Operation(summary = "E5: Danh sách cross-team request đang PENDING nhắm vào Profile này — chỉ OWNER/ADMIN xem được")
+    public ResponseEntity<ApiResponse<List<ProfileAccessRequestResponse>>> getPendingCrossTeamRequests(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        List<ProfileAccessRequestResponse> response = crossTeamAccessService.getPendingCrossTeamRequests(callerId, profileId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @DeleteMapping("/{profileId}/cross-team-access/{userId}")
+    @Operation(summary = "E4: Thu hồi ProfileAccess đã cấp (hard-delete) — chỉ OWNER/ADMIN của Profile")
+    public ResponseEntity<ApiResponse<Void>> removeCrossTeamAccess(
+            @PathVariable String profileId,
+            @PathVariable String userId,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        crossTeamAccessService.removeCrossTeamAccess(callerId, profileId, userId);
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 }
