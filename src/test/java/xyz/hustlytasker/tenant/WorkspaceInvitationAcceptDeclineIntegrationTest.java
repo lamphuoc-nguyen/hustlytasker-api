@@ -154,6 +154,60 @@ public class WorkspaceInvitationAcceptDeclineIntegrationTest {
         Assertions.assertEquals(ProfileRole.ADMIN, access.getRole());
     }
 
+    // F03-4 (a) kịch bản A: accept 1 lời mời role thấp hơn KHÔNG được hạ ProfileAccess đang có.
+    // Trước khi vá, upsertProfileAccess luôn setRole() -> accept W2 (MEMBER) sau W1 (ADMIN) hạ
+    // ProfileAccess từ ADMIN về USER, ngược hẳn với upsertProfileAccess của E2 (cố ý không hạ cấp).
+    @Test
+    void acceptInvitation_lowerRoleAfterHigherRole_doesNotDowngradeProfileAccess() throws Exception {
+        User inviter = newUser("f034a_inviter");
+        User target = newUser("f034a_target");
+        Profile profile = profileRepository.save(Profile.builder().name("F034aProfile").build());
+        Workspace ws1 = newActiveWorkspace("F034aWs1", profile.getId());
+        Workspace ws2 = newActiveWorkspace("F034aWs2", profile.getId());
+        WorkspaceInvitation adminInvite = newPendingInvitation(ws1, target, inviter, WorkspaceRole.ADMIN, LocalDateTime.now().plusDays(14));
+        WorkspaceInvitation memberInvite = newPendingInvitation(ws2, target, inviter, WorkspaceRole.MEMBER, LocalDateTime.now().plusDays(14));
+
+        mockMvc.perform(post("/api/v1/invitations/" + adminInvite.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(target)))
+                .andExpect(status().isOk());
+        Assertions.assertEquals(ProfileRole.ADMIN,
+                profileAccessRepository.findByUserIdAndProfileId(target.getId(), profile.getId()).orElseThrow().getRole());
+
+        mockMvc.perform(post("/api/v1/invitations/" + memberInvite.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(target)))
+                .andExpect(status().isOk());
+
+        // ProfileAccess giữ nguyên ADMIN, không bị lời mời MEMBER ghi đè về USER.
+        Assertions.assertEquals(ProfileRole.ADMIN,
+                profileAccessRepository.findByUserIdAndProfileId(target.getId(), profile.getId()).orElseThrow().getRole());
+    }
+
+    // F03-4 (a) kịch bản B: accept 1 lời mời cũ không được hạ WorkspaceMember đang là OWNER duy nhất
+    // -> workspace còn 0 OWNER mà không hề chạm vào ensureNotLastOwner.
+    @Test
+    void acceptInvitation_staleInvitationDoesNotDemoteExistingOwnerMembership() throws Exception {
+        User inviter = newUser("f034b_inviter");
+        User target = newUser("f034b_target");
+        Profile profile = profileRepository.save(Profile.builder().name("F034bProfile").build());
+        Workspace workspace = newActiveWorkspace("F034bWs", profile.getId());
+        // Lời mời MEMBER tạo lúc target còn ngoài Profile.
+        WorkspaceInvitation staleInvite = newPendingInvitation(workspace, target, inviter, WorkspaceRole.MEMBER, LocalDateTime.now().plusDays(14));
+        // Sau đó target vào Profile bằng đường khác và được đặt làm OWNER duy nhất của workspace.
+        profileAccessRepository.save(ProfileAccess.builder().userId(target.getId()).profileId(profile.getId()).role(ProfileRole.USER).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(target.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        mockMvc.perform(post("/api/v1/invitations/" + staleInvite.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(target)))
+                .andExpect(status().isOk());
+
+        Assertions.assertEquals(WorkspaceRole.OWNER,
+                workspaceMemberRepository.findByUserIdAndWorkspaceId(target.getId(), workspace.getId()).orElseThrow().getRole());
+        Assertions.assertEquals(1, workspaceMemberRepository.countByWorkspaceIdAndRole(workspace.getId(), WorkspaceRole.OWNER));
+    }
+
     // C1 bước 3: đã ACCEPTED trước đó -> gọi accept lần 2 nhận INVITATION_ALREADY_PROCESSED, không phải idempotent no-op.
     @Test
     void acceptInvitation_alreadyAccepted_returnsAlreadyProcessed() throws Exception {

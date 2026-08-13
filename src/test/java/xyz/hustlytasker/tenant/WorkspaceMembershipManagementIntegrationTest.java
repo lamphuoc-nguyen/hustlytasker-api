@@ -15,6 +15,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.tenant.entity.*;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
@@ -71,6 +72,9 @@ public class WorkspaceMembershipManagementIntegrationTest {
     @Autowired
     private WorkspaceMemberRepository workspaceMemberRepository;
 
+    @Autowired
+    private ProfileAccessRepository profileAccessRepository;
+
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
     }
@@ -92,9 +96,13 @@ public class WorkspaceMembershipManagementIntegrationTest {
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(userId).workspaceId(workspaceId).role(role).build());
     }
 
-    // D1: ADMIN can promote a MEMBER to ADMIN.
+    private void grantProfileAccess(String userId, String profileId, ProfileRole role) {
+        profileAccessRepository.save(ProfileAccess.builder().userId(userId).profileId(profileId).role(role).build());
+    }
+
+    // D1: ADMIN can demote/promote within roles that don't require Profile OWNER.
     @Test
-    void changeMemberRole_asAdmin_promotesTargetSuccessfully() throws Exception {
+    void changeMemberRole_asAdmin_changesTargetToMemberSuccessfully() throws Exception {
         User admin = newUser("d1_admin_" + UUID.randomUUID());
         User owner = newUser("d1_owner_" + UUID.randomUUID());
         User target = newUser("d1_target_" + UUID.randomUUID());
@@ -102,11 +110,84 @@ public class WorkspaceMembershipManagementIntegrationTest {
         Workspace workspace = newWorkspace("D1MgmtWs", profile.getId());
         addMember(owner.getId(), workspace.getId(), WorkspaceRole.OWNER);
         addMember(admin.getId(), workspace.getId(), WorkspaceRole.ADMIN);
+        addMember(target.getId(), workspace.getId(), WorkspaceRole.ADMIN);
+
+        mockMvc.perform(patch("/api/v1/workspaces/" + workspace.getId() + "/members/" + target.getId() + "/role")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content("{\"role\":\"MEMBER\"}"))
+                .andExpect(status().isOk());
+
+        WorkspaceMember updated = workspaceMemberRepository.findByUserIdAndWorkspaceId(target.getId(), workspace.getId()).orElseThrow();
+        assertEquals(WorkspaceRole.MEMBER, updated.getRole());
+    }
+
+    // F03-1: rule "chỉ OWNER của Profile được cấp quyền ADMIN" là rule của hệ thống, không phải của
+    // riêng luồng invite. Trước khi vá, đây chính là đường vòng 1-request qua guard B2 bước 3: caller
+    // là workspace ADMIN nhưng chỉ ADMIN (không phải OWNER) của Profile -> phải bị chặn.
+    @Test
+    void changeMemberRole_workspaceAdminWithoutProfileOwner_cannotGrantAdmin() throws Exception {
+        User admin = newUser("f031_admin_" + UUID.randomUUID());
+        User owner = newUser("f031_owner_" + UUID.randomUUID());
+        User target = newUser("f031_target_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("F031Profile").build());
+        grantProfileAccess(admin.getId(), profile.getId(), ProfileRole.ADMIN);
+        Workspace workspace = newWorkspace("F031Ws", profile.getId());
+        addMember(owner.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(admin.getId(), workspace.getId(), WorkspaceRole.ADMIN);
         addMember(target.getId(), workspace.getId(), WorkspaceRole.MEMBER);
 
         mockMvc.perform(patch("/api/v1/workspaces/" + workspace.getId() + "/members/" + target.getId() + "/role")
                         .with(csrf())
                         .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1102));
+
+        WorkspaceMember unchanged = workspaceMemberRepository.findByUserIdAndWorkspaceId(target.getId(), workspace.getId()).orElseThrow();
+        assertEquals(WorkspaceRole.MEMBER, unchanged.getRole());
+    }
+
+    // F03-1 biến thể nặng hơn: workspace ADMIN tự nâng CHÍNH MÌNH lên OWNER chỉ bằng 1 request —
+    // newRole=OWNER còn bỏ qua cả ensureNotLastOwner nên trước đây không guard nào chạm tới.
+    @Test
+    void changeMemberRole_workspaceAdminSelfPromotionToOwner_isBlocked() throws Exception {
+        User admin = newUser("f031b_admin_" + UUID.randomUUID());
+        User owner = newUser("f031b_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("F031bProfile").build());
+        grantProfileAccess(admin.getId(), profile.getId(), ProfileRole.ADMIN);
+        Workspace workspace = newWorkspace("F031bWs", profile.getId());
+        addMember(owner.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(admin.getId(), workspace.getId(), WorkspaceRole.ADMIN);
+
+        mockMvc.perform(patch("/api/v1/workspaces/" + workspace.getId() + "/members/" + admin.getId() + "/role")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content("{\"role\":\"OWNER\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1102));
+
+        WorkspaceMember unchanged = workspaceMemberRepository.findByUserIdAndWorkspaceId(admin.getId(), workspace.getId()).orElseThrow();
+        assertEquals(WorkspaceRole.ADMIN, unchanged.getRole());
+    }
+
+    // F03-1 mặt tích cực: caller LÀ OWNER của Profile -> vẫn cấp được ADMIN như B2 cho phép.
+    @Test
+    void changeMemberRole_asProfileOwner_grantsAdminSuccessfully() throws Exception {
+        User owner = newUser("f031c_owner_" + UUID.randomUUID());
+        User target = newUser("f031c_target_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("F031cProfile").build());
+        grantProfileAccess(owner.getId(), profile.getId(), ProfileRole.OWNER);
+        Workspace workspace = newWorkspace("F031cWs", profile.getId());
+        addMember(owner.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(target.getId(), workspace.getId(), WorkspaceRole.MEMBER);
+
+        mockMvc.perform(patch("/api/v1/workspaces/" + workspace.getId() + "/members/" + target.getId() + "/role")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
                         .contentType("application/json")
                         .content("{\"role\":\"ADMIN\"}"))
                 .andExpect(status().isOk());
@@ -141,6 +222,9 @@ public class WorkspaceMembershipManagementIntegrationTest {
     void changeMemberRole_lastOwnerDemoted_isRejected() throws Exception {
         User owner = newUser("d3a_owner_" + UUID.randomUUID());
         Profile profile = profileRepository.save(Profile.builder().name("D3aProfile").build());
+        // F03-1: newRole=ADMIN giờ yêu cầu caller là OWNER của Profile — cấp quyền đó để test này
+        // vẫn dừng đúng ở guard D3 (OWNER cuối) chứ không bị chặn sớm bởi guard mới.
+        grantProfileAccess(owner.getId(), profile.getId(), ProfileRole.OWNER);
         Workspace workspace = newWorkspace("D3aWs", profile.getId());
         addMember(owner.getId(), workspace.getId(), WorkspaceRole.OWNER);
 
@@ -162,6 +246,8 @@ public class WorkspaceMembershipManagementIntegrationTest {
         User owner1 = newUser("d3b_owner1_" + UUID.randomUUID());
         User owner2 = newUser("d3b_owner2_" + UUID.randomUUID());
         Profile profile = profileRepository.save(Profile.builder().name("D3bMgmtProfile").build());
+        // F03-1: newRole=ADMIN yêu cầu caller là OWNER của Profile.
+        grantProfileAccess(owner1.getId(), profile.getId(), ProfileRole.OWNER);
         Workspace workspace = newWorkspace("D3bMgmtWs", profile.getId());
         addMember(owner1.getId(), workspace.getId(), WorkspaceRole.OWNER);
         addMember(owner2.getId(), workspace.getId(), WorkspaceRole.OWNER);

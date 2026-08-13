@@ -87,7 +87,16 @@ public enum ErrorCode {
     CROSS_TEAM_REQUEST_ALREADY_PROCESSED(1121, "Yêu cầu cross-team đã được xử lý trước đó", HttpStatus.BAD_REQUEST),
     // E4: caller đã được xác nhận ADMIN+ của Profile tồn tại thật (verifyAccess) — targetUserId không
     // có ProfileAccess chỉ là lỗi nghiệp vụ rõ ràng, không phải IDOR trên chính Profile (cùng lý do D1/D2).
-    PROFILE_MEMBER_NOT_FOUND(1122, "Người dùng này không có quyền truy cập Profile", HttpStatus.NOT_FOUND);
+    PROFILE_MEMBER_NOT_FOUND(1122, "Người dùng này không có quyền truy cập Profile", HttpStatus.NOT_FOUND),
+
+    // Fix code review F02/F03 - tiếp số từ 1122.
+    // F03-2: đối xứng với WORKSPACE_LAST_OWNER (1116) nhưng ở cấp Profile — chặn E4 xoá ProfileAccess
+    // của OWNER cuối cùng, vì không có endpoint nào đổi ProfileRole nên đó là trạng thái không thể
+    // phục hồi qua API (chỉ sửa được tay trong DB).
+    PROFILE_LAST_OWNER(1123, "Không thể thực hiện vì đây là OWNER duy nhất còn lại của Profile", HttpStatus.BAD_REQUEST),
+    // F03-2: caller đã được xác nhận ADMIN+ của Profile tồn tại thật, nhưng target có quyền CAO HƠN
+    // caller (điển hình: ADMIN thao tác lên OWNER) — business info hợp lệ để lộ, không phải IDOR.
+    PROFILE_TARGET_OUTRANKS_CALLER(1124, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN);
 
     private final int code;
     private final String message;

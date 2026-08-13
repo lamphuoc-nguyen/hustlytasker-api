@@ -200,6 +200,31 @@ public class WorkspaceRolloverIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1108));
     }
 
+    // F02-2: verifyAccess chỉ query WorkspaceMember (vẫn tồn tại nguyên vẹn sau soft-delete) và
+    // không bao giờ load Workspace — nên trước khi vá, rollover chạy được từ chính thùng rác: sinh
+    // workspace ACTIVE mới từ một nguồn đã bị xoá. Đây là call site duy nhất của verifyAccess TẠO
+    // dữ liệu mới, nên là chỗ duy nhất trong bảng gap cần vá.
+    @Test
+    void rollover_sourceInTrash_isRejected() throws Exception {
+        User owner = newUser("f022_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("F022Profile").build());
+        Workspace source = newSourceWorkspace("Tháng 7/2026", profile.getId(), owner, WorkspaceRole.OWNER);
+
+        source.setStatus(WorkspaceStatus.SOFT_DELETED);
+        source.setDeletedAt(java.time.LocalDateTime.now());
+        source.setHardDeleteAfter(java.time.LocalDateTime.now().plusDays(30));
+        workspaceRepository.save(source);
+
+        mockMvc.perform(post("/api/v1/workspaces/" + source.getId() + "/rollover")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1109));
+
+        org.junit.jupiter.api.Assertions.assertTrue(
+                workspaceRepository.findByProfileIdAndStatus(profile.getId(), WorkspaceStatus.ACTIVE).isEmpty());
+    }
+
     // E1 + D6: MEMBER role is below the required ADMIN minimum -> generic 403.
     @Test
     void rollover_asMember_returnsForbidden() throws Exception {

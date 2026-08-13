@@ -122,6 +122,70 @@ public class WorkspaceInvitationIntegrationTest {
                 workspace.getId(), target.getId(), InvitationStatus.PENDING).isEmpty());
     }
 
+    // F03-3: rule "CLIENT không được vào Workspace" trước đây chỉ enforce ở nhánh accept (C1 bước 5).
+    // Nhánh direct-add chỉ hỏi existsByUserIdAndProfileId (không lọc role) nên CLIENT thành
+    // WorkspaceMember ngay lập tức, không qua PENDING, không ai bấm accept — kể cả với role=ADMIN.
+    @Test
+    void inviteToWorkspace_targetIsClientOfSameProfile_isRejectedOnDirectAddBranch() throws Exception {
+        User owner = newUser("f033_owner");
+        User target = newUser("f033_target");
+        Profile profile = profileRepository.save(Profile.builder().name("F033Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(target.getId()).profileId(profile.getId()).role(ProfileRole.CLIENT).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("F033Ws").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content(inviteBody(target.getUsername(), "ADMIN")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1115));
+
+        Assertions.assertFalse(workspaceMemberRepository.existsByUserIdAndWorkspaceId(target.getId(), workspace.getId()));
+    }
+
+    // F03-4 (b): direct-add phải thu hồi mọi lời mời PENDING còn sót của đúng cặp (workspace, user).
+    // Nếu để lại, target accept lời mời cũ sau đó sẽ ghi đè role vừa cấp — đường vòng qua cả
+    // ensureNotLastOwner (B2 bước 7 chỉ chặn TẠO MỚI lời mời cho người đã là member).
+    @Test
+    void inviteToWorkspace_directAdd_revokesLeftoverPendingInvitation() throws Exception {
+        User owner = newUser("f034_owner");
+        User target = newUser("f034_target");
+        Profile profile = profileRepository.save(Profile.builder().name("F034Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("F034Ws").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+
+        // Bước 1: target còn ở ngoài Profile -> lời mời PENDING bình thường.
+        var inviteResult = mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content(inviteBody(target.getUsername(), "MEMBER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.directAdd").value(false))
+                .andReturn();
+        String invitationId = inviteResult.getResponse().getContentAsString().split("\"invitationId\":\"")[1].split("\"")[0];
+
+        // Bước 2: target vào Profile bằng đường khác (E2 approve cross-team) -> lần mời sau đi nhánh direct-add.
+        profileAccessRepository.save(ProfileAccess.builder().userId(target.getId()).profileId(profile.getId()).role(ProfileRole.USER).build());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content(inviteBody(target.getUsername(), "OWNER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.directAdd").value(true));
+
+        Assertions.assertEquals(InvitationStatus.REVOKED,
+                workspaceInvitationRepository.findById(invitationId).orElseThrow().getStatus());
+        Assertions.assertEquals(WorkspaceRole.OWNER,
+                workspaceMemberRepository.findByUserIdAndWorkspaceId(target.getId(), workspace.getId()).orElseThrow().getRole());
+    }
+
     // B2 bước 9: khác Profile -> tạo WorkspaceInvitation PENDING.
     @Test
     void inviteToWorkspace_differentProfile_createsPendingInvitation() throws Exception {

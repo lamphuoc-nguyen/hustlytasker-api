@@ -20,8 +20,7 @@ public class ProfileAccessServiceImpl implements ProfileAccessService {
         ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
 
-        // ProfileRole khai báo theo thứ tự OWNER, ADMIN, USER, CLIENT -> ordinal nhỏ hơn nghĩa là quyền cao hơn.
-        if (access.getRole().ordinal() > minRole.ordinal()) {
+        if (!access.getRole().isAtLeast(minRole)) {
             throw new AppException(ErrorCode.PROFILE_ACCESS_DENIED);
         }
     }

@@ -375,6 +375,76 @@ public class CrossTeamAccessIntegrationTest {
         assertTrue(profileAccessRepository.findByUserIdAndProfileId(grantedUser.getId(), profile.getId()).isEmpty());
     }
 
+    // F03-2: Profile ADMIN tước quyền của Profile OWNER — trước khi vá, E4 chỉ verify caller ADMIN+
+    // rồi delete thẳng, không hề so role caller vs target. Hệ quả: OWNER mất sạch quyền vào chính
+    // Profile của mình và không endpoint nào trong F02/F03 cấp lại được ProfileRole.
+    @Test
+    void removeCrossTeamAccess_adminRemovingOwner_isBlocked() throws Exception {
+        User owner = newUser("f032_owner_" + UUID.randomUUID());
+        User admin = newUser("f032_admin_" + UUID.randomUUID());
+        Profile profile = newProfile("F032Profile");
+        grantProfileAccess(owner.getId(), profile.getId(), ProfileRole.OWNER);
+        grantProfileAccess(admin.getId(), profile.getId(), ProfileRole.ADMIN);
+
+        mockMvc.perform(delete("/api/v1/profiles/" + profile.getId() + "/cross-team-access/" + owner.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1124));
+
+        assertTrue(profileAccessRepository.findByUserIdAndProfileId(owner.getId(), profile.getId()).isPresent());
+    }
+
+    // F03-2: guard "OWNER cuối" ở cấp Profile, đối xứng với WORKSPACE_LAST_OWNER (1116) của D3.
+    @Test
+    void removeCrossTeamAccess_lastOwner_isBlocked() throws Exception {
+        User owner = newUser("f032b_owner_" + UUID.randomUUID());
+        Profile profile = newProfile("F032bProfile");
+        grantProfileAccess(owner.getId(), profile.getId(), ProfileRole.OWNER);
+
+        mockMvc.perform(delete("/api/v1/profiles/" + profile.getId() + "/cross-team-access/" + owner.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1123));
+
+        assertTrue(profileAccessRepository.findByUserIdAndProfileId(owner.getId(), profile.getId()).isPresent());
+    }
+
+    // F03-2: guard rank cố ý dùng "cao hơn HẲN" — OWNER vẫn thao tác được lên OWNER khác, và khi đó
+    // chỉ còn ensureNotLastOwner quyết định. Nếu chặn cả trường hợp bằng nhau thì guard OWNER-cuối
+    // sẽ thành code chết.
+    @Test
+    void removeCrossTeamAccess_ownerRemovingAnotherOwner_succeeds() throws Exception {
+        User owner1 = newUser("f032c_owner1_" + UUID.randomUUID());
+        User owner2 = newUser("f032c_owner2_" + UUID.randomUUID());
+        Profile profile = newProfile("F032cProfile");
+        grantProfileAccess(owner1.getId(), profile.getId(), ProfileRole.OWNER);
+        grantProfileAccess(owner2.getId(), profile.getId(), ProfileRole.OWNER);
+
+        mockMvc.perform(delete("/api/v1/profiles/" + profile.getId() + "/cross-team-access/" + owner2.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner1)))
+                .andExpect(status().isOk());
+
+        assertTrue(profileAccessRepository.findByUserIdAndProfileId(owner2.getId(), profile.getId()).isEmpty());
+    }
+
+    // F03-6: E1 với profileId không tồn tại phải trả đúng lỗi generic như E2/E3, không phải
+    // PROFILE_NOT_FOUND (1101) — nếu không, bất kỳ user senior nào cũng dò được profileId có thật.
+    @Test
+    void requestCrossTeamAccess_nonExistentProfile_returnsSameGenericErrorAsUnauthorized() throws Exception {
+        User caller = newUser("f036_owner_" + UUID.randomUUID());
+        Profile origin = newProfile("F036OriginProfile");
+        grantProfileAccess(caller.getId(), origin.getId(), ProfileRole.OWNER);
+
+        mockMvc.perform(post("/api/v1/profiles/" + UUID.randomUUID() + "/cross-team-requests")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(caller)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1120));
+    }
+
     // E4: target has no ProfileAccess in this Profile -> clear 404 (caller already proved ADMIN+, not IDOR).
     @Test
     void removeCrossTeamAccess_targetNotAMember_returnsNotFound() throws Exception {

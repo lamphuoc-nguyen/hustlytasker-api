@@ -31,6 +31,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
+import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
@@ -54,6 +55,7 @@ public class ProfileServiceImpl implements ProfileService {
     private final RateLimitService rateLimitService;
     private final ProfileAccessService profileAccessService;
     private final UserRepository userRepository;
+    private final WorkspaceLimitGuard workspaceLimitGuard;
 
     @Override
     @Transactional
@@ -135,6 +137,11 @@ public class ProfileServiceImpl implements ProfileService {
         if (!rateLimitService.isWorkspaceCreateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
+
+        // F02-3: trần 10 Workspace ACTIVE/Profile trước đây chỉ enforce ở rollover (E1), nên chạm
+        // trần rồi chỉ cần chuyển sang endpoint này là tạo tiếp được. Rate limit ở trên giới hạn
+        // TỐC ĐỘ, không giới hạn TỔNG SỐ — hai thứ khác nhau.
+        workspaceLimitGuard.ensureCanOwnAnother(userId, profileId);
 
         // E2 fix: best-effort ghi cycleMonth/cycleYear ngay lúc tạo nếu tên khớp "Tháng M/YYYY",
         // để rollover sau này không phải parse lại tên hiển thị (nguồn sự thật là cột có cấu trúc).
