@@ -102,12 +102,19 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
             throw new AppException(ErrorCode.WORKSPACE_ALREADY_MEMBER);
         }
 
-        boolean isSameProfile = profileAccessRepository.existsByUserIdAndProfileId(target.getId(), workspace.getProfileId());
+        // F03-3: đọc luôn ProfileAccess thay vì chỉ hỏi exists() — rule "CLIENT không được vào
+        // Workspace" trước đây chỉ enforce ở nhánh accept (C1 bước 5), trong khi nhánh direct-add
+        // (nhanh hơn, không qua PENDING, không ai bấm accept) bỏ trống hoàn toàn.
+        Optional<ProfileAccess> targetProfileAccess =
+                profileAccessRepository.findByUserIdAndProfileId(target.getId(), workspace.getProfileId());
+        if (targetProfileAccess.map(pa -> pa.getRole() == ProfileRole.CLIENT).orElse(false)) {
+            throw new AppException(ErrorCode.INVITATION_TARGET_IS_CLIENT);
+        }
 
         InviteToWorkspaceResponse response;
-        if (isSameProfile) {
+        if (targetProfileAccess.isPresent()) {
             // Bước 8: direct add — không qua PENDING.
-            response = directAdd(callerId, workspace, target, request.getRole());
+            response = directAdd(callerId, workspace, target, request);
         } else {
             // Bước 9: tạo mới hoặc re-invite nếu đã có PENDING cùng cặp.
             response = createOrReinvite(callerId, workspace, target, request);
@@ -116,12 +123,27 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         return response;
     }
 
-    private InviteToWorkspaceResponse directAdd(String callerId, Workspace workspace, User target, WorkspaceRole role) {
+    private InviteToWorkspaceResponse directAdd(String callerId, Workspace workspace, User target, InviteToWorkspaceRequest request) {
+        WorkspaceRole role = request.getRole();
         WorkspaceMember member = workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(target.getId())
                 .workspaceId(workspace.getId())
                 .role(role)
                 .build());
+
+        // F03-4 (b): target vừa vào workspace bằng đường direct-add, nên mọi lời mời PENDING cũ cho
+        // đúng cặp (workspace, user) này phải chết theo. Nếu để lại, target accept lời mời cũ sau đó
+        // sẽ ghi đè role vừa cấp ở đây — đường vòng qua cả ensureNotLastOwner (bước 7 chỉ chặn TẠO
+        // MỚI lời mời cho người đã là member, không dọn cái đã tồn tại).
+        workspaceInvitationRepository
+                .findByWorkspaceIdAndInvitedUserIdAndStatus(workspace.getId(), target.getId(), InvitationStatus.PENDING)
+                .ifPresent(stale -> {
+                    stale.setStatus(InvitationStatus.REVOKED);
+                    stale.setRespondedAt(LocalDateTime.now());
+                    workspaceInvitationRepository.save(stale);
+                    AUDIT_LOG.info("event=INVITATION_REVOKED invitationId={} workspaceId={} by userId={} reason=DIRECT_ADD",
+                            stale.getId(), workspace.getId(), callerId);
+                });
 
         // Bước 10: MEMBER_JOINED (không phải MEMBER_INVITED) vì không đi qua trạng thái PENDING.
         AUDIT_LOG.info("event=MEMBER_JOINED userId={} workspaceId={} invitedById={} role={} directAdd=true",
@@ -131,7 +153,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         // báo cho target biết họ vừa được thêm vào workspace.
         notifyTarget(target, workspace, callerId,
                 "Bạn đã được thêm vào " + workspace.getName(),
-                "Bạn đã được thêm trực tiếp vào workspace " + workspace.getName() + ".");
+                "Bạn đã được thêm trực tiếp vào workspace " + workspace.getName() + ".",
+                request.getMessage());
 
         return InviteToWorkspaceResponse.builder()
                 .directAdd(true)
@@ -197,7 +220,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         // Bước 11: email + notification row (B0).
         notifyTarget(target, workspace, callerId,
                 "Lời mời tham gia " + workspace.getName(),
-                "Bạn có 1 lời mời tham gia workspace " + workspace.getName() + ".");
+                "Bạn có 1 lời mời tham gia workspace " + workspace.getName() + ".",
+                request.getMessage());
 
         return InviteToWorkspaceResponse.builder()
                 .directAdd(false)
@@ -206,9 +230,11 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
                 .build();
     }
 
-    private void notifyTarget(User target, Workspace workspace, String inviterId, String title, String body) {
+    // F03-5: `message` là lời nhắn của người mời — đã được validate @Size(max=500) và lưu xuống DB,
+    // nhưng trước đây truyền cứng null xuống email nên người được mời không bao giờ đọc được.
+    private void notifyTarget(User target, Workspace workspace, String inviterId, String title, String body, String message) {
         String inviterUsername = userRepository.findById(inviterId).map(User::getUsername).orElse(inviterId);
-        emailService.sendWorkspaceInvitationEmail(target.getEmail(), workspace.getName(), inviterUsername, null);
+        emailService.sendWorkspaceInvitationEmail(target.getEmail(), workspace.getName(), inviterUsername, message);
 
         // B0: chỉ 1 dòng ghi thẳng vào bảng Notification (chưa có bell icon/real-time — TODO(P7)).
         notificationRepository.save(Notification.builder()
@@ -352,6 +378,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<WorkspaceInvitationResponse> getMyPendingInvitations(String callerId) {
         // F0 lazy-check: lọc expiresAt > now ngay trong query, không chỉ dựa vào status='PENDING'.
         return workspaceInvitationRepository
@@ -362,6 +389,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<WorkspaceInvitationResponse> getInvitationHistory(String callerId, String profileId, String workspaceId, InvitationStatus statusFilter) {
         // Xác nhận nested route đúng ngữ nghĩa, cùng cách inviteToWorkspaceViaProfile (B1) làm.
         Workspace workspace = workspaceRepository.findById(workspaceId)
@@ -382,11 +410,18 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
                 .toList();
     }
 
+    // F03-4 (a): chỉ nâng, không bao giờ hạ cấp — thống nhất với upsertProfileAccess của E2
+    // (CrossTeamAccessServiceImpl), nơi đã cố ý "giữ nguyên role hiện có, không hạ cấp". Trước khi
+    // sửa, accept 1 lời mời cũ ghi đè thẳng role hiện tại: accept W2 (MEMBER) sau W1 (ADMIN) hạ
+    // ProfileAccess về USER, và tệ hơn là hạ đúng OWNER cuối của workspace xuống MEMBER mà không hề
+    // chạm vào ensureNotLastOwner.
     private void upsertWorkspaceMember(String userId, String workspaceId, WorkspaceRole role) {
         workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId).ifPresentOrElse(
                 existing -> {
-                    existing.setRole(role);
-                    workspaceMemberRepository.save(existing);
+                    if (role.outranks(existing.getRole())) {
+                        existing.setRole(role);
+                        workspaceMemberRepository.save(existing);
+                    }
                 },
                 () -> workspaceMemberRepository.save(WorkspaceMember.builder()
                         .userId(userId)
@@ -399,8 +434,10 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     private void upsertProfileAccess(String userId, String profileId, ProfileRole role) {
         profileAccessRepository.findByUserIdAndProfileId(userId, profileId).ifPresentOrElse(
                 existing -> {
-                    existing.setRole(role);
-                    profileAccessRepository.save(existing);
+                    if (role.outranks(existing.getRole())) {
+                        existing.setRole(role);
+                        profileAccessRepository.save(existing);
+                    }
                 },
                 () -> profileAccessRepository.save(ProfileAccess.builder()
                         .userId(userId)

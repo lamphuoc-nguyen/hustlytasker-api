@@ -3,6 +3,7 @@ package xyz.hustlytasker.tenant.repository;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
 
 import java.util.List;
 import java.util.Optional;
@@ -20,4 +21,8 @@ public interface ProfileAccessRepository extends JpaRepository<ProfileAccess, St
     // calling the user module's exposed service/repository per userId, not via a cross-module join
     // here (tenant must not query another module's table directly).
     List<ProfileAccess> findByProfileId(String profileId);
+
+    // F03-2: đếm OWNER còn lại của 1 Profile cho ProfileMemberGuard.ensureNotLastOwner — đối xứng
+    // với WorkspaceMemberRepository.countByWorkspaceIdAndRole ở cấp Workspace.
+    long countByProfileIdAndRole(String profileId, ProfileRole role);
 }

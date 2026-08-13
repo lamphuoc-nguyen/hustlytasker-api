@@ -21,17 +21,17 @@ import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceService;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
+import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
 import xyz.hustlytasker.tenant.util.WorkspaceMemberGuard;
 
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -41,13 +41,14 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private static final Logger AUDIT_LOG = LoggerFactory.getLogger("AUTH_AUDIT");
 
     private static final int RESTORE_WINDOW_DAYS = 30;
-    private static final int MAX_OWNED_ACTIVE_WORKSPACES_PER_PROFILE = 10;
 
     private final ProfileAccessRepository profileAccessRepository;
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceAccessService workspaceAccessService;
+    private final ProfileAccessService profileAccessService;
     private final WorkspaceMemberGuard workspaceMemberGuard;
+    private final WorkspaceLimitGuard workspaceLimitGuard;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -61,13 +62,10 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             return LandingResponse.builder().workspaceId(workspaceId).role(null).build();
         }
 
-        Set<String> activeWorkspaceIds = workspaceRepository.findByProfileIdAndStatus(profileId, WorkspaceStatus.ACTIVE).stream()
-                .map(Workspace::getId)
-                .collect(Collectors.toSet());
-
-        WorkspaceMember topMembership = workspaceMemberRepository.findByUserId(userId).stream()
-                .filter(member -> activeWorkspaceIds.contains(member.getWorkspaceId()))
-                // WorkspaceRole khai báo OWNER, ADMIN, MEMBER -> ordinal nhỏ hơn nghĩa là quyền cao hơn.
+        // F02-5: lọc theo profileId + status ngay trong query, thay vì lấy MỌI membership của user
+        // trên toàn hệ thống rồi mới filter in-memory.
+        WorkspaceMember topMembership = workspaceMemberRepository
+                .findByUserIdInProfileWithWorkspaceStatus(userId, profileId, WorkspaceStatus.ACTIVE).stream()
                 .min(Comparator.comparingInt(member -> member.getRole().ordinal()))
                 .orElse(null);
 
@@ -132,10 +130,20 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             throw new AppException(ErrorCode.WORKSPACE_RESTORE_WINDOW_EXPIRED);
         }
 
+        // F02-1: V4 cố ý cho phép tái dùng tên của 1 workspace đang nằm trong thùng rác (partial
+        // unique index loại SOFT_DELETED ra), nhưng restore đẩy dòng cũ TRỞ LẠI tập ACTIVE — nơi
+        // tên đó có thể đã bị workspace khác chiếm. Trước khi sửa, đây là 500 tái hiện được:
+        // create "X" -> delete -> create lại "X" -> restore dòng cũ.
         workspace.setStatus(WorkspaceStatus.ACTIVE);
         workspace.setDeletedAt(null);
         workspace.setHardDeleteAfter(null);
-        workspaceRepository.save(workspace);
+        try {
+            // saveAndFlush: buộc UPDATE chạy ngay để bắt vi phạm unique index đồng bộ tại đây, thay
+            // vì để nổ lúc commit ngoài phạm vi try (cùng pattern D1 createWorkspace / E1 rollover).
+            workspaceRepository.saveAndFlush(workspace);
+        } catch (DataIntegrityViolationException e) {
+            throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
+        }
 
         log.info("Workspace restored: id={}, by userId={}", workspaceId, userId);
         AUDIT_LOG.info("event=WORKSPACE_RESTORE userId={} workspaceId={}", userId, workspaceId);
@@ -149,6 +157,14 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         Workspace source = workspaceRepository.findById(workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+
+        // F02-2: verifyAccess chỉ query WorkspaceMember, không bao giờ load Workspace — và
+        // WorkspaceMember vẫn tồn tại nguyên vẹn sau soft-delete, nên nếu không check ở đây thì
+        // rollover được từ chính thùng rác: sinh dữ liệu ACTIVE mới từ một nguồn đã bị xoá. B2
+        // invite (F03) đã vá đúng gap này, rollover là call site còn lại thực sự TẠO dữ liệu mới.
+        if (source.getStatus() != WorkspaceStatus.ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
 
         // E2 fix: nguồn sự thật là cột cycleMonth/cycleYear có cấu trúc (V4 migration), không parse lại
         // tên hiển thị ở đây nữa — D1/migration đã chịu trách nhiệm ghi 2 cột này khi tên khớp pattern.
@@ -166,16 +182,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         }
 
         // E4: user hiện tại đang là OWNER của tối đa 10 workspace ACTIVE trong Profile này.
-        Set<String> activeWorkspaceIdsInProfile = workspaceRepository.findByProfileIdAndStatus(source.getProfileId(), WorkspaceStatus.ACTIVE).stream()
-                .map(Workspace::getId)
-                .collect(Collectors.toSet());
-        long ownedActiveCount = workspaceMemberRepository.findByUserId(userId).stream()
-                .filter(member -> member.getRole() == WorkspaceRole.OWNER)
-                .filter(member -> activeWorkspaceIdsInProfile.contains(member.getWorkspaceId()))
-                .count();
-        if (ownedActiveCount >= MAX_OWNED_ACTIVE_WORKSPACES_PER_PROFILE) {
-            throw new AppException(ErrorCode.WORKSPACE_LIMIT_REACHED);
-        }
+        // F02-3: guard này giờ nằm ở WorkspaceLimitGuard, dùng chung với D1 createWorkspace.
+        workspaceLimitGuard.ensureCanOwnAnother(userId, source.getProfileId());
 
         Workspace newWorkspace;
         try {
@@ -249,6 +257,16 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     public void changeMemberRole(String callerId, String workspaceId, String targetUserId, WorkspaceRole newRole) {
         // D1: yêu cầu ADMIN+ của Workspace, cùng generic WORKSPACE_ACCESS_DENIED như D2-D4.
         workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
+
+        // F03-1: "chỉ OWNER của Profile mới được cấp quyền ADMIN" là rule của HỆ THỐNG, không phải
+        // của riêng luồng invite. Trước khi sửa, guard này chỉ tồn tại ở B2 bước 3 và vòng qua được
+        // bằng đúng 1 request: mời với role=MEMBER (hợp lệ) rồi PATCH .../role lên ADMIN. Biến thể
+        // nặng hơn là newRole=OWNER — một workspace ADMIN tự nâng chính mình lên OWNER.
+        if (newRole == WorkspaceRole.ADMIN || newRole == WorkspaceRole.OWNER) {
+            Workspace workspace = workspaceRepository.findById(workspaceId)
+                    .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+            profileAccessService.verifyAccess(callerId, workspace.getProfileId(), ProfileRole.OWNER);
+        }
 
         WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));

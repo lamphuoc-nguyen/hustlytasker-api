@@ -18,6 +18,7 @@ import xyz.hustlytasker.tenant.repository.ProfileAccessRequestRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
+import xyz.hustlytasker.tenant.util.ProfileMemberGuard;
 
 import java.util.List;
 import java.util.Optional;
@@ -33,6 +34,7 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     private final ProfileAccessRepository profileAccessRepository;
     private final ProfileRepository profileRepository;
     private final ProfileAccessService profileAccessService;
+    private final ProfileMemberGuard profileMemberGuard;
 
     @Override
     @Transactional
@@ -42,8 +44,12 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
         // mà không cần thêm field mới (xem ghi chú Giai đoạn E).
         ensureCallerIsSeniorSomewhere(callerId);
 
-        profileRepository.findById(targetProfileId)
-                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_NOT_FOUND));
+        // F03-6: trả CROSS_TEAM_ACCESS_DENIED (không phải PROFILE_NOT_FOUND) khi Profile không tồn
+        // tại — nếu không, bất kỳ user senior nào cũng dò được profileId nào có thật, lệch chuẩn
+        // IDOR-generic mà chính E2/E3 cố ý theo (xem ghi chú của CROSS_TEAM_ACCESS_DENIED).
+        if (!profileRepository.existsById(targetProfileId)) {
+            throw new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED);
+        }
 
         // Bước 2: tìm dòng hiện có cho cặp (userId, targetProfileId) — unique constraint DB không có
         // cột status (A8), chỉ 1 dòng tồn tại suốt vòng đời cho mỗi cặp.
@@ -126,11 +132,19 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     @Override
     @Transactional
     public void removeCrossTeamAccess(String callerId, String profileId, String targetUserId) {
-        // Guard: caller OWNER/ADMIN của chính profileId đang thu hồi quyền.
+        // Guard: caller OWNER/ADMIN của chính profileId đang thu hồi quyền. Giữ verifyAccess ở đây
+        // để outsider vẫn nhận đúng 1 lỗi generic như mọi endpoint khác (G6 IDOR test).
         profileAccessService.verifyAccess(callerId, profileId, ProfileRole.ADMIN);
 
+        ProfileAccess callerAccess = profileAccessRepository.findByUserIdAndProfileId(callerId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
         ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(targetUserId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.PROFILE_MEMBER_NOT_FOUND));
+
+        // F03-2: 2 guard còn thiếu ở cấp Profile — ADMIN không tước được quyền của OWNER, và không
+        // ai xoá được OWNER cuối cùng (Profile còn 0 OWNER là trạng thái không phục hồi được qua API).
+        profileMemberGuard.ensureCanActOn(callerAccess, access);
+        profileMemberGuard.ensureNotLastOwner(access);
 
         profileAccessRepository.delete(access);
 
@@ -138,6 +152,7 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<ProfileAccessRequestResponse> getPendingCrossTeamRequests(String callerId, String profileId) {
         profileAccessService.verifyAccess(callerId, profileId, ProfileRole.ADMIN);
 
@@ -162,7 +177,7 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
 
         ProfileAccess approverAccess = profileAccessRepository.findByUserIdAndProfileId(approverId, request.getTargetProfileId())
                 .orElseThrow(() -> new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED));
-        if (approverAccess.getRole().ordinal() > ProfileRole.ADMIN.ordinal()) {
+        if (!approverAccess.getRole().isAtLeast(ProfileRole.ADMIN)) {
             throw new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED);
         }
 
