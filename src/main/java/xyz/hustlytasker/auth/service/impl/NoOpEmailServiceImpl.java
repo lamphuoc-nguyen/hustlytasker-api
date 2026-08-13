@@ -24,4 +24,16 @@ public class NoOpEmailServiceImpl implements EmailService {
     public void sendPasswordChangedNotification(String toEmail) {
         log.warn("[DEV EMAIL - NOT SENT] Password changed alert for {}", toEmail);
     }
+
+    @Override
+    public void sendWorkspaceInvitationEmail(String toEmail, String workspaceName, String inviterUsername, String message) {
+        log.warn("[DEV EMAIL - NOT SENT] Workspace invitation for {} => workspace={}, inviter={}, message={}",
+                toEmail, workspaceName, inviterUsername, message);
+    }
+
+    @Override
+    public void sendWorkspaceInvitationRespondedEmail(String toEmail, String workspaceName, String targetUsername, boolean accepted) {
+        log.warn("[DEV EMAIL - NOT SENT] Workspace invitation response for {} => workspace={}, target={}, accepted={}",
+                toEmail, workspaceName, targetUsername, accepted);
+    }
 }

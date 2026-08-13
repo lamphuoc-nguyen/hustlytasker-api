@@ -3,6 +3,7 @@ package xyz.hustlytasker.tenant.repository;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 
 import java.util.List;
 import java.util.Optional;
@@ -17,4 +18,6 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
     List<WorkspaceMember> findByUserId(String userId);
 
     boolean existsByUserIdAndWorkspaceId(String userId, String workspaceId);
+
+    long countByWorkspaceIdAndRole(String workspaceId, WorkspaceRole role);
 }

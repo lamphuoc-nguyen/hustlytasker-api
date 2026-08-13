@@ -20,6 +20,8 @@ public class RateLimitService {
     private static final int SIGNUP_EMAIL_LIMIT_PER_HOUR = 3;
     private static final int PROFILE_CREATE_LIMIT_PER_HOUR = 10;
     private static final int WORKSPACE_CREATE_LIMIT_PER_HOUR = 20;
+    private static final int INVITE_CALLER_LIMIT_PER_HOUR = 40;
+    private static final int INVITE_TARGET_LIMIT_PER_DAY = 5;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -43,6 +45,17 @@ public class RateLimitService {
 
     public boolean isWorkspaceCreateAllowed(String userId) {
         return checkRateLimit("ratelimit:workspace:create:" + userId, WORKSPACE_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F03 B2 bước 4: chống 1 caller (ADMIN của bất kỳ workspace nào) spam gửi lời mời.
+    public boolean isInviteCallerAllowed(String userId) {
+        return checkRateLimit("ratelimit:invite:caller:" + userId, INVITE_CALLER_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F03 B2 bước 6: chống 1 người bị mời liên tục vào cùng 1 workspace (spam target).
+    public boolean isInviteTargetAllowed(String workspaceId, String targetUserId) {
+        return checkRateLimit("ratelimit:invite:target:" + workspaceId + ":" + targetUserId,
+                INVITE_TARGET_LIMIT_PER_DAY, Duration.ofDays(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

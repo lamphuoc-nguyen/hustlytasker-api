@@ -1,0 +1,184 @@
+package xyz.hustlytasker.tenant.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.tenant.dto.response.ProfileAccessRequestResponse;
+import xyz.hustlytasker.tenant.entity.AccessRequestStatus;
+import xyz.hustlytasker.tenant.entity.ProfileAccess;
+import xyz.hustlytasker.tenant.entity.ProfileAccessRequest;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRequestRepository;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
+
+import java.util.List;
+import java.util.Optional;
+
+@Service
+@RequiredArgsConstructor
+public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
+
+    private static final Logger AUDIT_LOG = LoggerFactory.getLogger("AUTH_AUDIT");
+    private static final int MAX_PENDING_CROSS_TEAM_REQUESTS = 5;
+
+    private final ProfileAccessRequestRepository profileAccessRequestRepository;
+    private final ProfileAccessRepository profileAccessRepository;
+    private final ProfileRepository profileRepository;
+    private final ProfileAccessService profileAccessService;
+
+    @Override
+    @Transactional
+    public ProfileAccessRequestResponse requestCrossTeamAccess(String callerId, String targetProfileId) {
+        // Bước 1: caller phải đang là OWNER/ADMIN của ít nhất 1 Profile (team gốc "bảo lãnh") —
+        // tự-phục-vụ, entity không có cột "originProfileId" nên đây là cách duy nhất kiểm tra được
+        // mà không cần thêm field mới (xem ghi chú Giai đoạn E).
+        ensureCallerIsSeniorSomewhere(callerId);
+
+        profileRepository.findById(targetProfileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_NOT_FOUND));
+
+        // Bước 2: tìm dòng hiện có cho cặp (userId, targetProfileId) — unique constraint DB không có
+        // cột status (A8), chỉ 1 dòng tồn tại suốt vòng đời cho mỗi cặp.
+        Optional<ProfileAccessRequest> existingOpt = profileAccessRequestRepository.findByUserIdAndTargetProfileId(callerId, targetProfileId);
+        if (existingOpt.isPresent() && existingOpt.get().getStatus() == AccessRequestStatus.PENDING) {
+            throw new AppException(ErrorCode.CROSS_TEAM_REQUEST_DUPLICATE);
+        }
+
+        // Bước 3: giới hạn 5 request đang PENDING (toàn hệ thống, không riêng targetProfileId này).
+        if (profileAccessRequestRepository.countByUserIdAndStatus(callerId, AccessRequestStatus.PENDING) >= MAX_PENDING_CROSS_TEAM_REQUESTS) {
+            throw new AppException(ErrorCode.CROSS_TEAM_REQUEST_LIMIT_REACHED);
+        }
+
+        ProfileAccessRequest request;
+        try {
+            if (existingOpt.isPresent()) {
+                // Bước 4a: update-in-place dòng cũ (APPROVED/REJECTED) về lại PENDING — không create()
+                // dòng mới, vì unique constraint (userId, targetProfileId) sẽ từ chối ngay.
+                request = existingOpt.get();
+                request.setStatus(AccessRequestStatus.PENDING);
+                request.setRequestedById(callerId);
+                request.setApprovedById(null);
+                request = profileAccessRequestRepository.saveAndFlush(request);
+            } else {
+                // Bước 4b: hoàn toàn chưa có dòng nào cho cặp này.
+                request = profileAccessRequestRepository.saveAndFlush(ProfileAccessRequest.builder()
+                        .userId(callerId)
+                        .targetProfileId(targetProfileId)
+                        .requestedById(callerId)
+                        .status(AccessRequestStatus.PENDING)
+                        .build());
+            }
+        } catch (DataIntegrityViolationException e) {
+            // Backstop DB-level cho race giữa bước 2 (đọc) và đây (ghi) — cùng pattern B2 bước 9.
+            throw new AppException(ErrorCode.CROSS_TEAM_REQUEST_DUPLICATE);
+        }
+
+        AUDIT_LOG.info("event=CROSS_TEAM_REQUESTED userId={} targetProfileId={}", callerId, targetProfileId);
+
+        return ProfileAccessRequestResponse.fromEntity(request);
+    }
+
+    @Override
+    @Transactional
+    public void approveCrossTeamAccess(String approverId, String requestId) {
+        ProfileAccessRequest request = loadAuthorizedRequest(approverId, requestId);
+
+        // Business info hợp lệ để lộ cho approver (đã xác nhận có quyền duyệt request thật ở bước trên).
+        if (request.getStatus() != AccessRequestStatus.PENDING) {
+            throw new AppException(ErrorCode.CROSS_TEAM_REQUEST_ALREADY_PROCESSED);
+        }
+
+        request.setStatus(AccessRequestStatus.APPROVED);
+        request.setApprovedById(approverId);
+        profileAccessRequestRepository.save(request);
+
+        upsertProfileAccess(request.getUserId(), request.getTargetProfileId());
+
+        AUDIT_LOG.info("event=CROSS_TEAM_APPROVED requestId={} userId={} targetProfileId={} approverId={}",
+                requestId, request.getUserId(), request.getTargetProfileId(), approverId);
+    }
+
+    @Override
+    @Transactional
+    public void rejectCrossTeamAccess(String approverId, String requestId) {
+        ProfileAccessRequest request = loadAuthorizedRequest(approverId, requestId);
+
+        if (request.getStatus() != AccessRequestStatus.PENDING) {
+            throw new AppException(ErrorCode.CROSS_TEAM_REQUEST_ALREADY_PROCESSED);
+        }
+
+        request.setStatus(AccessRequestStatus.REJECTED);
+        request.setApprovedById(approverId);
+        profileAccessRequestRepository.save(request);
+
+        AUDIT_LOG.info("event=CROSS_TEAM_REJECTED requestId={} userId={} targetProfileId={} approverId={}",
+                requestId, request.getUserId(), request.getTargetProfileId(), approverId);
+    }
+
+    @Override
+    @Transactional
+    public void removeCrossTeamAccess(String callerId, String profileId, String targetUserId) {
+        // Guard: caller OWNER/ADMIN của chính profileId đang thu hồi quyền.
+        profileAccessService.verifyAccess(callerId, profileId, ProfileRole.ADMIN);
+
+        ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(targetUserId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_MEMBER_NOT_FOUND));
+
+        profileAccessRepository.delete(access);
+
+        AUDIT_LOG.info("event=CROSS_TEAM_REMOVED userId={} profileId={} by callerId={}", targetUserId, profileId, callerId);
+    }
+
+    @Override
+    public List<ProfileAccessRequestResponse> getPendingCrossTeamRequests(String callerId, String profileId) {
+        profileAccessService.verifyAccess(callerId, profileId, ProfileRole.ADMIN);
+
+        return profileAccessRequestRepository.findByTargetProfileIdAndStatus(profileId, AccessRequestStatus.PENDING).stream()
+                .map(ProfileAccessRequestResponse::fromEntity)
+                .toList();
+    }
+
+    private void ensureCallerIsSeniorSomewhere(String callerId) {
+        boolean eligible = profileAccessRepository.findByUserId(callerId).stream()
+                .anyMatch(pa -> pa.getRole() == ProfileRole.OWNER || pa.getRole() == ProfileRole.ADMIN);
+        if (!eligible) {
+            throw new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED);
+        }
+    }
+
+    // E2/E3: requestId không tồn tại VÀ requestId tồn tại nhưng approver không phải OWNER/ADMIN của
+    // targetProfileId đều ném cùng 1 lỗi generic — chặn dò UUID requestId (G6).
+    private ProfileAccessRequest loadAuthorizedRequest(String approverId, String requestId) {
+        ProfileAccessRequest request = profileAccessRequestRepository.findById(requestId)
+                .orElseThrow(() -> new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED));
+
+        ProfileAccess approverAccess = profileAccessRepository.findByUserIdAndProfileId(approverId, request.getTargetProfileId())
+                .orElseThrow(() -> new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED));
+        if (approverAccess.getRole().ordinal() > ProfileRole.ADMIN.ordinal()) {
+            throw new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED);
+        }
+
+        return request;
+    }
+
+    private void upsertProfileAccess(String userId, String profileId) {
+        // Nếu đã có ProfileAccess từ trước (hiếm — vd approve lại sau khi từng bị revoke qua E4 rồi
+        // được cấp lại qua đường khác), giữ nguyên role hiện có, không hạ cấp.
+        if (profileAccessRepository.findByUserIdAndProfileId(userId, profileId).isPresent()) {
+            return;
+        }
+        profileAccessRepository.save(ProfileAccess.builder()
+                .userId(userId)
+                .profileId(profileId)
+                .role(ProfileRole.USER)
+                .build());
+    }
+}
