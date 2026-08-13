@@ -43,7 +43,60 @@ public enum ErrorCode {
     // Nguồn sự thật là cột cycleMonth/cycleYear (V4 migration), không phải parse lại tên hiển thị.
     WORKSPACE_ROLLOVER_INVALID_CYCLE(1106, "Workspace nguồn không có thông tin chu kỳ hợp lệ để rollover", HttpStatus.BAD_REQUEST),
     WORKSPACE_ALREADY_EXISTS(1107, "Workspace đã tồn tại", HttpStatus.BAD_REQUEST),
-    WORKSPACE_LIMIT_REACHED(1108, "Bạn đã đạt giới hạn 10 Workspace", HttpStatus.BAD_REQUEST);
+    WORKSPACE_LIMIT_REACHED(1108, "Bạn đã đạt giới hạn 10 Workspace", HttpStatus.BAD_REQUEST),
+
+    // Lỗi Membership & Invite (F03 Giai đoạn B) - Bắt đầu từ 1109
+    // B2 bước 2: business info hợp lệ để lộ cho ADMIN đã có quyền truy cập Workspace (không phải IDOR).
+    WORKSPACE_NOT_ACTIVE(1109, "Workspace hiện không ở trạng thái hoạt động", HttpStatus.BAD_REQUEST),
+    WORKSPACE_ALREADY_MEMBER(1110, "Người dùng đã là thành viên của Workspace này", HttpStatus.BAD_REQUEST),
+    // Backstop cho race check-then-write (B2 bước 9) — cả 2 request cùng lúc nhận lỗi generic như nhau.
+    INVITATION_RACE_CONFLICT(1111, "Có thao tác khác vừa xử lý lời mời này, vui lòng thử lại", HttpStatus.CONFLICT),
+    // Dùng chung cho "invitationId không tồn tại" và "invitation thuộc workspace khác" (B3) — tránh lộ IDOR.
+    INVITATION_NOT_FOUND(1112, "Lời mời không tồn tại", HttpStatus.NOT_FOUND),
+
+    // Lỗi Giai đoạn C (chấp nhận/từ chối lời mời) - tiếp số từ 1112.
+    // C1 bước 3: status != PENDING (đã ACCEPTED/DECLINED/REVOKED) — business info hợp lệ để lộ cho
+    // chính chủ lời mời (đã probe-pattern xác nhận là của họ ở bước 2), không phải oracle.
+    INVITATION_ALREADY_PROCESSED(1113, "Lời mời đã được xử lý trước đó", HttpStatus.BAD_REQUEST),
+    // C1 bước 3 (F0 lazy-check): expiresAt đã qua nhưng status DB vẫn PENDING — lazy-write EXPIRED
+    // ngay trong transaction này trước khi trả lỗi.
+    INVITATION_EXPIRED(1114, "Lời mời đã hết hạn", HttpStatus.BAD_REQUEST),
+    // C1 bước 5: target hiện đang là CLIENT của Profile — không cho accept vào vai trò staff.
+    INVITATION_TARGET_IS_CLIENT(1115, "Không thể chấp nhận lời mời khi đang là CLIENT của Profile này", HttpStatus.BAD_REQUEST),
+
+    // Lỗi Giai đoạn D (quản lý thành viên Workspace) - tiếp số từ 1115.
+    // D3: chặn hạ role/remove/leave khi target là OWNER duy nhất còn lại của Workspace.
+    WORKSPACE_LAST_OWNER(1116, "Không thể thực hiện vì đây là OWNER duy nhất còn lại của Workspace", HttpStatus.BAD_REQUEST),
+    // D1/D2: caller đã được xác nhận ADMIN+ của Workspace tồn tại thật (verifyAccess) — targetUserId
+    // không phải member chỉ là lỗi nghiệp vụ rõ ràng (caller đã xem được roster qua D2/F02 getMembers),
+    // không phải IDOR trên chính Workspace.
+    WORKSPACE_MEMBER_NOT_FOUND(1117, "Người dùng này không phải thành viên của Workspace", HttpStatus.NOT_FOUND),
+
+    // Lỗi Giai đoạn E (cross-team access) - tiếp số từ 1117.
+    // E1 bước 2 (app-level check) và bước 4 (DB race backstop, DataIntegrityViolationException trên
+    // unique constraint ProfileAccessRequest_userId_targetProfileId_key) — cùng 1 mã cho cả 2 điểm phát hiện.
+    CROSS_TEAM_REQUEST_DUPLICATE(1118, "Đã có yêu cầu cross-team đang chờ duyệt cho Profile này", HttpStatus.BAD_REQUEST),
+    CROSS_TEAM_REQUEST_LIMIT_REACHED(1119, "Đã đạt giới hạn 5 yêu cầu cross-team đang chờ duyệt", HttpStatus.BAD_REQUEST),
+    // Dùng chung cho nhiều điểm guard của Giai đoạn E (cùng nguyên tắc IDOR-generic C5/D-phase):
+    // E1 caller không phải OWNER/ADMIN ở bất kỳ Profile nào (không đủ điều kiện gửi yêu cầu);
+    // E2/E3 requestId không tồn tại VÀ requestId tồn tại nhưng approver không phải OWNER/ADMIN của
+    // targetProfileId — cả 2 trường hợp phải cùng 1 response để chặn dò UUID requestId (G6).
+    CROSS_TEAM_ACCESS_DENIED(1120, "Không có quyền thực hiện thao tác cross-team này", HttpStatus.FORBIDDEN),
+    // E2/E3 bước status check: request đã APPROVED/REJECTED trước đó — business info hợp lệ để lộ cho
+    // approver (đã xác nhận có quyền duyệt request thật ở bước trên), không phải oracle.
+    CROSS_TEAM_REQUEST_ALREADY_PROCESSED(1121, "Yêu cầu cross-team đã được xử lý trước đó", HttpStatus.BAD_REQUEST),
+    // E4: caller đã được xác nhận ADMIN+ của Profile tồn tại thật (verifyAccess) — targetUserId không
+    // có ProfileAccess chỉ là lỗi nghiệp vụ rõ ràng, không phải IDOR trên chính Profile (cùng lý do D1/D2).
+    PROFILE_MEMBER_NOT_FOUND(1122, "Người dùng này không có quyền truy cập Profile", HttpStatus.NOT_FOUND),
+
+    // Fix code review F02/F03 - tiếp số từ 1122.
+    // F03-2: đối xứng với WORKSPACE_LAST_OWNER (1116) nhưng ở cấp Profile — chặn E4 xoá ProfileAccess
+    // của OWNER cuối cùng, vì không có endpoint nào đổi ProfileRole nên đó là trạng thái không thể
+    // phục hồi qua API (chỉ sửa được tay trong DB).
+    PROFILE_LAST_OWNER(1123, "Không thể thực hiện vì đây là OWNER duy nhất còn lại của Profile", HttpStatus.BAD_REQUEST),
+    // F03-2: caller đã được xác nhận ADMIN+ của Profile tồn tại thật, nhưng target có quyền CAO HƠN
+    // caller (điển hình: ADMIN thao tác lên OWNER) — business info hợp lệ để lộ, không phải IDOR.
+    PROFILE_TARGET_OUTRANKS_CALLER(1124, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN);
 
     private final int code;
     private final String message;

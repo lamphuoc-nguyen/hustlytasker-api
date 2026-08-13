@@ -52,7 +52,27 @@ public class GlobalExceptionHandler {
                         .build());
     }
 
-    // 3. Xử lý tất cả các lỗi Runtime chưa lường trước được (tránh lộ stacktrace cho user)
+    // 3. Backstop cho vi phạm ràng buộc DB chưa lường trước (F02-1). Mọi chỗ ĐÃ biết trước khả năng
+    // đụng constraint đều tự catch và dịch sang ErrorCode nghiệp vụ riêng của nó (createWorkspace,
+    // rollover, restoreWorkspace, createOrReinvite, requestCrossTeamAccess); handler này chỉ để một
+    // constraint bị bỏ sót không lộ ra ngoài thành 500 kèm traceId. Vẫn log ở mức error vì lọt tới
+    // đây nghĩa là có 1 path chưa được xử lý tường minh.
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(
+            org.springframework.dao.DataIntegrityViolationException ex, HttpServletRequest req) {
+        String traceId = UUID.randomUUID().toString();
+        log.error("[{}] Unhandled DataIntegrityViolationException at {}", traceId, req.getRequestURI(), ex);
+
+        return ResponseEntity
+                .status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(ErrorCode.BAD_REQUEST.getCode())
+                        .message("Dữ liệu vi phạm ràng buộc, vui lòng kiểm tra lại.")
+                        .traceId(traceId)
+                        .build());
+    }
+
+    // 4. Xử lý tất cả các lỗi Runtime chưa lường trước được (tránh lộ stacktrace cho user)
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGlobalException(Exception ex, HttpServletRequest req) {
         String traceId = UUID.randomUUID().toString();

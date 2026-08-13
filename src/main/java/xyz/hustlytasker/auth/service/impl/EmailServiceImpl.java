@@ -60,6 +60,28 @@ public class EmailServiceImpl implements EmailService {
         send(toEmail, subject, html, "PASSWORD_CHANGED");
     }
 
+    @Async
+    @Override
+    public void sendWorkspaceInvitationEmail(String toEmail, String workspaceName, String inviterUsername, String message) {
+        String subject = inviterUsername + " đã mời bạn tham gia " + workspaceName + " - HustlyTasker";
+        StringBuilder html = new StringBuilder()
+                .append("<p><b>").append(inviterUsername).append("</b> đã mời bạn tham gia workspace <b>")
+                .append(workspaceName).append("</b>.</p>");
+        if (message != null && !message.isBlank()) {
+            html.append("<p>Lời nhắn: ").append(message).append("</p>");
+        }
+        send(toEmail, subject, html.toString(), "WORKSPACE_INVITATION");
+    }
+
+    @Async
+    @Override
+    public void sendWorkspaceInvitationRespondedEmail(String toEmail, String workspaceName, String targetUsername, boolean accepted) {
+        String action = accepted ? "đã chấp nhận" : "đã từ chối";
+        String subject = targetUsername + " " + action + " lời mời tham gia " + workspaceName + " - HustlyTasker";
+        String html = "<p><b>" + targetUsername + "</b> " + action + " lời mời tham gia workspace <b>" + workspaceName + "</b>.</p>";
+        send(toEmail, subject, html, "WORKSPACE_INVITATION_RESPONSE");
+    }
+
     private void send(String toEmail, String subject, String html, String type) {
         // Chỉ log loại email + người nhận, KHÔNG log nội dung (OTP, token, link chứa token).
         log.info("[EMAIL {}] Sending to: {}", type, toEmail);

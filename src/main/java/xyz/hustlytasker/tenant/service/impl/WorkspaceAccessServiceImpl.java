@@ -20,8 +20,7 @@ public class WorkspaceAccessServiceImpl implements WorkspaceAccessService {
         WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
 
-        // WorkspaceRole khai báo theo thứ tự OWNER, ADMIN, MEMBER -> ordinal nhỏ hơn nghĩa là quyền cao hơn.
-        if (member.getRole().ordinal() > minRole.ordinal()) {
+        if (!member.getRole().isAtLeast(minRole)) {
             throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
         }
     }

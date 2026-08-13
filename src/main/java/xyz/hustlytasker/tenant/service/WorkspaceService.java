@@ -3,6 +3,7 @@ package xyz.hustlytasker.tenant.service;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 
 import java.util.List;
 
@@ -23,4 +24,21 @@ public interface WorkspaceService {
      * Trả về số lượng đã xoá thành công — dùng cho scheduler log kết quả.
      */
     int hardDeleteExpiredWorkspaces();
+
+    /**
+     * D1 — đổi role của 1 thành viên (ADMIN+ của Workspace). Chặn bằng {@code WorkspaceMemberGuard}
+     * (D3) nếu target đang là OWNER duy nhất còn lại và newRole không phải OWNER.
+     */
+    void changeMemberRole(String callerId, String workspaceId, String targetUserId, WorkspaceRole newRole);
+
+    /**
+     * D2 — hard-delete 1 WorkspaceMember (ADMIN+ của Workspace, không có trash/restore như F02
+     * Workspace soft-delete). Cùng guard D3.
+     */
+    void removeMember(String callerId, String workspaceId, String targetUserId);
+
+    /**
+     * D4 — caller tự rời Workspace (không yêu cầu ADMIN, chỉ cần đang là member). Cùng guard D3.
+     */
+    void leaveWorkspace(String callerId, String workspaceId);
 }
