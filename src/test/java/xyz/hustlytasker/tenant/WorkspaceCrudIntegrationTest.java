@@ -244,6 +244,74 @@ public class WorkspaceCrudIntegrationTest {
         org.junit.jupiter.api.Assertions.assertNull(restored.getHardDeleteAfter());
     }
 
+    // F02-1: V4 cố ý cho phép tái dùng tên của workspace trong thùng rác, nhưng restore đẩy dòng cũ
+    // TRỞ LẠI tập ACTIVE nơi tên đó đã bị chiếm -> vi phạm partial unique index. Trước khi vá,
+    // không ai catch DataIntegrityViolationException nên đây là HTTP 500 tái hiện được.
+    @Test
+    void restoreWorkspace_nameReusedByAnotherActiveWorkspace_returnsBusinessErrorNot500() throws Exception {
+        User owner = newUser("f021_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("F021Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+
+        // 1. Tạo workspace "Tháng 8/2026".
+        var created = mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Tháng 8/2026\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String firstWorkspaceId = created.getResponse().getContentAsString().split("\"id\":\"")[1].split("\"")[0];
+
+        // 2. Soft-delete -> partial index loại dòng này ra khỏi tập ACTIVE.
+        mockMvc.perform(delete("/api/v1/workspaces/" + firstWorkspaceId)
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk());
+
+        // 3. Tạo lại workspace TRÙNG TÊN -> hợp lệ đúng theo thiết kế V4.
+        mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Tháng 8/2026\"}"))
+                .andExpect(status().isOk());
+
+        // 4. Restore dòng cũ -> phải là lỗi nghiệp vụ rõ ràng (1107), tuyệt đối không phải 500.
+        mockMvc.perform(post("/api/v1/workspaces/" + firstWorkspaceId + "/restore")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1107));
+
+        Workspace stillDeleted = workspaceRepository.findById(firstWorkspaceId).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertEquals(WorkspaceStatus.SOFT_DELETED, stillDeleted.getStatus());
+    }
+
+    // F02-3: trần 10 Workspace ACTIVE/Profile trước đây chỉ enforce ở rollover — chạm trần rồi chỉ
+    // cần chuyển sang endpoint create là tạo tiếp được.
+    @Test
+    void createWorkspace_ownedActiveLimitReached_isRejected() throws Exception {
+        User owner = newUser("f023_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("F023Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+
+        for (int i = 0; i < 10; i++) {
+            Workspace ws = workspaceRepository.save(Workspace.builder()
+                    .name("F023Ws" + i).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+            workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(owner.getId()).workspaceId(ws.getId()).role(WorkspaceRole.OWNER).build());
+        }
+
+        mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"F023Overflow\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1108));
+    }
+
     // D4: restore attempted after the 30-day window has expired -> rejected, stays SOFT_DELETED.
     @Test
     void restoreWorkspace_afterWindowExpired_isRejected() throws Exception {

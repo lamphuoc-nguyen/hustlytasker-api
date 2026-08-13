@@ -13,6 +13,7 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.dto.request.CreateProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.SelectProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
@@ -27,10 +28,17 @@ import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
+import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -45,6 +53,9 @@ public class ProfileServiceImpl implements ProfileService {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final JwtUtil jwtUtil;
     private final RateLimitService rateLimitService;
+    private final ProfileAccessService profileAccessService;
+    private final UserRepository userRepository;
+    private final WorkspaceLimitGuard workspaceLimitGuard;
 
     @Override
     @Transactional
@@ -120,12 +131,17 @@ public class ProfileServiceImpl implements ProfileService {
     @Transactional
     public WorkspaceResponse createWorkspace(String userId, String profileId, CreateWorkspaceRequest request) {
         // D1: chỉ OWNER/ADMIN của Profile mới được tạo Workspace mới trong Profile đó (D6: dùng chung 1 chỗ verify).
-        verifyProfileRole(userId, profileId, ProfileRole.ADMIN);
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.ADMIN);
 
         // G1: chống spam tạo Workspace hàng loạt, key theo userId.
         if (!rateLimitService.isWorkspaceCreateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
+
+        // F02-3: trần 10 Workspace ACTIVE/Profile trước đây chỉ enforce ở rollover (E1), nên chạm
+        // trần rồi chỉ cần chuyển sang endpoint này là tạo tiếp được. Rate limit ở trên giới hạn
+        // TỐC ĐỘ, không giới hạn TỔNG SỐ — hai thứ khác nhau.
+        workspaceLimitGuard.ensureCanOwnAnother(userId, profileId);
 
         // E2 fix: best-effort ghi cycleMonth/cycleYear ngay lúc tạo nếu tên khớp "Tháng M/YYYY",
         // để rollover sau này không phải parse lại tên hiển thị (nguồn sự thật là cột có cấu trúc).
@@ -162,22 +178,36 @@ public class ProfileServiceImpl implements ProfileService {
     @Override
     public List<WorkspaceResponse> getWorkspaceTrash(String userId, String profileId) {
         // D5: chỉ OWNER của Profile thấy được trash.
-        verifyProfileRole(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
 
         return workspaceRepository.findByProfileIdAndStatus(profileId, WorkspaceStatus.SOFT_DELETED).stream()
                 .map(WorkspaceResponse::fromEntity)
                 .toList();
     }
 
-    // D6: 1 chỗ verify role trong Profile dùng chung cho D1/D5, cùng nguyên tắc IDOR như C5's verifyWorkspaceAccess —
-    // không phân biệt "profileId không tồn tại" và "không có ProfileAccess"/"role không đủ".
-    private void verifyProfileRole(String userId, String profileId, ProfileRole minRole) {
-        ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
-                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
+    @Override
+    public List<ProfileMemberResponse> getProfileMembers(String userId, String profileId) {
+        // Bất kỳ role nào (kể cả CLIENT, ordinal thấp nhất) đều xem được roster — chỉ cần có ProfileAccess.
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.CLIENT);
 
-        // ProfileRole khai báo theo thứ tự OWNER, ADMIN, USER, CLIENT -> ordinal nhỏ hơn nghĩa là quyền cao hơn.
-        if (access.getRole().ordinal() > minRole.ordinal()) {
-            throw new AppException(ErrorCode.PROFILE_ACCESS_DENIED);
+        List<ProfileAccess> accesses = profileAccessRepository.findByProfileId(profileId);
+        if (accesses.isEmpty()) {
+            return List.of();
         }
+
+        List<String> memberIds = accesses.stream().map(ProfileAccess::getUserId).toList();
+        Map<String, User> usersById = userRepository.findAllById(memberIds).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+
+        return accesses.stream()
+                .map(access -> {
+                    User user = usersById.get(access.getUserId());
+                    return ProfileMemberResponse.fromEntity(
+                            access,
+                            user == null ? null : user.getUsername(),
+                            user == null ? null : user.getDisplayName(),
+                            user == null ? null : user.getAvatarUrl());
+                })
+                .toList();
     }
 }

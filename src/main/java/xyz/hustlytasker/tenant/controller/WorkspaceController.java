@@ -2,14 +2,19 @@ package xyz.hustlytasker.tenant.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
+import xyz.hustlytasker.tenant.dto.request.ChangeMemberRoleRequest;
+import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
+import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
 import xyz.hustlytasker.tenant.service.WorkspaceService;
 
 import java.util.List;
@@ -21,6 +26,7 @@ import java.util.List;
 public class WorkspaceController {
 
     private final WorkspaceService workspaceService;
+    private final WorkspaceInvitationService workspaceInvitationService;
 
     @GetMapping("/landing")
     @Operation(summary = "Xác định Workspace landing của user trong 1 Profile (theo role cao nhất)")
@@ -71,5 +77,60 @@ public class WorkspaceController {
     ) {
         RolloverResponse response = workspaceService.rollover(userId, workspaceId);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/{workspaceId}/invitations")
+    @Operation(summary = "B2: Mời user (theo email/username) vào Workspace — yêu cầu ADMIN+, direct-add nếu cùng Profile, ngược lại tạo lời mời PENDING")
+    public ResponseEntity<ApiResponse<InviteToWorkspaceResponse>> inviteToWorkspace(
+            @PathVariable String workspaceId,
+            @Valid @RequestBody InviteToWorkspaceRequest request,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        InviteToWorkspaceResponse response = workspaceInvitationService.inviteToWorkspace(userId, workspaceId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/{workspaceId}/invitations/{invitationId}/revoke")
+    @Operation(summary = "B3: Thu hồi 1 lời mời đang PENDING (ADMIN+), idempotent nếu đã xử lý")
+    public ResponseEntity<ApiResponse<Void>> revokeInvitation(
+            @PathVariable String workspaceId,
+            @PathVariable String invitationId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        workspaceInvitationService.revokeInvitation(userId, workspaceId, invitationId);
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @PatchMapping("/{workspaceId}/members/{userId}/role")
+    @Operation(summary = "D1: Đổi role của 1 thành viên Workspace (ADMIN+), chặn hạ role nếu target là OWNER duy nhất còn lại")
+    public ResponseEntity<ApiResponse<Void>> changeMemberRole(
+            @PathVariable String workspaceId,
+            @PathVariable String userId,
+            @Valid @RequestBody ChangeMemberRoleRequest request,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        workspaceService.changeMemberRole(callerId, workspaceId, userId, request.getRole());
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @DeleteMapping("/{workspaceId}/members/{userId}")
+    @Operation(summary = "D2: Xoá thẳng 1 thành viên khỏi Workspace (ADMIN+), chặn nếu target là OWNER duy nhất còn lại")
+    public ResponseEntity<ApiResponse<Void>> removeMember(
+            @PathVariable String workspaceId,
+            @PathVariable String userId,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        workspaceService.removeMember(callerId, workspaceId, userId);
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @PostMapping("/{workspaceId}/leave")
+    @Operation(summary = "D4: Tự rời khỏi Workspace, chặn nếu caller là OWNER duy nhất còn lại")
+    public ResponseEntity<ApiResponse<Void>> leaveWorkspace(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        workspaceService.leaveWorkspace(callerId, workspaceId);
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 }
