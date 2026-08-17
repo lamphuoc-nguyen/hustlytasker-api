@@ -30,10 +30,15 @@ public class JwtUtil {
     ) {
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < 32) {
-            log.warn("JWT secret key is shorter than 256 bits. Using padded key for security compliance.");
-            byte[] padded = new byte[32];
-            System.arraycopy(keyBytes, 0, padded, 0, Math.min(keyBytes.length, 32));
-            keyBytes = padded;
+            // Trước đây đệm zero-byte cho đủ 32 byte rồi chỉ log.warn — thoả mãn yêu cầu độ
+            // dài của thư viện JJWT, KHÔNG thoả mãn yêu cầu entropy: JWT_SECRET=short (5 ký
+            // tự) cho ra key thật là 5 byte entropy + 27 byte 0x00, và app boot bình thường.
+            // Fail-fast ở đây thay vì log.warn: boot fail lúc deploy tốt hơn nhiều so với
+            // phát hiện ra key yếu sau khi đã lộ.
+            throw new IllegalStateException(
+                    "app.jwt.secret (JWT_SECRET) phải có ít nhất 32 byte (256 bit) sau khi encode UTF-8, "
+                            + "hiện chỉ có " + keyBytes.length + " byte. Sinh key mới bằng, ví dụ: "
+                            + "openssl rand -base64 32");
         }
         this.secretKey = Keys.hmacShaKeyFor(keyBytes);
         this.accessTokenExpirationMs = accessTokenExpirationMs;

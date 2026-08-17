@@ -27,8 +27,15 @@ public class RateLimitService {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
-    public boolean isOtpRequestAllowed(String ipOrEmail) {
-        return checkRateLimit("ratelimit:otp:" + ipOrEmail, OTP_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    // F01-9: tách theo namespace riêng, đúng pattern signup:ip / signup:email ở dưới — trước
+    // đây email và IP dùng chung 1 prefix "ratelimit:otp:", 2 loại định danh khác hẳn nhau
+    // chia chung 1 không gian key (lệch chuẩn nội bộ so với chính các method khác trong class này).
+    public boolean isOtpRequestAllowedByEmail(String email) {
+        return checkRateLimit("ratelimit:otp:email:" + email, OTP_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    public boolean isOtpRequestAllowedByIp(String ipAddress) {
+        return checkRateLimit("ratelimit:otp:ip:" + ipAddress, OTP_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     public boolean isSignupIpAllowed(String ipAddress) {

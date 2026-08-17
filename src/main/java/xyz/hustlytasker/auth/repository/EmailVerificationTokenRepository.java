@@ -13,7 +13,10 @@ import java.util.Optional;
 @Repository
 public interface EmailVerificationTokenRepository extends JpaRepository<EmailVerificationToken, String> {
 
-    Optional<EmailVerificationToken> findByTokenHashAndUsedAtIsNull(String tokenHash);
+    // Lọc purpose ngay trong query, không load-rồi-so-sánh (F01-6) — bảng này chứa cả token
+    // EMAIL_VERIFICATION lẫn PASSWORD_RESET, nên thiếu điều kiện này thì 1 loại token dùng
+    // được ở endpoint dành cho loại kia. Cùng nguyên tắc probe-pattern đã áp dụng ở F03.
+    Optional<EmailVerificationToken> findByTokenHashAndPurposeAndUsedAtIsNull(String tokenHash, String purpose);
 
     @Modifying
     @Query("UPDATE EmailVerificationToken t SET t.usedAt = :now WHERE t.userId = :userId AND t.purpose = :purpose AND t.usedAt IS NULL")

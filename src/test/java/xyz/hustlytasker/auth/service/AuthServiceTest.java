@@ -7,9 +7,17 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import xyz.hustlytasker.auth.dto.request.ForgotPasswordRequest;
 import xyz.hustlytasker.auth.dto.request.LoginRequest;
+import xyz.hustlytasker.auth.dto.request.ResetPasswordRequest;
+import xyz.hustlytasker.auth.dto.request.SignupRequest;
+import xyz.hustlytasker.auth.dto.request.VerifyOtpRequest;
 import xyz.hustlytasker.auth.dto.response.AuthResponse;
+import xyz.hustlytasker.auth.dto.response.VerifyOtpResponse;
 import xyz.hustlytasker.auth.entity.ClientType;
+import xyz.hustlytasker.auth.entity.EmailVerificationToken;
+import xyz.hustlytasker.auth.entity.PasswordResetOTP;
+import xyz.hustlytasker.auth.entity.Session;
 import xyz.hustlytasker.auth.repository.*;
 import xyz.hustlytasker.auth.service.impl.AuthServiceImpl;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -24,6 +32,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -131,5 +140,382 @@ class AuthServiceTest {
         // đây là phần bù đắp cho việc giấu thông tin khỏi client.
         verify(loginAttemptRepository, times(1)).save(argThat(attempt ->
                 "Account locked".equals(attempt.getFailReason()) && !attempt.getSuccess()));
+    }
+
+    // ---------------------------------------------------------------------------------
+    // logout — F01-2
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void logoutShouldRevokeOnlyTheSessionMatchingTheRefreshToken() {
+        Session callerSession = activeSession("session-A", "hash_A");
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull("hash_A"))
+                .thenReturn(Optional.of(callerSession));
+
+        authService.logout("raw_refresh_A", testUser.getId());
+
+        assertNotNull(callerSession.getRevokedAt());
+        // Đúng 1 lệnh save: trước đây nhánh fallback theo userId revoke thêm một session
+        // BẤT KỲ nữa (query không ORDER BY), tức logout ở máy A đá luôn session máy B.
+        verify(sessionRepository, times(1)).save(callerSession);
+        verifyNoMoreInteractions(sessionRepository);
+    }
+
+    @Test
+    void logoutWithoutRefreshTokenShouldRevokeNothing() {
+        // Không có refresh token thì không có cách nào xác định session của đúng thiết bị
+        // đang gọi — không revoke gì cả, thay vì đoán bừa. Dọn sạch mọi thiết bị là việc
+        // của logoutAllDevices().
+        authService.logout(null, testUser.getId());
+
+        verifyNoInteractions(sessionRepository);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // refresh — F01-3
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void refreshShouldBeRejectedAndSessionRevokedWhenAccountIsLocked() {
+        Session session = activeSession("session-A", "hash_A");
+        testUser.setLockedUntil(LocalDateTime.now().plusMinutes(15));
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A"))
+                .thenReturn(Optional.of(session));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        // Generic, không phải ACCOUNT_LOCKED — cùng lý do chống oracle như login().
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        // Session bị revoke luôn, để lần refresh sau không phải chặn lại từ đầu. Chỗ này
+        // chỉ persist được nhờ noRollbackFor = AppException trên refresh().
+        assertNotNull(session.getRevokedAt());
+        // Và tuyệt đối không phát token mới — đây chính là đường vòng qua khoá tài khoản.
+        verify(jwtUtil, never()).generateRandomRefreshToken();
+        verify(jwtUtil, never()).generateAccessToken(any(), any(), any());
+    }
+
+    @Test
+    void refreshShouldRotateTokensForUnlockedAccount() {
+        Session session = activeSession("session-A", "hash_A");
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A"))
+                .thenReturn(Optional.of(session));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("raw_refresh_B");
+        when(jwtUtil.hashToken("raw_refresh_B")).thenReturn("hash_B");
+        when(jwtUtil.generateAccessToken(any(), any(), any())).thenReturn("access_jwt_token");
+        when(jwtUtil.getAccessTokenExpirationMs()).thenReturn(900000L);
+        when(jwtUtil.getRefreshTokenExpirationMs()).thenReturn(604800000L);
+
+        AuthResponse response = authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla");
+
+        assertEquals("raw_refresh_B", response.getRefreshToken());
+        assertEquals("access_jwt_token", response.getAccessToken());
+        // Rotation: session cũ phải bị revoke, session mới được tạo.
+        assertNotNull(session.getRevokedAt());
+        verify(sessionRepository, times(2)).save(any());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // refresh reuse detection — F01-8
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void refreshShouldDetectReuseAndRevokeAllSessionsWhenTokenWasAlreadyRotated() {
+        // hash khớp 1 session THẬT nhưng đã revoked trước đó (đã rotate) — dấu hiệu reuse,
+        // không phải token bịa. findByRefreshTokenHashAndRevokedAtIsNullForUpdate không thấy gì
+        // (session đã revoked), nhưng findByRefreshTokenHash (không lọc revokedAt) thấy được.
+        Session rotatedSession = activeSession("session-A", "hash_A");
+        rotatedSession.setRevokedAt(LocalDateTime.now().minusMinutes(5));
+        testUser.setSessionVersion(3);
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A"))
+                .thenReturn(Optional.empty());
+        when(sessionRepository.findByRefreshTokenHash("hash_A")).thenReturn(Optional.of(rotatedSession));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        // Cả family bị thu hồi + sessionVersion tăng, để mọi access token đang sống cũng mất
+        // hiệu lực ngay thay vì đợi hết hạn 15 phút.
+        assertEquals(4, testUser.getSessionVersion());
+        verify(userService, times(1)).save(testUser);
+        verify(sessionRepository, times(1)).revokeAllByUserId(eq(testUser.getId()), any());
+        verify(authMetrics, times(1)).recordRefreshTokenReuse();
+        verify(jwtUtil, never()).generateRandomRefreshToken();
+        verify(jwtUtil, never()).generateAccessToken(any(), any(), any());
+    }
+
+    @Test
+    void refreshShouldNotRevokeAnythingForACompletelyUnknownToken() {
+        // Token bịa (không khớp session nào, kể cả không lọc revokedAt) — không có tác dụng
+        // phụ nào, giữ đúng nguyên tắc không tạo oracle phân biệt "token bịa" vs "reuse thật".
+        when(jwtUtil.hashToken("raw_fabricated")).thenReturn("hash_fabricated");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_fabricated"))
+                .thenReturn(Optional.empty());
+        when(sessionRepository.findByRefreshTokenHash("hash_fabricated")).thenReturn(Optional.empty());
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.refresh("raw_fabricated", ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        verify(sessionRepository, never()).revokeAllByUserId(any(), any());
+        verify(userService, never()).save(any());
+        verify(authMetrics, never()).recordRefreshTokenReuse();
+    }
+
+    // ---------------------------------------------------------------------------------
+    // verifyEmail — F01-6 (purpose filter)
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void verifyEmailShouldRejectAResetPurposeTokenAndQueryTheCorrectPurpose() {
+        when(jwtUtil.hashToken("raw_token")).thenReturn("hash_token");
+        // Token thật tồn tại nhưng với purpose="PASSWORD_RESET" — repository lọc purpose ngay
+        // trong query nên trả rỗng khi verifyEmail hỏi bằng purpose="EMAIL_VERIFICATION".
+        when(emailVerificationTokenRepository.findByTokenHashAndPurposeAndUsedAtIsNull("hash_token", "EMAIL_VERIFICATION"))
+                .thenReturn(Optional.empty());
+
+        AppException exception = assertThrows(AppException.class, () -> authService.verifyEmail("raw_token"));
+
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        verify(emailVerificationTokenRepository, times(1))
+                .findByTokenHashAndPurposeAndUsedAtIsNull("hash_token", "EMAIL_VERIFICATION");
+    }
+
+    // ---------------------------------------------------------------------------------
+    // resetPassword — F01-6 (purpose filter), F01-10 (clear lockout)
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void resetPasswordShouldRejectAnEmailVerificationPurposeTokenAndQueryTheCorrectPurpose() {
+        ResetPasswordRequest request = ResetPasswordRequest.builder()
+                .resetToken("raw_token")
+                .newPassword("NewPass1!")
+                .build();
+
+        when(jwtUtil.hashToken("raw_token")).thenReturn("hash_token");
+        when(emailVerificationTokenRepository.findByTokenHashAndPurposeAndUsedAtIsNull("hash_token", "PASSWORD_RESET"))
+                .thenReturn(Optional.empty());
+
+        AppException exception = assertThrows(AppException.class, () -> authService.resetPassword(request));
+
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        verify(emailVerificationTokenRepository, times(1))
+                .findByTokenHashAndPurposeAndUsedAtIsNull("hash_token", "PASSWORD_RESET");
+    }
+
+    @Test
+    void resetPasswordShouldClearLockoutStateOnSuccess() {
+        testUser.setLockedUntil(LocalDateTime.now().plusMinutes(10));
+        testUser.setFailedLoginAttempts(5);
+
+        ResetPasswordRequest request = ResetPasswordRequest.builder()
+                .resetToken("raw_token")
+                .newPassword("NewPass1!")
+                .build();
+
+        EmailVerificationToken exchangeToken = EmailVerificationToken.builder()
+                .id("token-1")
+                .userId(testUser.getId())
+                .email(testUser.getEmail())
+                .tokenHash("hash_token")
+                .purpose("PASSWORD_RESET")
+                .expiresAt(LocalDateTime.now().plusMinutes(5))
+                .build();
+
+        when(jwtUtil.hashToken("raw_token")).thenReturn("hash_token");
+        when(emailVerificationTokenRepository.findByTokenHashAndPurposeAndUsedAtIsNull("hash_token", "PASSWORD_RESET"))
+                .thenReturn(Optional.of(exchangeToken));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches(eq("NewPass1!"), any())).thenReturn(false);
+        when(passwordEncoder.encode("NewPass1!")).thenReturn("new_encoded_password");
+
+        authService.resetPassword(request);
+
+        // Chứng minh được quyền sở hữu email (đã qua OTP + exchange token) đủ mạnh để gỡ khoá
+        // do đoán mật khẩu — trước đây thiếu, user vẫn bị khoá thêm 15 phút sau khi đổi
+        // mật khẩu thành công.
+        assertNull(testUser.getLockedUntil());
+        assertEquals(0, testUser.getFailedLoginAttempts());
+        verify(userService, times(1)).save(testUser);
+        verify(sessionRepository, times(1)).revokeAllByUserId(eq(testUser.getId()), any());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // forgotPassword — F01-9 (short-circuit)
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void forgotPasswordShouldCheckIpRateLimitEvenWhenEmailLimitAlreadyExceeded() {
+        // Trước đây "isOtpRequestAllowed(email) || isOtpRequestAllowed(ipAddress)" bỏ qua vế
+        // IP khi vế email đã false (short-circuit) — counter Redis theo IP không tăng.
+        ForgotPasswordRequest request = ForgotPasswordRequest.builder().email("test@example.com").build();
+
+        when(rateLimitService.isOtpRequestAllowedByEmail("test@example.com")).thenReturn(false);
+        when(rateLimitService.isOtpRequestAllowedByIp("127.0.0.1")).thenReturn(true);
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.forgotPassword(request, "127.0.0.1"));
+
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, exception.getErrorCode());
+        // Cả 2 vế phải được gọi đúng 1 lần bất kể kết quả vế trước — không short-circuit.
+        verify(rateLimitService, times(1)).isOtpRequestAllowedByEmail("test@example.com");
+        verify(rateLimitService, times(1)).isOtpRequestAllowedByIp("127.0.0.1");
+    }
+
+    // ---------------------------------------------------------------------------------
+    // password policy — F01-11
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void signupShouldAcceptAPassphraseWithPreviouslyForbiddenCharacters() {
+        // "Correct-Horse9!" có đủ 4 lookahead (chữ hoa/thường/số/ký tự đặc biệt) NHƯNG cũng
+        // chứa dấu gạch ngang — trước đây bị whitelist charset ở cuối regex từ chối thẳng.
+        String passphrase = "Correct-Horse9!";
+        SignupRequest request = SignupRequest.builder()
+                .username("newuser")
+                .email("new@example.com")
+                .password(passphrase)
+                .build();
+
+        when(rateLimitService.isSignupIpAllowed(any())).thenReturn(true);
+        when(rateLimitService.isSignupEmailAllowed(any())).thenReturn(true);
+        when(userService.findByEmail("new@example.com")).thenReturn(Optional.empty());
+        when(userService.findByUsername("newuser")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode(passphrase)).thenReturn("encoded");
+        when(userService.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(jwtUtil.hashToken(any())).thenReturn("verify_hash");
+
+        assertDoesNotThrow(() -> authService.signup(request, "127.0.0.1", "http://localhost:8080"));
+
+        verify(userService, times(1)).save(any());
+    }
+
+    @Test
+    void signupShouldRejectPasswordExceeding72Bytes() {
+        // 4 ký tự đầu đã thoả mọi lookahead phức tạp; phần còn lại chỉ để vượt quá 72 byte —
+        // nếu chặn 72-byte không tồn tại, mật khẩu này lẽ ra phải được chấp nhận.
+        String tooLong = "Aa1!" + "x".repeat(70); // 74 ký tự, 74 byte (toàn ASCII)
+        SignupRequest request = SignupRequest.builder()
+                .username("newuser2")
+                .email("new2@example.com")
+                .password(tooLong)
+                .build();
+
+        when(rateLimitService.isSignupIpAllowed(any())).thenReturn(true);
+        when(rateLimitService.isSignupEmailAllowed(any())).thenReturn(true);
+        when(userService.findByEmail("new2@example.com")).thenReturn(Optional.empty());
+        when(userService.findByUsername("newuser2")).thenReturn(Optional.empty());
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.signup(request, "127.0.0.1", "http://localhost:8080"));
+
+        assertEquals(ErrorCode.PASSWORD_POLICY_VIOLATION, exception.getErrorCode());
+        verify(userService, never()).save(any());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // verifyOtp — F01-12 (mức Mockito: đúng logic, không chứng minh được sống sót qua
+    // rollback — phần đó ở testVerifyOtp_AttemptCountAndInvalidationSurviveTheThrownException
+    // trong AuthSecurityIntegrationTest, cần transaction thật qua Spring AOP proxy).
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void verifyOtpShouldSucceedAndReturnResetTokenForCorrectOtp() {
+        VerifyOtpRequest request = VerifyOtpRequest.builder().email("test@example.com").otp("123456").build();
+        PasswordResetOTP otp = PasswordResetOTP.builder()
+                .id("otp-1")
+                .userId(testUser.getId())
+                .email("test@example.com")
+                .otpHash("correct_hash")
+                .attemptCount(0)
+                .expiresAt(LocalDateTime.now().plusMinutes(5))
+                .build();
+
+        when(passwordResetOTPRepository.findLatestActiveOtpForUpdate(eq("test@example.com"), any()))
+                .thenReturn(Optional.of(otp));
+        // hashToken() được gọi 2 lần trong đường thành công: 1 lần hash rawOtp để so khớp,
+        // 1 lần hash rawResetToken (UUID ngẫu nhiên) cho exchange token — dùng chung 1 stub
+        // any() trả về cùng giá trị "correct_hash", khớp luôn với otpHash đã set ở trên.
+        when(jwtUtil.hashToken(any())).thenReturn("correct_hash");
+
+        VerifyOtpResponse response = authService.verifyOtp(request);
+
+        assertNotNull(response.getResetToken());
+        assertNotNull(otp.getConsumedAt());
+        verify(passwordResetOTPRepository, times(1)).save(otp);
+        verify(emailVerificationTokenRepository, times(1)).save(argThat(token ->
+                "PASSWORD_RESET".equals(token.getPurpose()) && testUser.getId().equals(token.getUserId())));
+    }
+
+    @Test
+    void verifyOtpShouldIncrementAttemptCountOnWrongOtpWithoutInvalidatingBeforeFifthTry() {
+        VerifyOtpRequest request = VerifyOtpRequest.builder().email("test@example.com").otp("000000").build();
+        PasswordResetOTP otp = PasswordResetOTP.builder()
+                .id("otp-1")
+                .userId(testUser.getId())
+                .email("test@example.com")
+                .otpHash("correct_hash")
+                .attemptCount(3)
+                .expiresAt(LocalDateTime.now().plusMinutes(5))
+                .build();
+
+        when(passwordResetOTPRepository.findLatestActiveOtpForUpdate(eq("test@example.com"), any()))
+                .thenReturn(Optional.of(otp));
+        when(jwtUtil.hashToken("000000")).thenReturn("wrong_hash");
+
+        AppException exception = assertThrows(AppException.class, () -> authService.verifyOtp(request));
+
+        assertEquals(ErrorCode.INVALID_OTP, exception.getErrorCode());
+        assertEquals(4, otp.getAttemptCount());
+        assertNull(otp.getInvalidatedAt());
+        verify(passwordResetOTPRepository, times(1)).save(otp);
+        verify(emailVerificationTokenRepository, never()).save(any());
+    }
+
+    @Test
+    void verifyOtpShouldInvalidateOnTheFifthWrongAttempt() {
+        VerifyOtpRequest request = VerifyOtpRequest.builder().email("test@example.com").otp("000000").build();
+        PasswordResetOTP otp = PasswordResetOTP.builder()
+                .id("otp-1")
+                .userId(testUser.getId())
+                .email("test@example.com")
+                .otpHash("correct_hash")
+                .attemptCount(4)
+                .expiresAt(LocalDateTime.now().plusMinutes(5))
+                .build();
+
+        when(passwordResetOTPRepository.findLatestActiveOtpForUpdate(eq("test@example.com"), any()))
+                .thenReturn(Optional.of(otp));
+        when(jwtUtil.hashToken("000000")).thenReturn("wrong_hash");
+
+        assertThrows(AppException.class, () -> authService.verifyOtp(request));
+
+        assertEquals(5, otp.getAttemptCount());
+        // Bug đã từng gặp ở login()/refresh() lặp lại đúng dạng ở đây nếu thiếu noRollbackFor:
+        // dòng invalidatedAt này bị rollback cùng exception, giới hạn 5 lần thử thành vô nghĩa.
+        assertNotNull(otp.getInvalidatedAt());
+        verify(passwordResetOTPRepository, times(1)).save(otp);
+    }
+
+    private Session activeSession(String id, String refreshTokenHash) {
+        return Session.builder()
+                .id(id)
+                .userId(testUser.getId())
+                .refreshTokenHash(refreshTokenHash)
+                .clientType(ClientType.WEB)
+                .expiresAt(LocalDateTime.now().plusDays(7))
+                .build();
     }
 }

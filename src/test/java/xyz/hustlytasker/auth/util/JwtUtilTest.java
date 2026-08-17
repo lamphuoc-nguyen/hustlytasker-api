@@ -45,4 +45,18 @@ class JwtUtilTest {
         assertEquals(hash1, hash2);
         assertNotEquals(rawToken1, hash1);
     }
+
+    // F01-5: JWT_SECRET ngắn phải fail-fast lúc boot, không được đệm zero-byte rồi log.warn
+    // im lặng — trước đây "short" (5 ký tự) cho ra key thật 5 byte entropy + 27 byte 0x00 mà
+    // app vẫn khởi động bình thường.
+    @Test
+    void shouldFailFastWhenSecretIsShorterThan32Bytes() {
+        assertThrows(IllegalStateException.class, () -> new JwtUtil("short", 900000L, 604800000L));
+    }
+
+    @Test
+    void shouldAcceptSecretOfExactly32Bytes() {
+        String exactly32Bytes = "a".repeat(32);
+        assertDoesNotThrow(() -> new JwtUtil(exactly32Bytes, 900000L, 604800000L));
+    }
 }

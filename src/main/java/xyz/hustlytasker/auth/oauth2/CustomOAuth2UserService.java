@@ -44,6 +44,16 @@ public OAuth2User loadUser(OAuth2UserRequest userRequest) throws OAuth2Authentic
         throw new OAuth2AuthenticationException("Email not provided by Google OAuth2 provider");
     }
 
+    // Toàn bộ phần dưới (link account theo email, đánh dấu emailVerified, guard chống
+    // pre-hijacking) đứng trên giả định "Google đã xác thực chủ sở hữu email này". Với Google
+    // Workspace, userinfo có thể trả email_verified=false — lúc đó giả định sai và link theo
+    // email trở thành đường chiếm account. Chỉ chấp nhận khi claim vắng mặt hoặc đúng true.
+    Object emailVerifiedClaim = attributes.get("email_verified");
+    if (Boolean.FALSE.equals(emailVerifiedClaim) || "false".equals(emailVerifiedClaim)) {
+        AUDIT_LOG.warn("event=OAUTH_REJECTED_UNVERIFIED_EMAIL email={}", email.toLowerCase().trim());
+        throw new OAuth2AuthenticationException("Google account email is not verified");
+    }
+
     final String normalizedEmail = email.toLowerCase().trim();
 
     Optional<User> existingUserOpt = userService.findByGoogleId(googleId)
