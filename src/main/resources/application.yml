@@ -19,3 +19,11 @@ app:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
   oauth2:
     redirect-uri: ${OAUTH2_REDIRECT_URI:http://localhost:3000/auth/oauth2/callback}
+    google:
+      # Google login TẮT khi client-id rỗng (mặc định): không có ClientRegistrationRepository
+      # bean -> SecurityConfig không gắn oauth2Login -> /oauth2/** không tồn tại và cũng không
+      # được permitAll. Set cả hai biến để bật; thiếu một trong hai thì app fail-fast lúc boot
+      # (xem GoogleOAuth2ClientConfig). Redirect URI phải khai báo trong Google Cloud Console là
+      # <origin>/login/oauth2/code/google.
+      client-id: ${GOOGLE_CLIENT_ID:}
+      client-secret: ${GOOGLE_CLIENT_SECRET:}

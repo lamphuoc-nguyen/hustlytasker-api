@@ -1,6 +1,7 @@
 package xyz.hustlytasker.auth.security;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,6 +13,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -19,7 +21,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
+import xyz.hustlytasker.auth.oauth2.CustomOAuth2UserService;
+import xyz.hustlytasker.auth.oauth2.GoogleOAuth2ClientConfig;
+import xyz.hustlytasker.auth.oauth2.OAuth2AuthenticationFailureHandler;
+import xyz.hustlytasker.auth.oauth2.OAuth2AuthenticationSuccessHandler;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @Configuration
@@ -30,6 +37,8 @@ public class SecurityConfig {
 
     private final CustomUserDetailsService customUserDetailsService;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final RestAuthenticationEntryPoint restAuthenticationEntryPoint;
+    private final RestAccessDeniedHandler restAccessDeniedHandler;
 
     @Value("${app.cors.allowed-origins:http://localhost:3000,http://localhost:5173}")
     private List<String> allowedOrigins;
@@ -51,8 +60,45 @@ public class SecurityConfig {
         return authConfig.getAuthenticationManager();
     }
 
+    /**
+     * Các bean OAuth2 nhận qua **tham số method**, không phải field của class — bắt buộc, không
+     * phải style. `OAuth2AuthenticationSuccessHandler` cần `AuthService`, mà `AuthServiceImpl`
+     * cần `PasswordEncoder` — bean do chính class này định nghĩa. Inject qua constructor thì
+     * `securityConfig` không dựng được trước khi `passwordEncoder` có, và Spring bỏ cuộc với
+     * `BeanCurrentlyInCreationException` (cycle securityConfig → successHandler → authServiceImpl
+     * → passwordEncoder → securityConfig). Nhận ở tham số method thì `securityConfig` đã tồn tại
+     * xong xuôi khi chuỗi kia được resolve. Đây rất có thể là lý do lượt viết OAuth2 đầu tiên
+     * dừng lại ở mức "viết bean, chưa wire".
+     *
+     * <p>{@code clientRegistrations} là ObjectProvider vì bean đó chỉ tồn tại khi
+     * {@code app.oauth2.google.client-id} được set (xem {@link GoogleOAuth2ClientConfig}).
+     * Không có credential → không có bean → không gắn oauth2Login, app vẫn boot bình thường.
+     */
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(
+            HttpSecurity http,
+            ObjectProvider<ClientRegistrationRepository> clientRegistrations,
+            CustomOAuth2UserService customOAuth2UserService,
+            OAuth2AuthenticationSuccessHandler oAuth2SuccessHandler,
+            OAuth2AuthenticationFailureHandler oAuth2FailureHandler
+    ) throws Exception {
+        boolean oauth2Enabled = clientRegistrations.getIfAvailable() != null;
+
+        // Chỉ permitAll /oauth2/** khi thật sự có endpoint được map ở đó. Trước đây hai pattern
+        // này permitAll vô điều kiện trong khi oauth2Login chưa từng được wire — mở sẵn bề mặt
+        // cho một thứ không tồn tại (F01-4).
+        List<String> publicPaths = new ArrayList<>(List.of(
+                "/api/auth/**",
+                "/api/mobile/auth/**",
+                "/swagger-ui/**",
+                "/swagger-ui.html",
+                "/v3/api-docs/**"
+        ));
+        if (oauth2Enabled) {
+            publicPaths.add("/login/oauth2/**");
+            publicPaths.add("/oauth2/**");
+        }
+
         http
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
@@ -76,6 +122,14 @@ public class SecurityConfig {
                     return corsConfig;
                 }))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                // F01-7: không có formLogin/httpBasic ⇒ mặc định Spring Security rơi về
+                // Http403ForbiddenEntryPoint cho MỌI lỗi auth, kể cả "chưa có token" — trả 403
+                // rỗng thay vì 401 + ApiResponse. Client (JWT 15 phút TTL) cần phân biệt được
+                // "hãy refresh" (401) với "không có quyền" (403).
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint(restAuthenticationEntryPoint)
+                        .accessDeniedHandler(restAccessDeniedHandler)
+                )
                 .headers(headers -> headers
                         .frameOptions(frame -> frame.deny())
                         .contentTypeOptions(contentType -> {})
@@ -83,21 +137,27 @@ public class SecurityConfig {
                         .referrerPolicy(referrer -> referrer.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
                 )
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(
-                                "/api/auth/**",
-                                "/api/mobile/auth/**",
-                                "/login/oauth2/**",
-                                "/oauth2/**",
-                                "/swagger-ui/**",
-                                "/swagger-ui.html",
-                                "/v3/api-docs/**"
-                        ).permitAll()
+                        .requestMatchers(publicPaths.toArray(String[]::new)).permitAll()
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll() // Basic actuator public
                         .requestMatchers("/actuator/**").hasRole("ADMIN") // Restrict sensitive actuator endpoints
                         .anyRequest().authenticated()
                 )
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+
+        if (oauth2Enabled) {
+            // Lưu ý về STATELESS ở trên: OAuth2AuthorizationRequestRedirectFilter dùng
+            // HttpSessionOAuth2AuthorizationRequestRepository, tức luồng này VẪN tạo một
+            // HttpSession — chỉ sống đúng một vòng redirect Google rồi bị invalidate trong
+            // success/failure handler. Chấp nhận được vì prod chạy một instance API (cùng giả
+            // định đã ghi cho WorkspaceHardDeleteScheduler); nếu scale ra nhiều instance thì
+            // cần sticky session hoặc một AuthorizationRequestRepository dựa trên cookie.
+            http.oauth2Login(oauth2 -> oauth2
+                    .userInfoEndpoint(userInfo -> userInfo.userService(customOAuth2UserService))
+                    .successHandler(oAuth2SuccessHandler)
+                    .failureHandler(oAuth2FailureHandler)
+            );
+        }
 
         return http.build();
     }
