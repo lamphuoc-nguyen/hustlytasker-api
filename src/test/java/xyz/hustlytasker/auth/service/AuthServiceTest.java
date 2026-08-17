@@ -10,6 +10,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import xyz.hustlytasker.auth.dto.request.LoginRequest;
 import xyz.hustlytasker.auth.dto.response.AuthResponse;
 import xyz.hustlytasker.auth.entity.ClientType;
+import xyz.hustlytasker.auth.entity.Session;
 import xyz.hustlytasker.auth.repository.*;
 import xyz.hustlytasker.auth.service.impl.AuthServiceImpl;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -131,5 +132,96 @@ class AuthServiceTest {
         // đây là phần bù đắp cho việc giấu thông tin khỏi client.
         verify(loginAttemptRepository, times(1)).save(argThat(attempt ->
                 "Account locked".equals(attempt.getFailReason()) && !attempt.getSuccess()));
+    }
+
+    // ---------------------------------------------------------------------------------
+    // logout — F01-2
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void logoutShouldRevokeOnlyTheSessionMatchingTheRefreshToken() {
+        Session callerSession = activeSession("session-A", "hash_A");
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull("hash_A"))
+                .thenReturn(Optional.of(callerSession));
+
+        authService.logout("raw_refresh_A", testUser.getId());
+
+        assertNotNull(callerSession.getRevokedAt());
+        // Đúng 1 lệnh save: trước đây nhánh fallback theo userId revoke thêm một session
+        // BẤT KỲ nữa (query không ORDER BY), tức logout ở máy A đá luôn session máy B.
+        verify(sessionRepository, times(1)).save(callerSession);
+        verifyNoMoreInteractions(sessionRepository);
+    }
+
+    @Test
+    void logoutWithoutRefreshTokenShouldRevokeNothing() {
+        // Không có refresh token thì không có cách nào xác định session của đúng thiết bị
+        // đang gọi — không revoke gì cả, thay vì đoán bừa. Dọn sạch mọi thiết bị là việc
+        // của logoutAllDevices().
+        authService.logout(null, testUser.getId());
+
+        verifyNoInteractions(sessionRepository);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // refresh — F01-3
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void refreshShouldBeRejectedAndSessionRevokedWhenAccountIsLocked() {
+        Session session = activeSession("session-A", "hash_A");
+        testUser.setLockedUntil(LocalDateTime.now().plusMinutes(15));
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A"))
+                .thenReturn(Optional.of(session));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        // Generic, không phải ACCOUNT_LOCKED — cùng lý do chống oracle như login().
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        // Session bị revoke luôn, để lần refresh sau không phải chặn lại từ đầu. Chỗ này
+        // chỉ persist được nhờ noRollbackFor = AppException trên refresh().
+        assertNotNull(session.getRevokedAt());
+        // Và tuyệt đối không phát token mới — đây chính là đường vòng qua khoá tài khoản.
+        verify(jwtUtil, never()).generateRandomRefreshToken();
+        verify(jwtUtil, never()).generateAccessToken(any(), any(), any());
+    }
+
+    @Test
+    void refreshShouldRotateTokensForUnlockedAccount() {
+        Session session = activeSession("session-A", "hash_A");
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A"))
+                .thenReturn(Optional.of(session));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("raw_refresh_B");
+        when(jwtUtil.hashToken("raw_refresh_B")).thenReturn("hash_B");
+        when(jwtUtil.generateAccessToken(any(), any(), any())).thenReturn("access_jwt_token");
+        when(jwtUtil.getAccessTokenExpirationMs()).thenReturn(900000L);
+        when(jwtUtil.getRefreshTokenExpirationMs()).thenReturn(604800000L);
+
+        AuthResponse response = authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla");
+
+        assertEquals("raw_refresh_B", response.getRefreshToken());
+        assertEquals("access_jwt_token", response.getAccessToken());
+        // Rotation: session cũ phải bị revoke, session mới được tạo.
+        assertNotNull(session.getRevokedAt());
+        verify(sessionRepository, times(2)).save(any());
+    }
+
+    private Session activeSession(String id, String refreshTokenHash) {
+        return Session.builder()
+                .id(id)
+                .userId(testUser.getId())
+                .refreshTokenHash(refreshTokenHash)
+                .clientType(ClientType.WEB)
+                .expiresAt(LocalDateTime.now().plusDays(7))
+                .build();
     }
 }

@@ -43,7 +43,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
                 CustomUserDetails userDetails = (CustomUserDetails) userDetailsService.loadUserById(userId);
 
-                if (tokenSessionVersion != null && tokenSessionVersion.equals(userDetails.getSessionVersion())) {
+                // Filter này dựng Authentication bằng tay nên KHÔNG đi qua UserDetailsChecker
+                // của Spring Security — isAccountNonLocked() vì thế từng là code chết, và một
+                // tài khoản bị khoá vẫn dùng access token còn hạn bình thường. Kiểm ở đây để
+                // khoá có hiệu lực ngay thay vì phải đợi access token hết hạn (tối đa 15 phút).
+                if (!userDetails.isAccountNonLocked()) {
+                    log.debug("Rejecting authentication for locked account {}", userId);
+                } else if (tokenSessionVersion != null && tokenSessionVersion.equals(userDetails.getSessionVersion())) {
                     userDetails.setActiveProfileId(jwtUtil.extractActiveProfileId(jwt));
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                             userDetails,

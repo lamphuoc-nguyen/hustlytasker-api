@@ -10,7 +10,6 @@ import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.auth.entity.Session;
 
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -24,8 +23,6 @@ public interface SessionRepository extends JpaRepository<Session, String> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM Session s WHERE s.refreshTokenHash = :refreshTokenHash AND s.revokedAt IS NULL")
     Optional<Session> findByRefreshTokenHashAndRevokedAtIsNullForUpdate(@Param("refreshTokenHash") String refreshTokenHash);
-
-    List<Session> findByUserIdAndRevokedAtIsNull(String userId);
 
     @Modifying
     @Query("UPDATE Session s SET s.revokedAt = :now WHERE s.userId = :userId AND s.revokedAt IS NULL")
