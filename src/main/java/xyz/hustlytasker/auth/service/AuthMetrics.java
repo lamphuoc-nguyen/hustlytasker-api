@@ -21,4 +21,8 @@ public class AuthMetrics {
     public void recordAccountLocked() {
         registry.counter("auth.account.locked").increment();
     }
+
+    public void recordRefreshTokenReuse() {
+        registry.counter("auth.refresh_token.reuse").increment();
+    }
 }

@@ -89,12 +89,90 @@ public class AuthSecurityIntegrationTest {
         headers.setBearerAuth(tamperedToken);
         HttpEntity<String> entity = new HttpEntity<>(null, headers);
 
-        String url = "http://localhost:" + port + "/api/auth/logout";
+        // GET, không phải POST /api/auth/logout như trước — 2 lý do, phát hiện lúc vá F01-7:
+        // (1) /api/auth/** permitAll ở tầng SecurityConfig (logout tự xử lý thiếu auth như
+        // no-op, không phải endpoint nào cũng authenticated()), nên test cũ thật ra không đo
+        // được "JWT giả có bị chặn không" — nó đo trúng CSRF (logout là POST và KHÔNG nằm
+        // trong danh sách csrf.ignoringRequestMatchers, đúng chủ đích, xem PROJECT_STATE.md).
+        // (2) CsrfFilter đứng TRƯỚC AnonymousAuthenticationFilter trong chain mặc định, nên lúc
+        // CSRF từ chối, Authentication vẫn đang null (chưa kịp thành AnonymousAuthenticationToken)
+        // — ExceptionTranslationFilter.isAnonymous(null) = false ⇒ đi nhầm qua AccessDeniedHandler
+        // (403) thay vì AuthenticationEntryPoint (401). Endpoint GET bỏ qua CsrfFilter hoàn
+        // toàn (chỉ áp cho POST/PUT/PATCH/DELETE), cô lập đúng luồng cần kiểm: JWT không hợp lệ
+        // ⇒ AnonymousAuthenticationFilter set token ⇒ authenticated() từ chối ⇒ 401.
+        String url = "http://localhost:" + port + "/api/v1/users/me";
         try {
-            restTemplate.exchange(url, HttpMethod.POST, entity, String.class);
+            restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
             assert false;
         } catch (HttpClientErrorException e) {
-            assert e.getStatusCode() == HttpStatus.UNAUTHORIZED || e.getStatusCode() == HttpStatus.FORBIDDEN;
+            assert e.getStatusCode() == HttpStatus.UNAUTHORIZED : "Expected 401, got " + e.getStatusCode();
+        }
+    }
+
+    // F01-4: context này boot KHÔNG có app.oauth2.google.client-id (mặc định rỗng), nên
+    // oauth2Login không được gắn vào filter chain và /oauth2/** cũng không còn nằm trong danh
+    // sách permitAll. Trước đây hai pattern đó permitAll vô điều kiện cho một endpoint không
+    // tồn tại. Vế bật (có credential -> redirect sang Google) ở OAuth2LoginIntegrationTest.
+    @Test
+    void testOAuth2EndpointNotExposedWhenDisabled() {
+        String url = "http://localhost:" + port + "/oauth2/authorization/google";
+        try {
+            ResponseEntity<String> response = restTemplate.getForEntity(url, String.class);
+            assert false : "Expected the endpoint to be denied, got " + response.getStatusCode();
+        } catch (HttpClientErrorException e) {
+            // 401/403 (chặn bởi anyRequest().authenticated()) hoặc 404 — điều quan trọng là
+            // KHÔNG có redirect sang accounts.google.com và không permitAll.
+            assert e.getStatusCode() == HttpStatus.UNAUTHORIZED
+                    || e.getStatusCode() == HttpStatus.FORBIDDEN
+                    || e.getStatusCode() == HttpStatus.NOT_FOUND
+                    : "Unexpected status " + e.getStatusCode();
+        }
+    }
+
+    // F01-7: không có formLogin/httpBasic ⇒ trước đây Spring Security rơi về
+    // Http403ForbiddenEntryPoint mặc định cho MỌI lỗi auth, kể cả "chưa có token" (đáng lẽ
+    // phải là 401) — trả 403 rỗng, không đi qua GlobalExceptionHandler nên thiếu envelope
+    // ApiResponse. RestAuthenticationEntryPoint (mới) phải trả đúng 401 + JSON envelope.
+    @Test
+    void testMissingTokenOnProtectedEndpointReturns401WithApiResponseEnvelope() {
+        String url = "http://localhost:" + port + "/api/v1/users/me";
+        try {
+            restTemplate.getForEntity(url, String.class);
+            assert false : "Expected 401 for a request with no token";
+        } catch (HttpClientErrorException e) {
+            assert e.getStatusCode() == HttpStatus.UNAUTHORIZED : "Expected 401, got " + e.getStatusCode();
+            String body = e.getResponseBodyAsString();
+            assert body.contains("\"code\":401") : "Response body missing ApiResponse envelope: " + body;
+        }
+    }
+
+    // Sibling case của test trên: caller CÓ xác thực hợp lệ nhưng thiếu role — phải đi qua
+    // RestAccessDeniedHandler (403 + envelope), không phải RestAuthenticationEntryPoint (401).
+    // "/actuator/**" (trừ health/info) yêu cầu ROLE_ADMIN — dùng làm endpoint có sẵn để test,
+    // không cần route nghiệp vụ riêng.
+    @Test
+    void testInsufficientRoleOnAdminOnlyEndpointReturns403WithApiResponseEnvelope() {
+        User nonAdmin = userRepository.save(User.builder()
+                .username("f017_nonadmin")
+                .email("f017_nonadmin@example.com")
+                .role(UserRole.USER)
+                .sessionVersion(0)
+                .emailVerified(true)
+                .build());
+        String accessToken = jwtUtil.generateAccessToken(nonAdmin.getId(), nonAdmin.getRole().name(), nonAdmin.getSessionVersion());
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(accessToken);
+        HttpEntity<String> entity = new HttpEntity<>(null, headers);
+
+        String url = "http://localhost:" + port + "/actuator/beans";
+        try {
+            restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
+            assert false : "Expected 403 for a non-admin hitting an ADMIN-only endpoint";
+        } catch (HttpClientErrorException e) {
+            assert e.getStatusCode() == HttpStatus.FORBIDDEN : "Expected 403, got " + e.getStatusCode();
+            String body = e.getResponseBodyAsString();
+            assert body.contains("\"code\":403") : "Response body missing ApiResponse envelope: " + body;
         }
     }
 
@@ -152,6 +230,78 @@ public class AuthSecurityIntegrationTest {
         // Note: Do H2/PostgreSQL có thể xử lý transaction tốt, expectation là <= 10, nhưng tốt nhất là 1
         // (Thực tế với pessimistic lock, các thread sau sẽ bị block rồi fail vì attempt count update/consumed)
         assert successCount.get() == 1 || successCount.get() == 0; // 0 if all failed due to lock timeout, but 1 is ideal
+    }
+
+    // F01-12: verifyOtp() dùng @Transactional(noRollbackFor = AppException.class) chính xác vì
+    // nhánh sai OTP phải PERSIST attemptCount/invalidatedAt rồi mới throw — không có nó, Spring
+    // rollback toàn bộ transaction cùng exception và giới hạn 5 lần thử không bao giờ có hiệu
+    // lực (đúng bug đã từng gặp ở login()/refresh(), xem F01-3). Một test Mockito thuần
+    // (AuthServiceTest) chỉ chứng minh được code CÓ GỌI save() — nó bypass hẳn AOP proxy của
+    // Spring nên không phát hiện được thiếu/sai noRollbackFor. Test này gọi qua HTTP thật (5
+    // request riêng biệt, mỗi request là 1 transaction thật) rồi đọc lại DB để xác nhận việc
+    // persist SỐNG SÓT qua transaction đã throw — đây mới là bài test co-rollback thật sự.
+    @Test
+    void testVerifyOtp_AttemptCountAndInvalidationSurviveTheThrownException() {
+        User user = userRepository.save(User.builder()
+                .email("otplockout@example.com")
+                .username("otplockoutuser")
+                .role(UserRole.USER)
+                .sessionVersion(0)
+                .build());
+
+        String correctOtp = "654321";
+        PasswordResetOTP otp = passwordResetOTPRepository.save(PasswordResetOTP.builder()
+                .userId(user.getId())
+                .email("otplockout@example.com")
+                .otpHash(jwtUtil.hashToken(correctOtp))
+                .attemptCount(0)
+                .expiresAt(LocalDateTime.now().plusMinutes(10))
+                .build());
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        String url = "http://localhost:" + port + "/api/auth/verify-otp";
+        String wrongOtpBody = "{\"email\":\"otplockout@example.com\", \"otp\":\"000000\"}";
+
+        for (int attempt = 1; attempt <= 4; attempt++) {
+            HttpEntity<String> entity = new HttpEntity<>(wrongOtpBody, headers);
+            try {
+                restTemplate.postForEntity(url, entity, String.class);
+                assert false : "Expected 400 INVALID_OTP for a wrong OTP";
+            } catch (HttpClientErrorException e) {
+                assert e.getStatusCode() == HttpStatus.BAD_REQUEST;
+            }
+
+            PasswordResetOTP reloaded = passwordResetOTPRepository.findById(otp.getId()).orElseThrow();
+            assert reloaded.getAttemptCount() == attempt
+                    : "Expected attemptCount=" + attempt + " to survive the thrown exception, got " + reloaded.getAttemptCount();
+            assert reloaded.getInvalidatedAt() == null : "Should not invalidate before the 5th wrong attempt";
+        }
+
+        // Lần thứ 5: attemptCount chạm 5 -> invalidatedAt phải được set, cũng phải sống sót qua
+        // exception. Từ đây trở đi OTP không còn valid (isValid() check attemptCount < 5), kể cả
+        // gõ đúng OTP cũng bị từ chối vì findLatestActiveOtpForUpdate lọc invalidatedAt IS NULL.
+        HttpEntity<String> fifthAttempt = new HttpEntity<>(wrongOtpBody, headers);
+        try {
+            restTemplate.postForEntity(url, fifthAttempt, String.class);
+            assert false : "Expected 400 INVALID_OTP for the 5th wrong attempt";
+        } catch (HttpClientErrorException e) {
+            assert e.getStatusCode() == HttpStatus.BAD_REQUEST;
+        }
+
+        PasswordResetOTP afterFifth = passwordResetOTPRepository.findById(otp.getId()).orElseThrow();
+        assert afterFifth.getAttemptCount() == 5;
+        assert afterFifth.getInvalidatedAt() != null : "5th wrong attempt must invalidate the OTP, and it must persist";
+
+        // Đúng OTP nhưng OTP đã bị invalidated -> vẫn bị từ chối, không "hồi sinh" được.
+        HttpEntity<String> correctAfterLockout = new HttpEntity<>(
+                "{\"email\":\"otplockout@example.com\", \"otp\":\"" + correctOtp + "\"}", headers);
+        try {
+            restTemplate.postForEntity(url, correctAfterLockout, String.class);
+            assert false : "An invalidated OTP must not be verifiable even with the correct code";
+        } catch (HttpClientErrorException e) {
+            assert e.getStatusCode() == HttpStatus.BAD_REQUEST;
+        }
     }
 
     @Test
