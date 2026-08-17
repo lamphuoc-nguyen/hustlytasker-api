@@ -22,8 +22,10 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.service.UserService;
 
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -50,8 +52,19 @@ public class AuthServiceImpl implements AuthService {
     private final EmailService emailService;
     private final AuthMetrics authMetrics;
 
+    // F01-11: bỏ danh sách trắng ký tự ở lớp cuối ([A-Za-z\d@$!%*?&]{8,}) — nó khoá charset
+    // của CẢ password, không chỉ yêu cầu "có ít nhất 1 ký tự đặc biệt". Hệ quả: một passphrase
+    // dài, mạnh, có dấu cách/gạch ngang/gạch dưới ("correct horse battery-staple_9K") bị từ
+    // chối, trong khi "Xx1@xxxx" (8 ký tự, yếu) được nhận — đi ngược mục đích của chính policy.
+    // Giữ nguyên 4 lookahead về độ phức tạp (chữ thường/hoa/số/ký tự đặc biệt), chỉ đổi phần
+    // đuôi từ whitelist charset sang ".{8,}" (chấp nhận mọi ký tự, không giới hạn thêm).
     private static final Pattern PASSWORD_PATTERN =
-            Pattern.compile("^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&])[A-Za-z\\d@$!%*?&]{8,}$");
+            Pattern.compile("^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&]).{8,}$");
+
+    // F01-11: BCrypt cắt im lặng ở 72 byte — mật khẩu 100 ký tự và 72 byte đầu của nó là CÙNG
+    // một mật khẩu đối với passwordEncoder.matches(), user không được báo gì. Chặn tường minh
+    // ở đây thay vì để hành vi cắt ngầm của thư viện quyết định.
+    private static final int BCRYPT_MAX_PASSWORD_BYTES = 72;
 
     private static final Set<String> PASSWORD_BLACKLIST = Set.of(
             "Password123!", "Admin@123", "12345678@Aa", "QWERTY@123", "P@ssw0rd123!"
@@ -178,15 +191,28 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    @Transactional
+    // noRollbackFor = AppException: nhánh "tài khoản bị khoá" bên dưới revoke session RỒI mới
+    // throw — mặc định Spring rollback toàn bộ transaction khi gặp RuntimeException, xoá mất
+    // đúng cái revoke đó và biến nó thành no-op. Cùng bug đã gặp ở login()/verifyOtp().
+    @Transactional(noRollbackFor = AppException.class)
     public AuthResponse refresh(String rawRefreshToken, ClientType clientType, String ipAddress, String userAgent) {
         if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
             throw new AppException(ErrorCode.INVALID_TOKEN);
         }
 
         String refreshTokenHash = jwtUtil.hashToken(rawRefreshToken);
-        Session session = sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate(refreshTokenHash)
-                .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
+        Optional<Session> activeSession = sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate(refreshTokenHash);
+        if (activeSession.isEmpty()) {
+            // F01-8: PESSIMISTIC_WRITE ở query trên đã đúng chỗ để tránh 2 request refresh đồng
+            // thời cùng đọc thấy session "chưa revoke" — nhưng phần PHÁT HIỆN chưa từng được
+            // viết. Không tìm thấy session ACTIVE khớp hash có 2 khả năng: token bịa, hoặc
+            // token THẬT đã bị rotate trước đó (revoked) và đang bị dùng lại — chính là tín
+            // hiệu token bị đánh cắp mà cơ chế rotation tồn tại để phát hiện. Phân biệt bằng
+            // cách tra lại không lọc revokedAt.
+            detectAndHandleRefreshTokenReuse(refreshTokenHash, ipAddress);
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+        Session session = activeSession.get();
 
         if (!session.isValid()) {
             throw new AppException(ErrorCode.INVALID_TOKEN);
@@ -194,6 +220,19 @@ public class AuthServiceImpl implements AuthService {
 
         User user = userService.findById(session.getUserId())
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        // lockedUntil trước đây chỉ được kiểm ở login(), nên khoá tài khoản hoàn toàn vòng
+        // qua được bằng refresh token: cứ 15 phút đổi access token mới, đồng thời rotate ra
+        // refresh token mới 7 ngày, lặp vô hạn — phiên đang chạy chưa bao giờ bị khoá chạm
+        // tới. Revoke luôn session thay vì chỉ từ chối, để không phải chặn lại mỗi lần.
+        // Vẫn trả INVALID_TOKEN generic (không dùng ACCOUNT_LOCKED) — cùng lý do chống
+        // oracle đã ghi ở login() và ở ErrorCode 1004.
+        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(LocalDateTime.now())) {
+            session.setRevokedAt(LocalDateTime.now());
+            sessionRepository.save(session);
+            AUDIT_LOG.warn("event=REFRESH_DENIED_ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
 
         // Rotate refresh token: revoke current session
         session.setRevokedAt(LocalDateTime.now());
@@ -206,24 +245,24 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void logout(String rawRefreshToken, String userId) {
-        if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
-            String hash = jwtUtil.hashToken(rawRefreshToken);
-            sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(hash)
-                    .ifPresent(session -> {
-                        session.setRevokedAt(LocalDateTime.now());
-                        sessionRepository.save(session);
-                        AUDIT_LOG.info("event=SESSION_REVOKE userId={}", session.getUserId());
-                    });
+        // Refresh token là thứ DUY NHẤT định danh được session của đúng thiết bị đang gọi.
+        // Trước đây còn một nhánh fallback theo userId dùng findByUserIdAndRevokedAtIsNull()
+        // .findFirst() — query không có ORDER BY nên nó revoke một session BẤT KỲ: logout ở
+        // máy A đá session của máy B, còn session của A vẫn sống. Ai muốn dọn sạch mọi thiết
+        // bị thì đã có logoutAllDevices(); logout không kèm refresh token thì không có gì để
+        // revoke, và im lặng revoke bừa tệ hơn hẳn không revoke.
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            AUDIT_LOG.info("event=SESSION_REVOKE_NOOP reason=no_refresh_token userId={}", userId);
+            return;
         }
-        if (userId != null) {
-            sessionRepository.findByUserIdAndRevokedAtIsNull(userId)
-                    .stream().findFirst()
-                    .ifPresent(s -> {
-                        s.setRevokedAt(LocalDateTime.now());
-                        sessionRepository.save(s);
-                        AUDIT_LOG.info("event=SESSION_REVOKE userId={}", s.getUserId());
-                    });
-        }
+
+        String hash = jwtUtil.hashToken(rawRefreshToken);
+        sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(hash)
+                .ifPresent(session -> {
+                    session.setRevokedAt(LocalDateTime.now());
+                    sessionRepository.save(session);
+                    AUDIT_LOG.info("event=SESSION_REVOKE userId={} sessionId={}", session.getUserId(), session.getId());
+                });
     }
 
     @Override
@@ -298,7 +337,12 @@ public class AuthServiceImpl implements AuthService {
     @Transactional
     public void verifyEmail(String rawToken) {
         String tokenHash = jwtUtil.hashToken(rawToken);
-        EmailVerificationToken token = emailVerificationTokenRepository.findByTokenHashAndUsedAtIsNull(tokenHash)
+        // F01-6: purpose="EMAIL_VERIFICATION" trong chính query — trước đây tra không lọc
+        // purpose, nên một PASSWORD_RESET exchange token (sinh ở verifyOtp) cũng đổi được ở
+        // đây để đánh dấu emailVerified=true. Cùng bảng, 2 loại token, phải phân biệt bằng
+        // query chứ không phải đọc rồi so sánh.
+        EmailVerificationToken token = emailVerificationTokenRepository
+                .findByTokenHashAndPurposeAndUsedAtIsNull(tokenHash, "EMAIL_VERIFICATION")
                 .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
 
         if (token.isExpired()) {
@@ -321,7 +365,13 @@ public class AuthServiceImpl implements AuthService {
     public void forgotPassword(ForgotPasswordRequest request, String ipAddress) {
         String email = request.getEmail().toLowerCase().trim();
 
-        if (!rateLimitService.isOtpRequestAllowed(email) || !rateLimitService.isOtpRequestAllowed(ipAddress)) {
+        // F01-9: tính cả 2 vế TRƯỚC rồi mới ||. Java short-circuit trên "isOtpRequestAllowed(email)
+        // || isOtpRequestAllowed(ipAddress)" khiến vế IP không được gọi (nên counter Redis của
+        // nó không tăng) mỗi khi vế email đã vượt hạn mức trước — 1 attacker dí 1 email tới hạn
+        // rồi đổi sang email khác sẽ thấy hạn mức IP thấp hơn thực tế đáng lẽ phải có.
+        boolean emailAllowed = rateLimitService.isOtpRequestAllowedByEmail(email);
+        boolean ipAllowed = rateLimitService.isOtpRequestAllowedByIp(ipAddress);
+        if (!emailAllowed || !ipAllowed) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
@@ -400,10 +450,14 @@ public class AuthServiceImpl implements AuthService {
         validatePasswordPolicy(request.getNewPassword());
 
         String resetTokenHash = jwtUtil.hashToken(rawResetToken);
-        EmailVerificationToken exchangeToken = emailVerificationTokenRepository.findByTokenHashAndUsedAtIsNull(resetTokenHash)
+        // F01-6: purpose="PASSWORD_RESET" trong query, cùng cách vừa áp dụng cho verifyEmail —
+        // trước đây tra không lọc purpose rồi mới so sánh purpose ở dưới; đúng hướng nhưng lệch
+        // nguyên tắc "lọc trong query" nên sửa luôn cho nhất quán 2 chiều.
+        EmailVerificationToken exchangeToken = emailVerificationTokenRepository
+                .findByTokenHashAndPurposeAndUsedAtIsNull(resetTokenHash, "PASSWORD_RESET")
                 .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
 
-        if (exchangeToken.isExpired() || !"PASSWORD_RESET".equals(exchangeToken.getPurpose())) {
+        if (exchangeToken.isExpired()) {
             throw new AppException(ErrorCode.EXPIRED_TOKEN);
         }
 
@@ -422,6 +476,14 @@ public class AuthServiceImpl implements AuthService {
         // Update password with BCrypt(strength 12)
         user.setPassword(passwordEncoder.encode(request.getNewPassword()));
         user.setLastPasswordChangedAt(LocalDateTime.now());
+
+        // F01-10: chứng minh được quyền sở hữu email (đã qua OTP + exchange token) đủ mạnh để
+        // gỡ khoá do đoán mật khẩu — trước đây thiếu 2 dòng này, user quên mật khẩu → khoá do
+        // 5 lần sai → đặt lại mật khẩu mới thành công → vẫn không đăng nhập được thêm 15 phút,
+        // với thông báo INVALID_CREDENTIALS chung chung (đúng thiết kế chống oracle) khiến họ
+        // tưởng mật khẩu mới sai và thử tiếp tới khi bị khoá lại.
+        user.setLockedUntil(null);
+        user.setFailedLoginAttempts(0);
 
         // Increment sessionVersion and revoke all sessions
         user.setSessionVersion(user.getSessionVersion() + 1);
@@ -449,6 +511,25 @@ public class AuthServiceImpl implements AuthService {
         AUDIT_LOG.info("event=LOGIN_SUCCESS_OAUTH2 userId={} ip={} clientType={}", user.getId(), ipAddress, clientType);
 
         return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent);
+    }
+
+    // F01-8: token thật (hash khớp) nhưng đã bị revoke từ trước là dấu hiệu reuse — không thể
+    // phân biệt "attacker đang dùng bản đánh cắp" với "client cũ chưa cập nhật token mới sau
+    // 1 lần rotate", nên xử lý cả 2 như bị đánh cắp: thu hồi TOÀN BỘ session của user + bump
+    // sessionVersion để mọi access token đang sống cũng mất hiệu lực ngay, không đợi hết hạn
+    // 15 phút. Một hash không tồn tại dưới bất kỳ hình thức nào (token bịa) không khớp gì ở
+    // đây, không có tác dụng phụ nào — giữ đúng nguyên tắc không tạo oracle.
+    private void detectAndHandleRefreshTokenReuse(String refreshTokenHash, String ipAddress) {
+        sessionRepository.findByRefreshTokenHash(refreshTokenHash).ifPresent(reusedSession -> {
+            String userId = reusedSession.getUserId();
+            userService.findById(userId).ifPresent(user -> {
+                user.setSessionVersion(user.getSessionVersion() + 1);
+                userService.save(user);
+            });
+            sessionRepository.revokeAllByUserId(userId, LocalDateTime.now());
+            authMetrics.recordRefreshTokenReuse();
+            AUDIT_LOG.warn("event=REFRESH_TOKEN_REUSE userId={} ip={}", userId, ipAddress);
+        });
     }
 
     private AuthResponse createSessionAndGenerateTokens(User user, ClientType clientType, String ipAddress, String userAgent) {
@@ -488,6 +569,10 @@ public class AuthServiceImpl implements AuthService {
 
     private void validatePasswordPolicy(String password) {
         if (password == null || password.length() < 8) {
+            throw new AppException(ErrorCode.PASSWORD_POLICY_VIOLATION);
+        }
+        if (password.getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_PASSWORD_BYTES) {
+            log.debug("Password exceeds BCrypt's 72-byte limit");
             throw new AppException(ErrorCode.PASSWORD_POLICY_VIOLATION);
         }
         if (!PASSWORD_PATTERN.matcher(password).matches()) {

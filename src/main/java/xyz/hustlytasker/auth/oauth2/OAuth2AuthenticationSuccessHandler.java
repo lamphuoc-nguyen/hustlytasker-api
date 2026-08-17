@@ -3,6 +3,7 @@ package xyz.hustlytasker.auth.oauth2;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -45,9 +46,19 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
 
         AuthResponse authResponse = authService.loginWithOAuth2(userId, ClientType.WEB, ipAddress, userAgent);
 
+        // isSecure phụ thuộc server.forward-headers-strategy=framework trên prod (TLS terminate ở
+        // Caddy) — cùng cơ chế WebAuthController dùng, xem application-prod.yml.
         boolean isSecure = request.isSecure();
         cookieUtil.setAccessTokenCookie(response, authResponse.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), isSecure);
         cookieUtil.setRefreshTokenCookie(response, authResponse.getRefreshToken(), jwtUtil.getRefreshTokenExpirationMs(), isSecure);
+
+        // Session chỉ được tạo để giữ authorization request qua vòng redirect tới Google. Xong
+        // handshake là bỏ: từ đây trở đi phiên nằm hoàn toàn trong cookie JWT/refresh token, đúng
+        // như luồng login thường (SessionCreationPolicy.STATELESS).
+        HttpSession session = request.getSession(false);
+        if (session != null) {
+            session.invalidate();
+        }
 
         getRedirectStrategy().sendRedirect(request, response, defaultRedirectUri);
     }
