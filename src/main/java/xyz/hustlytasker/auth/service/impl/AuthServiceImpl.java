@@ -178,7 +178,10 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    @Transactional
+    // noRollbackFor = AppException: nhánh "tài khoản bị khoá" bên dưới revoke session RỒI mới
+    // throw — mặc định Spring rollback toàn bộ transaction khi gặp RuntimeException, xoá mất
+    // đúng cái revoke đó và biến nó thành no-op. Cùng bug đã gặp ở login()/verifyOtp().
+    @Transactional(noRollbackFor = AppException.class)
     public AuthResponse refresh(String rawRefreshToken, ClientType clientType, String ipAddress, String userAgent) {
         if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
             throw new AppException(ErrorCode.INVALID_TOKEN);
@@ -195,6 +198,19 @@ public class AuthServiceImpl implements AuthService {
         User user = userService.findById(session.getUserId())
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
+        // lockedUntil trước đây chỉ được kiểm ở login(), nên khoá tài khoản hoàn toàn vòng
+        // qua được bằng refresh token: cứ 15 phút đổi access token mới, đồng thời rotate ra
+        // refresh token mới 7 ngày, lặp vô hạn — phiên đang chạy chưa bao giờ bị khoá chạm
+        // tới. Revoke luôn session thay vì chỉ từ chối, để không phải chặn lại mỗi lần.
+        // Vẫn trả INVALID_TOKEN generic (không dùng ACCOUNT_LOCKED) — cùng lý do chống
+        // oracle đã ghi ở login() và ở ErrorCode 1004.
+        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(LocalDateTime.now())) {
+            session.setRevokedAt(LocalDateTime.now());
+            sessionRepository.save(session);
+            AUDIT_LOG.warn("event=REFRESH_DENIED_ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+
         // Rotate refresh token: revoke current session
         session.setRevokedAt(LocalDateTime.now());
         sessionRepository.save(session);
@@ -206,24 +222,24 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void logout(String rawRefreshToken, String userId) {
-        if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
-            String hash = jwtUtil.hashToken(rawRefreshToken);
-            sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(hash)
-                    .ifPresent(session -> {
-                        session.setRevokedAt(LocalDateTime.now());
-                        sessionRepository.save(session);
-                        AUDIT_LOG.info("event=SESSION_REVOKE userId={}", session.getUserId());
-                    });
+        // Refresh token là thứ DUY NHẤT định danh được session của đúng thiết bị đang gọi.
+        // Trước đây còn một nhánh fallback theo userId dùng findByUserIdAndRevokedAtIsNull()
+        // .findFirst() — query không có ORDER BY nên nó revoke một session BẤT KỲ: logout ở
+        // máy A đá session của máy B, còn session của A vẫn sống. Ai muốn dọn sạch mọi thiết
+        // bị thì đã có logoutAllDevices(); logout không kèm refresh token thì không có gì để
+        // revoke, và im lặng revoke bừa tệ hơn hẳn không revoke.
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            AUDIT_LOG.info("event=SESSION_REVOKE_NOOP reason=no_refresh_token userId={}", userId);
+            return;
         }
-        if (userId != null) {
-            sessionRepository.findByUserIdAndRevokedAtIsNull(userId)
-                    .stream().findFirst()
-                    .ifPresent(s -> {
-                        s.setRevokedAt(LocalDateTime.now());
-                        sessionRepository.save(s);
-                        AUDIT_LOG.info("event=SESSION_REVOKE userId={}", s.getUserId());
-                    });
-        }
+
+        String hash = jwtUtil.hashToken(rawRefreshToken);
+        sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(hash)
+                .ifPresent(session -> {
+                    session.setRevokedAt(LocalDateTime.now());
+                    sessionRepository.save(session);
+                    AUDIT_LOG.info("event=SESSION_REVOKE userId={} sessionId={}", session.getUserId(), session.getId());
+                });
     }
 
     @Override

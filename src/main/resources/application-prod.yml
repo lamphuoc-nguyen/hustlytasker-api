@@ -26,6 +26,12 @@ springdoc:
     enabled: false
 
 server:
+  # TLS terminate ở Caddy, Tomcat nhận HTTP trần trên docker network. Thiếu dòng này,
+  # request.isSecure() luôn trả false trên prod -> cookie auth phát ra KHÔNG có cờ Secure
+  # (WebAuthController truyền isSecure() xuống CookieUtil), và getBaseUrl() dựng link
+  # verify email thành http://<host>:8080/... Dịch X-Forwarded-Proto/Host/Port ở tầng
+  # framework sửa cả hai. Mặc định của Spring Boot là NONE — phải bật tường minh.
+  forward-headers-strategy: framework
   error:
     include-stacktrace: never
     include-message: never
