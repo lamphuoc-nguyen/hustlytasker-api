@@ -1,0 +1,102 @@
+package xyz.hustlytasker.task.util;
+
+import java.util.Set;
+
+/**
+ * A2: `Task.status` là `text` tự do trong DB, KHÔNG phải enum — mọi so sánh/validate status phải đi
+ * qua các hằng số và tập hợp ở đây, cấm string literal rải rác trong service (cùng vai trò
+ * `RoleOrderTest` với `ProfileRole`/`WorkspaceRole`). Pin lại bằng `TaskStatusCatalogTest`.
+ */
+public final class TaskStatusCatalog {
+
+    private TaskStatusCatalog() {
+    }
+
+    // ---- Status lõi F04 + 1 giá trị legacy ----
+    public static final String WAITING_FOR_ASSIGN = "Đang đợi giao";
+    public static final String ASSIGNED = "Nhận task";
+    public static final String IN_PROGRESS = "Đang thực hiện";
+    public static final String REVISION = "Revision";
+    public static final String OVERDUE = "Quá hạn";
+    public static final String COMPLETED = "Hoàn tất";
+    public static final String CANCELLED = "Đã huỷ";
+    // Phát hiện #1 (checklist §2): node `DaNhanTask` không có transition đi vào — rác dữ liệu legacy,
+    // không code path nào tạo ra nữa nhưng row cũ vẫn phải ĐỌC được. Không xoá khỏi VALID.
+    public static final String ASSIGNED_LEGACY = "Đã nhận task";
+
+    // ---- 6 status của Review module (F06/F07/F08) — ngoài phạm vi F04 nhưng dùng chung cột status ----
+    // Giá trị lấy từ chính diagram (`diagram-explorer.html`): nhãn "… — A2"/"… — A5" trong state
+    // diagram là SỐ HIỆU của node, KHÔNG thuộc chuỗi status. Sequence diagram viết thẳng
+    // `status = Đã gửi video (khách)` và `delegateFlip(taskId, Đã gửi video (khách), version)` — tức
+    // chuỗi thật không có tiền tố "A5 ". Bản trước ghi "A2 Đã nộp video (nội bộ)"/"A3"/"A4"/"A6"/"A7"
+    // là sai cả 6: `CLIENT_FACING` khi đó khoá trên một chuỗi không row nào mang, nên guard "chỉ admin
+    // được đẩy sang status client-facing" (H3 + HT-016) coi như không tồn tại cho status đó.
+    // TODO(F06): đối chiếu lần cuối bằng `SELECT DISTINCT status FROM "Task"` trên DB thật trước khi
+    // Review module bắt đầu GHI các giá trị này.
+    public static final String REVIEW_A2 = "Đã nộp video (nội bộ)";
+    public static final String REVIEW_A3 = "Đang sửa feedback (nội bộ)";
+    public static final String REVIEW_A4 = "Đã sửa feedback (nội bộ)";
+    public static final String REVIEW_A5 = "Đã gửi video (khách)";
+    public static final String REVIEW_A6 = "Đã nhận feedback (khách)";
+    public static final String REVIEW_A7 = "Đã sửa feedback (khách)";
+
+    // 14 giá trị: 7 status lõi F04 + 1 legacy + 6 status Review.
+    public static final Set<String> VALID = Set.of(
+            WAITING_FOR_ASSIGN,
+            ASSIGNED,
+            IN_PROGRESS,
+            REVISION,
+            OVERDUE,
+            COMPLETED,
+            CANCELLED,
+            ASSIGNED_LEGACY,
+            REVIEW_A2,
+            REVIEW_A3,
+            REVIEW_A4,
+            REVIEW_A5,
+            REVIEW_A6,
+            REVIEW_A7
+    );
+
+    // Trạng thái kết thúc vòng đời — non-admin không được đẩy task vào, và cũng không được đẩy task RA
+    // (guard terminal H3, D1 bước 3 + E4 reopen).
+    public static final Set<String> TERMINAL = Set.of(COMPLETED, CANCELLED);
+
+    // Status khách hàng nhìn thấy — chỉ admin được set (D1 bước 3, message #37).
+    public static final Set<String> CLIENT_FACING = Set.of(COMPLETED, REVIEW_A5);
+
+    // Hợp đồng với F13 · Payroll: payroll đếm lương theo tập này, không đổi tuỳ tiện (E1).
+    public static final Set<String> SALARY_PENDING = Set.of(COMPLETED);
+
+    // C4: 3 status mà ý nghĩa của chúng bị RÀNG BUỘC với việc task có assignee hay không — không được
+    // set trực tiếp từ request, luôn phải suy ra bằng statusForAssignee(). Mọi status khác thì caller
+    // tự chọn đích thật sự và D1 để nguyên.
+    public static final Set<String> ASSIGNMENT_COUPLED = Set.of(WAITING_FOR_ASSIGN, ASSIGNED, ASSIGNED_LEGACY);
+
+    /**
+     * C4 — bất biến status ↔ assigneeId, một luật ở một chỗ. Có assignee ⇒ {@code Nhận task};
+     * không assignee ⇒ {@code Đang đợi giao}. B1 (tạo), B2 (batch), C1 (giao), C2 (thu hồi), D1 (đổi
+     * status) và E3 (khôi phục) đều phải đi qua đây thay vì tự viết lại if/else — đúng 6 path mà bảng
+     * rule × path (G2) liệt kê cho dòng đầu tiên.
+     *
+     * <p>Lưu ý {@link #ASSIGNED_LEGACY}: task cũ mang giá trị đó vẫn đọc được bình thường (nó nằm
+     * trong {@link #VALID}), nhưng hàm này không bao giờ TRẢ VỀ nó — không sinh thêm row legacy mới.
+     */
+    public static String statusForAssignee(String assigneeId) {
+        return assigneeId != null ? ASSIGNED : WAITING_FOR_ASSIGN;
+    }
+
+    // E5: whitelist hàng rào an toàn cho cron — chỉ status trong tập này mới bị đánh "Quá hạn", để cron
+    // của module task không ghi đè trạng thái do Review module (F06/F07/F08) sở hữu.
+    public static final Set<String> OVERDUE_ELIGIBLE = Set.of(IN_PROGRESS);
+
+    public static boolean isValidStatus(String status) {
+        return status != null && VALID.contains(status);
+    }
+
+    // D2: vào Revision (#48) và Hoàn tất (#56) đều phải null hoá deadline — nếu không, cron E5 quét
+    // theo deadline sẽ đánh "Quá hạn" cho cả task đã nộp/đã xong.
+    public static boolean requiresNullDeadline(String status) {
+        return COMPLETED.equals(status) || REVISION.equals(status);
+    }
+}

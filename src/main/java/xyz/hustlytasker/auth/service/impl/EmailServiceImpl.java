@@ -82,6 +82,23 @@ public class EmailServiceImpl implements EmailService {
         send(toEmail, subject, html, "WORKSPACE_INVITATION_RESPONSE");
     }
 
+    @Async
+    @Override
+    public void sendTaskAssignedEmail(String toEmail, String taskTitle, String workspaceName) {
+        String subject = "Bạn đã được giao một task mới trong " + workspaceName + " - HustlyTasker";
+        String html = "<p>Bạn đã được giao task mới có tiêu đề: <b>" + taskTitle + "</b> trong workspace <b>" + workspaceName + "</b>.</p>";
+        send(toEmail, subject, html, "TASK_ASSIGNED");
+    }
+
+    @Async
+    @Override
+    public void sendTaskCompletedEmail(String toEmail, String taskTitle, String workspaceName, java.math.BigDecimal wageVND) {
+        String subject = "Task đã hoàn tất và được duyệt - HustlyTasker";
+        String html = "<p>Task <b>" + taskTitle + "</b> trong workspace <b>" + workspaceName + "</b> đã được hoàn tất và duyệt.</p>"
+                + "<p>Số tiền công nhận được: <b>" + (wageVND != null ? wageVND.toPlainString() : "0") + " VND</b>.</p>";
+        send(toEmail, subject, html, "TASK_COMPLETED");
+    }
+
     private void send(String toEmail, String subject, String html, String type) {
         // Chỉ log loại email + người nhận, KHÔNG log nội dung (OTP, token, link chứa token).
         log.info("[EMAIL {}] Sending to: {}", type, toEmail);

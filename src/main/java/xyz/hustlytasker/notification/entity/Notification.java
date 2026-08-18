@@ -1,4 +1,4 @@
-package xyz.hustlytasker.tenant.notification.entity;
+package xyz.hustlytasker.notification.entity;
 
 import jakarta.persistence.*;
 import lombok.*;

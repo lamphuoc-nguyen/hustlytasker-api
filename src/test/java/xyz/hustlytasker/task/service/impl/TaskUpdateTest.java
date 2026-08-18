@@ -1,0 +1,185 @@
+package xyz.hustlytasker.task.service.impl;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskTransitionGuard;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Đường sửa thông tin task (`PATCH /tasks/{taskId}`, không đụng status/assignee).
+ *
+ * <p>Trọng tâm là bán biến "field null = giữ nguyên" mà chính comment của
+ * {@link UpdateTaskRequest} đã ghi trước khi có bất kỳ dòng code nào thực thi nó:
+ * {@code casUpdateDetails} là 1 câu SQL {@code UPDATE ... SET t.x = :x} thuần — không có ngữ nghĩa
+ * partial-update ở tầng đó, nên nếu service truyền thẳng field null từ request vào, request thiếu
+ * 1 field sẽ NULL HOÁ field đó trong DB thay vì giữ nguyên. Test này pin merge phải xảy ra ở service.
+ */
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class TaskUpdateTest {
+
+    private static final String WORKSPACE_ID = "ws-1";
+    private static final String ADMIN_ID = "admin-1";
+    private static final String TASK_ID = "task-1";
+    private static final LocalDateTime EXISTING_DEADLINE = LocalDateTime.of(2026, 9, 1, 0, 0);
+
+    @Mock private TaskRepository taskRepository;
+    @Mock private UserRepository userRepository;
+    @Mock private WorkspaceRepository workspaceRepository;
+    @Mock private WorkspaceMemberRepository workspaceMemberRepository;
+    @Mock private ClientRepository clientRepository;
+    @Mock private NotificationRepository notificationRepository;
+    @Mock private EmailService emailService;
+    @Mock private RateLimitService rateLimitService;
+    @Mock private WorkspaceAccessService workspaceAccessService;
+    @Mock private MonthlyRankRepository monthlyRankRepository;
+    @Mock private TaskTransitionGuard taskTransitionGuard;
+
+    @InjectMocks
+    private TaskServiceImpl taskService;
+
+    @BeforeEach
+    void setUp() {
+        when(workspaceRepository.findById(WORKSPACE_ID)).thenReturn(Optional.of(
+                Workspace.builder().name("Tháng 8/2026").profileId("p-1").status(WorkspaceStatus.ACTIVE).build()));
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId(ADMIN_ID, WORKSPACE_ID)).thenReturn(Optional.of(
+                WorkspaceMember.builder().userId(ADMIN_ID).workspaceId(WORKSPACE_ID).role(WorkspaceRole.ADMIN).build()));
+    }
+
+    private void givenTask() {
+        Task task = Task.builder()
+                .id(TASK_ID).title("Dựng video A").workspaceId(WORKSPACE_ID)
+                .status(TaskStatusCatalog.IN_PROGRESS)
+                .deadline(EXISTING_DEADLINE)
+                .type("Long form")
+                .value(new BigDecimal("100"))
+                .jobPriceUSD(new BigDecimal("50"))
+                .wageVND(new BigDecimal("500000"))
+                .exchangeRate(new BigDecimal("25300"))
+                .references("ref cũ")
+                .resources("resource cũ")
+                .notesVi("ghi chú cũ")
+                .notesEn("old note")
+                .fileLink("https://old.link")
+                .collectFilesLink("https://old-collect.link")
+                .isArchived(false)
+                .version(9)
+                .build();
+        when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task));
+        when(taskRepository.casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(), any(),
+                any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class)))
+                .thenReturn(1);
+    }
+
+    @Test
+    void updatingOnlyTheTitleKeepsEveryOtherFieldUntouched() {
+        givenTask();
+
+        taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
+                .title("Dựng video A (bản sửa)")
+                .version(9)
+                .build());
+
+        ArgumentCaptor<String> title = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
+        ArgumentCaptor<String> type = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<BigDecimal> wageVND = ArgumentCaptor.forClass(BigDecimal.class);
+        ArgumentCaptor<String> fileLink = ArgumentCaptor.forClass(String.class);
+
+        verify(taskRepository).casUpdateDetails(
+                anyString(), title.capture(), deadline.capture(), type.capture(),
+                any(), any(), wageVND.capture(), any(),
+                anyString(), anyString(), anyString(), anyString(), fileLink.capture(), anyString(), any(Integer.class));
+
+        assertEquals("Dựng video A (bản sửa)", title.getValue());
+        // Không gửi trong request ⇒ phải giữ nguyên giá trị cũ, KHÔNG bị null hoá.
+        assertEquals(EXISTING_DEADLINE, deadline.getValue());
+        assertEquals("Long form", type.getValue());
+        assertEquals(new BigDecimal("500000"), wageVND.getValue());
+        assertEquals("https://old.link", fileLink.getValue());
+    }
+
+    @Test
+    void updatingOnlyTheWageKeepsTheTitle() {
+        givenTask();
+
+        taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
+                .wageVND(new BigDecimal("900000"))
+                .version(9)
+                .build());
+
+        ArgumentCaptor<String> title = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<BigDecimal> wageVND = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(taskRepository).casUpdateDetails(
+                anyString(), title.capture(), any(), anyString(),
+                any(), any(), wageVND.capture(), any(),
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
+
+        assertEquals("Dựng video A", title.getValue(), "title không gửi ⇒ giữ nguyên");
+        assertEquals(new BigDecimal("900000"), wageVND.getValue());
+    }
+
+    @Test
+    void staleVersionIsRejected() {
+        givenTask();
+        when(taskRepository.casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(), any(),
+                any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class)))
+                .thenReturn(0);
+
+        AppException ex = assertThrows(AppException.class, () -> taskService.updateTask(ADMIN_ID, TASK_ID,
+                UpdateTaskRequest.builder().title("x").version(1).build()));
+
+        assertEquals(ErrorCode.TASK_VERSION_CONFLICT, ex.getErrorCode());
+    }
+
+    @Test
+    void aMemberCannotUpdateTaskDetails() {
+        givenTask();
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId("editor-1", WORKSPACE_ID)).thenReturn(Optional.of(
+                WorkspaceMember.builder().userId("editor-1").workspaceId(WORKSPACE_ID).role(WorkspaceRole.MEMBER).build()));
+
+        AppException ex = assertThrows(AppException.class, () -> taskService.updateTask("editor-1", TASK_ID,
+                UpdateTaskRequest.builder().title("x").version(9).build()));
+
+        assertEquals(ErrorCode.TASK_ACCESS_DENIED, ex.getErrorCode());
+        verify(taskRepository, never()).casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(),
+                any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
+    }
+}

@@ -1,0 +1,178 @@
+package xyz.hustlytasker.task.entity;
+
+import jakarta.persistence.*;
+import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import xyz.hustlytasker.common.entity.BaseEntity;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+// 43 cột đối chiếu trực tiếp với V1__baseline.sql:1515-1558 (nguồn Flyway, không phải checklist) —
+// checklist F04_TASK_LIFECYCLE_CHECKLIST.md ghi 44, chưa tìm ra cột lệch; chạy `\d "Task"` trên DB
+// thật trước khi tin tuyệt đối, đúng bài học Notification/LoginAttempt thiếu cột (F01/F03).
+@Entity
+@Table(name = "\"Task\"", schema = "public")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class Task extends BaseEntity {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    @Column(name = "id", updatable = false, nullable = false, columnDefinition = "text")
+    private String id;
+
+    @Column(name = "title", nullable = false, columnDefinition = "text")
+    private String title;
+
+    @Column(name = "deadline")
+    private LocalDateTime deadline;
+
+    @Builder.Default
+    @Column(name = "value", nullable = false, precision = 65, scale = 30)
+    private BigDecimal value = BigDecimal.ZERO;
+
+    // KHÔNG set default ở đây dù DB có DEFAULT 'Đang thực hiện' — Phát hiện #3 (checklist §2):
+    // status khởi tạo thật sự phụ thuộc có/không assignee (edge10/edge11), phải set tường minh ở service.
+    // Validate/so sánh giá trị này phải luôn đi qua TaskStatusCatalog (A2) — không string literal rải rác.
+    @Column(name = "status", nullable = false, columnDefinition = "text")
+    private String status;
+
+    @Builder.Default
+    @Column(name = "type", nullable = false, columnDefinition = "text")
+    private String type = "Short form";
+
+    @Column(name = "\"references\"", columnDefinition = "text")
+    private String references;
+
+    @Column(name = "resources", columnDefinition = "text")
+    private String resources;
+
+    @Column(name = "notes_vi", columnDefinition = "text")
+    private String notesVi;
+
+    @Column(name = "notes_en", columnDefinition = "text")
+    private String notesEn;
+
+    @Column(name = "\"fileLink\"", columnDefinition = "text")
+    private String fileLink;
+
+    @Column(name = "\"assigneeId\"", columnDefinition = "text")
+    private String assigneeId;
+
+    @Column(name = "\"productLink\"", columnDefinition = "text")
+    private String productLink;
+
+    @Builder.Default
+    @Column(name = "\"isPenalized\"", nullable = false)
+    private Boolean isPenalized = false;
+
+    @Builder.Default
+    @Column(name = "\"exchangeRate\"", precision = 65, scale = 30)
+    private BigDecimal exchangeRate = new BigDecimal("25300");
+
+    // B5: giá khách — chỉ admin thấy. Mask ở TaskFieldMasker trước khi trả ra mọi response.
+    @Builder.Default
+    @Column(name = "\"jobPriceUSD\"", precision = 65, scale = 30)
+    private BigDecimal jobPriceUSD = BigDecimal.ZERO;
+
+    // B5: cùng loại field-level auth với jobPriceUSD — chỉ admin thấy.
+    @Builder.Default
+    @Column(name = "\"profitVND\"", precision = 65, scale = 30)
+    private BigDecimal profitVND = BigDecimal.ZERO;
+
+    @Builder.Default
+    @Column(name = "\"wageVND\"", precision = 65, scale = 30)
+    private BigDecimal wageVND = BigDecimal.ZERO;
+
+    // A5: hoãn có chủ đích — map nhưng không set ở bất kỳ code path F04 nào (Project chưa có entity).
+    @Column(name = "\"projectId\"")
+    private Integer projectId;
+
+    // A5: NGOẠI LỆ không hoãn được — phải validate qua module client (Client.id là Integer, khác
+    // mọi FK khác của Task vốn là text/UUID).
+    @Column(name = "\"clientId\"")
+    private Integer clientId;
+
+    @Column(name = "\"collectFilesLink\"", columnDefinition = "text")
+    private String collectFilesLink;
+
+    // A5: hoãn có chủ đích — Agency chưa có entity.
+    @Column(name = "\"assignedAgencyId\"", columnDefinition = "text")
+    private String assignedAgencyId;
+
+    // A4: CAS thủ công, KHÔNG dùng @jakarta.persistence.Version — annotation đó sẽ khiến Hibernate
+    // tự ý can thiệp lock trên MỌI save(), xung đột với query CAS (UPDATE ... WHERE id=? AND version=?)
+    // tự viết ở repository. Mọi câu update Task phải tự tăng field này bằng tay.
+    @Builder.Default
+    @Column(name = "version", nullable = false)
+    private Integer version = 0;
+
+    // A5: hoãn có chủ đích — Invoice chưa có entity.
+    @Column(name = "\"invoiceId\"", columnDefinition = "text")
+    private String invoiceId;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
+    @Column(name = "\"invoiceStatus\"", nullable = false)
+    private InvoiceTaskStatus invoiceStatus = InvoiceTaskStatus.UNBILLED;
+
+    @Builder.Default
+    @Column(name = "\"isArchived\"", nullable = false)
+    private Boolean isArchived = false;
+
+    @Column(name = "\"workspaceId\"", columnDefinition = "text")
+    private String workspaceId;
+
+    // A5: hoãn có chủ đích — luồng client-portal chưa build.
+    @Column(name = "\"clientUserId\"", columnDefinition = "text")
+    private String clientUserId;
+
+    @Column(name = "\"frameNote\"", columnDefinition = "text")
+    private String frameNote;
+
+    @Column(name = "\"framePassword\"", columnDefinition = "text")
+    private String framePassword;
+
+    @Column(name = "\"frameUsername\"", columnDefinition = "text")
+    private String frameUsername;
+
+    @Column(name = "\"submissionFolder\"", columnDefinition = "text")
+    private String submissionFolder;
+
+    @Column(name = "\"profileId\"", columnDefinition = "text")
+    private String profileId;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
+    @Column(name = "\"claimSource\"", nullable = false)
+    private ClaimSource claimSource = ClaimSource.ADMIN;
+
+    @Column(name = "\"claimedAt\"")
+    private LocalDateTime claimedAt;
+
+    @Column(name = "duration", columnDefinition = "text")
+    private String duration;
+
+    @Column(name = "\"assignedById\"", columnDefinition = "text")
+    private String assignedById;
+
+    @Column(name = "\"clientFeedback\"", columnDefinition = "text")
+    private String clientFeedback;
+
+    @Column(name = "\"clientReview\"", columnDefinition = "text")
+    private String clientReview;
+
+    @Column(name = "\"clientReviewedAt\"")
+    private LocalDateTime clientReviewedAt;
+
+    // A5: hoãn có chủ đích — ERD ghi rõ "legacy Stream experiment, luôn null".
+    @Column(name = "\"currentVersionId\"", columnDefinition = "text")
+    private String currentVersionId;
+}

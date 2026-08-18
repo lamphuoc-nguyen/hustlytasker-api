@@ -36,4 +36,16 @@ public class NoOpEmailServiceImpl implements EmailService {
         log.warn("[DEV EMAIL - NOT SENT] Workspace invitation response for {} => workspace={}, target={}, accepted={}",
                 toEmail, workspaceName, targetUsername, accepted);
     }
+
+    @Override
+    public void sendTaskAssignedEmail(String toEmail, String taskTitle, String workspaceName) {
+        log.warn("[DEV EMAIL - NOT SENT] Task assigned for {} => task={}, workspace={}",
+                toEmail, taskTitle, workspaceName);
+    }
+
+    @Override
+    public void sendTaskCompletedEmail(String toEmail, String taskTitle, String workspaceName, java.math.BigDecimal wageVND) {
+        log.warn("[DEV EMAIL - NOT SENT] Task completed for {} => task={}, workspace={}, wageVND={}",
+                toEmail, taskTitle, workspaceName, wageVND);
+    }
 }

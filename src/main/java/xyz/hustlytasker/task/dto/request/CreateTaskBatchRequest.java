@@ -1,0 +1,57 @@
+package xyz.hustlytasker.task.dto.request;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import lombok.*;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+// B2 (Velox batch, message #15-22). skipInvalid: false = 1 row lỗi làm fail cả batch;
+// true = bỏ qua row hỏng, báo lại trong TaskBatchResultResponse.skipped.
+// ⚠️ Nhắc lại từ checklist B2: verifyWorkspaceAccess phải chạy TRƯỚC khi validate bất kỳ row nào —
+// diagram gốc đặt sai thứ tự (guard sau khi đã lộ "editor X có tồn tại trong workspace không" qua
+// lỗi validate), đừng dịch nguyên theo message #19.
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class CreateTaskBatchRequest {
+
+    @NotEmpty(message = "Batch phải có ít nhất 1 row")
+    @Valid
+    private List<Row> rows;
+
+    @Builder.Default
+    private boolean skipInvalid = false;
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class Row {
+
+        @NotBlank(message = "Title is required")
+        private String title;
+
+        private Integer clientId;
+
+        private String assigneeId;
+
+        private LocalDateTime deadline;
+
+        private String type;
+
+        private BigDecimal value;
+
+        private BigDecimal jobPriceUSD;
+
+        private BigDecimal wageVND;
+
+        private BigDecimal exchangeRate;
+    }
+}
