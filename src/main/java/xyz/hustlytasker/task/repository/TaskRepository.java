@@ -1,0 +1,129 @@
+package xyz.hustlytasker.task.repository;
+
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.task.entity.ClaimSource;
+import xyz.hustlytasker.task.entity.Task;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public interface TaskRepository extends JpaRepository<Task, String> {
+
+    // Probe pattern IDOR: lọc workspaceId ngay trong WHERE, task thật khác workspace và id ngẫu
+    // nhiên trả về cùng Optional.empty() — không cần check quyền sở hữu riêng ở service.
+    Optional<Task> findByIdAndWorkspaceId(String id, String workspaceId);
+
+    // B4 danh sách: status/assigneeId đều optional (COALESCE-style null-check ngay trong JPQL thay
+    // vì viết 4 derived method riêng cho từng tổ hợp filter).
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND (:status IS NULL OR t.status = :status) " +
+            "AND (:assigneeId IS NULL OR t.assigneeId = :assigneeId)")
+    Page<Task> findByWorkspaceIdWithFilters(@Param("workspaceId") String workspaceId,
+                                             @Param("status") String status,
+                                             @Param("assigneeId") String assigneeId,
+                                             Pageable pageable);
+
+    // D4 getCancelledTasks — KHÔNG lọc isArchived=false như trên, vì task đã huỷ luôn có
+    // isArchived=true (bất biến E2) nên bị chính filter đó loại mất.
+    Page<Task> findByWorkspaceIdAndStatus(String workspaceId, String status, Pageable pageable);
+
+    long countByWorkspaceIdAndStatusIn(String workspaceId, Collection<String> statuses);
+
+    // E5 cron: whitelist OVERDUE_ELIGIBLE lọc ở service sau khi load, không lọc trong query này —
+    // để tránh cron biết trước tập trạng thái Review (A2-A7) thuộc module khác.
+    List<Task> findByStatusAndDeadlineBefore(String status, LocalDateTime now);
+
+    // F1 rollover copy: task còn "sống" của workspace nguồn.
+    List<Task> findByWorkspaceIdAndStatusNotInAndIsArchivedFalse(String workspaceId, Collection<String> excludedStatuses);
+
+    // F2 hard-delete: TOÀN BỘ task của workspace, KHÔNG lọc isArchived — task đã huỷ/đã lưu trữ mới
+    // chính là phần tồn đọng nhiều nhất lúc hard-delete, dùng findByWorkspaceIdWithFilters ở đây là
+    // bỏ sót đúng tập cần dọn (query đó hardcode isArchived=false cho B4).
+    List<Task> findByWorkspaceId(String workspaceId);
+
+    // ---- CAS thủ công (A4) — mọi update Task đi qua 1 trong 3 method dưới, KHÔNG dùng save() cho
+    // update (chỉ dùng save()/insert cho tạo mới, lúc đó chưa có ai tranh version). clearAutomatically
+    // = true để findById ngay sau trong cùng transaction đọc lại state mới, không phải cache cũ
+    // (đúng khuôn WorkspaceInvitationRepository.casUpdateStatus, F03 C1). 0 row ⇒ TASK_VERSION_CONFLICT.
+    //
+    // @Transactional nằm ở ĐÂY chứ không chỉ ở service: query @Modifying bắt buộc phải chạy trong một
+    // transaction ghi, mà E5 (TaskDeadlineScheduler) gọi casUpdateStatus từ một method @Scheduled không
+    // có transaction nào — thiếu annotation này thì mọi lần cron chạy đều ném TransactionRequiredException,
+    // bị chính try/catch per-task nuốt mất, và cron "chạy xanh" mà không đánh dấu quá hạn được row nào.
+    // Propagation mặc định REQUIRED nên service đã @Transactional (D1/C1/C2) vẫn join transaction cũ như
+    // trước, còn cron thì mỗi task 1 transaction riêng — đúng khuôn per-item của WorkspaceHardDeleteScheduler.
+
+    // D1 (đổi status) / E1 (hoàn tất) / E2 (huỷ) / E3 (khôi phục) / E4 (reopen) — deadline/isArchived
+    // là giá trị ĐÍCH tường minh do service tính theo TaskStatusCatalog (D2: null hoá deadline khi
+    // vào Revision/Hoàn tất), không phải "giữ nguyên nếu null" — luôn truyền đủ, kể cả khi không đổi.
+    // productLink cùng quy tắc: D1 (Bước 8 bước 4) là nơi editor "nộp bài" — service tính giá trị đích
+    // (request nếu có, giữ nguyên task.getProductLink() nếu không) rồi luôn truyền đủ ở MỌI caller
+    // (E3 khôi phục, cron E5) chứ không chỉ D1, đúng khuôn deadline/isArchived ở trên.
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.status = :status, t.deadline = :deadline, t.isArchived = :isArchived, " +
+            "t.productLink = :productLink, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion")
+    int casUpdateStatus(@Param("id") String id,
+                         @Param("status") String status,
+                         @Param("deadline") LocalDateTime deadline,
+                         @Param("isArchived") boolean isArchived,
+                         @Param("productLink") String productLink,
+                         @Param("expectedVersion") int expectedVersion);
+
+    // C1 (assignTask) / C2 (thu hồi, gọi với assigneeId=null) — cùng lý do trên: service luôn tính
+    // đủ giá trị đích, kể cả claimSource/claimedAt không đổi.
+    // assignedById nằm trong câu này chứ không phải chỉ set lúc B1 tạo task: mọi notification của D1
+    // (TASK_STARTED/TASK_DELIVERED) đều gated trên assignedById != null và dùng nó làm người nhận, nên
+    // task được giao qua C1 mà không ghi lại "ai giao" là câm lặng toàn bộ vòng đời sau đó.
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.assigneeId = :assigneeId, t.status = :status, " +
+            "t.claimSource = :claimSource, t.claimedAt = :claimedAt, t.assignedById = :assignedById, " +
+            "t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion")
+    int casAssign(@Param("id") String id,
+                  @Param("assigneeId") String assigneeId,
+                  @Param("status") String status,
+                  @Param("claimSource") ClaimSource claimSource,
+                  @Param("claimedAt") LocalDateTime claimedAt,
+                  @Param("assignedById") String assignedById,
+                  @Param("expectedVersion") int expectedVersion);
+
+    // Sửa thông tin task (UpdateTaskRequest) — KHÔNG đụng status/assignee, 2 việc đó có CAS riêng ở
+    // trên với guard riêng (D1/C1/C2).
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.title = :title, t.deadline = :deadline, t.type = :type, " +
+            "t.value = :value, t.jobPriceUSD = :jobPriceUSD, t.wageVND = :wageVND, " +
+            "t.exchangeRate = :exchangeRate, t.references = :references, t.resources = :resources, " +
+            "t.notesVi = :notesVi, t.notesEn = :notesEn, t.fileLink = :fileLink, " +
+            "t.collectFilesLink = :collectFilesLink, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion")
+    int casUpdateDetails(@Param("id") String id,
+                          @Param("title") String title,
+                          @Param("deadline") LocalDateTime deadline,
+                          @Param("type") String type,
+                          @Param("value") BigDecimal value,
+                          @Param("jobPriceUSD") BigDecimal jobPriceUSD,
+                          @Param("wageVND") BigDecimal wageVND,
+                          @Param("exchangeRate") BigDecimal exchangeRate,
+                          @Param("references") String references,
+                          @Param("resources") String resources,
+                          @Param("notesVi") String notesVi,
+                          @Param("notesEn") String notesEn,
+                          @Param("fileLink") String fileLink,
+                          @Param("collectFilesLink") String collectFilesLink,
+                          @Param("expectedVersion") int expectedVersion);
+}

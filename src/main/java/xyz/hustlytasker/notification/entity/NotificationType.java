@@ -1,4 +1,4 @@
-package xyz.hustlytasker.tenant.notification.entity;
+package xyz.hustlytasker.notification.entity;
 
 // TODO(P7): di dời nguyên package xyz.hustlytasker.tenant.notification sang module notification khi P7 build.
 // Đầy đủ 18 giá trị của native Postgres enum "NotificationType" (V1__baseline.sql) để giữ DB parity —

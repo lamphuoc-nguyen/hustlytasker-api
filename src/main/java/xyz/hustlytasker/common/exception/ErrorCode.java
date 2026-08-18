@@ -96,7 +96,42 @@ public enum ErrorCode {
     PROFILE_LAST_OWNER(1123, "Không thể thực hiện vì đây là OWNER duy nhất còn lại của Profile", HttpStatus.BAD_REQUEST),
     // F03-2: caller đã được xác nhận ADMIN+ của Profile tồn tại thật, nhưng target có quyền CAO HƠN
     // caller (điển hình: ADMIN thao tác lên OWNER) — business info hợp lệ để lộ, không phải IDOR.
-    PROFILE_TARGET_OUTRANKS_CALLER(1124, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN);
+    PROFILE_TARGET_OUTRANKS_CALLER(1124, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN),
+
+    // Lỗi Task lifecycle (F04) - tiếp số từ 1124, đúng A11 checklist F04.
+    // Dùng chung cho "taskId không tồn tại" và "task thuộc workspace khác" — cùng nguyên tắc
+    // IDOR-generic C5/D-phase của F02/F03.
+    TASK_NOT_FOUND(1125, "Task không tồn tại", HttpStatus.NOT_FOUND),
+    // Dùng chung cho "không phải member Workspace" và "role không đủ" trên task đã xác nhận tồn tại.
+    TASK_ACCESS_DENIED(1126, "Không có quyền truy cập Task này", HttpStatus.FORBIDDEN),
+    // A2/D1 bước 1: status không nằm trong TaskStatusCatalog.VALID (kể cả giá trị legacy đọc được
+    // nhưng không được phép ghi mới).
+    TASK_INVALID_STATUS(1127, "Trạng thái task không hợp lệ", HttpStatus.BAD_REQUEST),
+    // A4: CAS UPDATE ... WHERE id=? AND version=? trả 0 row — task đã bị sửa bởi request khác.
+    TASK_VERSION_CONFLICT(1128, "Task đã bị thay đổi bởi thao tác khác, vui lòng tải lại", HttpStatus.CONFLICT),
+    // D1 bước 2 (message #36): non-admin chỉ được sửa status của task đang giao cho chính mình.
+    TASK_NOT_ASSIGNEE(1129, "Bạn không phải người được giao Task này", HttpStatus.FORBIDDEN),
+    // D1 bước 3 (message #37, guard H3 + HT-016): non-admin không được đổi sang status terminal
+    // hoặc client-facing.
+    TASK_ADMIN_ONLY_STATUS(1130, "Chỉ admin được chuyển Task sang trạng thái này", HttpStatus.FORBIDDEN),
+    // B1/C1: assigneeId được chỉ định không phải thành viên của Workspace.
+    TASK_ASSIGNEE_NOT_IN_WORKSPACE(1131, "Người được giao không thuộc Workspace này", HttpStatus.BAD_REQUEST),
+    // A7/C1 (message #26-27): assignee đang bị "phạt thẻ đỏ" Rank D (MonthlyRank), chặn giao task mới.
+    TASK_ASSIGNEE_RANK_BLOCKED(1132, "Không thể giao task cho người dùng đang bị khoá do Rank D", HttpStatus.BAD_REQUEST),
+    // A5/B1 (message #6): clientId không thuộc đúng profile hoặc không tồn tại trong module client.
+    TASK_CLIENT_INVALID(1133, "Client không hợp lệ", HttpStatus.BAD_REQUEST),
+    // B2: 1 row trong batch không hợp lệ (thiếu title, giá âm, type sai...) — dùng khi skipInvalid=false
+    // (cả batch fail) hoặc để ghi lý do vào TaskBatchResultResponse.skipped khi skipInvalid=true.
+    TASK_BATCH_ROW_INVALID(1134, "Row không hợp lệ trong batch", HttpStatus.BAD_REQUEST),
+    // E3 (restoreCancelledTask): task nguồn không ở trạng thái "Đã huỷ", không thể khôi phục.
+    TASK_NOT_CANCELLED(1135, "Task hiện không ở trạng thái đã huỷ", HttpStatus.BAD_REQUEST),
+    // D1 (Bước 8 bước 4, message #16 "editor nộp productLink (isUserDelivery)"): chuyển Đang thực
+    // hiện → Revision mà không kèm productLink là "nộp bài" không có gì để nộp — admin nhận task ở
+    // Revision sẽ không có link nào để duyệt. Bắt buộc ở đúng transition này, không phải mọi lần đổi status.
+    TASK_PRODUCT_LINK_REQUIRED(1136, "Cần cung cấp productLink khi nộp sản phẩm (Đang thực hiện → Revision)", HttpStatus.BAD_REQUEST),
+    // B3 (Bước 8 bước 5): manualGraph rỗng hoặc null — legacy dùng Zod hookGraphSchema, ta không có
+    // schema gốc để dịch 1:1 nên chỉ validate cấu trúc tối thiểu (xem comment ở TaskServiceImpl.saveRawFootage).
+    TASK_RAW_FOOTAGE_INVALID(1137, "manualGraph không hợp lệ", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
