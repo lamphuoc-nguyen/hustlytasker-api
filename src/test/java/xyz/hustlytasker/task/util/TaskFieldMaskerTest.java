@@ -12,6 +12,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * G4 + B5: field-level authorization — `jobPriceUSD` (giá khách) và `profitVND` chỉ admin được thấy.
  * Dạng guard này chưa từng có ở F01/F02/F03 (mọi guard trước đều ở mức endpoint), và một endpoint
  * quên mask là lộ giá khách — nên masker phải đúng ở cả 2 overload.
+ *
+ * C1-mask (audit F05 2026-08-19): `framePassword`/`frameUsername` là credential Frame.io, chỉ admin
+ * hoặc chính assignee HIỆN TẠI của task được thấy — trước bản vá này {@code getTask} trả nguyên 2
+ * field đó cho mọi MEMBER của workspace, kể cả người không liên quan đến task.
  */
 class TaskFieldMaskerTest {
 
@@ -21,6 +25,8 @@ class TaskFieldMaskerTest {
                 .jobPriceUSD(new BigDecimal("120.00"))
                 .profitVND(new BigDecimal("1500000"))
                 .wageVND(new BigDecimal("800000"))
+                .framePassword("s3cr3t")
+                .frameUsername("frame_login")
                 .build();
     }
 
@@ -34,7 +40,7 @@ class TaskFieldMaskerTest {
 
     @Test
     void nonAdminLosesClientPriceAndProfitOnDetail() {
-        TaskResponse masked = TaskFieldMasker.mask(detail(), false);
+        TaskResponse masked = TaskFieldMasker.mask(detail(), false, false);
         assertNull(masked.getJobPriceUSD());
         assertNull(masked.getProfitVND());
     }
@@ -48,23 +54,41 @@ class TaskFieldMaskerTest {
 
     @Test
     void adminKeepsEveryField() {
-        TaskResponse masked = TaskFieldMasker.mask(detail(), true);
+        TaskResponse masked = TaskFieldMasker.mask(detail(), true, false);
         assertEquals(new BigDecimal("120.00"), masked.getJobPriceUSD());
         assertEquals(new BigDecimal("1500000"), masked.getProfitVND());
+        assertEquals("s3cr3t", masked.getFramePassword());
+        assertEquals("frame_login", masked.getFrameUsername());
     }
 
     @Test
     void maskingDoesNotTouchOtherFields() {
-        // Chỉ 2 field của B5 bị che — mask nhầm sang field khác thì editor mất luôn thông tin
-        // hợp lệ của chính mình (wageVND là tiền công của editor, không phải giá khách).
-        TaskResponse masked = TaskFieldMasker.mask(detail(), false);
+        // Chỉ jobPriceUSD/profitVND/framePassword/frameUsername bị che — mask nhầm sang field khác
+        // thì editor mất luôn thông tin hợp lệ của chính mình (wageVND là tiền công, không phải giá khách).
+        TaskResponse masked = TaskFieldMasker.mask(detail(), false, false);
         assertEquals("t1", masked.getId());
         assertEquals(new BigDecimal("800000"), masked.getWageVND());
     }
 
     @Test
+    void nonAdminNonOwnerLosesFrameCredentials() {
+        // Ca lỗ hổng thật: MEMBER của workspace nhưng KHÔNG phải assignee của task này.
+        TaskResponse masked = TaskFieldMasker.mask(detail(), false, false);
+        assertNull(masked.getFramePassword());
+        assertNull(masked.getFrameUsername());
+    }
+
+    @Test
+    void nonAdminOwnerKeepsFrameCredentials() {
+        // Editor đang thật sự làm task này (assignee) vẫn phải đăng nhập được Frame.io.
+        TaskResponse masked = TaskFieldMasker.mask(detail(), false, true);
+        assertEquals("s3cr3t", masked.getFramePassword());
+        assertEquals("frame_login", masked.getFrameUsername());
+    }
+
+    @Test
     void nullResponseStaysNull() {
-        assertNull(TaskFieldMasker.mask((TaskResponse) null, false));
+        assertNull(TaskFieldMasker.mask((TaskResponse) null, false, false));
         assertNull(TaskFieldMasker.mask((TaskListItemResponse) null, true));
     }
 }

@@ -203,8 +203,8 @@ public class TaskServiceImpl implements TaskService {
 
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
-        // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask.
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true);
+        // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask, isOwner không còn ý nghĩa.
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
     }
 
     @Override
@@ -308,7 +308,12 @@ public class TaskServiceImpl implements TaskService {
     @Transactional(readOnly = true)
     public TaskResponse getTask(String callerUserId, String taskId) {
         TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin());
+        // C1-mask (audit F05 2026-08-19): endpoint này chỉ đòi MEMBER của workspace, không đòi caller
+        // là assignee — nên trước bản vá này MỌI member đọc được framePassword/frameUsername của MỌI
+        // task trong workspace, kể cả task người khác đang giữ. isOwner = caller đúng là assignee HIỆN
+        // TẠI; task chưa ai claim (assigneeId null) cũng không lộ credential cho ai xem trước.
+        boolean isOwner = callerUserId.equals(ctx.task().getAssigneeId());
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin(), isOwner);
     }
 
     // G3 (IDOR): mọi endpoint /tasks/{taskId} phải trả về CÙNG một response cho "taskId không tồn tại"
@@ -626,7 +631,10 @@ public class TaskServiceImpl implements TaskService {
         sendDeliveryOrStartEvents(callerUserId, task, updatedTask, request.getNotes());
 
         TaskResponse res = TaskResponse.fromEntity(updatedTask);
-        return TaskFieldMasker.mask(res, isAdmin);
+        // C1-mask: caller ở đây có thể là chính assignee (MEMBER tự đổi status task của mình) — họ
+        // vẫn phải thấy credential của task họ đang làm, chỉ non-owner mới bị che.
+        boolean isOwner = callerUserId.equals(updatedTask.getAssigneeId());
+        return TaskFieldMasker.mask(res, isAdmin, isOwner);
     }
 
     @Override
@@ -681,7 +689,8 @@ public class TaskServiceImpl implements TaskService {
             }
         }
 
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true);
+        // ADMIN-only path (loadTaskForCaller ADMIN ở đầu method) — isOwner không còn ý nghĩa.
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true, true);
     }
 
     @Override
