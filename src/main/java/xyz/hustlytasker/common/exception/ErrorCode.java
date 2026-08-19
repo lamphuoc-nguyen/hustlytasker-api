@@ -131,7 +131,11 @@ public enum ErrorCode {
     TASK_PRODUCT_LINK_REQUIRED(1136, "Cần cung cấp productLink khi nộp sản phẩm (Đang thực hiện → Revision)", HttpStatus.BAD_REQUEST),
     // B3 (Bước 8 bước 5): manualGraph rỗng hoặc null — legacy dùng Zod hookGraphSchema, ta không có
     // schema gốc để dịch 1:1 nên chỉ validate cấu trúc tối thiểu (xem comment ở TaskServiceImpl.saveRawFootage).
-    TASK_RAW_FOOTAGE_INVALID(1137, "manualGraph không hợp lệ", HttpStatus.BAD_REQUEST);
+    TASK_RAW_FOOTAGE_INVALID(1137, "manualGraph không hợp lệ", HttpStatus.BAD_REQUEST),
+    // PATCH /tasks/{taskId}: title là partial-update (null = giữ nguyên), nên @NotBlank không dùng
+    // được ở DTO — chuỗi toàn khoảng trắng vẫn lọt qua bean validation rồi bị trim() thành "" và xoá
+    // trắng title trong DB. B1/B2 chặn bằng @NotBlank, đường sửa task chặn bằng mã này.
+    TASK_TITLE_REQUIRED(1138, "Title không được để trống", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

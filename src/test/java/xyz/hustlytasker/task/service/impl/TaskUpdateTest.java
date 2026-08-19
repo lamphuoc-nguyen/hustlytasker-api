@@ -35,6 +35,7 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -84,9 +85,13 @@ class TaskUpdateTest {
     }
 
     private void givenTask() {
+        givenTaskWithStatus(TaskStatusCatalog.IN_PROGRESS);
+    }
+
+    private void givenTaskWithStatus(String status) {
         Task task = Task.builder()
                 .id(TASK_ID).title("Dựng video A").workspaceId(WORKSPACE_ID)
-                .status(TaskStatusCatalog.IN_PROGRESS)
+                .status(status)
                 .deadline(EXISTING_DEADLINE)
                 .type("Long form")
                 .value(new BigDecimal("100"))
@@ -154,6 +159,84 @@ class TaskUpdateTest {
 
         assertEquals("Dựng video A", title.getValue(), "title không gửi ⇒ giữ nguyên");
         assertEquals(new BigDecimal("900000"), wageVND.getValue());
+    }
+
+    /**
+     * "null = giữ nguyên" là ngữ nghĩa của partial update, KHÔNG phải "chuỗi rỗng cũng giữ nguyên":
+     * title toàn khoảng trắng qua được {@code @Size} rồi bị {@code trim()} thành "" và xoá trắng
+     * title trong DB. B1/B2 chặn bằng {@code @NotBlank}, đường này phải chặn tường minh ở service.
+     */
+    @Test
+    void aBlankTitleIsRejectedInsteadOfWipingTheExistingOne() {
+        givenTask();
+
+        AppException ex = assertThrows(AppException.class, () -> taskService.updateTask(ADMIN_ID, TASK_ID,
+                UpdateTaskRequest.builder().title("   ").version(9).build()));
+
+        assertEquals(ErrorCode.TASK_TITLE_REQUIRED, ex.getErrorCode());
+        verify(taskRepository, never()).casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(),
+                any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
+    }
+
+    /**
+     * D2 × path sửa task: task đang ở {@code Hoàn tất}/{@code Revision} phải giữ {@code deadline = null}
+     * dù request có gửi deadline — nếu không, đường sửa thông tin trở thành cách đặt lại deadline cho
+     * task đã xong, đúng thứ D2 sinh ra để chặn ở mọi đường đổi status.
+     */
+    @Test
+    void deadlineStaysNullWhenTheTaskIsCompleted() {
+        givenTaskWithStatus(TaskStatusCatalog.COMPLETED);
+
+        taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
+                .deadline(LocalDateTime.of(2026, 12, 31, 23, 59))
+                .version(9)
+                .build());
+
+        ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(taskRepository).casUpdateDetails(anyString(), anyString(), deadline.capture(), anyString(),
+                any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(Integer.class));
+
+        assertNull(deadline.getValue(), "task Hoàn tất không được nhận lại deadline qua đường sửa task");
+    }
+
+    @Test
+    void deadlineStaysNullWhenTheTaskIsInRevision() {
+        givenTaskWithStatus(TaskStatusCatalog.REVISION);
+
+        taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
+                .deadline(LocalDateTime.of(2026, 12, 31, 23, 59))
+                .version(9)
+                .build());
+
+        ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(taskRepository).casUpdateDetails(anyString(), anyString(), deadline.capture(), anyString(),
+                any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(Integer.class));
+
+        assertNull(deadline.getValue(), "task Revision không được nhận lại deadline qua đường sửa task");
+    }
+
+    /**
+     * Mặt còn lại của D2 — luật chỉ áp cho 2 status đó, mọi status khác vẫn sửa deadline bình thường.
+     * Không có case này thì "luôn null hoá deadline" cũng làm 2 test trên xanh.
+     */
+    @Test
+    void deadlineIsStillEditableWhileTheTaskIsInProgress() {
+        givenTask();
+        LocalDateTime requested = LocalDateTime.of(2026, 12, 31, 23, 59);
+
+        taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
+                .deadline(requested)
+                .version(9)
+                .build());
+
+        ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(taskRepository).casUpdateDetails(anyString(), anyString(), deadline.capture(), anyString(),
+                any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(Integer.class));
+
+        assertEquals(requested, deadline.getValue());
     }
 
     @Test

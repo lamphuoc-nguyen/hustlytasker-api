@@ -163,8 +163,23 @@ public class TaskServiceImpl implements TaskService {
         // request thiếu 1 field sẽ NULL HOÁ field đó trong DB — đúng loại lỗi "comment nói một đằng,
         // code làm một nẻo" mà DTO của chính request này đã cảnh báo trước ("Mọi field null = giữ
         // nguyên giá trị cũ") nhưng chưa từng có code thực thi lời cảnh báo đó.
+        // "null = giữ nguyên" KHÔNG có nghĩa là "chuỗi rỗng cũng giữ nguyên": title toàn khoảng trắng
+        // lọt qua @Size rồi bị trim() thành "" và xoá trắng title trong DB. B1/B2 chặn bằng @NotBlank,
+        // ở đây @NotBlank dùng không được (null là hợp lệ và mang nghĩa "không sửa"), nên chặn tường minh.
+        if (request.getTitle() != null && request.getTitle().trim().isEmpty()) {
+            throw new AppException(ErrorCode.TASK_TITLE_REQUIRED);
+        }
+
         String title = request.getTitle() != null ? request.getTitle().trim() : task.getTitle();
         LocalDateTime deadline = request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
+        // D2 (rule "deadline null khi Revision/Hoàn tất" × path sửa task): endpoint này không đổi status
+        // nên status hiện tại của task là status hiệu lực — nếu nó đã thuộc nhóm phải null deadline thì
+        // không đường nào được đặt lại deadline cho nó, kể cả đường sửa thông tin. Derive chứ không
+        // reject, cùng lý do C4 ở D1: luật thuộc về status, giữ ở một chỗ (TaskStatusCatalog) và mọi
+        // path áp lại, thay vì bắt client tự biết task đang ở trạng thái nào mà bỏ field ra khỏi request.
+        if (TaskStatusCatalog.requiresNullDeadline(task.getStatus())) {
+            deadline = null;
+        }
         String type = request.getType() != null ? request.getType() : task.getType();
         BigDecimal value = request.getValue() != null ? request.getValue() : task.getValue();
         BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : task.getJobPriceUSD();
