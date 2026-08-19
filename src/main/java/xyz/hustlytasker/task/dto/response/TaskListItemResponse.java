@@ -22,6 +22,9 @@ public class TaskListItemResponse {
     private Integer clientId;
     private String workspaceId;
     private BigDecimal jobPriceUSD;
+    // TODO(F14): KHÔNG code path nào của F04 ghi cột này — mọi Task do API tạo ra đều mang
+    // profitVND = 0. Công thức lợi nhuận là luật tài chính, lấy từ diagram F14 · Finance &
+    // invoice chứ không suy đoán ở đây. Cho tới lúc đó đừng hiển thị field này như số thật.
     private BigDecimal profitVND;
     private Boolean isArchived;
     private Boolean isPenalized;
