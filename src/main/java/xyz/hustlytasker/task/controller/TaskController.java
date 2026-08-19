@@ -1,0 +1,161 @@
+package xyz.hustlytasker.task.controller;
+
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import xyz.hustlytasker.common.dto.response.ApiResponse;
+import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
+import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
+import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
+import xyz.hustlytasker.task.dto.request.SaveHookGraphRequest;
+import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
+import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
+import xyz.hustlytasker.task.dto.response.TaskBatchResultResponse;
+import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
+import xyz.hustlytasker.task.dto.response.TaskRawFootageResponse;
+import xyz.hustlytasker.task.dto.response.TaskResponse;
+import xyz.hustlytasker.task.service.TaskService;
+
+@RestController
+@RequiredArgsConstructor
+@Tag(name = "Task API", description = "Quản lý vòng đời Task và batch creation")
+public class TaskController {
+
+    private final TaskService taskService;
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/tasks")
+    @Operation(summary = "Tạo mới một Task đơn lẻ (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskResponse>> createTask(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody CreateTaskRequest request
+    ) {
+        TaskResponse response = taskService.createTask(userId, workspaceId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/tasks/batch")
+    @Operation(summary = "Tạo hàng loạt Task - Velox Batch (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskBatchResultResponse>> createTaskBatch(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody CreateTaskBatchRequest request
+    ) {
+        TaskBatchResultResponse response = taskService.createTaskBatch(userId, workspaceId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/tasks")
+    @Operation(summary = "Liệt kê danh sách Task của Workspace có phân trang và bộ lọc (yêu cầu MEMBER+)")
+    public ResponseEntity<ApiResponse<Page<TaskListItemResponse>>> getTasks(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String assigneeId,
+            Pageable pageable
+    ) {
+        Page<TaskListItemResponse> response = taskService.getTasks(userId, workspaceId, status, assigneeId, pageable);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/api/v1/tasks/{taskId}")
+    @Operation(summary = "Lấy chi tiết Task theo ID (yêu cầu MEMBER+ của Workspace tương ứng)")
+    public ResponseEntity<ApiResponse<TaskResponse>> getTask(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        TaskResponse response = taskService.getTask(userId, taskId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    // Sửa thông tin task — KHÔNG đụng status/assignee, 2 việc đó có endpoint riêng (D1/C1/C2) với
+    // guard riêng. ADMIN+ vì phần lớn field sửa được (jobPriceUSD/wageVND) là dữ liệu B5 che theo role.
+    @PatchMapping("/api/v1/tasks/{taskId}")
+    @Operation(summary = "Sửa thông tin Task (title/deadline/giá/ghi chú...) — không đổi status/assignee (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskResponse>> updateTask(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody UpdateTaskRequest request
+    ) {
+        TaskResponse response = taskService.updateTask(userId, taskId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/api/v1/tasks/{taskId}/assignee")
+    @Operation(summary = "Giao Task cho editor (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskResponse>> assignTask(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody AssignTaskRequest request
+    ) {
+        TaskResponse response = taskService.assignTask(userId, taskId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    // version đi qua query param vì DELETE không mang body — vẫn bắt buộc, cùng hợp đồng CAS (A4)
+    // với PATCH assignee và PATCH status.
+    @DeleteMapping("/api/v1/tasks/{taskId}/assignee")
+    @Operation(summary = "Thu hồi Task / hủy giao editor (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskResponse>> unassignTask(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestParam Integer version
+    ) {
+        TaskResponse response = taskService.unassignTask(userId, taskId, version);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/api/v1/tasks/{taskId}/status")
+    @Operation(summary = "Cập nhật trạng thái Task (yêu cầu quyền phù hợp theo vai trò)")
+    public ResponseEntity<ApiResponse<TaskResponse>> updateTaskStatus(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody UpdateTaskStatusRequest request
+    ) {
+        TaskResponse response = taskService.updateTaskStatus(userId, taskId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    // E3 khôi phục task đã huỷ. Không có body: status đích không do client chọn mà suy từ assignee
+    // (C4), nên tham số duy nhất cần là version cho CAS.
+    @PostMapping("/api/v1/tasks/{taskId}/restore")
+    @Operation(summary = "Khôi phục Task đã huỷ — status quay về Nhận task/Đang đợi giao tuỳ assignee (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskResponse>> restoreCancelledTask(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestParam Integer version
+    ) {
+        TaskResponse response = taskService.restoreCancelledTask(userId, taskId, version);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    // B3 — quan hệ 1-1 với Task (upsert): gọi lại endpoint này với manualGraph khác là GHI ĐÈ bản cũ,
+    // không tạo thêm bản ghi. Endpoint riêng, không nhét vào B1/B2 (1 endpoint làm 1 việc).
+    @PostMapping("/api/v1/tasks/{taskId}/raw-footage")
+    @Operation(summary = "Lưu Multi-Hook Map thủ công (manualGraph) cho Task — upsert (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskRawFootageResponse>> saveRawFootage(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody SaveHookGraphRequest request
+    ) {
+        TaskRawFootageResponse response = taskService.saveRawFootage(userId, taskId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/tasks/cancelled")
+    @Operation(summary = "Lấy danh sách các Task đã hủy của Workspace (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<Page<TaskListItemResponse>>> getCancelledTasks(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            Pageable pageable
+    ) {
+        Page<TaskListItemResponse> response = taskService.getCancelledTasks(userId, workspaceId, pageable);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+}

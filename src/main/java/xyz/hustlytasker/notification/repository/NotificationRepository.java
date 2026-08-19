@@ -1,8 +1,8 @@
-package xyz.hustlytasker.tenant.notification.repository;
+package xyz.hustlytasker.notification.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
-import xyz.hustlytasker.tenant.notification.entity.Notification;
+import xyz.hustlytasker.notification.entity.Notification;
 
 // TODO(P7): di dời nguyên package xyz.hustlytasker.tenant.notification sang module notification khi P7 build.
 @Repository

@@ -1,0 +1,823 @@
+package xyz.hustlytasker.task.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.notification.entity.Notification;
+import xyz.hustlytasker.notification.entity.NotificationType;
+import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
+import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
+import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
+import xyz.hustlytasker.task.dto.request.SaveHookGraphRequest;
+import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
+import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
+import xyz.hustlytasker.task.dto.response.TaskBatchResultResponse;
+import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
+import xyz.hustlytasker.task.dto.response.TaskRawFootageResponse;
+import xyz.hustlytasker.task.dto.response.TaskResponse;
+import xyz.hustlytasker.task.entity.ClaimSource;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskRawFootage;
+import xyz.hustlytasker.task.rank.entity.MonthlyRank;
+import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.task.util.TaskFieldMasker;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static xyz.hustlytasker.tenant.entity.WorkspaceStatus.ACTIVE;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class TaskServiceImpl implements TaskService {
+
+    // Cùng logger nghiệp vụ với F02/F03 (`WorkspaceServiceImpl`) — mọi thay đổi vòng đời đáng kiểm toán
+    // ghi về một chỗ. F04-12: B1/B2/C1/C2/E1/E2/E3 đã có (2026-08-18); D1's các nhánh "đổi status khác"
+    // (vd. resume sau feedback) vẫn không audit — chỉ 2 đích terminal (Hoàn tất/Đã huỷ) mới đáng kiểm
+    // toán riêng, còn lại là chuyển tiếp nội bộ giữa các trạng thái không terminal.
+    private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
+
+    private final TaskRepository taskRepository;
+    private final UserRepository userRepository;
+    private final WorkspaceRepository workspaceRepository;
+    private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final ClientRepository clientRepository;
+    private final NotificationRepository notificationRepository;
+    private final EmailService emailService;
+    private final RateLimitService rateLimitService;
+    private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
+    private final MonthlyRankRepository monthlyRankRepository;
+    private final TaskRawFootageRepository taskRawFootageRepository;
+    // Bean Spring auto-config (Jackson 3, `tools.jackson.databind.ObjectMapper`) — KHÔNG PHẢI
+    // com.fasterxml.jackson.databind.ObjectMapper (Jackson 2, chỉ có mặt trên classpath vì
+    // jjwt-jackson kéo theo cho JWT signing). Xem PROJECT_STATE.md §1 F01-7 cho bối cảnh đầy đủ.
+    private final ObjectMapper objectMapper;
+    private final xyz.hustlytasker.task.util.TaskTransitionGuard taskTransitionGuard;
+    @Override
+    @Transactional
+    public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
+        // Rate limit check
+        if (!rateLimitService.isTaskCreateAllowed(callerUserId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        // Verify caller is ADMIN+ in workspace
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+
+        Workspace workspace = loadActiveWorkspace(workspaceId);
+
+        // Validate client if present
+        if (request.getClientId() != null) {
+            clientRepository.findByIdAndProfileId(request.getClientId(), workspace.getProfileId())
+                    .orElseThrow(() -> new AppException(ErrorCode.TASK_CLIENT_INVALID));
+        }
+
+        // Validate assignee if present
+        if (request.getAssigneeId() != null) {
+            workspaceMemberRepository.findByUserIdAndWorkspaceId(request.getAssigneeId(), workspaceId)
+                    .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
+        }
+
+        // Build entity
+        Task.TaskBuilder builder = Task.builder()
+                .title(request.getTitle().trim())
+                .clientId(request.getClientId())
+                .assigneeId(request.getAssigneeId())
+                .deadline(request.getDeadline())
+                .type(request.getType() != null ? request.getType() : "Short form")
+                .value(request.getValue() != null ? request.getValue() : BigDecimal.ZERO)
+                .jobPriceUSD(request.getJobPriceUSD() != null ? request.getJobPriceUSD() : BigDecimal.ZERO)
+                .wageVND(request.getWageVND() != null ? request.getWageVND() : BigDecimal.ZERO)
+                .exchangeRate(request.getExchangeRate() != null ? request.getExchangeRate() : new BigDecimal("25300"))
+                .references(request.getReferences())
+                .resources(request.getResources())
+                .notesVi(request.getNotesVi())
+                .notesEn(request.getNotesEn())
+                .fileLink(request.getFileLink())
+                .collectFilesLink(request.getCollectFilesLink())
+                .workspaceId(workspaceId)
+                .profileId(workspace.getProfileId())
+                .isArchived(false)
+                .isPenalized(false)
+                .claimSource(ClaimSource.ADMIN)
+                .version(0);
+
+        // C4: status khởi tạo suy từ assignee qua đúng một helper dùng chung (B1/B2/C1/C2/D1) — và set
+        // tường minh, không dựa vào DB default 'Đang thực hiện' (Phát hiện #3, checklist §2).
+        builder.status(TaskStatusCatalog.statusForAssignee(request.getAssigneeId()));
+        if (request.getAssigneeId() != null) {
+            builder.claimedAt(LocalDateTime.now());
+            builder.assignedById(callerUserId);
+        }
+
+        Task task = taskRepository.save(builder.build());
+
+        // F04-12 (audit half): B1 tạo task chưa từng có dòng audit nào, khác F02/F03 log mọi thay đổi
+        // vòng đời. Đặt NGOÀI khối fire-and-forget bên dưới — cùng lý do E1 (§7.6 CODE_REVIEW_FINDINGS):
+        // 1 lần notification/email lỗi không được xoá luôn dấu vết kiểm toán việc tạo task.
+        AUDIT_LOG.info("event=TASK_CREATE userId={} taskId={} workspaceId={} assigneeId={}",
+                callerUserId, task.getId(), workspaceId, task.getAssigneeId());
+
+        // Notify and email (fire-and-forget, try-catch)
+        if (task.getAssigneeId() != null) {
+            sendAssignmentNotificationAndEmail(task, workspace);
+        }
+
+        return TaskResponse.fromEntity(task);
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        loadActiveWorkspace(task.getWorkspaceId());
+
+        // "Field null = giữ nguyên" (partial update) — casUpdateDetails không có ngữ nghĩa đó ở tầng
+        // SQL (SET t.x = :x luôn ghi đè), nên merge phải làm ở đây trước khi gọi CAS. Trước bản vá này
+        // request thiếu 1 field sẽ NULL HOÁ field đó trong DB — đúng loại lỗi "comment nói một đằng,
+        // code làm một nẻo" mà DTO của chính request này đã cảnh báo trước ("Mọi field null = giữ
+        // nguyên giá trị cũ") nhưng chưa từng có code thực thi lời cảnh báo đó.
+        String title = request.getTitle() != null ? request.getTitle().trim() : task.getTitle();
+        LocalDateTime deadline = request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
+        String type = request.getType() != null ? request.getType() : task.getType();
+        BigDecimal value = request.getValue() != null ? request.getValue() : task.getValue();
+        BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : task.getJobPriceUSD();
+        BigDecimal wageVND = request.getWageVND() != null ? request.getWageVND() : task.getWageVND();
+        BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : task.getExchangeRate();
+        String references = request.getReferences() != null ? request.getReferences() : task.getReferences();
+        String resources = request.getResources() != null ? request.getResources() : task.getResources();
+        String notesVi = request.getNotesVi() != null ? request.getNotesVi() : task.getNotesVi();
+        String notesEn = request.getNotesEn() != null ? request.getNotesEn() : task.getNotesEn();
+        String fileLink = request.getFileLink() != null ? request.getFileLink() : task.getFileLink();
+        String collectFilesLink = request.getCollectFilesLink() != null ? request.getCollectFilesLink() : task.getCollectFilesLink();
+
+        int updatedRows = taskRepository.casUpdateDetails(
+                taskId, title, deadline, type, value, jobPriceUSD, wageVND, exchangeRate,
+                references, resources, notesVi, notesEn, fileLink, collectFilesLink,
+                request.getVersion()
+        );
+        if (updatedRows == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+
+        Task updated = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask.
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true);
+    }
+
+    @Override
+    @Transactional
+    public TaskBatchResultResponse createTaskBatch(String callerUserId, String workspaceId, CreateTaskBatchRequest request) {
+        int count = request.getRows().size();
+        // Rate limit check
+        if (!rateLimitService.isTaskCreateAllowed(callerUserId, count)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        // Verify caller is ADMIN+ in workspace (Security fix: verify first)
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+
+        Workspace workspace = loadActiveWorkspace(workspaceId);
+
+        List<String> taskIds = new ArrayList<>();
+        List<TaskBatchResultResponse.SkippedRow> skipped = new ArrayList<>();
+
+        for (int i = 0; i < request.getRows().size(); i++) {
+            CreateTaskBatchRequest.Row row = request.getRows().get(i);
+            String reason = validateRow(row, workspaceId, workspace.getProfileId());
+            if (reason != null) {
+                if (request.isSkipInvalid()) {
+                    skipped.add(TaskBatchResultResponse.SkippedRow.builder()
+                            .rowIndex(i)
+                            .reason(reason)
+                            .build());
+                    continue;
+                } else {
+                    throw new AppException(ErrorCode.TASK_BATCH_ROW_INVALID);
+                }
+            }
+
+            // Build entity
+            Task.TaskBuilder builder = Task.builder()
+                    .title(row.getTitle().trim())
+                    .clientId(row.getClientId())
+                    .assigneeId(row.getAssigneeId())
+                    .deadline(row.getDeadline())
+                    .type(row.getType() != null ? row.getType() : "Short form")
+                    .value(row.getValue() != null ? row.getValue() : BigDecimal.ZERO)
+                    .jobPriceUSD(row.getJobPriceUSD() != null ? row.getJobPriceUSD() : BigDecimal.ZERO)
+                    .wageVND(row.getWageVND() != null ? row.getWageVND() : BigDecimal.ZERO)
+                    .exchangeRate(row.getExchangeRate() != null ? row.getExchangeRate() : new BigDecimal("25300"))
+                    .workspaceId(workspaceId)
+                    .profileId(workspace.getProfileId())
+                    .isArchived(false)
+                    .isPenalized(false)
+                    .claimSource(ClaimSource.ADMIN)
+                    .version(0);
+
+            // C4: cùng helper với B1 — 2 đường tạo task không được suy status theo 2 cách khác nhau.
+            builder.status(TaskStatusCatalog.statusForAssignee(row.getAssigneeId()));
+            if (row.getAssigneeId() != null) {
+                builder.claimedAt(LocalDateTime.now());
+                builder.assignedById(callerUserId);
+            }
+
+            Task task = taskRepository.save(builder.build());
+            taskIds.add(task.getId());
+
+            // Notify and email
+            if (task.getAssigneeId() != null) {
+                sendAssignmentNotificationAndEmail(task, workspace);
+            }
+        }
+
+        // F04-12 (audit half): một dòng tổng kết cho cả batch, đúng khuôn WORKSPACE_ROLLOVER (một dòng
+        // audit cho cả lượt, không phải một dòng mỗi Task) — batch có thể tạo hàng chục row cùng lúc.
+        AUDIT_LOG.info("event=TASK_BATCH_CREATE userId={} workspaceId={} count={} skipped={}",
+                callerUserId, workspaceId, taskIds.size(), skipped.size());
+
+        return TaskBatchResultResponse.builder()
+                .count(taskIds.size())
+                .taskIds(taskIds)
+                .skipped(skipped)
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable) {
+        // Một query duy nhất vừa làm guard MEMBER+ vừa cho biết caller có phải admin không (để mask
+        // field theo B5) — trước đây verifyAccess rồi query lại chính row WorkspaceMember đó lần nữa.
+        WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        if (!member.getRole().isAtLeast(WorkspaceRole.MEMBER)) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
+        boolean isAdmin = isAdmin(member.getRole());
+
+        Page<Task> tasks = taskRepository.findByWorkspaceIdWithFilters(workspaceId, status, assigneeId, pageable);
+        return tasks.map(task -> {
+            TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
+            return TaskFieldMasker.mask(res, isAdmin);
+        });
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TaskResponse getTask(String callerUserId, String taskId) {
+        TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin());
+    }
+
+    // G3 (IDOR): mọi endpoint /tasks/{taskId} phải trả về CÙNG một response cho "taskId không tồn tại"
+    // và "task có thật nhưng thuộc workspace khác". Trước đây hai nhánh đó tách thành TASK_NOT_FOUND
+    // (404) và WORKSPACE_ACCESS_DENIED (403), tức chính cặp mã lỗi là oracle dò được taskId thật.
+    // Role không đủ thì MỚI trả TASK_ACCESS_DENIED: lúc ấy caller đã chứng minh mình ở trong workspace
+    // nên biết task tồn tại là thông tin nghiệp vụ hợp lệ, không phải rò rỉ (đúng chuẩn F03-6).
+    // Gộp luôn lần query WorkspaceMember thứ hai mà getTask/getTasks trước đây phải chạy lại sau
+    // verifyAccess chỉ để biết caller có phải admin không.
+    private TaskContext loadTaskForCaller(String callerUserId, String taskId, WorkspaceRole minRole) {
+        Task task = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+
+        // workspaceId có thể null (FK ON DELETE SET NULL — task mồ côi sau hard-delete): coi như
+        // không ai truy cập được, cùng response với task không tồn tại.
+        WorkspaceMember member = task.getWorkspaceId() == null
+                ? null
+                : workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, task.getWorkspaceId()).orElse(null);
+        if (member == null) {
+            throw new AppException(ErrorCode.TASK_NOT_FOUND);
+        }
+        if (!member.getRole().isAtLeast(minRole)) {
+            throw new AppException(ErrorCode.TASK_ACCESS_DENIED);
+        }
+        return new TaskContext(task, member.getRole(), isAdmin(member.getRole()));
+    }
+
+    private record TaskContext(Task task, WorkspaceRole callerRole, boolean isAdmin) {
+    }
+
+    private static boolean isAdmin(WorkspaceRole role) {
+        return role == WorkspaceRole.OWNER || role == WorkspaceRole.ADMIN;
+    }
+
+    // Workspace phải còn ACTIVE mới cho ghi — verifyAccess/WorkspaceMember không bao giờ load Workspace
+    // nên workspace trong thùng rác vẫn pass (đúng lỗ hổng F02-2/F03 B2 đã vá ở chỗ khác).
+    private Workspace loadActiveWorkspace(String workspaceId) {
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        if (workspace.getStatus() != ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
+        return workspace;
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse assignTask(String callerUserId, String taskId, AssignTaskRequest request) {
+        String assigneeId = request.getAssigneeId();
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+
+        Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
+        workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
+        
+        MonthlyRank latesRank = monthlyRankRepository
+                .findFirstByUserIdAndWorkspaceIdOrderByYearDescMonthDesc(assigneeId, task.getWorkspaceId())
+                .orElse(null); 
+        if (latesRank != null && "D".equalsIgnoreCase(latesRank.getRank())) {
+            throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
+        }
+
+        String oldAssigneeId = task.getAssigneeId();
+        // A4: so với version CLIENT gửi lên, không phải version vừa đọc vài dòng trên trong cùng
+        // transaction — cái sau thì điều kiện CAS gần như không bao giờ sai và lost update lọt hết.
+        int updateRows = taskRepository.casAssign(
+                taskId,
+                assigneeId,
+                TaskStatusCatalog.statusForAssignee(assigneeId), // C4 — cùng helper với B1/B2/C2/D1
+                ClaimSource.ADMIN,
+                LocalDateTime.now(),
+                callerUserId,
+                request.getVersion()
+        );
+
+        if (updateRows == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        
+        Task updatedTask = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+
+        // F04-12 (audit half): C1 giao task — trước ngoài fire-and-forget bên dưới, cùng lý do B1/E1.
+        AUDIT_LOG.info("event=TASK_ASSIGN userId={} taskId={} workspaceId={} assigneeId={} previousAssigneeId={}",
+                callerUserId, taskId, updatedTask.getWorkspaceId(), assigneeId, oldAssigneeId);
+
+        sendAssignmentEvent(updatedTask, workspace, oldAssigneeId);
+        return TaskResponse.fromEntity(updatedTask);
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse unassignTask(String callerUserId, String taskId, Integer expectedVersion) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+
+        Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
+
+        String oldAssigneeId = task.getAssigneeId();
+        if (oldAssigneeId == null) {
+            return TaskResponse.fromEntity(task);
+        }
+
+        int updateRows = taskRepository.casAssign(
+                taskId,
+                null,
+                TaskStatusCatalog.statusForAssignee(null), // C4 — thu hồi ⇒ "Đang đợi giao"
+                ClaimSource.ADMIN,
+                null,
+                null, // thu hồi ⇒ không còn "người giao" nào, xoá luôn cho khớp assigneeId = null
+                expectedVersion
+        );
+
+        if (updateRows == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+
+        Task updatedTask = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+
+        // F04-12 (audit half): C2 thu hồi — trước khối fire-and-forget bên dưới, cùng lý do B1/C1/E1.
+        // Early-return ở trên (oldAssigneeId == null) đã lọc trường hợp no-op, nên tới đây chắc chắn có
+        // thay đổi thật để ghi.
+        AUDIT_LOG.info("event=TASK_UNASSIGN userId={} taskId={} workspaceId={} previousAssigneeId={}",
+                callerUserId, taskId, updatedTask.getWorkspaceId(), oldAssigneeId);
+
+        try {
+            notificationRepository.save(Notification.builder()
+                    .userId(oldAssigneeId)
+                    .type(NotificationType.TASK_UNASSIGNED)
+                    .title("Thu hồi task")
+                    .body("Bạn đã bị thu hồi task: " + updatedTask.getTitle() + " trong workspace " + workspace.getName())
+                    .actorId(callerUserId)
+                    .build());
+        } catch (Exception e) {
+            log.error("Failed to send task unassignment notification for task {}", taskId, e);
+        }
+
+        return TaskResponse.fromEntity(updatedTask);
+    }
+
+
+    private void sendAssignmentEvent(Task task, Workspace workspace, String oldAssigneeId) {
+        try {
+            // Gửi thông báo hủy giao cho Editor cũ
+            if (oldAssigneeId != null && !oldAssigneeId.equals(task.getAssigneeId())) {
+                notificationRepository.save(Notification.builder()
+                        .userId(oldAssigneeId)
+                        .type(NotificationType.TASK_UNASSIGNED)
+                        .title("Thu hồi task")
+                        .body("Bạn đã bị thu hồi task: " + task.getTitle() + " trong workspace " + workspace.getName())
+                        .actorId(task.getAssignedById())
+                        .build());
+            }
+            // Gửi thông báo & email cho Editor mới
+            User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
+            if (assignee != null) {
+                notificationRepository.save(Notification.builder()
+                        .userId(assignee.getId())
+                        .type(NotificationType.TASK_ASSIGNED)
+                        .title("Bạn được giao task mới")
+                        .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
+                        .actorId(task.getAssignedById())
+                        .build());
+                emailService.sendTaskAssignedEmail(assignee.getEmail(), task.getTitle(), workspace.getName());
+            }
+        } catch (Exception e) {
+            log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
+        }
+    }
+
+    private String validateRow(CreateTaskBatchRequest.Row row, String workspaceId, String profileId) {
+        if (row.getTitle() == null || row.getTitle().trim().isEmpty()) {
+            return "Title is required";
+        }
+        if (row.getJobPriceUSD() != null && row.getJobPriceUSD().compareTo(BigDecimal.ZERO) < 0) {
+            return "jobPriceUSD không được âm";
+        }
+        if (row.getWageVND() != null && row.getWageVND().compareTo(BigDecimal.ZERO) < 0) {
+            return "wageVND không được âm";
+        }
+        if (row.getValue() != null && row.getValue().compareTo(BigDecimal.ZERO) < 0) {
+            return "value không được âm";
+        }
+        if (row.getExchangeRate() != null && row.getExchangeRate().compareTo(BigDecimal.ZERO) < 0) {
+            return "exchangeRate không được âm";
+        }
+        if (row.getClientId() != null) {
+            if (clientRepository.findByIdAndProfileId(row.getClientId(), profileId).isEmpty()) {
+                return "Client không hợp lệ";
+            }
+        }
+        if (row.getAssigneeId() != null) {
+            if (workspaceMemberRepository.findByUserIdAndWorkspaceId(row.getAssigneeId(), workspaceId).isEmpty()) {
+                return "Người được giao không thuộc Workspace này";
+            }
+        }
+        return null;
+    }
+
+    private void sendAssignmentNotificationAndEmail(Task task, Workspace workspace) {
+        try {
+            User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
+            if (assignee != null) {
+                // Save notification
+                notificationRepository.save(Notification.builder()
+                        .userId(assignee.getId())
+                        .type(NotificationType.TASK_ASSIGNED)
+                        .title("Bạn được giao task mới")
+                        .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
+                        .actorId(task.getAssignedById())
+                        .build());
+
+                // Send email
+                emailService.sendTaskAssignedEmail(assignee.getEmail(), task.getTitle(), workspace.getName());
+            }
+        } catch (Exception e) {
+            log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
+        }
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse updateTaskStatus(String callerUserId, String taskId, UpdateTaskStatusRequest request) {
+        String newStatus = request.getStatus();
+        if (!TaskStatusCatalog.isValidStatus(newStatus)) {
+            throw new AppException(ErrorCode.TASK_INVALID_STATUS);
+        }
+
+        TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        Task task = ctx.task();
+        WorkspaceRole callerRole = ctx.callerRole();
+        boolean isAdmin = ctx.isAdmin();
+
+        // G2 (rule "workspace phải ACTIVE" × path D1): B1/C1/C2 đều check, riêng D1 bỏ trống — tức
+        // task trong workspace đã soft-delete vẫn đổi trạng thái thoải mái. Đúng dạng lỗi rule × path.
+        loadActiveWorkspace(task.getWorkspaceId());
+
+        // C4 (rule "status ↔ assignee nhất quán" × path D1): 3 status ràng buộc với assignee không được
+        // nhận thẳng từ request — suy lại từ assignee THẬT của task. D1 từng là path duy nhất bỏ trống
+        // bất biến này (B1/B2/C1/C2 đều giữ), nên set "Đang đợi giao" cho task còn assignee, hoặc
+        // "Nhận task" cho task trống, đều lọt. Derive chứ không reject: B1 vốn đã suy status từ assignee,
+        // reject sẽ đẻ ra quy ước thứ hai và bắt client phải thu hồi trước rồi mới đổi được status.
+        if (TaskStatusCatalog.ASSIGNMENT_COUPLED.contains(newStatus)) {
+            newStatus = TaskStatusCatalog.statusForAssignee(task.getAssigneeId());
+        }
+
+        // Security check on terminal state transition
+        if (TaskStatusCatalog.TERMINAL.contains(task.getStatus()) && !isAdmin) {
+            throw new AppException(ErrorCode.TASK_ADMIN_ONLY_STATUS);
+        }
+        taskTransitionGuard.ensureCallerAllowed(callerUserId, callerRole, task, newStatus);
+
+        // State machine check
+        if (!taskTransitionGuard.canTransition(task.getStatus(), newStatus)) {
+            throw new AppException(ErrorCode.TASK_INVALID_STATUS);
+        }
+
+        // Deadline nullification
+        LocalDateTime newDeadline = task.getDeadline();
+        if (TaskStatusCatalog.requiresNullDeadline(newStatus)) {
+            newDeadline = null;
+        }
+
+        // Auto-archive cancelled tasks
+        boolean newIsArchived = task.getIsArchived();
+        if (TaskStatusCatalog.CANCELLED.equals(newStatus)) {
+            newIsArchived = true;
+        } else if (TaskStatusCatalog.CANCELLED.equals(task.getStatus())) {
+            newIsArchived = false;
+        }
+
+        // Bước 8 bước 4 (message #16, isUserDelivery): productLink là thứ editor "nộp" cùng lúc chuyển
+        // Đang thực hiện → Revision — không có nó thì admin nhận task ở Revision mà không có gì để duyệt.
+        // Bắt buộc ĐÚNG một transition này, không phải mọi lần đổi status (admin resume Revision → Đang
+        // thực hiện, hay bất kỳ status khác, không đụng tới field này).
+        String newProductLink = request.getProductLink() != null ? request.getProductLink() : task.getProductLink();
+        boolean isDeliverySubmission = TaskStatusCatalog.IN_PROGRESS.equals(task.getStatus())
+                && TaskStatusCatalog.REVISION.equals(newStatus);
+        if (isDeliverySubmission && (newProductLink == null || newProductLink.isBlank())) {
+            throw new AppException(ErrorCode.TASK_PRODUCT_LINK_REQUIRED);
+        }
+
+        int updatedRows = taskRepository.casUpdateStatus(
+                taskId,
+                newStatus,
+                newDeadline,
+                newIsArchived,
+                newProductLink,
+                request.getVersion()
+        );
+
+        if (updatedRows == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+
+        Task updatedTask = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+
+        // E1 (#58): audit nằm ở ĐÂY chứ không trong sendDeliveryOrStartEvents — method đó là
+        // fire-and-forget nuốt mọi exception, đặt audit vào trong nghĩa là một lỗi email cũng làm mất
+        // luôn dấu vết kiểm toán. Chỉ ghi khi thật sự CHUYỂN sang Hoàn tất, không ghi lại khi set
+        // trùng status. wageVND vào log vì đây là mốc F13 · Payroll tính lương theo.
+        if (TaskStatusCatalog.COMPLETED.equals(newStatus) && !TaskStatusCatalog.COMPLETED.equals(task.getStatus())) {
+            AUDIT_LOG.info("event=TASK_COMPLETED userId={} taskId={} workspaceId={} assigneeId={} wageVND={}",
+                    callerUserId, taskId, updatedTask.getWorkspaceId(), updatedTask.getAssigneeId(), updatedTask.getWageVND());
+        }
+
+        // F04-12 (audit half, E2 huỷ) — cùng nguyên tắc với E1 ngay trên: chỉ ghi khi thật sự CHUYỂN
+        // sang Đã huỷ, không lặp lại khi set trùng status.
+        if (TaskStatusCatalog.CANCELLED.equals(newStatus) && !TaskStatusCatalog.CANCELLED.equals(task.getStatus())) {
+            AUDIT_LOG.info("event=TASK_CANCEL userId={} taskId={} workspaceId={} assigneeId={}",
+                    callerUserId, taskId, updatedTask.getWorkspaceId(), updatedTask.getAssigneeId());
+        }
+
+        sendDeliveryOrStartEvents(callerUserId, task, updatedTask, request.getNotes());
+
+        TaskResponse res = TaskResponse.fromEntity(updatedTask);
+        return TaskFieldMasker.mask(res, isAdmin);
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse restoreCancelledTask(String callerUserId, String taskId, Integer expectedVersion) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
+
+        // Điều kiện tiên quyết của E3 — chỉ khôi phục được task đang ở "Đã huỷ". Task đã tồn tại và
+        // caller đã chứng minh quyền ADMIN, nên đây là lỗi nghiệp vụ rõ ràng, không phải oracle IDOR.
+        if (!TaskStatusCatalog.CANCELLED.equals(task.getStatus())) {
+            throw new AppException(ErrorCode.TASK_NOT_CANCELLED);
+        }
+
+        // C4 — 2 nhánh của edge25/edge26 chính là helper dùng chung, không viết lại if/else ở đây.
+        String restoredStatus = TaskStatusCatalog.statusForAssignee(task.getAssigneeId());
+
+        // Nghịch đảo của bất biến E2 (huỷ ⇒ isArchived=true): khôi phục ⇒ bỏ lưu trữ, nếu không task
+        // sống lại nhưng vẫn vô hình với mọi danh sách lọc isArchived=false.
+        // deadline giữ nguyên: D2 chỉ null hoá cho Revision/Hoàn tất, và 2 status khôi phục đều không
+        // nằm trong OVERDUE_ELIGIBLE nên deadline quá khứ cũng không bị cron đánh "Quá hạn" ngay.
+        int updatedRows = taskRepository.casUpdateStatus(
+                taskId,
+                restoredStatus,
+                task.getDeadline(),
+                false,
+                task.getProductLink(), // không đổi — khôi phục không đụng bài đã nộp trước khi huỷ
+                expectedVersion
+        );
+        if (updatedRows == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+
+        Task restored = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+
+        AUDIT_LOG.info("event=TASK_RESTORE userId={} taskId={} workspaceId={} restoredStatus={}",
+                callerUserId, taskId, restored.getWorkspaceId(), restoredStatus);
+
+        if (restored.getAssigneeId() != null) {
+            try {
+                notificationRepository.save(Notification.builder()
+                        .userId(restored.getAssigneeId())
+                        .type(NotificationType.TASK_STATUS_CHANGED)
+                        .title("Task được khôi phục")
+                        .body("Task: " + restored.getTitle() + " trong workspace " + workspace.getName()
+                                + " đã được khôi phục, trạng thái hiện tại: " + restoredStatus)
+                        .actorId(callerUserId)
+                        .build());
+            } catch (Exception e) {
+                log.error("Failed to send task restore notification for task {}", taskId, e);
+            }
+        }
+
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<TaskListItemResponse> getCancelledTasks(String callerUserId, String workspaceId, Pageable pageable) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        
+        Page<Task> tasks = taskRepository.findByWorkspaceIdAndStatus(workspaceId, TaskStatusCatalog.CANCELLED, pageable);
+        return tasks.map(task -> {
+            TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
+            return TaskFieldMasker.mask(res, true);
+        });
+    }
+
+    // callerUserId là người THẬT SỰ gây ra thay đổi — trước đây method này không nhận nó nên phải lấy
+    // tạm assignedById làm actorId của notification, tức ghi sai người trong lịch sử (F04-12).
+    private void sendDeliveryOrStartEvents(String callerUserId, Task oldTask, Task newTask, String notes) {
+        try {
+            String newStatus = newTask.getStatus();
+            String oldStatus = oldTask.getStatus();
+            if (newStatus.equals(oldStatus)) {
+                return;
+            }
+            // F04-12: "notes" của UpdateTaskStatusRequest trước đây không được đọc ở đâu cả — admin
+            // gõ feedback (vd. trả task về Đang thực hiện) nhưng editor không bao giờ thấy nội dung đó.
+            // Gắn vào cuối body của MỌI nhánh dưới đây (không chỉ nhánh "khác"), vì notes có thể đi
+            // kèm bất kỳ lần đổi status nào, không riêng gì admin resume.
+            String notesSuffix = (notes != null && !notes.isBlank()) ? " Ghi chú: " + notes : "";
+
+            Workspace workspace = workspaceRepository.findById(newTask.getWorkspaceId()).orElse(null);
+            if (workspace == null) {
+                return;
+            }
+
+            // 1. Editor starts task
+            if (TaskStatusCatalog.IN_PROGRESS.equals(newStatus)) {
+                if (newTask.getAssignedById() != null) {
+                    notificationRepository.save(Notification.builder()
+                            .userId(newTask.getAssignedById())
+                            .type(NotificationType.TASK_STARTED)
+                            .title("Editor bắt đầu thực hiện task")
+                            .body("Editor đã bắt đầu thực hiện task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix)
+                            .actorId(callerUserId)
+                            .build());
+                }
+            }
+            // 2. Editor delivers task
+            else if (TaskStatusCatalog.REVISION.equals(newStatus) && TaskStatusCatalog.IN_PROGRESS.equals(oldStatus)) {
+                if (newTask.getAssignedById() != null) {
+                    notificationRepository.save(Notification.builder()
+                            .userId(newTask.getAssignedById())
+                            .type(NotificationType.TASK_DELIVERED)
+                            .title("Editor đã nộp sản phẩm")
+                            .body("Editor đã nộp sản phẩm cho task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix)
+                            .actorId(callerUserId)
+                            .build());
+                }
+            }
+            // 3. E1 hoàn tất (#57): báo cho editor kèm tiền công. Ở lại trong D1 chứ không tách endpoint
+            // riêng như E3 — caller thật sự tự chọn đích "Hoàn tất", guard terminal đã có sẵn, thêm
+            // đường hoàn tất thứ hai chỉ tạo thêm bề mặt rule × path.
+            else if (TaskStatusCatalog.COMPLETED.equals(newStatus)) {
+                if (newTask.getAssigneeId() != null) {
+                    notificationRepository.save(Notification.builder()
+                            .userId(newTask.getAssigneeId())
+                            .type(NotificationType.TASK_STATUS_CHANGED)
+                            .title("Task đã hoàn tất")
+                            .body("Task: " + newTask.getTitle() + " trong workspace " + workspace.getName()
+                                    + " đã được duyệt hoàn tất." + notesSuffix)
+                            .actorId(callerUserId)
+                            .build());
+
+                    User assignee = userRepository.findById(newTask.getAssigneeId()).orElse(null);
+                    if (assignee != null) {
+                        emailService.sendTaskCompletedEmail(assignee.getEmail(), newTask.getTitle(),
+                                workspace.getName(), newTask.getWageVND());
+                    }
+                }
+            }
+            // 4. Other status changes
+            else {
+                if (newTask.getAssigneeId() != null) {
+                    notificationRepository.save(Notification.builder()
+                            .userId(newTask.getAssigneeId())
+                            .type(NotificationType.TASK_STATUS_CHANGED)
+                            .title("Trạng thái task đã thay đổi")
+                            .body("Trạng thái task: " + newTask.getTitle() + " đã thay đổi sang " + newStatus + notesSuffix)
+                            .actorId(callerUserId)
+                            .build());
+                }
+            }
+        } catch (Exception e) {
+            log.error("Failed to send status update notification/event", e);
+        }
+    }
+
+    @Override
+    @Transactional
+    public TaskRawFootageResponse saveRawFootage(String callerUserId, String taskId, SaveHookGraphRequest request) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        loadActiveWorkspace(task.getWorkspaceId());
+
+        // B3: không có schema Zod hookGraphSchema gốc để dịch 1:1 (legacy validate cấu trúc node/edge
+        // chi tiết) — chỉ validate tối thiểu ở tầng có thể kiểm chứng được: manualGraph không được null
+        // hoặc rỗng. Body đã qua Spring/Jackson deserialize thành công trước khi tới đây, nên JSON
+        // malformed đã bị chặn ở tầng đó (400 chung), không phải lỗi nghiệp vụ TASK_RAW_FOOTAGE_INVALID.
+        if (request.getManualGraph() == null || request.getManualGraph().isEmpty()) {
+            throw new AppException(ErrorCode.TASK_RAW_FOOTAGE_INVALID);
+        }
+
+        // A9: cột lưu String — service serialize Map -> JSON ở đây, deserialize ngược lại lúc trả response.
+        String manualGraphJson = objectMapper.writeValueAsString(request.getManualGraph());
+
+        TaskRawFootage saved = upsertRawFootage(taskId, manualGraphJson, request.getSourceFolderUrl());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> manualGraphOut = objectMapper.readValue(saved.getManualGraph(), Map.class);
+        return TaskRawFootageResponse.fromEntity(saved, manualGraphOut);
+    }
+
+    // Quan hệ 1-1 (UNIQUE INDEX "TaskRawFootage_taskId_key") — find-rồi-ghi có 1 khoảng race lý
+    // thuyết giữa 2 request đầu tiên cùng gọi B3 cho 1 task chưa từng có row: cả 2 cùng thấy
+    // findByTaskId rỗng, cùng insert, 1 trong 2 vi phạm unique index. displayType KHÔNG bị đụng ở
+    // đây — nó thuộc luồng scan veloxMap tự động (RawFootageActions), ngoài phạm vi B3.
+    private TaskRawFootage upsertRawFootage(String taskId, String manualGraphJson, String sourceFolderUrl) {
+        return taskRawFootageRepository.findByTaskId(taskId)
+                .map(existing -> {
+                    existing.setManualGraph(manualGraphJson);
+                    if (sourceFolderUrl != null) {
+                        existing.setSourceFolderUrl(sourceFolderUrl);
+                    }
+                    return taskRawFootageRepository.save(existing);
+                })
+                .orElseGet(() -> {
+                    try {
+                        return taskRawFootageRepository.save(TaskRawFootage.builder()
+                                .taskId(taskId)
+                                .manualGraph(manualGraphJson)
+                                .sourceFolderUrl(sourceFolderUrl)
+                                .build());
+                    } catch (DataIntegrityViolationException e) {
+                        // Thua race: request khác vừa insert xong row cho task này. Đọc lại và update
+                        // thay vì để lỗi 500 lộ ra cho request thứ 2 chỉ vì đến sau vài mili-giây.
+                        TaskRawFootage existing = taskRawFootageRepository.findByTaskId(taskId)
+                                .orElseThrow(() -> e);
+                        existing.setManualGraph(manualGraphJson);
+                        if (sourceFolderUrl != null) {
+                            existing.setSourceFolderUrl(sourceFolderUrl);
+                        }
+                        return taskRawFootageRepository.save(existing);
+                    }
+                });
+    }
+}

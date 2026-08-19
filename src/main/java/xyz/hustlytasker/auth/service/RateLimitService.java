@@ -65,20 +65,31 @@ public class RateLimitService {
                 INVITE_TARGET_LIMIT_PER_DAY, Duration.ofDays(1));
     }
 
+    // F04 B6: Rate limit tạo task (cả đơn lẻ và batch).
+    public boolean isTaskCreateAllowed(String userId) {
+        return isTaskCreateAllowed(userId, 1);
+    }
+
+    public boolean isTaskCreateAllowed(String userId, int count) {
+        // Tối đa 200 task/giờ/user
+        return checkRateLimit("ratelimit:task:create:" + userId, count, 200, Duration.ofHours(1));
+    }
+
     private boolean checkRateLimit(String key, int limit, Duration window) {
+        return checkRateLimit(key, 1, limit, window);
+    }
+
+    private boolean checkRateLimit(String key, int delta, int limit, Duration window) {
         try {
-            Long count = redisTemplate.opsForValue().increment(key);
-            if (count != null && count == 1) {
+            Long count = redisTemplate.opsForValue().increment(key, delta);
+            if (count != null && count == delta) {
                 // If this is the first request, set the expiration window
                 redisTemplate.expire(key, window);
             }
             return count != null && count <= limit;
         } catch (Exception e) {
             log.error("Redis error checking rate limit for key: {}", key, e);
-            // Fail CLOSED: đây là control chống brute-force/credential-stuffing, không phải
-            // tính năng thông thường — nếu Redis down (kể cả do bị attacker dí sập), mất
-            // rate-limit hoàn toàn nguy hiểm hơn nhiều so với việc chặn nhầm user hợp lệ
-            // trong lúc Redis đang gián đoạn.
+            // Fail CLOSED: đây là control chống brute-force/credential-stuffing
             return false;
         }
     }
