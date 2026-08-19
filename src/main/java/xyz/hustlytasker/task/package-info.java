@@ -13,7 +13,8 @@
                 "client::repository",
                 "common::entity",
                 "common::exception",
-                "common::dto-response"
+                "common::dto-response",
+                "common::repository"
         }
 )
 package xyz.hustlytasker.task;

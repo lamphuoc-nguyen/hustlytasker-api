@@ -266,8 +266,9 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     public void revokeInvitation(String callerId, String workspaceId, String invitationId) {
         workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
 
-        WorkspaceInvitation invitation = workspaceInvitationRepository.findById(invitationId)
-                .filter(inv -> inv.getWorkspaceId().equals(workspaceId))
+        // Ưu tiên 2: lọc workspaceId ngay trong query (findByIdAndWorkspaceId) thay vì fetch-rồi-filter
+        // bằng Java như trước — cùng khuôn probe pattern IDOR với TaskRepository.
+        WorkspaceInvitation invitation = workspaceInvitationRepository.findByIdAndWorkspaceId(invitationId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.INVITATION_NOT_FOUND));
 
         // Idempotent: chỉ áp dụng khi đang PENDING, giống nguyên tắc soft-delete idempotent của F02 D3.

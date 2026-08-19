@@ -5,6 +5,7 @@ import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import xyz.hustlytasker.common.entity.BaseEntity;
+import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -19,7 +20,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Task extends BaseEntity {
+public class Task extends BaseEntity implements WorkspaceScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

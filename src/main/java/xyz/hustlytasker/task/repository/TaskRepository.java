@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
 
@@ -42,6 +43,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
     // E5 cron: whitelist OVERDUE_ELIGIBLE lọc ở service sau khi load, không lọc trong query này —
     // để tránh cron biết trước tập trạng thái Review (A2-A7) thuộc module khác.
+    @CrossWorkspaceQuery("E5 cron quét task quá hạn trên TOÀN hệ thống, không phải 1 workspace — " +
+            "job nội bộ, không có caller ngoài để rò dữ liệu cho.")
     List<Task> findByStatusAndDeadlineBefore(String status, LocalDateTime now);
 
     // F1 rollover copy: task còn "sống" của workspace nguồn.
