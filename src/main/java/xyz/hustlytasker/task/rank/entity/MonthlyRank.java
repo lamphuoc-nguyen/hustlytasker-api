@@ -2,6 +2,7 @@ package xyz.hustlytasker.task.rank.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 
 // A7 stopgap: MonthlyRank thật thuộc F13 · Payroll (V1__baseline.sql:907, 13 cột: totalTasks,
 // totalPenalty, errorRate, isLocked, payrollLockId...). Chỉ map tối thiểu 5 cột F04 cần đọc để chặn
@@ -15,7 +16,7 @@ import lombok.*;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class MonthlyRank {
+public class MonthlyRank implements WorkspaceScopedEntity {
 
     @Id
     @Column(name = "id", updatable = false, nullable = false, columnDefinition = "text")

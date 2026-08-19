@@ -2,6 +2,7 @@ package xyz.hustlytasker.tenant.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 
 import java.time.LocalDateTime;
 
@@ -12,7 +13,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class WorkspaceMember {
+public class WorkspaceMember implements WorkspaceScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
