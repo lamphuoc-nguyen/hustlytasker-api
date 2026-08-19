@@ -49,6 +49,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final ProfileAccessService profileAccessService;
     private final WorkspaceMemberGuard workspaceMemberGuard;
     private final WorkspaceLimitGuard workspaceLimitGuard;
+    private final org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -208,9 +209,10 @@ public class WorkspaceServiceImpl implements WorkspaceService {
                 .role(WorkspaceRole.OWNER)
                 .build());
 
-        // E5: copy Task chưa hoàn tất phụ thuộc F04 (Task lifecycle), chưa build — để tasksCopied=0 tạm thời.
-        // TODO(F04): task.findMany(status NOT IN (Hoàn tất, Đã hủy), isArchived=false) từ source -> task.createMany vào newWorkspace.
-        int tasksCopied = 0;
+        // E5: copy Task chưa hoàn tất phụ thuộc F04 (Task lifecycle) bằng cách publish WorkspaceRolledOverEvent
+        xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent event = new xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent(source.getId(), newWorkspace.getId(), userId);
+        eventPublisher.publishEvent(event);
+        int tasksCopied = event.getTasksCopied();
 
         // E7: audit log sự kiện rollover.
         AUDIT_LOG.info("event=WORKSPACE_ROLLOVER userId={} sourceWorkspaceId={} newWorkspaceId={} tasksCopied={}",
@@ -237,6 +239,9 @@ public class WorkspaceServiceImpl implements WorkspaceService {
                     workspace.getId(), workspace.getProfileId(), workspace.getName(), memberCount);
 
             try {
+                // F2: xử lý Task mồ côi trước khi xóa Workspace (Rating dùng FK ON DELETE RESTRICT)
+                eventPublisher.publishEvent(new xyz.hustlytasker.tenant.event.WorkspaceHardDeletedEvent(workspace.getId()));
+
                 // Mỗi delete tự commit transaction riêng (SimpleJpaRepository) — 1 workspace lỗi
                 // không kéo theo rollback các workspace khác đã xoá thành công trong cùng lượt quét.
                 workspaceRepository.delete(workspace);

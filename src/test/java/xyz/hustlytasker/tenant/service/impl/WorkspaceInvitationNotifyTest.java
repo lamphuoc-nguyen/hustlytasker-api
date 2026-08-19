@@ -13,7 +13,7 @@ import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
 import xyz.hustlytasker.tenant.entity.*;
-import xyz.hustlytasker.tenant.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceInvitationRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
