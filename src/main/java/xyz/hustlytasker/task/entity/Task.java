@@ -83,7 +83,7 @@ public class Task extends BaseEntity {
     // B5: cùng loại field-level auth với jobPriceUSD — chỉ admin thấy.
     @Builder.Default
     @Column(name = "\"profitVND\"", precision = 65, scale = 30)
-    private BigDecimal profitVND = BigDecimal.ZERO;
+    private BigDecimal profitVND = BigDecimal.ZERO;  // TODO(F14): chưa có code path nào ghi — xem OUTSTANDING_TASKS.md §4 (F04-B)
 
     @Builder.Default
     @Column(name = "\"wageVND\"", precision = 65, scale = 30)
