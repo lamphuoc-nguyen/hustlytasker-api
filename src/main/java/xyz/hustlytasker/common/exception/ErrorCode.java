@@ -135,7 +135,27 @@ public enum ErrorCode {
     // PATCH /tasks/{taskId}: title là partial-update (null = giữ nguyên), nên @NotBlank không dùng
     // được ở DTO — chuỗi toàn khoảng trắng vẫn lọt qua bean validation rồi bị trim() thành "" và xoá
     // trắng title trong DB. B1/B2 chặn bằng @NotBlank, đường sửa task chặn bằng mã này.
-    TASK_TITLE_REQUIRED(1138, "Title không được để trống", HttpStatus.BAD_REQUEST);
+    TASK_TITLE_REQUIRED(1138, "Title không được để trống", HttpStatus.BAD_REQUEST),
+
+    // Lỗi F05 · Marketplace (Giai đoạn C/D/E) - tiếp số từ 1138.
+    // D1 bước 3 (note 1, check TRONG transaction): workspace ACTIVE nhưng marketplaceOpen=false —
+    // business info hợp lệ để lộ (caller đã là member thật của workspace), không phải IDOR.
+    TASK_MARKETPLACE_CLOSED(1139, "Phiên chợ hiện đang đóng", HttpStatus.BAD_REQUEST),
+    // A2 (message #32): CAS 4 điều kiện (version, assigneeId IS NULL, isArchived=false, status=Đang đợi
+    // giao) trả 0 row — umbrella cho MỌI lý do khiến task không còn claim được nữa (đã có người khác
+    // nhận, đã bị huỷ, status đã đổi) kể cả version lệch, đúng nhãn alt gốc của diagram gộp chung 1 lỗi.
+    TASK_ALREADY_CLAIMED(1140, "Task đã được nhận bởi người khác", HttpStatus.CONFLICT),
+    // E1 (nhãn alt returnTask, A5 chốt): chỉ task có claimSource=MARKET mới được trả về phiên chợ —
+    // task do admin giao qua C1 (claimSource=ADMIN) phải nhờ admin thu hồi qua C2 (unassign).
+    TASK_RETURN_NOT_ALLOWED(1141, "Task này không phải claim từ phiên chợ, không thể trả về", HttpStatus.BAD_REQUEST),
+    // E1 (note 2): quá 10 phút kể từ claimedAt thì không được trả task về phiên chợ nữa — editor giữ
+    // task, phải nhờ admin thu hồi qua C2 nếu thật sự cần.
+    TASK_RETURN_WINDOW_EXPIRED(1142, "Đã quá 10 phút, không thể trả task về phiên chợ", HttpStatus.BAD_REQUEST),
+    // E1: task đã rời trạng thái "vừa nhận từ chợ" trước khi editor kịp trả — bị admin huỷ
+    // (isArchived=true) hoặc chính editor đã đẩy status đi tiếp (Đang thực hiện/Revision). CONFLICT chứ
+    // không BAD_REQUEST như 1141/1142: 2 mã kia là từ chối vĩnh viễn (bản chất task sai), mã này nói
+    // "trạng thái đã đổi dưới chân bạn, tải lại đi" — cùng ngữ nghĩa TASK_ALREADY_CLAIMED/1140.
+    TASK_RETURN_STATE_INVALID(1143, "Task đã đổi trạng thái, không thể trả về phiên chợ", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;
