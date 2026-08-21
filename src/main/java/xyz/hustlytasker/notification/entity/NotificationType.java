@@ -21,5 +21,8 @@ public enum NotificationType {
     VIDEO_CHANGES_REQUESTED,
     TASK_CLIENT_SUBMITTED,
     COMMENT_ASSIGNED,
-    COMMENT_RESOLVED
+    COMMENT_RESOLVED,
+    // F05 A10 (V5 migration): marketplace claim/return, kept last per the file's own "append only" convention.
+    TASK_CLAIMED,
+    TASK_RETURNED
 }

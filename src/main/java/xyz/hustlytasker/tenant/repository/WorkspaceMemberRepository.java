@@ -9,6 +9,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -18,6 +19,11 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
     Optional<WorkspaceMember> findByUserIdAndWorkspaceId(String userId, String workspaceId);
 
     List<WorkspaceMember> findByWorkspaceId(String workspaceId);
+
+    // F05 (review 2026-08-21): lọc role ngay trong query cho TaskAdminNotifier. Bản cũ gọi
+    // findByWorkspaceId rồi filter OWNER/ADMIN trong Java — kéo cả roster về trên đúng đường nóng
+    // nhất của F05 (claim, 60 lần/giờ/user), trong khi tập cần lấy chỉ là vài admin.
+    List<WorkspaceMember> findByWorkspaceIdAndRoleIn(String workspaceId, Collection<WorkspaceRole> roles);
 
     @CrossWorkspaceQuery("Toàn bộ membership của CHÍNH người dùng, xuyên mọi workspace họ tham gia " +
             "(landing page) — scoped theo userId, đúng trục tenancy cho view này.")
