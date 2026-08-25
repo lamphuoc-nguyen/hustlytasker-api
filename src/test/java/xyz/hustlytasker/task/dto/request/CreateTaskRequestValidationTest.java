@@ -20,6 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * tạo đơn thì không — cùng một rule, thiếu ở một path là đúng dạng lỗi rule × path của dự án. Vá bằng
  * {@code @DecimalMin(0)} trên {@code CreateTaskRequest}, pin lại ở đây thay vì chỉ tin annotation
  * đứng đó là đủ.
+ *
+ * <p>Kèm luôn trần độ dài title của {@code CreateTaskBatchRequest.Row}: cùng một rule "title tối đa
+ * 500 ký tự" nhưng trước đây chỉ {@code CreateTaskRequest} có {@code @Size} — 2 đường tạo Task không
+ * được mang 2 giới hạn khác nhau.
  */
 class CreateTaskRequestValidationTest {
 
@@ -67,6 +71,24 @@ class CreateTaskRequestValidationTest {
         Set<ConstraintViolation<CreateTaskRequest>> violations =
                 validator.validate(validBase().exchangeRate(new BigDecimal("-1")).build());
         assertTrue(violations.stream().anyMatch(v -> v.getPropertyPath().toString().equals("exchangeRate")));
+    }
+
+    @Test
+    void batchRowTitleOverFiveHundredCharsIsRejected() {
+        CreateTaskBatchRequest.Row row = CreateTaskBatchRequest.Row.builder()
+                .title("x".repeat(501))
+                .build();
+        Set<ConstraintViolation<CreateTaskBatchRequest.Row>> violations = validator.validate(row);
+        assertTrue(violations.stream().anyMatch(v -> v.getPropertyPath().toString().equals("title")));
+    }
+
+    @Test
+    void batchRowTitleAtTheLimitIsAccepted() {
+        CreateTaskBatchRequest.Row row = CreateTaskBatchRequest.Row.builder()
+                .title("x".repeat(500))
+                .build();
+        Set<ConstraintViolation<CreateTaskBatchRequest.Row>> violations = validator.validate(row);
+        assertFalse(violations.stream().anyMatch(v -> v.getPropertyPath().toString().equals("title")));
     }
 
     @Test

@@ -1,5 +1,6 @@
 package xyz.hustlytasker.task.dto.request;
 
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.*;
@@ -24,12 +25,19 @@ public class UpdateTaskRequest {
 
     private String type;
 
+    // Cùng ngưỡng với CreateTaskRequest (F04-11) và validateRow của batch: 3 đường ghi tiền vào
+    // Task phải chặn số âm như nhau. Đường này build sau bảng G2 nên bị bỏ sót đúng một vòng —
+    // cùng dạng rule × path mà chính F04-11 đã vá ở luồng tạo đơn.
+    @DecimalMin(value = "0", message = "value không được âm")
     private BigDecimal value;
 
+    @DecimalMin(value = "0", message = "jobPriceUSD không được âm")
     private BigDecimal jobPriceUSD;
 
+    @DecimalMin(value = "0", message = "wageVND không được âm")
     private BigDecimal wageVND;
 
+    @DecimalMin(value = "0", message = "exchangeRate không được âm")
     private BigDecimal exchangeRate;
 
     private String references;

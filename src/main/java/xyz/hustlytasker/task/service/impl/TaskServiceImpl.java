@@ -34,6 +34,8 @@ import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.task.util.TaskAccessGuard;
+import xyz.hustlytasker.task.util.TaskAdminNotifier;
 import xyz.hustlytasker.task.util.TaskFieldMasker;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -74,6 +76,7 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
     private final MonthlyRankRepository monthlyRankRepository;
     private final TaskRawFootageRepository taskRawFootageRepository;
+    private final TaskAdminNotifier taskAdminNotifier;
     // Bean Spring auto-config (Jackson 3, `tools.jackson.databind.ObjectMapper`) — KHÔNG PHẢI
     // com.fasterxml.jackson.databind.ObjectMapper (Jackson 2, chỉ có mặt trên classpath vì
     // jjwt-jackson kéo theo cho JWT signing). Xem PROJECT_STATE.md §1 F01-7 cho bối cảnh đầy đủ.
@@ -163,8 +166,23 @@ public class TaskServiceImpl implements TaskService {
         // request thiếu 1 field sẽ NULL HOÁ field đó trong DB — đúng loại lỗi "comment nói một đằng,
         // code làm một nẻo" mà DTO của chính request này đã cảnh báo trước ("Mọi field null = giữ
         // nguyên giá trị cũ") nhưng chưa từng có code thực thi lời cảnh báo đó.
+        // "null = giữ nguyên" KHÔNG có nghĩa là "chuỗi rỗng cũng giữ nguyên": title toàn khoảng trắng
+        // lọt qua @Size rồi bị trim() thành "" và xoá trắng title trong DB. B1/B2 chặn bằng @NotBlank,
+        // ở đây @NotBlank dùng không được (null là hợp lệ và mang nghĩa "không sửa"), nên chặn tường minh.
+        if (request.getTitle() != null && request.getTitle().trim().isEmpty()) {
+            throw new AppException(ErrorCode.TASK_TITLE_REQUIRED);
+        }
+
         String title = request.getTitle() != null ? request.getTitle().trim() : task.getTitle();
         LocalDateTime deadline = request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
+        // D2 (rule "deadline null khi Revision/Hoàn tất" × path sửa task): endpoint này không đổi status
+        // nên status hiện tại của task là status hiệu lực — nếu nó đã thuộc nhóm phải null deadline thì
+        // không đường nào được đặt lại deadline cho nó, kể cả đường sửa thông tin. Derive chứ không
+        // reject, cùng lý do C4 ở D1: luật thuộc về status, giữ ở một chỗ (TaskStatusCatalog) và mọi
+        // path áp lại, thay vì bắt client tự biết task đang ở trạng thái nào mà bỏ field ra khỏi request.
+        if (TaskStatusCatalog.requiresNullDeadline(task.getStatus())) {
+            deadline = null;
+        }
         String type = request.getType() != null ? request.getType() : task.getType();
         BigDecimal value = request.getValue() != null ? request.getValue() : task.getValue();
         BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : task.getJobPriceUSD();
@@ -188,8 +206,8 @@ public class TaskServiceImpl implements TaskService {
 
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
-        // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask.
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true);
+        // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask, isOwner không còn ý nghĩa.
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
     }
 
     @Override
@@ -292,8 +310,13 @@ public class TaskServiceImpl implements TaskService {
     @Override
     @Transactional(readOnly = true)
     public TaskResponse getTask(String callerUserId, String taskId) {
-        TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin());
+        TaskAccessGuard.TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        // C1-mask (audit F05 2026-08-19): endpoint này chỉ đòi MEMBER của workspace, không đòi caller
+        // là assignee — nên trước bản vá này MỌI member đọc được framePassword/frameUsername của MỌI
+        // task trong workspace, kể cả task người khác đang giữ. isOwner = caller đúng là assignee HIỆN
+        // TẠI; task chưa ai claim (assigneeId null) cũng không lộ credential cho ai xem trước.
+        boolean isOwner = callerUserId.equals(ctx.task().getAssigneeId());
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin(), isOwner);
     }
 
     // G3 (IDOR): mọi endpoint /tasks/{taskId} phải trả về CÙNG một response cho "taskId không tồn tại"
@@ -303,29 +326,18 @@ public class TaskServiceImpl implements TaskService {
     // nên biết task tồn tại là thông tin nghiệp vụ hợp lệ, không phải rò rỉ (đúng chuẩn F03-6).
     // Gộp luôn lần query WorkspaceMember thứ hai mà getTask/getTasks trước đây phải chạy lại sau
     // verifyAccess chỉ để biết caller có phải admin không.
-    private TaskContext loadTaskForCaller(String callerUserId, String taskId, WorkspaceRole minRole) {
-        Task task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
-
-        // workspaceId có thể null (FK ON DELETE SET NULL — task mồ côi sau hard-delete): coi như
-        // không ai truy cập được, cùng response với task không tồn tại.
-        WorkspaceMember member = task.getWorkspaceId() == null
-                ? null
-                : workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, task.getWorkspaceId()).orElse(null);
-        if (member == null) {
-            throw new AppException(ErrorCode.TASK_NOT_FOUND);
-        }
-        if (!member.getRole().isAtLeast(minRole)) {
-            throw new AppException(ErrorCode.TASK_ACCESS_DENIED);
-        }
-        return new TaskContext(task, member.getRole(), isAdmin(member.getRole()));
-    }
-
-    private record TaskContext(Task task, WorkspaceRole callerRole, boolean isAdmin) {
+    //
+    // F05 C (sửa 2026-08-21): thân method chuyển hẳn sang TaskAccessGuard.resolveContext — bản static
+    // nhận repository qua tham số, nên hợp nhất được mà KHÔNG thêm dependency vào constructor lớp này
+    // (8 test file dùng @InjectMocks sẽ null-hoá field mới, và tệ hơn là phải mock đi chính phần logic
+    // IDOR mà chúng đang kiểm thật). Bản trước giữ 2 bản sao của cùng guard: cặp 404/403 này phải
+    // giống nhau TỪNG mã lỗi ở mọi endpoint, lệch một lần là thành oracle dò taskId có thật.
+    private TaskAccessGuard.TaskContext loadTaskForCaller(String callerUserId, String taskId, WorkspaceRole minRole) {
+        return TaskAccessGuard.resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole);
     }
 
     private static boolean isAdmin(WorkspaceRole role) {
-        return role == WorkspaceRole.OWNER || role == WorkspaceRole.ADMIN;
+        return TaskAccessGuard.isAdmin(role);
     }
 
     // Workspace phải còn ACTIVE mới cho ghi — verifyAccess/WorkspaceMember không bao giờ load Workspace
@@ -522,7 +534,7 @@ public class TaskServiceImpl implements TaskService {
             throw new AppException(ErrorCode.TASK_INVALID_STATUS);
         }
 
-        TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        TaskAccessGuard.TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
         Task task = ctx.task();
         WorkspaceRole callerRole = ctx.callerRole();
         boolean isAdmin = ctx.isAdmin();
@@ -611,7 +623,10 @@ public class TaskServiceImpl implements TaskService {
         sendDeliveryOrStartEvents(callerUserId, task, updatedTask, request.getNotes());
 
         TaskResponse res = TaskResponse.fromEntity(updatedTask);
-        return TaskFieldMasker.mask(res, isAdmin);
+        // C1-mask: caller ở đây có thể là chính assignee (MEMBER tự đổi status task của mình) — họ
+        // vẫn phải thấy credential của task họ đang làm, chỉ non-owner mới bị che.
+        boolean isOwner = callerUserId.equals(updatedTask.getAssigneeId());
+        return TaskFieldMasker.mask(res, isAdmin, isOwner);
     }
 
     @Override
@@ -666,7 +681,8 @@ public class TaskServiceImpl implements TaskService {
             }
         }
 
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true);
+        // ADMIN-only path (loadTaskForCaller ADMIN ở đầu method) — isOwner không còn ý nghĩa.
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true, true);
     }
 
     @Override
@@ -703,26 +719,38 @@ public class TaskServiceImpl implements TaskService {
 
             // 1. Editor starts task
             if (TaskStatusCatalog.IN_PROGRESS.equals(newStatus)) {
+                String title = "Editor bắt đầu thực hiện task";
+                String body = "Editor đã bắt đầu thực hiện task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix;
                 if (newTask.getAssignedById() != null) {
                     notificationRepository.save(Notification.builder()
                             .userId(newTask.getAssignedById())
                             .type(NotificationType.TASK_STARTED)
-                            .title("Editor bắt đầu thực hiện task")
-                            .body("Editor đã bắt đầu thực hiện task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix)
+                            .title(title)
+                            .body(body)
                             .actorId(callerUserId)
                             .build());
+                } else {
+                    // F05 A3: task claim từ phiên chợ không có assignedById (không ai "giao" cả) — trước
+                    // bản vá này nhánh này im lặng bỏ qua toàn bộ, tái diễn đúng lỗ hổng F04-7 qua cửa
+                    // mới. Báo cho mọi ADMIN/OWNER của workspace thay vì im lặng.
+                    taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_STARTED, title, body, callerUserId);
                 }
             }
             // 2. Editor delivers task
             else if (TaskStatusCatalog.REVISION.equals(newStatus) && TaskStatusCatalog.IN_PROGRESS.equals(oldStatus)) {
+                String title = "Editor đã nộp sản phẩm";
+                String body = "Editor đã nộp sản phẩm cho task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix;
                 if (newTask.getAssignedById() != null) {
                     notificationRepository.save(Notification.builder()
                             .userId(newTask.getAssignedById())
                             .type(NotificationType.TASK_DELIVERED)
-                            .title("Editor đã nộp sản phẩm")
-                            .body("Editor đã nộp sản phẩm cho task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix)
+                            .title(title)
+                            .body(body)
                             .actorId(callerUserId)
                             .build());
+                } else {
+                    // F05 A3: cùng lý do nhánh 1.
+                    taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_DELIVERED, title, body, callerUserId);
                 }
             }
             // 3. E1 hoàn tất (#57): báo cho editor kèm tiền công. Ở lại trong D1 chứ không tách endpoint

@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
 
@@ -42,6 +43,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
     // E5 cron: whitelist OVERDUE_ELIGIBLE lọc ở service sau khi load, không lọc trong query này —
     // để tránh cron biết trước tập trạng thái Review (A2-A7) thuộc module khác.
+    @CrossWorkspaceQuery("E5 cron quét task quá hạn trên TOÀN hệ thống, không phải 1 workspace — " +
+            "job nội bộ, không có caller ngoài để rò dữ liệu cho.")
     List<Task> findByStatusAndDeadlineBefore(String status, LocalDateTime now);
 
     // F1 rollover copy: task còn "sống" của workspace nguồn.
@@ -51,6 +54,17 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // chính là phần tồn đọng nhiều nhất lúc hard-delete, dùng findByWorkspaceIdWithFilters ở đây là
     // bỏ sót đúng tập cần dọn (query đó hardcode isArchived=false cho B4).
     List<Task> findByWorkspaceId(String workspaceId);
+
+    // F05 C1/C3: danh sách phiên chợ — LỌC TƯỜNG MINH workspaceId (C3: legacy có getWorkspacePrisma
+    // scope sẵn theo workspace, bản Spring không có tương đương nên phải viết tay, thiếu là rò task
+    // xuyên workspace). status = Đang đợi giao (không chỉ assigneeId null) vì row legacy có thể lệch
+    // qua ON DELETE SET NULL của assigneeId (xem R5, F05 checklist) — thiếu điều kiện này thì 1 task
+    // "Đang thực hiện" mồ côi assignee vẫn hiện trên chợ và claim được, kéo status lùi về "Nhận task".
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.assigneeId IS NULL " +
+            "AND t.isArchived = false AND t.status = :status")
+    Page<Task> findMarketplaceTasks(@Param("workspaceId") String workspaceId,
+                                     @Param("status") String status,
+                                     Pageable pageable);
 
     // ---- CAS thủ công (A4) — mọi update Task đi qua 1 trong 3 method dưới, KHÔNG dùng save() cho
     // update (chỉ dùng save()/insert cho tạo mới, lúc đó chưa có ai tranh version). clearAutomatically
@@ -99,6 +113,73 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                   @Param("claimSource") ClaimSource claimSource,
                   @Param("claimedAt") LocalDateTime claimedAt,
                   @Param("assignedById") String assignedById,
+                  @Param("expectedVersion") int expectedVersion);
+
+    // F05 A2 (claimTask, message #31 + loopText của alt ngay dưới nó): 5 điều kiện trong WHERE, không
+    // phải 2 — version (CAS chuẩn) + assigneeId IS NULL + isArchived=false + status=Đang đợi giao +
+    // EXISTS(Workspace.marketplaceOpen=true). Mỗi điều kiện đóng một cửa mà các cái khác không đóng:
+    // version chặn double-claim đọc-cùng-version, assigneeId chặn task đã có người nhận (kể cả path
+    // quên tăng version), isArchived chặn claim task đã huỷ (assigneeId null nhưng isArchived=true —
+    // task Đã huỷ vẫn có thể mồ côi assignee), status chặn claim task đang ở status khác (row legacy
+    // lệch qua ON DELETE SET NULL của assigneeId — R5). EXISTS(marketplaceOpen) (F05-F3, TOCTOU): service
+    // đọc Workspace rồi mới gọi UPDATE này — 2 câu SQL riêng, không atomic — nên một PATCH
+    // .../marketplace đóng chợ đúng lúc lọt vào giữa 2 câu đó vẫn cho claim đi qua nếu chỉ cậy vào lần
+    // đọc ở service; điều kiện này bịt khe đó bằng cách đọc lại marketplaceOpen ngay trong câu UPDATE.
+    // `w.status = ACTIVE` nằm trong cùng EXISTS (thêm 2026-08-21): service gọi loadActiveWorkspace ngay
+    // trước UPDATE này nhưng đó cũng là read-then-write y hệt — soft-delete workspace chen vào đúng khe
+    // đó vẫn cho claim commit. Một workspace "mở cửa phiên chợ" phải thoả CẢ HAI vế, nên 2 điều kiện
+    // nằm chung một EXISTS thay vì để vế thứ hai lủng lẳng ở tầng service.
+    // assignedById luôn ghi cứng NULL (A3): tự claim = không ai "giao" cả, không phải "tự giao cho
+    // mình" (khác nghĩa, sẽ làm hỏng cột này với F13 · Payroll).
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.assigneeId = :assigneeId, t.status = :status, " +
+            "t.claimSource = :claimSource, t.claimedAt = :claimedAt, t.assignedById = null, " +
+            "t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion AND t.assigneeId IS NULL " +
+            "AND t.isArchived = false AND t.status = :expectedStatus " +
+            "AND EXISTS (SELECT 1 FROM Workspace w WHERE w.id = t.workspaceId " +
+            "AND w.marketplaceOpen = true AND w.status = xyz.hustlytasker.tenant.entity.WorkspaceStatus.ACTIVE)")
+    int casClaim(@Param("id") String id,
+                 @Param("assigneeId") String assigneeId,
+                 @Param("status") String status,
+                 @Param("claimSource") ClaimSource claimSource,
+                 @Param("claimedAt") LocalDateTime claimedAt,
+                 @Param("expectedVersion") int expectedVersion,
+                 @Param("expectedStatus") String expectedStatus);
+
+    // F05 E1 (returnTask) — thay cho việc dùng lại casAssign như A4 từng chốt. casAssign chỉ có
+    // `id + version` trong WHERE: đủ cho C2 (admin thu hồi, đã qua guard ADMIN) nhưng KHÔNG đủ cho
+    // return, nơi chính editor lái được trạng thái task của mình trong lúc cửa sổ 10 phút còn mở.
+    // Thiếu isArchived/status ở đây mở ra 2 đường hỏng dữ liệu, cả hai đều lọt qua đủ 3 guard của E1:
+    //   1. Admin huỷ task xen giữa (status="Đã huỷ", isArchived=true, version+1); editor đọc lại
+    //      version mới rồi return ⇒ row thành isArchived=true + status="Đang đợi giao". Row đó biến
+    //      mất khỏi phiên chợ (findMarketplaceTasks lọc isArchived=false), biến mất khỏi
+    //      getCancelledTasks (lọc status="Đã huỷ"), và restoreCancelledTask từ chối vì status không
+    //      còn là "Đã huỷ" ⇒ task không còn đường nào chạm tới nữa.
+    //   2. Editor claim → bắt đầu → nộp bài (productLink đã ghi) → return, tất cả trong 10 phút
+    //      (TaskTransitionGuard.canTransition permissive, Revision không nằm trong TERMINAL/
+    //      CLIENT_FACING nên editor tự đi được) ⇒ task quay lại chợ kèm sản phẩm hoàn chỉnh, người
+    //      claim tiếp theo hoàn tất và ăn wageVND.
+    // expectedAssigneeId cũng vào WHERE: A4 ghi chú "guard caller phải là assignee nằm NGOÀI CAS,
+    // version tự lo hộ" — đúng nhưng mong manh; đưa vào đây thì CAS diễn đạt đủ ý định như casClaim.
+    // expectedStatus luôn là "Nhận task" (ASSIGNED), KHÔNG nhận ASSIGNED_LEGACY: row legacy mang
+    // "Đã nhận task" chỉ tồn tại từ hệ cũ nên claimedAt của nó luôn quá 10 phút, đã bị guard cửa sổ
+    // chặn trước khi tới câu này — mở rộng ở đây chỉ thêm bề mặt chứ không cứu được row nào.
+    // assigneeId/claimedAt/assignedById ghi cứng null: giá trị đích của return là bất biến, không có
+    // biến thể nào để service tính — cùng kiểu casClaim ghi cứng assignedById = null.
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, " +
+            "t.claimSource = :claimSource, t.claimedAt = null, t.assignedById = null, " +
+            "t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion AND t.assigneeId = :expectedAssigneeId " +
+            "AND t.isArchived = false AND t.status = :expectedStatus")
+    int casReturn(@Param("id") String id,
+                  @Param("status") String status,
+                  @Param("claimSource") ClaimSource claimSource,
+                  @Param("expectedAssigneeId") String expectedAssigneeId,
+                  @Param("expectedStatus") String expectedStatus,
                   @Param("expectedVersion") int expectedVersion);
 
     // Sửa thông tin task (UpdateTaskRequest) — KHÔNG đụng status/assignee, 2 việc đó có CAS riêng ở

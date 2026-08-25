@@ -17,6 +17,7 @@ import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.tenant.entity.*;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
@@ -70,6 +71,9 @@ public class ProfileIntegrationTest {
 
     @Autowired
     private WorkspaceRepository workspaceRepository;
+
+    @Autowired
+    private WorkspaceMemberRepository workspaceMemberRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
@@ -157,5 +161,47 @@ public class ProfileIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals(
                 realProfileResult.getResponse().getContentAsString(),
                 randomUuidResult.getResponse().getContentAsString());
+    }
+
+    /**
+     * F05-F8. Điều tra: {@code marketplaceOpen} (thêm vào {@code WorkspaceResponse} từ F02, đọc được
+     * qua {@code GET /profiles/{id}/workspaces} trước cả khi F05 B1 tồn tại) có rò cho caller không
+     * phải {@code WorkspaceMember} không, và nó có cùng yêu cầu quyền với B1
+     * ({@code GET /workspaces/{id}/marketplace}, đòi {@code WorkspaceRole.MEMBER}) không.
+     *
+     * <p><b>Kết luận (không phải bug):</b> B3/B4 của {@code F02_PROFILE_WORKSPACE_CHECKLIST.md} đã
+     * chốt tường minh từ trước — endpoint này là roster-level view ở tầng Profile, bất kỳ
+     * {@code ProfileAccess} nào (kể cả role thấp nhất {@code CLIENT}) cũng thấy toàn bộ workspace
+     * ACTIVE của Profile, cùng khuôn với {@code getProfileMembers}. {@code ProfileAccess} và
+     * {@code WorkspaceMember} là 2 bảng độc lập (chỉ người tạo workspace tự động có
+     * {@code WorkspaceMember}) nên 2 đường này KHÔNG cùng yêu cầu quyền — nhưng đó là chủ đích của
+     * F02, không phải lỗ hổng phát sinh từ F05. Test này pin lại đúng hành vi đó, không phải bằng
+     * chứng cho một lỗi cần vá.
+     */
+    @Test
+    void getProfileWorkspaces_exposesMarketplaceOpenEvenWithoutWorkspaceMembership_byDesignPerF02B3B4() throws Exception {
+        User client = newUser("f8_client_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("F8Profile_" + UUID.randomUUID()).build());
+        // Role thấp nhất ở tầng Profile — B4/getProfileMembers đã chốt "bất kỳ role nào cũng xem roster".
+        profileAccessRepository.save(ProfileAccess.builder()
+                .userId(client.getId()).profileId(profile.getId()).role(ProfileRole.CLIENT).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("F8Workspace_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        // Cố ý KHÔNG thêm client vào WorkspaceMember của ws — đúng kịch bản "có ProfileAccess nhưng
+        // chưa từng là thành viên của workspace con cụ thể này".
+        org.junit.jupiter.api.Assertions.assertTrue(
+                workspaceMemberRepository.findByUserIdAndWorkspaceId(client.getId(), ws.getId()).isEmpty(),
+                "tiền đề của test: client KHÔNG phải WorkspaceMember của ws");
+
+        // B1 (F05): đòi WorkspaceRole.MEMBER thật sự ⇒ 403.
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/marketplace").header("Authorization", bearerFor(client)))
+                .andExpect(status().isForbidden());
+
+        // Đường cũ F02 B3: chỉ đòi ProfileAccess (bất kỳ role) ⇒ 200, VÀ marketplaceOpen có mặt trong response.
+        mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/workspaces").header("Authorization", bearerFor(client)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(ws.getId()))
+                .andExpect(jsonPath("$.data[0].marketplaceOpen").value(true));
     }
 }

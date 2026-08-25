@@ -5,6 +5,7 @@ import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import xyz.hustlytasker.common.entity.BaseEntity;
+import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -19,7 +20,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Task extends BaseEntity {
+public class Task extends BaseEntity implements WorkspaceScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -83,7 +84,7 @@ public class Task extends BaseEntity {
     // B5: cùng loại field-level auth với jobPriceUSD — chỉ admin thấy.
     @Builder.Default
     @Column(name = "\"profitVND\"", precision = 65, scale = 30)
-    private BigDecimal profitVND = BigDecimal.ZERO;
+    private BigDecimal profitVND = BigDecimal.ZERO;  // TODO(F14): chưa có code path nào ghi — xem OUTSTANDING_TASKS.md §4 (F04-B)
 
     @Builder.Default
     @Column(name = "\"wageVND\"", precision = 65, scale = 30)
