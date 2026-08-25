@@ -2,6 +2,7 @@ package xyz.hustlytasker.task.dto.request;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.*;
 
@@ -36,6 +37,8 @@ public class CreateTaskBatchRequest {
     public static class Row {
 
         @NotBlank(message = "Title is required")
+        // Cùng trần 500 ký tự với CreateTaskRequest — 2 đường tạo Task không được có 2 giới hạn khác nhau.
+        @Size(max = 500, message = "Title tối đa 500 ký tự")
         private String title;
 
         private Integer clientId;

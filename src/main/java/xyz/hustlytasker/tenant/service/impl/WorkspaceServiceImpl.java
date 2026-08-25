@@ -7,9 +7,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
+import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
@@ -49,6 +51,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final ProfileAccessService profileAccessService;
     private final WorkspaceMemberGuard workspaceMemberGuard;
     private final WorkspaceLimitGuard workspaceLimitGuard;
+    private final RateLimitService rateLimitService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     @Override
@@ -317,5 +320,57 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         workspaceMemberRepository.delete(member);
 
         AUDIT_LOG.info("event=MEMBER_LEFT userId={} workspaceId={}", callerId, workspaceId);
+    }
+
+    @Override
+    public MarketplaceStatusResponse getMarketplaceStatus(String userId, String workspaceId) {
+        // B1: bất kỳ thành viên nào (MEMBER trở lên) cũng xem được, giống getMembers.
+        workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+
+        Workspace workspace = loadActiveWorkspace(workspaceId);
+
+        return MarketplaceStatusResponse.builder()
+                .marketplaceOpen(workspace.getMarketplaceOpen())
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public MarketplaceStatusResponse toggleMarketplace(String userId, String workspaceId, boolean open) {
+        // B2: chỉ ADMIN+ được đóng/mở phiên chợ.
+        workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
+
+        // A7: chống admin bật/tắt liên tục spam cả team.
+        if (!rateLimitService.isMarketplaceToggleAllowed(workspaceId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        Workspace workspace = loadActiveWorkspace(workspaceId);
+
+        boolean oldValue = Boolean.TRUE.equals(workspace.getMarketplaceOpen());
+        workspace.setMarketplaceOpen(open);
+        workspaceRepository.save(workspace);
+
+        // B3: giá trị cũ VÀ mới đều bắt buộc — thiếu giá trị cũ thì audit không trả lời được
+        // "ai tắt chợ lúc nào" (chỉ biết trạng thái cuối, không biết đã đổi hay không).
+        AUDIT_LOG.info("event=MARKETPLACE_TOGGLE userId={} workspaceId={} oldValue={} newValue={}",
+                userId, workspaceId, oldValue, open);
+
+        return MarketplaceStatusResponse.builder()
+                .marketplaceOpen(open)
+                .build();
+    }
+
+    // A6 phụ (B1/B2 helper, đã ngầm định qua AskUserQuestion 2026-08-19): tenant chưa có tương đương
+    // loadActiveWorkspace của task module cho cùng vấn đề — trích thành private helper dùng chung
+    // cho B1+B2 thay vì copy 2 dòng inline như rollover đang làm (rollover chỉ có 1 call site nên
+    // không đáng tách; B1/B2 có 2 call site nên đáng).
+    private Workspace loadActiveWorkspace(String workspaceId) {
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
+        return workspace;
     }
 }

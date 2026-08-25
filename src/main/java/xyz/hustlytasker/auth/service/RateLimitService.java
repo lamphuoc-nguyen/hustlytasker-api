@@ -22,6 +22,8 @@ public class RateLimitService {
     private static final int WORKSPACE_CREATE_LIMIT_PER_HOUR = 20;
     private static final int INVITE_CALLER_LIMIT_PER_HOUR = 40;
     private static final int INVITE_TARGET_LIMIT_PER_DAY = 5;
+    private static final int MARKETPLACE_TOGGLE_LIMIT_PER_HOUR = 20;
+    private static final int TASK_CLAIM_LIMIT_PER_HOUR = 60;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -73,6 +75,20 @@ public class RateLimitService {
     public boolean isTaskCreateAllowed(String userId, int count) {
         // Tối đa 200 task/giờ/user
         return checkRateLimit("ratelimit:task:create:" + userId, count, 200, Duration.ofHours(1));
+    }
+
+    // F05 A7/B2: chống admin bật/tắt phiên chợ liên tục (spam cả team), key theo workspaceId chứ
+    // không theo userId — trần áp cho cả workspace, không phải cho riêng 1 admin.
+    public boolean isMarketplaceToggleAllowed(String workspaceId) {
+        return checkRateLimit("ratelimit:workspace:marketplace-toggle:" + workspaceId,
+                MARKETPLACE_TOGGLE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F05 A7: chống 1 editor script spam claim để giành task trên phiên chợ — key theo userId (khác
+    // toggle ở trên vốn key theo workspaceId), namespace riêng "ratelimit:task:claim:" theo đúng bài
+    // học F01-9 (không dùng chung prefix cho 2 loại định danh khác nhau).
+    public boolean isTaskClaimAllowed(String userId) {
+        return checkRateLimit("ratelimit:task:claim:" + userId, TASK_CLAIM_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

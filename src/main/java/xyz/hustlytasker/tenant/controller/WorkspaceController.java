@@ -10,8 +10,10 @@ import org.springframework.web.bind.annotation.*;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.tenant.dto.request.ChangeMemberRoleRequest;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.request.ToggleMarketplaceRequest;
 import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
+import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
@@ -132,5 +134,26 @@ public class WorkspaceController {
     ) {
         workspaceService.leaveWorkspace(callerId, workspaceId);
         return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @GetMapping("/{workspaceId}/marketplace")
+    @Operation(summary = "F05 B1: Trạng thái phiên chợ (marketplaceOpen) — bất kỳ thành viên nào cũng xem được")
+    public ResponseEntity<ApiResponse<MarketplaceStatusResponse>> getMarketplaceStatus(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        MarketplaceStatusResponse response = workspaceService.getMarketplaceStatus(userId, workspaceId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/{workspaceId}/marketplace")
+    @Operation(summary = "F05 B2: Đóng/mở phiên chợ (ADMIN+), nhận giá trị đích tường minh {open}")
+    public ResponseEntity<ApiResponse<MarketplaceStatusResponse>> toggleMarketplace(
+            @PathVariable String workspaceId,
+            @Valid @RequestBody ToggleMarketplaceRequest request,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        MarketplaceStatusResponse response = workspaceService.toggleMarketplace(userId, workspaceId, request.getOpen());
+        return ResponseEntity.ok(ApiResponse.success(response));
     }
 }

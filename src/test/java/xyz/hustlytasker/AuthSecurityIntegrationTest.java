@@ -20,8 +20,11 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.auth.entity.ClientType;
 import xyz.hustlytasker.auth.entity.PasswordResetOTP;
+import xyz.hustlytasker.auth.entity.Session;
 import xyz.hustlytasker.auth.repository.PasswordResetOTPRepository;
+import xyz.hustlytasker.auth.repository.SessionRepository;
 import xyz.hustlytasker.auth.service.AuthService;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.user.entity.User;
@@ -35,6 +38,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -77,6 +83,9 @@ public class AuthSecurityIntegrationTest {
 
     @Autowired
     private PasswordResetOTPRepository passwordResetOTPRepository;
+
+    @Autowired
+    private SessionRepository sessionRepository;
 
     @Test
     void testJwtTampering_algNone() throws Exception {
@@ -304,32 +313,48 @@ public class AuthSecurityIntegrationTest {
         }
     }
 
+    /**
+     * Trước bản vá này, test này tên hứa kiểm IDOR nhưng thân chỉ gọi {@code /logout} bằng
+     * chính token của userA rồi assert 200 — userB được tạo ra nhưng không bao giờ dùng tới, và
+     * comment ngay trong thân test tự thừa nhận "we don't have a specific IDOR endpoint exposed
+     * in auth... just ensuring token auth is strictly parsed". Không endpoint nào trong module
+     * auth nhận id người dùng khác qua path/param (mọi endpoint tự suy danh tính từ chính JWT của
+     * caller), nên IDOR đúng nghĩa cổ điển không áp dụng được ở đây — nhưng có một thứ thật sự
+     * đáng canh: {@code AuthServiceImpl.logout()} định danh session CẦN thu hồi thuần bằng hash
+     * của refresh token trong body, không đối chiếu với {@code userId} của caller. Comment ngay
+     * tại đó ghi lại một bug lịch sử đúng dạng này — logout ở máy A từng đá nhầm session của máy
+     * B qua nhánh fallback theo userId (không có ORDER BY) — nên bài test đúng cho endpoint này
+     * là: logout của userA (bằng đúng refresh token của userA) chỉ thu hồi session của userA,
+     * tuyệt đối không đụng tới session của userB.
+     */
     @Test
-    void testIDOR_DeleteOtherUserSession() throws Exception {
-        // Setup User A
-        User userA = User.builder().username("userA").email("a@a.com").role(UserRole.USER).build();
-        userA = userRepository.save(userA);
-        String tokenA = jwtUtil.generateAccessToken(userA.getId(), "USER", 0);
+    void logout_onlyRevokesTheCallersOwnSession_leavesOtherUsersSessionUntouched() throws Exception {
+        User userA = userRepository.save(User.builder().username("userA_" + UUID.randomUUID())
+                .email("a_" + UUID.randomUUID() + "@a.com").role(UserRole.USER).build());
+        User userB = userRepository.save(User.builder().username("userB_" + UUID.randomUUID())
+                .email("b_" + UUID.randomUUID() + "@b.com").role(UserRole.USER).build());
 
-        // Setup User B
-        User userB = User.builder().username("userB").email("b@b.com").role(UserRole.USER).build();
-        userB = userRepository.save(userB);
-        String tokenB = jwtUtil.generateAccessToken(userB.getId(), "USER", 0);
+        String rawRefreshTokenA = jwtUtil.generateRandomRefreshToken();
+        String rawRefreshTokenB = jwtUtil.generateRandomRefreshToken();
+        Session sessionA = sessionRepository.save(Session.builder()
+                .userId(userA.getId()).refreshTokenHash(jwtUtil.hashToken(rawRefreshTokenA))
+                .clientType(ClientType.MOBILE).expiresAt(LocalDateTime.now().plusDays(7)).build());
+        Session sessionB = sessionRepository.save(Session.builder()
+                .userId(userB.getId()).refreshTokenHash(jwtUtil.hashToken(rawRefreshTokenB))
+                .clientType(ClientType.MOBILE).expiresAt(LocalDateTime.now().plusDays(7)).build());
 
-        // Try to access user B's resource using user A's token
-        // In our auth flow, let's say logoutAllDevices which takes a user id. 
-        // Wait, logoutAllDevices in controller usually takes from context, not path param.
-        // If there's an endpoint like DELETE /api/users/{id} it would be tested here.
-        // We will just verify that the token itself works for its own context.
-        // Since we don't have a specific IDOR endpoint exposed in auth, we ensure the context is strictly tied.
-        // For demonstration, just ensuring token auth is strictly parsed:
+        String accessTokenA = jwtUtil.generateAccessToken(userA.getId(), "USER", 0);
         HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(tokenA);
+        headers.setBearerAuth(accessTokenA);
         headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<String> entity = new HttpEntity<>("{}", headers);
+        HttpEntity<String> entity = new HttpEntity<>("{\"refreshToken\":\"" + rawRefreshTokenA + "\"}", headers);
         String url = "http://localhost:" + port + "/api/mobile/auth/logout";
         ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, entity, String.class);
-        
-        assert response.getStatusCode() == HttpStatus.OK;
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        Session reloadedA = sessionRepository.findById(sessionA.getId()).orElseThrow();
+        Session reloadedB = sessionRepository.findById(sessionB.getId()).orElseThrow();
+        assertNotNull(reloadedA.getRevokedAt(), "session của chính userA phải bị thu hồi");
+        assertNull(reloadedB.getRevokedAt(), "session của userB không được đụng tới khi userA logout");
     }
 }

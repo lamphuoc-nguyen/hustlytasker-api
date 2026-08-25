@@ -1,6 +1,7 @@
 package xyz.hustlytasker.tenant.service;
 
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
+import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -41,4 +42,16 @@ public interface WorkspaceService {
      * D4 — caller tự rời Workspace (không yêu cầu ADMIN, chỉ cần đang là member). Cùng guard D3.
      */
     void leaveWorkspace(String callerId, String workspaceId);
+
+    /**
+     * F05 B1 — trạng thái phiên chợ hiện tại (MEMBER+). Workspace không ACTIVE cũng bị chặn, cùng lý
+     * do B2 chặn (đừng để workspace trong thùng rác vẫn "báo cáo" trạng thái chợ).
+     */
+    MarketplaceStatusResponse getMarketplaceStatus(String userId, String workspaceId);
+
+    /**
+     * F05 B2 — bật/tắt phiên chợ (ADMIN+), nhận giá trị đích tường minh thay vì toggle mù. Trả về
+     * giá trị mới sau khi ghi.
+     */
+    MarketplaceStatusResponse toggleMarketplace(String userId, String workspaceId, boolean open);
 }

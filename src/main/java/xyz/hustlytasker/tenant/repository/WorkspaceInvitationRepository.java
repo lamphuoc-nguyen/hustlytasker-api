@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.tenant.entity.InvitationStatus;
 import xyz.hustlytasker.tenant.entity.WorkspaceInvitation;
 
@@ -19,11 +20,19 @@ public interface WorkspaceInvitationRepository extends JpaRepository<WorkspaceIn
     // and a non-existent id return the same empty Optional — no separate ownership check needed.
     Optional<WorkspaceInvitation> findByIdAndInvitedUserId(String id, String invitedUserId);
 
+    // Ưu tiên 2 (C3-scope): trước bản vá này revokeInvitation() lọc workspace bằng
+    // `.filter(inv -> inv.getWorkspaceId().equals(workspaceId))` SAU khi fetch — đúng dạng "mỗi query
+    // tự viết tay, dễ quên" mà audit chỉ ra. Đẩy điều kiện vào query, cùng khuôn với
+    // TaskRepository.findByIdAndWorkspaceId.
+    Optional<WorkspaceInvitation> findByIdAndWorkspaceId(String id, String workspaceId);
+
     Optional<WorkspaceInvitation> findByWorkspaceIdAndInvitedUserIdAndStatus(
             String workspaceId, String invitedUserId, InvitationStatus status);
 
     // C3 (F0 lazy-check constraint): "pending" reads must filter expiresAt too, not just status —
     // status can lag reality until something lazily writes EXPIRED on read/accept/decline.
+    @CrossWorkspaceQuery("Danh sách lời mời ĐANG CHỜ của chính người dùng, xuyên mọi workspace họ " +
+            "được mời — scoped theo invitedUserId (trục tenancy đúng ở đây), không phải 1 workspace.")
     List<WorkspaceInvitation> findByInvitedUserIdAndStatusAndExpiresAtAfter(
             String invitedUserId, InvitationStatus status, LocalDateTime now);
 
