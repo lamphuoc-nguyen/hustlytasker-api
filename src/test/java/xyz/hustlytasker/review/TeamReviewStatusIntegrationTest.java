@@ -294,6 +294,74 @@ class TeamReviewStatusIntegrationTest {
         assertTrue(updated.getProductLink().endsWith("/r/" + share.getSlug()));
     }
 
+    /**
+     * <b>Ô trống mà bảng rule × path của F08 F6 tìm ra (2026-08-26).</b> Trước lần vá đó,
+     * {@code loadAssetTaskContext} chỉ kiểm "có phải thành viên" và "task chưa lưu trữ" — không ai
+     * hỏi workspace còn sống không. Nghĩa là một workspace đã nằm trong thùng rác vẫn bấm được
+     * "duyệt & gửi khách": lật status Task, tạo share link, và GỬI THƯ RA NGOÀI cho khách hàng.
+     *
+     * <p>Không một test theo endpoint nào thấy được, vì xét riêng thì endpoint này hoàn toàn đúng —
+     * đúng dạng lỗi mà bảng rule × path tồn tại để bắt, và là lần thứ ba dự án gặp nó (F04-8, F05 B2).
+     */
+    @Test
+    void approveSendIsRefusedWhenTheWorkspaceIsInTheTrash() throws Exception {
+        Workspace workspace = newWorkspace();
+        User admin = newUser("admin");
+        User editor = newUser("editor");
+        addMember(workspace, admin, WorkspaceRole.ADMIN);
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, TaskStatusCatalog.REVIEW_A2);
+        ReviewFolder folder = newFolder(workspace, task.getId());
+        ReviewAsset asset = newAsset(workspace, folder, task.getId(), editor);
+        newReadyVersion(workspace, asset, editor);
+
+        workspace.setStatus(WorkspaceStatus.SOFT_DELETED);
+        workspaceRepository.save(workspace);
+
+        mockMvc.perform(post("/api/v1/review/assets/" + asset.getId() + "/approve-send")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(jsonPath("$.code").value(1109));
+
+        // Và không có tác dụng phụ nào: status giữ nguyên, không share link nào được tạo, không thư nào đi.
+        assertEquals(TaskStatusCatalog.REVIEW_A2, taskRepository.findById(task.getId()).orElseThrow().getStatus());
+        assertTrue(shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(task.getId(), "CLIENT_BOARD").isEmpty(),
+                "workspace trong thùng rác không được phát sinh link chia sẻ cho khách");
+    }
+
+    /** Nửa còn lại của cùng luật: ĐỌC vẫn phải chạy được — soft-delete là có thể khôi phục. */
+    @Test
+    void listingCommentsStillWorksWhenTheWorkspaceIsInTheTrash() throws Exception {
+        Workspace workspace = newWorkspace();
+        User admin = newUser("admin");
+        addMember(workspace, admin, WorkspaceRole.ADMIN);
+        Task task = newTask(workspace, admin, TaskStatusCatalog.REVIEW_A2);
+        ReviewFolder folder = newFolder(workspace, task.getId());
+        ReviewAsset asset = newAsset(workspace, folder, task.getId(), admin);
+        ReviewVersion version = newReadyVersion(workspace, asset, admin);
+
+        mockMvc.perform(post("/api/v1/review/versions/" + version.getId() + "/comments")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("body", "trước khi xoá"))))
+                .andExpect(status().isCreated());
+
+        workspace.setStatus(WorkspaceStatus.SOFT_DELETED);
+        workspaceRepository.save(workspace);
+
+        mockMvc.perform(get("/api/v1/review/versions/" + version.getId() + "/comments")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1));
+
+        // Nhưng GHI thì không.
+        mockMvc.perform(post("/api/v1/review/versions/" + version.getId() + "/comments")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("body", "sau khi xoá"))))
+                .andExpect(jsonPath("$.code").value(1109));
+    }
+
     @Test
     void nonAdminAssigneeCannotApproveAndSendEvenThoughTheyAreTheAssignee() throws Exception {
         Workspace workspace = newWorkspace();

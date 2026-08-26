@@ -33,6 +33,9 @@ public class RateLimitService {
     private static final int GUEST_DECISION_LIMIT_PER_MINUTE = 5;
     private static final int SHARE_CONTENT_LIMIT_PER_MINUTE = 60;
     private static final int GUEST_PLAYBACK_LIMIT_PER_MINUTE = 30;
+    private static final int GUEST_PIN_REQUEST_LIMIT_PER_HOUR = 5;
+    private static final int GUEST_PIN_VERIFY_LIMIT_PER_MINUTE = 10;
+    private static final int GUEST_UNSUBSCRIBE_LIMIT_PER_MINUTE = 20;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -192,6 +195,38 @@ public class RateLimitService {
     public boolean isGuestPlaybackAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:review:guest-playback:ip:" + ipAddress,
                 GUEST_PLAYBACK_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // F08 D2 — xin mã PIN. HAI khoá, và cả hai đều cần thiết vì chúng chặn hai kiểu lạm dụng khác
+    // nhau: khoá theo EMAIL chặn việc dùng hệ thống của ta làm máy dội thư vào một hộp thư nạn nhân
+    // (đổi IP là xong nếu chỉ có khoá IP), khoá theo IP chặn một máy quét bơm mã tới hàng loạt địa
+    // chỉ khác nhau (đổi email là xong nếu chỉ có khoá email).
+    //
+    // Caller PHẢI tính cả hai vế RỒI mới || — xem F01-9 ở isOtpRequestAllowedByEmail: short-circuit
+    // làm bộ đếm của vế thứ hai không bao giờ tăng, và trần thực tế của nó cao hơn con số ghi ở đây.
+    public boolean isGuestPinRequestAllowedByEmail(String email) {
+        return checkRateLimit("ratelimit:review:guest-pin-request:email:" + email,
+                GUEST_PIN_REQUEST_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isGuestPinRequestAllowedByIp(String ipAddress) {
+        return checkRateLimit("ratelimit:review:guest-pin-request:ip:" + ipAddress,
+                GUEST_PIN_REQUEST_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F08 D2 — nhập mã. Đây là hàng phòng thủ THỨ HAI, không phải hàng đầu: thứ chặn vét cạn 6 chữ số
+    // là cap `attempts` trên chính hàng GuestEmailVerification (5 lần rồi mã chết). Limiter này chặn
+    // kiểu tấn công mà cap kia không thấy — xin mã mới rồi đoán 5 lần, lặp lại mãi.
+    public boolean isGuestPinVerifyAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:review:guest-pin-verify:ip:" + ipAddress,
+                GUEST_PIN_VERIFY_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // F08 D3 — token huỷ đăng ký là 256-bit ngẫu nhiên nên không có gì để dò; limiter ở đây chỉ để
+    // một endpoint công khai không có filter nào chắn trước khỏi bị dùng làm chỗ đốt tài nguyên DB.
+    public boolean isGuestUnsubscribeAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:review:guest-unsubscribe:ip:" + ipAddress,
+                GUEST_UNSUBSCRIBE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

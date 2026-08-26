@@ -19,6 +19,8 @@ import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.repository.ShareLinkUnlockRepository;
 import xyz.hustlytasker.review.service.GuestShareGateService;
 import xyz.hustlytasker.review.util.GuestTokenGenerator;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
 import xyz.hustlytasker.review.entity.ReviewState;
 
@@ -34,6 +36,7 @@ import java.util.List;
 public class GuestShareGateServiceImpl implements GuestShareGateService {
 
     private final ShareLinkRepository shareLinkRepository;
+    private final WorkspaceRepository workspaceRepository;
     private final ShareLinkUnlockRepository shareLinkUnlockRepository;
     private final ShareLinkItemRepository shareLinkItemRepository;
     private final ReviewVersionRepository versionRepository;
@@ -55,6 +58,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
         // #3: not_found và revoked PHẢI render CÙNG một GateResult — xem ErrorCode.SHARE_UNAVAILABLE.
         ShareLink share = shareLinkRepository.findBySlug(slug)
                 .filter(s -> s.getRevokedAt() == null)
+                .filter(this::workspaceIsLive)
                 .orElse(null);
         if (share == null) {
             return new GateResult(GateStatus.UNAVAILABLE, null);
@@ -78,6 +82,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     public ShareLink requireShare(String slug, String unlockToken) {
         ShareLink share = shareLinkRepository.findBySlug(slug)
                 .filter(s -> s.getRevokedAt() == null)
+                .filter(this::workspaceIsLive)
                 .orElseThrow(() -> new AppException(ErrorCode.SHARE_UNAVAILABLE));
         if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.SHARE_EXPIRED);
@@ -99,6 +104,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
 
         ShareLink share = shareLinkRepository.findBySlug(slug)
                 .filter(s -> s.getRevokedAt() == null)
+                .filter(this::workspaceIsLive)
                 .orElseThrow(() -> new AppException(ErrorCode.SHARE_UNAVAILABLE));
         if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.SHARE_EXPIRED);
@@ -175,6 +181,36 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     }
 
     // F08 A7 — namespaced lookup, cả unlock lẫn guest session (GuestSessionServiceImpl) đi cùng khuôn.
+    /**
+     * <b>Workspace vào thùng rác ⇒ link {@code /r/} của khách chết ngay</b> — quyết định của user,
+     * 2026-08-26, câu hỏi mở duy nhất mà bảng rule × path của F08 F6 để lại (HISTORY_WORK_LOG §15.2).
+     *
+     * <p>Hai cách đọc đều có lý và user chọn vế nghiêm hơn: xoá workspace là một ý định rõ ràng, và
+     * để lại một cánh cửa mà người ngoài vẫn bình luận / duyệt / nhận thư qua đó thì cái "xoá" kia
+     * không có nghĩa gì. Vế bị bỏ (giữ link sống tới lúc hard-delete, vì soft-delete có cửa sổ khôi
+     * phục) được ghi lại ở đây để lần sau không ai tưởng là chưa cân nhắc.
+     *
+     * <p><b>Trả về UNAVAILABLE, không phải một mã riêng</b> — cùng luật msg#5 đã gộp not_found với
+     * revoked: khách là người NGOÀI tổ chức, và "workspace của công ty này vừa bị xoá" là trạng thái
+     * nội bộ. Một mã lỗi riêng biến endpoint thành máy dò tình trạng workspace cho bất kỳ ai còn giữ
+     * một slug cũ.
+     *
+     * <p><b>Đặt ở ĐÂY, không rải ra từng đường:</b> cả ba lối vào của khách ({@code resolveGate},
+     * {@code requireShare}, {@code unlock}) đều nạp {@code ShareLink} qua đúng ba câu lệnh này, nên
+     * một bộ lọc ở đây là một bộ lọc cho mọi endpoint khách — hiện tại và cả những endpoint chưa
+     * viết. Đó chính là bài học của bảng rule × path: một luật cài ở một chỗ không quên được, một
+     * luật rải ở tám chỗ thì lần thứ chín sẽ quên.
+     *
+     * <p><b>Ngoại lệ có chủ đích: huỷ đăng ký (D3) KHÔNG đi qua đây</b> và vẫn chạy bình thường trên
+     * workspace đã xoá. Không bao giờ được chặn đường một người ngoài dừng nhận thư — thứ duy nhất
+     * còn lại cho họ khi đó là nút "spam".
+     */
+    private boolean workspaceIsLive(ShareLink share) {
+        return workspaceRepository.findById(share.getWorkspaceId())
+                .map(w -> w.getStatus() == WorkspaceStatus.ACTIVE)
+                .orElse(false);
+    }
+
     private boolean isUnlocked(String shareLinkId, String unlockToken) {
         if (unlockToken == null || unlockToken.isBlank()) {
             return false;

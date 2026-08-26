@@ -12,7 +12,7 @@ import xyz.hustlytasker.review.service.GuestSessionService;
  * F08 — hai bước mở đầu BẮT BUỘC của mọi endpoint GHI của khách, gói lại làm một để không có đường
  * nào làm sai thứ tự.
  *
- * <p><b>Thứ tự là vấn đề an ninh, không phải văn phong</b> (📌(b) của {@code CODE_REVIEW_FINDINGS}
+ * <p><b>Thứ tự là vấn đề an ninh, không phải văn phong</b> (📌(b) của {@code HISTORY_CODE_REVIEWS}
  * §8.4): {@code requireShare} phải chạy TRƯỚC, và {@code share.getId()} lấy được từ nó mới là thứ
  * chuyền xuống {@code resolveGuestForWrite}. Làm ngược lại — tin thẳng token của khách rồi mới xét
  * link — thì một khách còn giữ token của link mà chủ workspace vừa đặt mật khẩu (hoặc vừa thu hồi,

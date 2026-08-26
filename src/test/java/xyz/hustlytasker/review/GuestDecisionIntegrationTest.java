@@ -530,6 +530,60 @@ class GuestDecisionIntegrationTest {
     }
 
     /** §5.6(a): không token, không danh tính trong body ⇒ 401, KHÔNG phải 500 hay một session ẩn danh. */
+    /**
+     * <b>A7 namespacing, nửa còn thiếu cho tới 2026-08-26 (F08 F3).</b> Bản sinh đôi của nó cho
+     * unlock token đã có test từ Giai đoạn B (`anUnlockTokenMintedForOneShareDoesNotUnlockAnother`),
+     * nhưng token DANH TÍNH thì chưa test nào gửi qua HTTP thật — cả file này dùng danh tính inline.
+     *
+     * <p>Cái được bảo vệ: {@code findByShareLinkIdAndTokenHash} chứ không phải một lệnh kiểm tra rời
+     * nào đó có thể bị quên ở một call site tương lai. Token của link A trên link B phải bị xử lý y
+     * hệt "không có danh tính" — và vì request này KHÔNG kèm name/email inline, kết quả đúng là
+     * {@code GUEST_IDENTITY_REQUIRED} (1163), không phải một session thứ hai được tạo lặng lẽ.
+     */
+    @Test
+    void aGuestTokenMintedOnOneShareIsRejectedOnAnother() throws Exception {
+        Scene sceneA = newScene(TaskStatusCatalog.REVIEW_A5, false, true);
+        Scene sceneB = newScene(TaskStatusCatalog.REVIEW_A5, false, true);
+        String ip = guestIp();
+
+        // Danh tính thật trên link A.
+        String responseA = mockMvc.perform(post(BASE + sceneA.share().getSlug() + "/identity")
+                        .with(csrf()).header("X-Forwarded-For", ip)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "name", "Khách A", "email", "khach-a-" + UUID.randomUUID() + "@example.com"))))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String guestToken = objectMapper.readTree(responseA).get("data").get("guestToken").asString();
+
+        // Cùng token đó, mang sang link B, không kèm name/email inline.
+        var body = new java.util.HashMap<String, Object>();
+        body.put("versionId", sceneB.head().getId());
+        body.put("decision", GuestDecision.APPROVE.name());
+        mockMvc.perform(post(BASE + sceneB.share().getSlug() + "/decision")
+                        .with(csrf()).header("X-Forwarded-For", ip)
+                        .header("X-Guest-Token", guestToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(jsonPath("$.code").value(1163));
+
+        // Và không có gì bị đổi trên link B.
+        assertEquals(ReviewState.AWAITING_REVIEW, reload(sceneB.head()).getReviewState());
+
+        // Đối chứng: đúng token đó trên đúng link A của nó thì chạy bình thường — nếu vế này đỏ thì
+        // vế trên xanh vì token hỏng, không phải vì namespacing hoạt động.
+        var bodyA = new java.util.HashMap<String, Object>();
+        bodyA.put("versionId", sceneA.head().getId());
+        bodyA.put("decision", GuestDecision.APPROVE.name());
+        mockMvc.perform(post(BASE + sceneA.share().getSlug() + "/decision")
+                        .with(csrf()).header("X-Forwarded-For", ip)
+                        .header("X-Guest-Token", guestToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(bodyA)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.changed").value(true));
+    }
+
     @Test
     void aGuestWriteWithNoIdentityAtAllIsRejected() throws Exception {
         Scene scene = newScene(TaskStatusCatalog.REVIEW_A5, false, true);

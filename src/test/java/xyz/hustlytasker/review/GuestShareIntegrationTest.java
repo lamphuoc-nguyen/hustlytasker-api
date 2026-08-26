@@ -109,6 +109,18 @@ class GuestShareIntegrationTest {
                 .role(UserRole.USER).sessionVersion(0).build());
     }
 
+    /** Mỗi test một IP riêng — mọi limiter của cụm khách key theo IP và cả file dùng chung một Redis. */
+    private static String isolatedIp() {
+        return "198.51.100." + (1 + new java.util.Random().nextInt(250));
+    }
+
+    private static org.springframework.test.web.servlet.request.RequestPostProcessor fromIp(String ip) {
+        return request -> {
+            request.setRemoteAddr(ip);
+            return request;
+        };
+    }
+
     private ShareLink newShareLink(Workspace workspace, User creator, String slug) {
         return shareLinkRepository.save(ShareLink.builder()
                 .slug(slug).workspaceId(workspace.getId()).createdById(creator.getId())
@@ -138,6 +150,64 @@ class GuestShareIntegrationTest {
         mockMvc.perform(get(BASE + revoked.getSlug() + "/gate"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("UNAVAILABLE"));
+    }
+
+    /**
+     * <b>Quyết định của user 2026-08-26</b> (HISTORY_WORK_LOG §15.2): workspace vào thùng rác thì link
+     * {@code /r/} đã phát cho khách <b>chết ngay</b>, không đợi hard-delete.
+     *
+     * <p>Và chết dưới đúng cái vỏ của not_found/revoked, không phải một mã riêng: khách là người
+     * ngoài tổ chức, nên "workspace của công ty này vừa bị xoá" không được rò ra ngoài. Cùng luật
+     * msg#5 đã gộp not_found với revoked.
+     */
+    @Test
+    void gateOnASlugWhoseWorkspaceIsInTheTrashLooksExactlyLikeARevokedOne() throws Exception {
+        Workspace workspace = newWorkspace();
+        User creator = newUser();
+        ShareLink share = newShareLink(workspace, creator, "s-" + UUID.randomUUID());
+        String ip = isolatedIp();
+
+        // Đối chứng: trước khi xoá thì cổng mở bình thường. Thiếu vế này, test vẫn xanh kể cả khi
+        // link chết vì một lý do hoàn toàn khác.
+        mockMvc.perform(get(BASE + share.getSlug() + "/gate").with(fromIp(ip)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("OK"));
+
+        workspace.setStatus(WorkspaceStatus.SOFT_DELETED);
+        workspaceRepository.save(workspace);
+
+        mockMvc.perform(get(BASE + share.getSlug() + "/gate").with(fromIp(ip)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("UNAVAILABLE"))
+                // Không cờ nào của link được trả ra ở trạng thái UNAVAILABLE — cùng khuôn revoked.
+                .andExpect(jsonPath("$.data.allowComments").doesNotExist());
+    }
+
+    /** Nửa còn lại: mọi đường GHI của khách cũng phải đóng, không chỉ màn hình cổng. */
+    @Test
+    void everyGuestWritePathIsClosedOnceTheWorkspaceIsInTheTrash() throws Exception {
+        Workspace workspace = newWorkspace();
+        User creator = newUser();
+        ShareLink share = newShareLink(workspace, creator, "s-" + UUID.randomUUID());
+        String ip = isolatedIp();
+
+        workspace.setStatus(WorkspaceStatus.SOFT_DELETED);
+        workspaceRepository.save(workspace);
+
+        mockMvc.perform(post(BASE + share.getSlug() + "/identity")
+                        .with(csrf()).with(fromIp(ip))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("name", "Khách", "email", "khach-" + UUID.randomUUID() + "@example.com"))))
+                .andExpect(jsonPath("$.code").value(1159));
+
+        // Giai đoạn D cũng thừa hưởng cùng cổng đó, không phải nhờ một lệnh kiểm riêng.
+        mockMvc.perform(post(BASE + share.getSlug() + "/subscribe/request-pin")
+                        .with(csrf()).with(fromIp(ip))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("email", "khach-" + UUID.randomUUID() + "@example.com"))))
+                .andExpect(jsonPath("$.code").value(1159));
     }
 
     @Test

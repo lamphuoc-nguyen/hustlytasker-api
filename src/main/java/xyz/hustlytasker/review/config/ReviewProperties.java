@@ -99,5 +99,22 @@ public class ReviewProperties {
          * guest; con số này đến cùng quyết định của user, xem V9__guest_session_expiry.sql.
          */
         private int guestSessionTtlDays = 30;
+
+        /**
+         * F08 D2 — hạn của một mã PIN xác minh email khách. 10 phút, cùng con số
+         * {@code AuthServiceImpl.forgotPassword} dùng cho OTP đặt lại mật khẩu: hai thứ giống hệt
+         * nhau về bản chất (mã ngắn gửi qua email, nhập lại trong một phiên), nên cùng cửa sổ. Diagram
+         * không ghi số này.
+         */
+        private int pinTtlMinutes = 10;
+
+        /**
+         * F08 D2 — số lần nhập sai tối đa trước khi mã chết. 5, cùng {@code verifyOtp} của F01.
+         *
+         * <p>Bộ đếm này BẮT BUỘC phải sống sót qua exception bị ném — xem
+         * {@code GuestSubscriptionServiceImpl.verifyGuestPin}. Đây chính là bẫy F01-12: nếu nhánh sai
+         * mã rollback cả transaction thì {@code attempts} không bao giờ tăng và cap này vô nghĩa.
+         */
+        private int pinMaxAttempts = 5;
     }
 }

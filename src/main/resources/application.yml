@@ -78,3 +78,7 @@ app:
       # thôi dùng được, KHÔNG phải hàng bị xoá — GuestSession là bản ghi tác giả của comment/quyết
       # định, và 2 FK trong V1 baseline khiến xoá nó vừa phá dữ liệu vừa nổ. Xem V9 để biết chi tiết.
       guest-session-ttl-days: ${REVIEW_GUEST_SESSION_TTL_DAYS:30}
+      # F08 D2: PIN double-opt-in cho đăng ký nhận email của khách. Cùng con số với OTP đặt lại mật
+      # khẩu của F01 (10 phút / 5 lần thử) — hai cơ chế giống hệt nhau về bản chất. Diagram không ghi.
+      pin-ttl-minutes: ${REVIEW_GUEST_PIN_TTL_MINUTES:10}
+      pin-max-attempts: ${REVIEW_GUEST_PIN_MAX_ATTEMPTS:5}

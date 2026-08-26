@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.util.IpUtil;
@@ -20,19 +21,25 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.dto.request.CreateGuestCommentRequest;
 import xyz.hustlytasker.review.dto.request.CreateGuestIdentityRequest;
+import xyz.hustlytasker.review.dto.request.RequestGuestPinRequest;
 import xyz.hustlytasker.review.dto.request.SubmitGuestDecisionRequest;
 import xyz.hustlytasker.review.dto.request.UnlockShareRequest;
+import xyz.hustlytasker.review.dto.request.UnsubscribeGuestRequest;
+import xyz.hustlytasker.review.dto.request.VerifyGuestPinRequest;
 import xyz.hustlytasker.review.dto.response.CommentResponse;
 import xyz.hustlytasker.review.dto.response.GuestDecisionResponse;
 import xyz.hustlytasker.review.dto.response.GuestIdentityResponse;
+import xyz.hustlytasker.review.dto.response.GuestSubscriptionResponse;
 import xyz.hustlytasker.review.dto.response.PlaybackTicketResponse;
 import xyz.hustlytasker.review.dto.response.ShareContentResponse;
 import xyz.hustlytasker.review.dto.response.ShareGateResponse;
 import xyz.hustlytasker.review.dto.response.UnlockShareResponse;
+import xyz.hustlytasker.review.dto.response.UnsubscribePreviewResponse;
 import xyz.hustlytasker.review.entity.ShareLink;
 import xyz.hustlytasker.review.service.GuestDecisionService;
 import xyz.hustlytasker.review.service.GuestShareGateService;
 import xyz.hustlytasker.review.service.GuestSessionService;
+import xyz.hustlytasker.review.service.GuestSubscriptionService;
 import xyz.hustlytasker.review.service.ReviewCommentService;
 import xyz.hustlytasker.review.service.ReviewPlaybackService;
 
@@ -70,6 +77,7 @@ public class GuestShareController {
     private final ReviewCommentService reviewCommentService;
     private final GuestDecisionService guestDecisionService;
     private final ReviewPlaybackService reviewPlaybackService;
+    private final GuestSubscriptionService guestSubscriptionService;
     private final RateLimitService rateLimitService;
 
     @GetMapping("/api/v1/review/share/{slug}/gate")
@@ -201,5 +209,76 @@ public class GuestShareController {
                 .name(result.guestSession().getName())
                 .email(result.guestSession().getEmail())
                 .build()));
+    }
+
+    // ============================================================================ Giai đoạn D
+
+    @PostMapping("/api/v1/review/share/{slug}/subscribe/request-pin")
+    @Operation(summary = "F08 D2: xin lại mã xác minh email. Mã cũ còn sống bị huỷ ngay khi mã mới phát ra.")
+    public ResponseEntity<ApiResponse<Void>> requestGuestPin(
+            @PathVariable String slug,
+            @Valid @RequestBody RequestGuestPinRequest request,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        // HAI cửa sổ (email + IP), tính CẢ HAI rồi mới ||. Short-circuit ở đây là bug F01-9 nguyên
+        // văn: vế thứ hai không bao giờ tăng bộ đếm nên trần thật của nó cao hơn con số đã khai.
+        String ip = IpUtil.extractClientIp(httpRequest);
+        boolean emailAllowed = rateLimitService.isGuestPinRequestAllowedByEmail(request.getEmail());
+        boolean ipAllowed = rateLimitService.isGuestPinRequestAllowedByIp(ip);
+        if (!emailAllowed || !ipAllowed) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        guestSubscriptionService.requestGuestPin(slug, unlockToken, request.getEmail(), ip);
+        // 200 rỗng, KHÔNG tiết lộ gì về việc email đó có đăng ký chờ nào hay không — cùng lý lẽ
+        // "generic response" của forgotPassword ở F01.
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @PostMapping("/api/v1/review/share/{slug}/subscribe/verify-pin")
+    @Operation(summary = "F08 D2: nhập mã. Sai 5 lần thì mã chết và phải xin mã mới.")
+    public ResponseEntity<ApiResponse<GuestSubscriptionResponse>> verifyGuestPin(
+            @PathVariable String slug,
+            @Valid @RequestBody VerifyGuestPinRequest request,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        String ip = IpUtil.extractClientIp(httpRequest);
+        if (!rateLimitService.isGuestPinVerifyAllowed(ip)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                guestSubscriptionService.verifyGuestPin(slug, unlockToken, request.getEmail(), request.getCode(), ip)));
+    }
+
+    // Hai endpoint huỷ đăng ký KHÔNG có {slug}: token 256-bit đã tự xác định đúng một dòng đăng ký,
+    // và khách bấm link trong hộp thư nhiều tháng sau không nên phải mang theo slug lẫn unlock token.
+    // Vẫn nằm dưới /api/v1/review/share/** nên đã sẵn public + miễn CSRF, không cần đụng SecurityConfig.
+
+    @GetMapping("/api/v1/review/share/unsubscribe")
+    @Operation(summary = "F08 D3: XEM TRƯỚC, không đổi gì. GET không được có tác dụng phụ — xem POST bên dưới.")
+    public ResponseEntity<ApiResponse<UnsubscribePreviewResponse>> previewUnsubscribe(
+            @RequestParam String token,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isGuestUnsubscribeAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(guestSubscriptionService.previewUnsubscribe(token)));
+    }
+
+    @PostMapping("/api/v1/review/share/unsubscribe")
+    @Operation(summary = "F08 D3: huỷ thật. Bấm lại link cũ lần nữa vẫn là 200, không phải lỗi.")
+    public ResponseEntity<ApiResponse<GuestSubscriptionResponse>> unsubscribe(
+            @Valid @RequestBody UnsubscribeGuestRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isGuestUnsubscribeAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        // Token trong BODY chứ không phải query string (lựa chọn của user 2026-08-26): giữ nó khỏi
+        // access log của Caddy và khỏi header Referer khi trang portal điều hướng tiếp.
+        return ResponseEntity.ok(ApiResponse.success(
+                guestSubscriptionService.unsubscribeGuestByToken(request.getToken())));
     }
 }

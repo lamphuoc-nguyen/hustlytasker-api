@@ -50,6 +50,9 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     @Transactional
     public CommentResponse createComment(String userId, String versionId, CreateCommentRequest request) {
         ReviewVersion version = loadVersionForCaller(userId, versionId);
+        // F08 F6 (bảng rule × path): ghi thì workspace phải còn ACTIVE. listComments dùng chung
+        // loadVersionForCaller nhưng KHÔNG gọi dòng này — đọc lại thứ mình sắp khôi phục là hợp lệ.
+        accessGuard.requireActiveWorkspace(version.getWorkspaceId());
 
         // msg#10: comment chỉ neo được vào video đã xử lý xong — timecode/duration của một bản đang
         // encode chưa có ý nghĩa gì để hiển thị. Cùng mã REVIEW_VERSION_NOT_READY của ReviewPlaybackService.

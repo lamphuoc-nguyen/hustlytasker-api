@@ -218,7 +218,23 @@ public enum ErrorCode {
     // ShareLink.allowComments = false ⇒ khung comment không hiện trên /r/, nên POST tới đó là request
     // giả mạo/lạc hậu. KHÔNG dùng cho ghi chú kèm quyết định (msg#48): ghi chú đó vẫn được lưu, chỉ
     // chuyển thành internal — xem GuestDecisionServiceImpl.persistDecisionNote.
-    GUEST_COMMENTS_DISABLED(1167, "Link này không cho phép bình luận", HttpStatus.FORBIDDEN);
+    GUEST_COMMENTS_DISABLED(1167, "Link này không cho phép bình luận", HttpStatus.FORBIDDEN),
+
+    // ---- Giai đoạn D (subscribe / PIN / unsubscribe) ----
+    // MỘT mã cho cả bốn trường hợp: chưa từng xin PIN, PIN sai, PIN hết hạn, PIN đã dùng rồi. Tách ra
+    // sẽ biến endpoint thành oracle trả lời "email này có đang chờ xác minh trên link này không" cho
+    // bất kỳ ai đoán email — cùng lý lẽ đã gộp SHARE_UNAVAILABLE (msg#5). Khách thật luôn có mã trong
+    // tay nên không mất gì; kẻ dò thì không học được gì.
+    GUEST_PIN_INVALID(1168, "Mã xác minh không đúng hoặc đã hết hạn", HttpStatus.BAD_REQUEST),
+    // TÁCH RIÊNG khỏi GUEST_PIN_INVALID một cách có chủ đích, dù nó lộ ra rằng mã từng tồn tại: khách
+    // nhập sai 5 lần cần biết vì sao mã vừa chết, nếu không họ sẽ xin mã mới rồi nhập tiếp và không
+    // hiểu tại sao vẫn hỏng. Chỉ tới được đây SAU khi đã đoán trúng email + đủ 5 lần thử, tức đã
+    // không còn gì để dò nữa.
+    GUEST_PIN_TOO_MANY_ATTEMPTS(1169, "Bạn đã nhập sai quá số lần cho phép, vui lòng yêu cầu mã mới", HttpStatus.TOO_MANY_REQUESTS),
+    // Token hủy đăng ký không tồn tại. KHÔNG dùng cho "đã hủy rồi" — hủy hai lần là 200 no-op
+    // (xem GuestSubscriptionServiceImpl.unsubscribeGuestByToken), vì khách bấm lại link cũ trong hộp
+    // thư không phải là một lỗi cần báo.
+    GUEST_UNSUBSCRIBE_TOKEN_INVALID(1170, "Link hủy đăng ký không hợp lệ", HttpStatus.NOT_FOUND);
 
     private final int code;
     private final String message;

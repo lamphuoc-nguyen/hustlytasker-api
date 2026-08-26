@@ -16,4 +16,20 @@ public interface EmailService {
 
     // F04 E1: báo cho editor biết task đã hoàn tất kèm theo tiền công.
     void sendTaskCompletedEmail(String toEmail, String taskTitle, String workspaceName, java.math.BigDecimal wageVND);
+
+    /**
+     * F08 D2 — mã PIN double-opt-in cho khách trên link /r/. Gửi SAU khi một quyết định của khách tạo
+     * ra một đăng ký đang chờ; chỉ khi khách nhập lại mã này thì {@code GuestSubscription.verifiedAt}
+     * mới được đóng dấu và họ mới bắt đầu nhận thư (A11/A12).
+     *
+     * @param shareName tên link chia sẻ, để khách biết mã này thuộc về việc gì
+     */
+    void sendGuestSubscriptionPin(String toEmail, String pin, String shareName);
+
+    /**
+     * F08 D4 — báo cho khách ĐÃ XÁC MINH rằng có bản mới để xem. Đây là email duy nhất của hệ thống
+     * gửi tới một người KHÔNG có tài khoản, nên nó là email duy nhất bắt buộc phải mang link huỷ
+     * đăng ký.
+     */
+    void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl);
 }
