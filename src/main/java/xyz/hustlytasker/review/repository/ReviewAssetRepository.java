@@ -1,0 +1,96 @@
+package xyz.hustlytasker.review.repository;
+
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+
+import java.util.Optional;
+
+@Repository
+public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String> {
+
+    Optional<ReviewAsset> findByIdAndDeletedAtIsNull(String id);
+
+    /**
+     * Khớp với unique index {@code review_asset_name_per_folder} trên
+     * {@code (folderId, lower(name)) WHERE deletedAt IS NULL} (V1:3623).
+     *
+     * <p>Up lại một file trùng tên trong cùng folder KHÔNG phải lỗi — đó chính là ngữ nghĩa "version
+     * mới của cùng một asset". Tra ở đây trước để đi đường đó, thay vì để insert va constraint.
+     * Vẫn phải chịu được va constraint khi hai request đua nhau: tra rồi insert không phải atomic.
+     */
+    Optional<ReviewAsset> findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(String folderId, String name);
+
+    /**
+     * Khoá bi quan hàng asset để cấp {@code ReviewVersion.versionNumber} an toàn.
+     *
+     * <p>{@code MAX+1} là công thức đua được, và {@code ReviewVersion_assetId_versionNumber_key} sẽ
+     * bắt kẻ thua — nhưng bắt bằng constraint nghĩa là transaction đã hỏng và không retry tại chỗ
+     * được (Postgres: câu lệnh lỗi làm abort cả transaction). Khoá hàng lại thì hai lần upload cùng
+     * asset xếp hàng nối đuôi và không ai va constraint. Tranh chấp giới hạn trong MỘT asset.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM ReviewAsset a WHERE a.id = :id")
+    Optional<ReviewAsset> findAndLockById(@Param("id") String id);
+
+    /**
+     * Trỏ asset sang version mới (bước cuối của #47). Chạy SAU khi version đã tồn tại — quan hệ vòng
+     * {@code ReviewAsset.currentVersionId ↔ ReviewVersion.assetId} không cho phép thứ tự ngược lại.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.currentVersionId = :versionId,
+                   a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id
+            """)
+    int setCurrentVersion(@Param("id") String id, @Param("versionId") String versionId);
+
+    /**
+     * A6 / FR-A04: version mới làm mất hiệu lực phê duyệt cũ, nên {@code statusId} phải được xoá —
+     * nhưng CHỈ khi nó đang giữ đúng chuỗi status "đã duyệt" mà caller truyền xuống. Điều kiện nằm
+     * trong WHERE chứ không phải trong Java để hai webhook đến gần nhau không ghi đè lẫn nhau.
+     *
+     * <p>Nhắc lại cho người đọc sau: {@code statusId} KHÔNG phải khoá ngoại, nó chứa chuỗi status của
+     * Task. Toàn bộ phần GHI cột này thuộc F07, F06 chỉ được phép xoá.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.statusId = NULL,
+                   a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id
+               AND a.statusId = :approvedStatus
+            """)
+    int clearApprovedStatus(@Param("id") String id, @Param("approvedStatus") String approvedStatus);
+
+    /**
+     * F08 C4 (msg#44, {@code REVIEW_STATUS_MAP}): khách quyết định trên bản HEAD ⇒ đóng dấu chuỗi
+     * status tương ứng lên asset. Đây là phần GHI cột {@code statusId} mà javadoc {@code ReviewAsset}
+     * nói "thuộc F07/F08"; F06 chỉ được phép XOÁ nó ({@link #clearApprovedStatus}).
+     *
+     * <p>{@code IS DISTINCT FROM} chứ không phải {@code <>}: {@code statusId} nullable, và với
+     * {@code <>} thì một asset đang mang NULL sẽ không bao giờ khớp WHERE — đúng đường mà mọi quyết
+     * định ĐẦU TIÊN trên một asset đi qua. Điều kiện này cũng chính là tính bất biến (idempotency)
+     * mà listener backup của C10 dựa vào: gọi lần thứ hai với cùng giá trị ⇒ 0 dòng, không bơm thêm
+     * một nhịp {@code rowVersion} nào.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.statusId = :statusId,
+                   a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id
+               AND a.statusId IS DISTINCT FROM :statusId
+            """)
+    int applyGuestDecisionStatus(@Param("id") String id, @Param("statusId") String statusId);
+}

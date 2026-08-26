@@ -90,6 +90,17 @@ public class SecurityConfig {
         List<String> publicPaths = new ArrayList<>(List.of(
                 "/api/auth/**",
                 "/api/mobile/auth/**",
+                // F06 E1: Mux gọi vào bằng server-to-server, không có cookie/JWT nào cả. Xác thực ở
+                // đây là chữ ký HMAC trên raw body (MuxSignatureVerifier), không phải Spring Security.
+                // Path này BẮT BUỘC xuất hiện ở CẢ 2 chỗ: publicPaths và csrf.ignoringRequestMatchers
+                // bên dưới. Thiếu vế CSRF thì Mux ăn 403 rỗng và người debug sẽ đi tìm lỗi ở tầng
+                // webhook — đúng cái bẫy testJwtTampering_algNone của F01 đã dính.
+                "/api/v1/webhooks/**",
+                // F08 A6/B7: khách trên /r/[slug] không có cookie/JWT nào — xác thực là bearer token
+                // riêng trong header (X-Guest-Token/X-Share-Unlock-Token), không phải Spring Security.
+                // PHẢI xuất hiện ở CẢ 2 chỗ (publicPaths và csrf.ignoringRequestMatchers dưới) — thiếu
+                // vế CSRF thì mọi POST của guest ăn 403 rỗng, đúng bẫy F06 E1 đã ghi.
+                "/api/v1/review/share/**",
                 "/swagger-ui/**",
                 "/swagger-ui.html",
                 "/v3/api-docs/**"
@@ -104,7 +115,11 @@ public class SecurityConfig {
                         .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
                         .ignoringRequestMatchers(
-                                "/api/mobile/**", 
+                                // F06 E1 — xem giải thích ở publicPaths phía trên.
+                                "/api/v1/webhooks/**",
+                                // F08 A6/B7 — xem giải thích ở publicPaths phía trên.
+                                "/api/v1/review/share/**",
+                                "/api/mobile/**",
                                 "/api/auth/login", 
                                 "/api/auth/signup", 
                                 "/api/auth/refresh", 

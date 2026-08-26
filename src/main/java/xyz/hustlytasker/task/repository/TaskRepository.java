@@ -39,6 +39,14 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // isArchived=true (bất biến E2) nên bị chính filter đó loại mất.
     Page<Task> findByWorkspaceIdAndStatus(String workspaceId, String status, Pageable pageable);
 
+    /**
+     * Dùng cho {@code getCancelledTasks}: phải nhận CẢ hai chính tả của "đã huỷ" (xem
+     * {@code TaskStatusCatalog.CANCELLED_ANY}), không phải chỉ chuỗi mà code hiện tại tự ghi ra. DB
+     * prod có 1 row di sản dùng chính tả kiểu cũ — dùng {@code findByWorkspaceIdAndStatus} đơn lẻ ở
+     * đây sẽ bỏ sót đúng row đó khỏi màn hình "task đã huỷ" của admin.
+     */
+    Page<Task> findByWorkspaceIdAndStatusIn(String workspaceId, Collection<String> statuses, Pageable pageable);
+
     long countByWorkspaceIdAndStatusIn(String workspaceId, Collection<String> statuses);
 
     // E5 cron: whitelist OVERDUE_ELIGIBLE lọc ở service sau khi load, không lọc trong query này —
@@ -207,4 +215,39 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                           @Param("fileLink") String fileLink,
                           @Param("collectFilesLink") String collectFilesLink,
                           @Param("expectedVersion") int expectedVersion);
+
+    // F07 C2 bridge (#30): ghi clientReview/productLink SAU KHI flip A5 đã commit ở transaction khác
+    // (xem TaskSyncServiceImpl.onTaskSentToClient) — CAS riêng, KHÔNG gộp vào casUpdateStatus, vì 2
+    // câu này chạy ở 2 transaction khác nhau với version đọc lại mỗi lần. 0 dòng ⇒ task đã đổi dưới
+    // chân bridge (vd version conflict) — bridge chỉ log, KHÔNG throw (#32, best-effort).
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.productLink = :productLink, " +
+            "t.version = t.version + 1 WHERE t.id = :id AND t.version = :expectedVersion")
+    int casUpdateClientReview(@Param("id") String id,
+                               @Param("clientReview") String clientReview,
+                               @Param("productLink") String productLink,
+                               @Param("expectedVersion") int expectedVersion);
+
+    // F08 C6/C7 (msg#51/#54): khách quyết định trên /r/ ⇒ đóng dấu clientReview. KHÔNG dùng
+    // casUpdateClientReview ở trên: câu đó CAS theo version và ghi kèm productLink, hợp cho bridge
+    // của F07 (nó vừa mint xong share link nên có productLink mới để ghi) nhưng sai cho F08 — khách
+    // không có productLink nào để ghi, và ghi null vào đó sẽ XOÁ link sản phẩm của task.
+    //
+    // Điều kiện guard nằm TRONG WHERE, đúng ngữ nghĩa `task.updateMany` của diagram (msg#54 ghi rõ
+    // "guarded on isArchived + old status"): task đã lưu trữ hoặc đã kết thúc vòng đời (Hoàn tất/Đã
+    // huỷ — cả hai chính tả, xem TaskStatusCatalog.TERMINAL) thì một quyết định của khách KHÔNG được
+    // đụng vào nữa. Đây là "luật terminal" của F07 §4 áp cho đúng đường của F08.
+    //
+    // `clientReview IS DISTINCT FROM :clientReview` là bất biến (idempotency) mà listener backup C10
+    // dựa vào: chạy lần hai với cùng giá trị ⇒ 0 dòng, không bơm thêm một nhịp version nào và không
+    // đá vào CAS của bất kỳ ai khác. 0 dòng ở đây KHÔNG phải lỗi — caller chỉ log, không throw.
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.isArchived = false AND t.status NOT IN :terminalStatuses " +
+            "AND t.clientReview IS DISTINCT FROM :clientReview")
+    int settleGuestClientReview(@Param("id") String id,
+                                 @Param("clientReview") String clientReview,
+                                 @Param("terminalStatuses") java.util.Collection<String> terminalStatuses);
 }

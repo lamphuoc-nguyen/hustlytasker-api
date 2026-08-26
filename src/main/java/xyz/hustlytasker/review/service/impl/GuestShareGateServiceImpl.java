@@ -1,0 +1,186 @@
+package xyz.hustlytasker.review.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.review.config.ReviewProperties;
+import xyz.hustlytasker.review.dto.response.ShareContentResponse;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.entity.ShareLink;
+import xyz.hustlytasker.review.entity.ShareLinkUnlock;
+import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
+import xyz.hustlytasker.review.repository.ShareLinkRepository;
+import xyz.hustlytasker.review.repository.ShareLinkUnlockRepository;
+import xyz.hustlytasker.review.service.GuestShareGateService;
+import xyz.hustlytasker.review.util.GuestTokenGenerator;
+
+import xyz.hustlytasker.review.entity.ReviewState;
+
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * F08 B2/B3/B5. Đối chiếu sequence cụm 1 (#1-16) + msg#34-35 (requireShare trong cụm quyết định).
+ */
+@Service
+@RequiredArgsConstructor
+public class GuestShareGateServiceImpl implements GuestShareGateService {
+
+    private final ShareLinkRepository shareLinkRepository;
+    private final ShareLinkUnlockRepository shareLinkUnlockRepository;
+    private final ShareLinkItemRepository shareLinkItemRepository;
+    private final ReviewVersionRepository versionRepository;
+    private final RateLimitService rateLimitService;
+    private final PasswordEncoder passwordEncoder;
+    private final ReviewProperties reviewProperties;
+    private final Clock clock;
+
+    /**
+     * <b>KHÔNG có {@code @Transactional} — cố ý</b> (F08-2, vòng review 5). Đây là đường phục vụ một
+     * {@code GET} ẩn danh; bọc cả method trong một transaction GHI khiến mỗi lượt tải trang của người
+     * lạ mở một write transaction, kể cả 3 nhánh không ghi gì (UNAVAILABLE/EXPIRED/PASSWORD_REQUIRED).
+     * Phần duy nhất cần transaction là câu đếm view, và nó tự mang theo
+     * ({@link ShareLinkRepository#recordView}) đúng khuôn {@code TaskRepository.casUpdateStatus} của
+     * F04 — nơi transaction thuộc về query, không thuộc về vòng gọi nó.
+     */
+    @Override
+    public GateResult resolveGate(String slug, String unlockToken) {
+        // #3: not_found và revoked PHẢI render CÙNG một GateResult — xem ErrorCode.SHARE_UNAVAILABLE.
+        ShareLink share = shareLinkRepository.findBySlug(slug)
+                .filter(s -> s.getRevokedAt() == null)
+                .orElse(null);
+        if (share == null) {
+            return new GateResult(GateStatus.UNAVAILABLE, null);
+        }
+        if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
+            return new GateResult(GateStatus.EXPIRED, share);
+        }
+        if (share.getPasswordHash() != null && !isUnlocked(share.getId(), unlockToken)) {
+            return new GateResult(GateStatus.PASSWORD_REQUIRED, share);
+        }
+
+        // #16 buildGuestShareContent bump viewCount/lastViewedAt — B2 xem là một phần của "vào được
+        // cổng", không đợi tới B6 mới đếm, vì gate OK là thời điểm khách thực sự thấy nội dung.
+        // Bulk update chứ không setter+save: xem javadoc recordView (F08-2 updatedAt, F08-3 lost update).
+        shareLinkRepository.recordView(share.getId(), LocalDateTime.now(clock));
+
+        return new GateResult(GateStatus.OK, share);
+    }
+
+    @Override
+    public ShareLink requireShare(String slug, String unlockToken) {
+        ShareLink share = shareLinkRepository.findBySlug(slug)
+                .filter(s -> s.getRevokedAt() == null)
+                .orElseThrow(() -> new AppException(ErrorCode.SHARE_UNAVAILABLE));
+        if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
+            throw new AppException(ErrorCode.SHARE_EXPIRED);
+        }
+        if (share.getPasswordHash() != null && !isUnlocked(share.getId(), unlockToken)) {
+            throw new AppException(ErrorCode.SHARE_PASSWORD_REQUIRED);
+        }
+        return share;
+    }
+
+    @Override
+    @Transactional
+    public String unlock(String slug, String rawPassword) {
+        // Key theo slug (không phải shareLinkId — chưa tra được share lúc rate-limit check), đúng
+        // tài nguyên đang bị brute-force. checkRateLimit fail-closed sẵn (msg#11 failClosed).
+        if (!rateLimitService.isShareUnlockAllowed(slug)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        ShareLink share = shareLinkRepository.findBySlug(slug)
+                .filter(s -> s.getRevokedAt() == null)
+                .orElseThrow(() -> new AppException(ErrorCode.SHARE_UNAVAILABLE));
+        if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
+            throw new AppException(ErrorCode.SHARE_EXPIRED);
+        }
+        if (share.getPasswordHash() == null || !passwordEncoder.matches(rawPassword, share.getPasswordHash())) {
+            throw new AppException(ErrorCode.SHARE_PASSWORD_INCORRECT);
+        }
+
+        String rawToken = GuestTokenGenerator.generate();
+        LocalDateTime now = LocalDateTime.now(clock);
+        // KHÔNG set .id() thủ công: @GeneratedValue(GenerationType.UUID) cần id=null lúc save() để
+        // Hibernate đi đường persist() (INSERT). Set sẵn id khiến save() đi đường merge() (coi như
+        // hàng đã tồn tại), UPDATE 0 dòng, và ném StaleObjectStateException — bắt được bằng cách gọi
+        // endpoint thật, không phải đọc code (F01's bài học lặp lại). Đúng khuôn mọi entity khác
+        // trong review module (ReviewComment/ShareLink/UploadSession — không chỗ nào set .id()).
+        shareLinkUnlockRepository.save(ShareLinkUnlock.builder()
+                .shareLinkId(share.getId())
+                .tokenHash(GuestTokenGenerator.hash(rawToken))
+                .expiresAt(now.plusHours(reviewProperties.getShare().getUnlockTtlHours()))
+                .createdAt(now)
+                .build());
+        return rawToken;
+    }
+
+    /**
+     * F08 B6. {@code readOnly = true} — cố ý KHÔNG mở transaction ghi cho một trang khách chỉ đọc,
+     * cùng lý do F08-2 đã gỡ {@code @Transactional} khỏi {@code resolveGate}. Lượt xem đã được đếm
+     * ở {@code /gate}; endpoint này không đếm lần thứ hai, nếu không mỗi lần mở trang cộng 2.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public ShareContentResponse getContent(String slug, String unlockToken) {
+        ShareLink share = requireShare(slug, unlockToken);
+
+        List<ReviewAsset> assets = shareLinkItemRepository.findAssetsForShare(share.getId(), share.getWorkspaceId());
+
+        List<ShareContentResponse.Asset> payload = assets.stream()
+                .map(asset -> ShareContentResponse.Asset.fromEntity(asset, visibleVersions(share, asset)))
+                .toList();
+
+        return ShareContentResponse.builder()
+                .allowComments(share.isAllowComments())
+                .allowDownload(share.isAllowDownload())
+                .showAllVersions(share.isShowAllVersions())
+                .assets(payload)
+                .build();
+    }
+
+    /**
+     * {@code showAllVersions} quyết định khách thấy mấy bản — CÙNG một luật mà
+     * {@code GuestShareVersionResolver} dùng để chặn ghi/xem trên bản cũ. Hai chỗ phải nói cùng một
+     * câu: nếu ở đây bày ra một bản mà resolver sẽ trả 404 khi khách bấm vào, thì board có nút chết.
+     *
+     * <p>Bản {@code DRAFT} bị lọc ở cả hai chế độ: nó là bản chưa xử lý xong / chưa sẵn sàng để ai
+     * nhìn, và quyết định trên nó đã bị chặn bằng 409 ở C3.
+     */
+    private List<ShareContentResponse.Version> visibleVersions(ShareLink share, ReviewAsset asset) {
+        if (!share.isShowAllVersions()) {
+            if (asset.getCurrentVersionId() == null) {
+                return List.of();
+            }
+            return versionRepository.findByIdAndDeletedAtIsNull(asset.getCurrentVersionId())
+                    .filter(v -> v.getReviewState() != ReviewState.DRAFT)
+                    .map(v -> List.of(ShareContentResponse.Version.fromEntity(v)))
+                    .orElseGet(List::of);
+        }
+        return versionRepository
+                .findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(
+                        share.getWorkspaceId(), asset.getId())
+                .stream()
+                .filter(v -> v.getReviewState() != ReviewState.DRAFT)
+                .map(ShareContentResponse.Version::fromEntity)
+                .toList();
+    }
+
+    // F08 A7 — namespaced lookup, cả unlock lẫn guest session (GuestSessionServiceImpl) đi cùng khuôn.
+    private boolean isUnlocked(String shareLinkId, String unlockToken) {
+        if (unlockToken == null || unlockToken.isBlank()) {
+            return false;
+        }
+        return shareLinkUnlockRepository.findByShareLinkIdAndTokenHash(shareLinkId, GuestTokenGenerator.hash(unlockToken))
+                .filter(u -> u.getExpiresAt().isAfter(LocalDateTime.now(clock)))
+                .isPresent();
+    }
+}
