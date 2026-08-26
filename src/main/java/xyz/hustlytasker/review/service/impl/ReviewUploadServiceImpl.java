@@ -145,6 +145,9 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         ReviewVersion version = versionRepository.findById(session.getVersionId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
         accessGuard.requireSessionAccess(userId, version.getWorkspaceId());
+        // Cùng lý do như completeUpload: ký lại URL là mở lại cánh cửa ghi nội dung mới, không phải
+        // một thao tác đọc.
+        accessGuard.requireActiveWorkspace(version.getWorkspaceId());
 
         if (session.getCompletedAt() != null || session.getAbortedAt() != null
                 || version.getPipelineStatus() != ReviewPipelineStatus.UPLOADING) {
@@ -367,6 +370,11 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         Loaded loaded = loadForCaller(userId, uploadSessionId);
         UploadSession session = loaded.session();
         ReviewVersion version = loaded.version();
+        // F08 F6 (bảng rule × path, 2026-08-26): initiate kiểm ACTIVE nhưng complete thì không —
+        // tức workspace trong thùng rác vẫn nhận được nội dung mới. Xem javadoc
+        // ReviewAccessGuard.requireActiveWorkspace. abortUpload cố ý KHÔNG có dòng này: huỷ là dọn
+        // dẹp, chặn nó chỉ để lại rác cho janitor mà không ngăn được thiệt hại nào.
+        accessGuard.requireActiveWorkspace(version.getWorkspaceId());
 
         if (session.getAbortedAt() != null || session.getCompletedAt() != null) {
             throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);

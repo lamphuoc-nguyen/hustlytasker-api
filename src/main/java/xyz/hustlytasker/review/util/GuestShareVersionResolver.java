@@ -16,7 +16,7 @@ import java.util.Objects;
 /**
  * F08 C2 — {@code assertVersionInShare} (msg#40-41), dùng chung cho CẢ hai đường ghi của khách
  * (comment ở C1, quyết định ở C3). Một chỗ, không chép hai lần: đây chính là loại luật mà
- * {@code CODE_REVIEW_FINDINGS.md} §2.5 đếm được sáu lần bị "siết ở một đường, mở ở đường kia".
+ * {@code HISTORY_CODE_REVIEWS.md} §2.5 đếm được sáu lần bị "siết ở một đường, mở ở đường kia".
  *
  * <p><b>Đứng riêng, KHÔNG nhét vào {@link ReviewAccessGuard}</b>: guard đó nói về quyền của một
  * <i>người dùng đã đăng nhập</i> trên một workspace ({@code WorkspaceAccessService}, vai trò,

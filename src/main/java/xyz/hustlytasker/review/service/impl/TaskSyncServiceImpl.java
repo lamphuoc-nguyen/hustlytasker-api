@@ -20,6 +20,8 @@ import xyz.hustlytasker.review.event.TaskSentToClientEvent;
 import xyz.hustlytasker.review.repository.ReviewActivityRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewCommentRepository;
+import xyz.hustlytasker.review.service.GuestSubscriptionService;
+import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.service.TaskSyncService;
 import xyz.hustlytasker.task.entity.Task;
@@ -106,8 +108,10 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     private final TaskRepository taskRepository;
     private final TaskStatusHistoryRepository taskStatusHistoryRepository;
     private final TaskTransitionGuard taskTransitionGuard;
+    private final ReviewAccessGuard reviewAccessGuard;
     private final TaskAdminNotifier taskAdminNotifier;
     private final SharesService sharesService;
+    private final GuestSubscriptionService guestSubscriptionService;
     private final ReviewProperties reviewProperties;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
@@ -174,11 +178,16 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                 }
             }
 
-            // #31: KHÔNG có đường lấy email khách thật trong dự án ở F07 — Client không có cột email
-            // (xem javadoc Client entity), model GuestSession thuộc F08. TODO(F08): thay log này bằng
-            // EmailService thật khi F08 build luồng khách qua /r/.
-            log.warn("F07 TODO(F08): chưa có đường gửi email khách — bỏ qua notifyGuestsOfAsset taskId={}",
-                    event.taskId());
+            // #31 — stub TODO(F08) của F07 đã được thay thật, 2026-08-26 (F08 D4).
+            //
+            // Người nhận KHÔNG phải "khách của link này": đó là tập A11 — chỉ những địa chỉ đã tự nhập
+            // mã PIN để xác minh và chưa huỷ đăng ký. Một khách từng gõ tên+email để bình luận
+            // (GuestSession) KHÔNG có mặt ở đây, và đó là điểm khác biệt cốt lõi so với cách đọc
+            // "gửi cho mọi khách đã ghé link". Xem GuestSubscriptionRepository.findActiveRecipients.
+            //
+            // Không có người nhận nào là trạng thái BÌNH THƯỜNG (asset mới, chưa ai xác minh) —
+            // notifyGuestsOfAsset tự xử lý im lặng, không ném và không cảnh báo.
+            guestSubscriptionService.notifyGuestsOfAsset(event.assetId(), share.getSlug());
         } catch (Exception e) {
             // #32: log rồi bỏ qua, KHÔNG rethrow — flip A5 đã commit ở transaction khác, không có gì
             // để rollback từ đây nữa.
@@ -378,6 +387,12 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         if (Boolean.TRUE.equals(task.getIsArchived())) {
             throw new AppException(ErrorCode.REVIEW_TASK_ARCHIVED);
         }
+        // F08 F6 (bảng rule × path, 2026-08-26): CẢ HAI caller của method này đều là đường ghi —
+        // approveAndSendToClient (lật status Task, tạo share link, GỬI THƯ RA NGOÀI cho khách) và
+        // confirmFixDone. Trước dòng này, một workspace đã nằm trong thùng rác vẫn làm được cả hai:
+        // guard duy nhất ở đây là thành viên + task chưa lưu trữ, không có ai hỏi workspace còn sống
+        // không. Đây là ô trống đắt nhất mà bảng rule × path tìm ra.
+        reviewAccessGuard.requireActiveWorkspace(asset.getWorkspaceId());
         return new AssetTaskContext(asset, task, member.getRole());
     }
 

@@ -34,7 +34,7 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
 
     /**
      * F08 B2 — đếm một lượt khách xem (#16). <b>Bulk update, KHÔNG phải dirty-checking</b>, vì hai lý
-     * do độc lập nhau — cả hai đều là phát hiện của vòng review 5 (CODE_REVIEW_FINDINGS §8, F08-2/F08-3):
+     * do độc lập nhau — cả hai đều là phát hiện của vòng review 5 (HISTORY_CODE_REVIEWS §8, F08-2/F08-3):
      *
      * <ul>
      *   <li><b>F08-2 — {@code updatedAt}.</b> {@code ShareLink extends BaseEntity}, và

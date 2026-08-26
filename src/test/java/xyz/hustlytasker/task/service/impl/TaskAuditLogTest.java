@@ -47,7 +47,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * F04-12 (nửa audit còn lại) — B1/B2/C1/C2/E2 không có dòng audit nào trong khi F02/F03 log mọi thay
- * đổi vòng đời; chỉ E1/E3 có (§7.5/§7.6 CODE_REVIEW_FINDINGS). Vá bằng cùng logger {@code AUTH_AUDIT}
+ * đổi vòng đời; chỉ E1/E3 có (§7.5/§7.6 HISTORY_CODE_REVIEWS). Vá bằng cùng logger {@code AUTH_AUDIT}
  * và cùng nguyên tắc E1 đã đặt ra: dòng audit đứng NGOÀI mọi khối fire-and-forget, ghi ngay sau khi
  * CAS/`save` xác nhận thành công.
  */

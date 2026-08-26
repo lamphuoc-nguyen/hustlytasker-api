@@ -10,7 +10,7 @@ import org.springframework.scheduling.annotation.EnableAsync;
  * Sở hữu {@code @EnableAsync} một cách tường minh, và bắt mọi exception thoát ra từ {@code @Async}
  * trả về void.
  *
- * <p><b>Vì sao phải có file này (OUTSTANDING §12.2):</b> trước đây dự án KHÔNG khai
+ * <p><b>Vì sao phải có file này (HISTORY_WORK_LOG §12.2):</b> trước đây dự án KHÔNG khai
  * {@code @EnableAsync} ở đâu cả — nó đi kèm miễn phí từ {@code spring-modulith-starter-jpa}
  * ({@code EventPublicationAutoConfiguration$AsyncEnablingConfiguration}). Nghĩa là toàn bộ
  * {@code @Async} của {@code EmailServiceImpl} chạy bất đồng bộ chỉ nhờ một dependency của module

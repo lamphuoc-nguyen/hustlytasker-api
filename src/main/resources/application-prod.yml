@@ -65,6 +65,9 @@ app:
     share:
       unlock-ttl-hours: ${REVIEW_SHARE_UNLOCK_TTL_HOURS:24}
       guest-session-ttl-days: ${REVIEW_GUEST_SESSION_TTL_DAYS:30}
+      # F08 D2 — xem application.yml cho lý do chọn 10 phút / 5 lần.
+      pin-ttl-minutes: ${REVIEW_GUEST_PIN_TTL_MINUTES:10}
+      pin-max-attempts: ${REVIEW_GUEST_PIN_MAX_ATTEMPTS:5}
 
 springdoc:
   api-docs:

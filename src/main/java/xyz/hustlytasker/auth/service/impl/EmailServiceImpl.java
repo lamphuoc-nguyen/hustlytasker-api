@@ -41,7 +41,7 @@ public class EmailServiceImpl implements EmailService {
     /**
      * Gắn vào mọi email dưới dạng tag {@code source} để phân biệt trên dashboard Resend.
      *
-     * <p>Hệ Next.js cũ vẫn đang chạy và dùng CHUNG một API key với API này (xem OUTSTANDING §12.5),
+     * <p>Hệ Next.js cũ vẫn đang chạy và dùng CHUNG một API key với API này (xem HISTORY_WORK_LOG §12.5),
      * nên nhìn vào log Resend không thể biết email nào do bên nào gửi. Tag này trả lời được câu đó
      * mà không phải đổi gì ở hệ cũ. Giá trị tag chỉ được chứa chữ/số/gạch dưới/gạch ngang.
      */
@@ -49,12 +49,16 @@ public class EmailServiceImpl implements EmailService {
 
     private final RestClient restClient;
     private final String fromAddress;
+    /** Chỉ để câu chữ trong email PIN khớp với hạn thật — nguồn sự thật là {@code ReviewProperties.Share}. */
+    private final int pinTtlMinutes;
 
     public EmailServiceImpl(
             @Value("${resend.api-key}") String apiKey,
             @Value("${resend.from-email}") String fromEmail,
-            @Value("${resend.sender-name}") String senderName
+            @Value("${resend.sender-name}") String senderName,
+            @Value("${app.review.share.pin-ttl-minutes:10}") int pinTtlMinutes
     ) {
+        this.pinTtlMinutes = pinTtlMinutes;
         this.restClient = RestClient.builder()
                 .baseUrl("https://api.resend.com")
                 .defaultHeader("Authorization", "Bearer " + apiKey)
@@ -66,7 +70,7 @@ public class EmailServiceImpl implements EmailService {
     @Override
     public void sendOtpEmail(String toEmail, String otpCode) {
         String subject = "Mã OTP khôi phục mật khẩu - HustlyTasker";
-        String html = "<p>Mã OTP khôi phục mật khẩu của bạn là: <b>" + otpCode + "</b>. "
+        String html = "<p>Mã OTP khôi phục mật khẩu của bạn là: <b>" + escape(otpCode) + "</b>. "
                 + "Mã này có hiệu lực trong 10 phút.</p>";
         send(toEmail, subject, html, "OTP"); // KHÔNG log otpCode (D8)
     }
@@ -76,7 +80,7 @@ public class EmailServiceImpl implements EmailService {
     public void sendVerificationEmail(String toEmail, String verificationUrl) {
         String subject = "Xác thực tài khoản - HustlyTasker";
         String html = "<p>Vui lòng nhấp vào liên kết sau để xác thực tài khoản của bạn: "
-                + "<a href=\"" + verificationUrl + "\">Xác thực ngay</a></p>";
+                + "<a href=\"" + escape(verificationUrl) + "\">Xác thực ngay</a></p>";
         send(toEmail, subject, html, "VERIFICATION"); // KHÔNG log raw token/URL chứa token
     }
 
@@ -94,10 +98,10 @@ public class EmailServiceImpl implements EmailService {
     public void sendWorkspaceInvitationEmail(String toEmail, String workspaceName, String inviterUsername, String message) {
         String subject = inviterUsername + " đã mời bạn tham gia " + workspaceName + " - HustlyTasker";
         StringBuilder html = new StringBuilder()
-                .append("<p><b>").append(inviterUsername).append("</b> đã mời bạn tham gia workspace <b>")
-                .append(workspaceName).append("</b>.</p>");
+                .append("<p><b>").append(escape(inviterUsername)).append("</b> đã mời bạn tham gia workspace <b>")
+                .append(escape(workspaceName)).append("</b>.</p>");
         if (message != null && !message.isBlank()) {
-            html.append("<p>Lời nhắn: ").append(message).append("</p>");
+            html.append("<p>Lời nhắn: ").append(escape(message)).append("</p>");
         }
         send(toEmail, subject, html.toString(), "WORKSPACE_INVITATION");
     }
@@ -107,7 +111,7 @@ public class EmailServiceImpl implements EmailService {
     public void sendWorkspaceInvitationRespondedEmail(String toEmail, String workspaceName, String targetUsername, boolean accepted) {
         String action = accepted ? "đã chấp nhận" : "đã từ chối";
         String subject = targetUsername + " " + action + " lời mời tham gia " + workspaceName + " - HustlyTasker";
-        String html = "<p><b>" + targetUsername + "</b> " + action + " lời mời tham gia workspace <b>" + workspaceName + "</b>.</p>";
+        String html = "<p><b>" + escape(targetUsername) + "</b> " + action + " lời mời tham gia workspace <b>" + escape(workspaceName) + "</b>.</p>";
         send(toEmail, subject, html, "WORKSPACE_INVITATION_RESPONSE");
     }
 
@@ -115,7 +119,7 @@ public class EmailServiceImpl implements EmailService {
     @Override
     public void sendTaskAssignedEmail(String toEmail, String taskTitle, String workspaceName) {
         String subject = "Bạn đã được giao một task mới trong " + workspaceName + " - HustlyTasker";
-        String html = "<p>Bạn đã được giao task mới có tiêu đề: <b>" + taskTitle + "</b> trong workspace <b>" + workspaceName + "</b>.</p>";
+        String html = "<p>Bạn đã được giao task mới có tiêu đề: <b>" + escape(taskTitle) + "</b> trong workspace <b>" + escape(workspaceName) + "</b>.</p>";
         send(toEmail, subject, html, "TASK_ASSIGNED");
     }
 
@@ -123,9 +127,51 @@ public class EmailServiceImpl implements EmailService {
     @Override
     public void sendTaskCompletedEmail(String toEmail, String taskTitle, String workspaceName, java.math.BigDecimal wageVND) {
         String subject = "Task đã hoàn tất và được duyệt - HustlyTasker";
-        String html = "<p>Task <b>" + taskTitle + "</b> trong workspace <b>" + workspaceName + "</b> đã được hoàn tất và duyệt.</p>"
+        String html = "<p>Task <b>" + escape(taskTitle) + "</b> trong workspace <b>" + escape(workspaceName) + "</b> đã được hoàn tất và duyệt.</p>"
                 + "<p>Số tiền công nhận được: <b>" + (wageVND != null ? wageVND.toPlainString() : "0") + " VND</b>.</p>";
         send(toEmail, subject, html, "TASK_COMPLETED");
+    }
+
+    @Async
+    @Override
+    public void sendGuestSubscriptionPin(String toEmail, String pin, String shareName) {
+        String subject = "Mã xác minh email - HustlyTasker";
+        String html = "<p>Bạn vừa gửi phản hồi trên link <b>" + escape(shareName) + "</b>.</p>"
+                + "<p>Nhập mã sau để nhận email khi có bản mới: <b>" + escape(pin) + "</b>. "
+                + "Mã có hiệu lực trong " + pinTtlMinutes + " phút.</p>"
+                + "<p>Nếu bạn không muốn nhận thông báo, bỏ qua email này — chúng tôi sẽ không gửi gì thêm.</p>";
+        send(toEmail, subject, html, "GUEST_SUBSCRIPTION_PIN"); // KHÔNG log pin (D8)
+    }
+
+    @Async
+    @Override
+    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl) {
+        String subject = "Có bản mới để bạn xem - HustlyTasker";
+        String html = "<p>Đã có bản mới của <b>" + escape(assetName) + "</b> để bạn xem và phản hồi.</p>"
+                + "<p><a href=\"" + escape(reviewUrl) + "\">Xem ngay</a></p>"
+                + "<hr><p style=\"font-size:12px;color:#666\">Bạn nhận email này vì đã xác minh địa chỉ "
+                + "trên link chia sẻ. <a href=\"" + escape(unsubscribeUrl) + "\">Huỷ nhận thông báo</a>.</p>";
+        send(toEmail, subject, html, "GUEST_ASSET_READY");
+    }
+
+    /**
+     * Thoát ký tự HTML cho MỌI giá trị do người dùng nhập được nhúng vào thân email.
+     *
+     * <p>Thêm 2026-08-26 cùng F08 D5, và cố ý áp cho cả các email cũ chứ không riêng hai cái mới:
+     * {@code sendWorkspaceInvitationEmail} nhúng thẳng {@code message} — một chuỗi do người mời gõ —
+     * vào HTML, và tên task/workspace/username cũng đều là chữ người dùng đặt. Email client hiếm khi
+     * chạy script, nhưng thẻ HTML thô vẫn đủ để dựng một nút bấm giả trong một email thật gửi từ
+     * domain thật của chúng ta. Thoát chuỗi không đổi gì với nội dung hợp lệ.
+     */
+    private static String escape(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     private void send(String toEmail, String subject, String html, String type) {

@@ -68,4 +68,32 @@ public class ReviewAccessGuard {
             throw new AppException(ErrorCode.REVIEW_ACCESS_DENIED);
         }
     }
+
+    /**
+     * <b>Workspace phải còn ACTIVE mới cho GHI</b> — thêm 2026-08-26 bởi bảng rule × path của F08 F6.
+     *
+     * <p>Lỗ đã tồn tại từ F06: {@link #requireActiveWorkspaceAccess} (initiate) kiểm ACTIVE, nhưng
+     * {@link #requireSessionAccess} và {@link #requireVersionAccess} thì KHÔNG — và F07's
+     * {@code loadAssetTaskContext} cũng không. Nghĩa là workspace đã nằm trong thùng rác vẫn
+     * complete được upload, vẫn bình luận được, và — đắt nhất — vẫn bấm được "duyệt & gửi khách",
+     * thứ gửi thư ra ngoài và lật status của Task. Không một test theo endpoint nào thấy được: xét
+     * riêng thì từng endpoint đều đúng. Đây đúng là dạng lỗi mà bảng rule × path được lập ra để bắt,
+     * và là lần thứ ba dự án gặp nó (F04-8, F05 B2 — xem javadoc {@code TaskAccessGuard}).
+     *
+     * <p><b>Chỉ áp cho đường GHI.</b> Đọc (danh sách comment, trạng thái upload, vé xem) vẫn chạy
+     * bình thường trên workspace trong thùng rác: soft-delete là có thể khôi phục, và chặn cả đường
+     * đọc chỉ làm người dùng mất khả năng xem lại thứ họ sắp khôi phục mà không ngăn được thiệt hại
+     * nào. Cùng ranh giới mà {@code TaskAccessGuard.loadActiveWorkspace} đã vạch.
+     *
+     * <p>Trả {@code WORKSPACE_NOT_ACTIVE} chứ không giấu sau lỗi IDOR: tới được đây thì caller đã
+     * chứng minh mình là thành viên rồi, nên "workspace đang ở thùng rác" là thông tin nghiệp vụ hợp
+     * lệ — cùng lập luận đã ghi ở javadoc class.
+     */
+    public void requireActiveWorkspace(String workspaceId) {
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
+    }
 }

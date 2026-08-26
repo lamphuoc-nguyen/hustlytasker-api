@@ -39,6 +39,9 @@ class EmailServiceLiveTest {
 
     private static final String TO = System.getenv().getOrDefault("EMAIL_LIVE_TEST_TO", "");
 
+    /** Chỉ ảnh hưởng câu chữ trong email PIN; khớp default của `app.review.share.pin-ttl-minutes`. */
+    private static final int PIN_TTL_MINUTES = 10;
+
     private String apiKey;
     private String fromEmail;
     private String senderName;
@@ -56,7 +59,7 @@ class EmailServiceLiveTest {
 
         // Gọi thẳng impl (không qua Spring context) → @Async không áp dụng, mỗi send là đồng bộ và
         // EmailDeliveryException ném thẳng vào test thay vì rơi vào AsyncConfig.
-        emailService = new EmailServiceImpl(apiKey, fromEmail, senderName);
+        emailService = new EmailServiceImpl(apiKey, fromEmail, senderName, PIN_TTL_MINUTES);
 
         // Resend giới hạn 2 request/giây — giãn nhịp để không dính 429 (send() có retry, nhưng test
         // không nên dựa vào retry để xanh).
@@ -65,28 +68,28 @@ class EmailServiceLiveTest {
 
     @Test
     @Order(1)
-    @DisplayName("1/7 · OTP khôi phục mật khẩu")
+    @DisplayName("1/9 · OTP khôi phục mật khẩu")
     void sendOtpEmail() {
         emailService.sendOtpEmail(TO, "482913");
     }
 
     @Test
     @Order(2)
-    @DisplayName("2/7 · Xác thực tài khoản")
+    @DisplayName("2/9 · Xác thực tài khoản")
     void sendVerificationEmail() {
         emailService.sendVerificationEmail(TO, "https://hustlytasker.xyz/api/auth/verify-email?token=live-test-token");
     }
 
     @Test
     @Order(3)
-    @DisplayName("3/7 · Cảnh báo đổi mật khẩu")
+    @DisplayName("3/9 · Cảnh báo đổi mật khẩu")
     void sendPasswordChangedNotification() {
         emailService.sendPasswordChangedNotification(TO);
     }
 
     @Test
     @Order(4)
-    @DisplayName("4/7 · Lời mời workspace")
+    @DisplayName("4/9 · Lời mời workspace")
     void sendWorkspaceInvitationEmail() {
         emailService.sendWorkspaceInvitationEmail(TO, "Live Test Workspace", "live_tester",
                 "Đây là email kiểm thử thật, không cần hành động gì.");
@@ -94,21 +97,21 @@ class EmailServiceLiveTest {
 
     @Test
     @Order(5)
-    @DisplayName("5/7 · Phản hồi lời mời workspace")
+    @DisplayName("5/9 · Phản hồi lời mời workspace")
     void sendWorkspaceInvitationRespondedEmail() {
         emailService.sendWorkspaceInvitationRespondedEmail(TO, "Live Test Workspace", "live_invitee", true);
     }
 
     @Test
     @Order(6)
-    @DisplayName("6/7 · Giao task mới")
+    @DisplayName("6/9 · Giao task mới")
     void sendTaskAssignedEmail() {
         emailService.sendTaskAssignedEmail(TO, "Live Test · Dựng video demo", "Live Test Workspace");
     }
 
     @Test
     @Order(7)
-    @DisplayName("7/7 · Task hoàn tất kèm tiền công")
+    @DisplayName("7/9 · Task hoàn tất kèm tiền công")
     void sendTaskCompletedEmail() {
         emailService.sendTaskCompletedEmail(TO, "Live Test · Dựng video demo", "Live Test Workspace",
                 new BigDecimal("1500000"));
@@ -116,11 +119,27 @@ class EmailServiceLiveTest {
 
     @Test
     @Order(8)
-    @DisplayName("8 · API key sai thì ném EmailDeliveryException, không im lặng")
+    @DisplayName("8/9 · PIN xác minh email của khách (F08 D2)")
+    void sendGuestSubscriptionPin() {
+        emailService.sendGuestSubscriptionPin(TO, "482913", "Live Test Share");
+    }
+
+    @Test
+    @Order(9)
+    @DisplayName("9/9 · Báo khách có bản mới, kèm link huỷ đăng ký (F08 D4)")
+    void sendGuestAssetReadyEmail() {
+        emailService.sendGuestAssetReadyEmail(TO, "Live Test · Bản dựng cuối",
+                "https://hustlytasker.xyz/r/live-test-slug",
+                "https://hustlytasker.xyz/r/unsubscribe?token=live-test-token");
+    }
+
+    @Test
+    @Order(10)
+    @DisplayName("10 · API key sai thì ném EmailDeliveryException, không im lặng")
     void invalidApiKeyFailsLoudly() {
         // Đây là bài test cho chính cái bug đã tìm ra: trước đây key sai chỉ sinh một dòng log rồi
         // caller vẫn coi như gửi xong. 401 không nằm trong nhóm retry nên fail ngay, không chờ 3 lượt.
-        EmailService broken = new EmailServiceImpl("re_invalid_key_for_test", fromEmail, senderName);
+        EmailService broken = new EmailServiceImpl("re_invalid_key_for_test", fromEmail, senderName, PIN_TTL_MINUTES);
 
         assertThatThrownBy(() -> broken.sendPasswordChangedNotification(TO))
                 .isInstanceOf(EmailDeliveryException.class)

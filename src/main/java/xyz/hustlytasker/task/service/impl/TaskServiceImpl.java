@@ -142,7 +142,7 @@ public class TaskServiceImpl implements TaskService {
         Task task = taskRepository.save(builder.build());
 
         // F04-12 (audit half): B1 tạo task chưa từng có dòng audit nào, khác F02/F03 log mọi thay đổi
-        // vòng đời. Đặt NGOÀI khối fire-and-forget bên dưới — cùng lý do E1 (§7.6 CODE_REVIEW_FINDINGS):
+        // vòng đời. Đặt NGOÀI khối fire-and-forget bên dưới — cùng lý do E1 (§7.6 HISTORY_CODE_REVIEWS):
         // 1 lần notification/email lỗi không được xoá luôn dấu vết kiểm toán việc tạo task.
         AUDIT_LOG.info("event=TASK_CREATE userId={} taskId={} workspaceId={} assigneeId={}",
                 callerUserId, task.getId(), workspaceId, task.getAssigneeId());
