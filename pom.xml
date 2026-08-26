@@ -130,10 +130,10 @@
             <groupId>org.springframework.modulith</groupId>
             <artifactId>spring-modulith-starter-core</artifactId>
         </dependency>
-<!--        <dependency>-->
-<!--            <groupId>org.springframework.modulith</groupId>-->
-<!--            <artifactId>spring-modulith-starter-jpa</artifactId>-->
-<!--        </dependency>-->
+        <dependency>
+            <groupId>org.springframework.modulith</groupId>
+            <artifactId>spring-modulith-starter-jpa</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.modulith</groupId>
             <artifactId>spring-modulith-starter-test</artifactId>
@@ -170,6 +170,25 @@
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>2.8.6</version>
         </dependency>
+
+        <!-- F06 B2 · Cloudflare R2 nói giao thức S3, nên dùng thẳng AWS SDK v2 (S3Client + S3Presigner).
+             Không có SDK riêng cho R2. Việc duy nhất SDK này làm là KÝ url — byte của file không bao
+             giờ đi qua VPS (bất biến kiến trúc của F06), nên không cần transfer-manager/CRT.
+
+             Loại netty-nio-client: nó chỉ phục vụ S3AsyncClient mà F06 không dùng (chỉ presign + vài
+             lệnh multipart đồng bộ). Dự án đang phải override netty thủ công vì CVE (xem <properties>
+             ở trên) — kéo thêm một đường netty nữa là tự thêm việc cho mình. Nếu sau này thật sự cần
+             S3AsyncClient thì phải bỏ exclusion này, không thì fail lúc dựng client. -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>netty-nio-client</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
 	</dependencies>
     <dependencyManagement>
         <dependencies>
@@ -177,6 +196,13 @@
                 <groupId>org.springframework.modulith</groupId>
                 <artifactId>spring-modulith-bom</artifactId>
                 <version>2.1.0</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>2.54.2</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>

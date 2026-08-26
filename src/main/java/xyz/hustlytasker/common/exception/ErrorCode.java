@@ -155,7 +155,70 @@ public enum ErrorCode {
     // (isArchived=true) hoặc chính editor đã đẩy status đi tiếp (Đang thực hiện/Revision). CONFLICT chứ
     // không BAD_REQUEST như 1141/1142: 2 mã kia là từ chối vĩnh viễn (bản chất task sai), mã này nói
     // "trạng thái đã đổi dưới chân bạn, tải lại đi" — cùng ngữ nghĩa TASK_ALREADY_CLAIMED/1140.
-    TASK_RETURN_STATE_INVALID(1143, "Task đã đổi trạng thái, không thể trả về phiên chợ", HttpStatus.CONFLICT);
+    TASK_RETURN_STATE_INVALID(1143, "Task đã đổi trạng thái, không thể trả về phiên chợ", HttpStatus.CONFLICT),
+
+    // ==== Lỗi F06 · Review upload (R2 + Mux) — tiếp số từ 1143 ====
+
+    // Một mã DUY NHẤT cho mọi kiểu "không được đụng vào tài nguyên review này": không phải thành
+    // viên workspace, workspace không ACTIVE, hoặc tài nguyên không tồn tại. Cố ý không phân biệt —
+    // phân biệt được nghĩa là API trở thành máy dò id có thật (khuôn IDOR-generic của F02-F05).
+    REVIEW_ACCESS_DENIED(1144, "Không có quyền truy cập tài nguyên review này", HttpStatus.FORBIDDEN),
+    REVIEW_UPLOAD_SESSION_NOT_FOUND(1145, "Phiên upload không tồn tại", HttpStatus.NOT_FOUND),
+    // CONFLICT: "trạng thái đã đổi dưới chân bạn" — vd 2 request cùng complete, hoặc complete một
+    // phiên đã abort. Cùng ngữ nghĩa TASK_ALREADY_CLAIMED/1140.
+    REVIEW_UPLOAD_STATE_INVALID(1146, "Phiên upload đã đổi trạng thái, vui lòng tải lại", HttpStatus.CONFLICT),
+    REVIEW_UPLOAD_EXPIRED(1147, "Phiên upload đã hết hạn, vui lòng bắt đầu lại", HttpStatus.GONE),
+    // A5 chốt KHÔNG giới hạn dung lượng theo nghiệp vụ. Mã này chỉ bắn khi chạm trần KỸ THUẬT của
+    // R2/S3 (5TB/object, 5GB/part, 10.000 part) — không phải một ngưỡng do ta đặt ra.
+    REVIEW_FILE_TOO_LARGE(1148, "File vượt quá giới hạn kỹ thuật của kho lưu trữ", HttpStatus.PAYLOAD_TOO_LARGE),
+    // A4 nhận MỌI định dạng video; mã này dành cho file không phải media (magic-bytes không khớp).
+    REVIEW_UNSUPPORTED_MEDIA(1149, "Nội dung file không phải video/ảnh hợp lệ", HttpStatus.UNSUPPORTED_MEDIA_TYPE),
+    REVIEW_UPSTREAM_ERROR(1150, "Kho lưu trữ hoặc dịch vụ video đang lỗi, vui lòng thử lại", HttpStatus.BAD_GATEWAY),
+    REVIEW_WEBHOOK_SIGNATURE_INVALID(1151, "Chữ ký webhook không hợp lệ", HttpStatus.UNAUTHORIZED),
+    REVIEW_VERSION_NOT_READY(1152, "Video chưa xử lý xong, chưa thể phát", HttpStatus.CONFLICT),
+    // Sequence #10: chỉ người được giao task mới được bàn giao sản phẩm cho task đó.
+    REVIEW_TASK_HANDOFF_DENIED(1153, "Chỉ người được giao task mới được nộp sản phẩm cho task này", HttpStatus.FORBIDDEN),
+    REVIEW_IDEMPOTENCY_KEY_REQUIRED(1154, "Thiếu header Idempotency-Key", HttpStatus.BAD_REQUEST),
+
+    // ==== Lỗi F07 · Team review + status — tiếp số từ 1154 ====
+
+    // C2 msg#19 (no_task): ReviewAsset tồn tại nhưng taskId null — không có Task nào để duyệt/gửi khách.
+    REVIEW_ASSET_HAS_NO_TASK(1155, "Asset này chưa gắn với Task nào", HttpStatus.CONFLICT),
+    // C2 msg#20 (archived): Task liên kết đã isArchived=true.
+    REVIEW_TASK_ARCHIVED(1156, "Task liên kết đã được lưu trữ, không thể thao tác", HttpStatus.CONFLICT),
+    // C2 msg#22: Task.status phải đang ở REVIEW_A2/REVIEW_A4 mới duyệt-gửi-khách được.
+    REVIEW_TASK_NOT_READY_TO_SEND(1157, "Task chưa sẵn sàng để duyệt gửi khách", HttpStatus.CONFLICT),
+    // C3 msg#38: Task.status phải đang ở REVIEW_A3/REVIEW_A6 mới confirm-fix được.
+    REVIEW_TASK_NOT_IN_FEEDBACK(1158, "Task không ở trạng thái đang sửa feedback", HttpStatus.CONFLICT),
+
+    // ==== Lỗi F08 · Guest /r/ decision — tiếp số từ 1158 ====
+
+    // Gộp CHUNG một mã cho "slug không tồn tại" VÀ "đã bị revoke" — msg#5 của diagram: hai case này
+    // PHẢI render cùng một màn hình, không phân biệt được, để endpoint không trở thành oracle dò
+    // slug thật (khác với A17's đề xuất ban đầu tách 2 mã HTTP status khác nhau — chính điều đó lại
+    // TẠO RA oracle qua status code, ngược với mục đích msg#5. Xem F08 checklist §5.6(a)).
+    SHARE_UNAVAILABLE(1159, "Link này không khả dụng", HttpStatus.NOT_FOUND),
+    // "expired" CÓ màn hình riêng biệt trong diagram (msg#7) — không cần giấu như not_found/revoked.
+    SHARE_EXPIRED(1160, "Link đã hết hạn", HttpStatus.GONE),
+    SHARE_PASSWORD_REQUIRED(1161, "Link này yêu cầu mật khẩu", HttpStatus.UNAUTHORIZED),
+    SHARE_PASSWORD_INCORRECT(1162, "Mật khẩu không đúng", HttpStatus.FORBIDDEN),
+    // Dùng chung cho comment (msg#22) và decision (msg#39): chưa có GuestSession và request cũng
+    // không kèm name/email để tạo inline — xem F08 checklist §5.6(a).
+    GUEST_IDENTITY_REQUIRED(1163, "Vui lòng nhập tên và email", HttpStatus.UNAUTHORIZED),
+
+    // ---- Giai đoạn C (comment + quyết định) ----
+    // msg#40-41: versionId có thật nhưng KHÔNG nằm trong board của link này (hoặc không phải bản mới
+    // nhất khi showAllVersions=false). 404 chứ không 403 — cùng lý lẽ SHARE_UNAVAILABLE: khách không
+    // được phép phân biệt "version của share khác" với "version bịa ra".
+    GUEST_VERSION_NOT_IN_SHARE(1164, "Nội dung này không có trong link chia sẻ", HttpStatus.NOT_FOUND),
+    // msg#43: quyết định trên bản còn DRAFT hoặc chưa xử lý xong (pipelineStatus != READY).
+    GUEST_DECISION_STATE_INVALID(1165, "Bản này chưa sẵn sàng để duyệt", HttpStatus.CONFLICT),
+    // msg#47: CAS reviewState thua đua — có người vừa đổi dưới chân, trang sẽ tự tải lại.
+    GUEST_DECISION_RACE_LOST(1166, "Trạng thái vừa thay đổi, vui lòng tải lại trang", HttpStatus.CONFLICT),
+    // ShareLink.allowComments = false ⇒ khung comment không hiện trên /r/, nên POST tới đó là request
+    // giả mạo/lạc hậu. KHÔNG dùng cho ghi chú kèm quyết định (msg#48): ghi chú đó vẫn được lưu, chỉ
+    // chuyển thành internal — xem GuestDecisionServiceImpl.persistDecisionNote.
+    GUEST_COMMENTS_DISABLED(1167, "Link này không cho phép bình luận", HttpStatus.FORBIDDEN);
 
     private final int code;
     private final String message;

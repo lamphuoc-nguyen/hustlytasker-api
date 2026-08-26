@@ -21,3 +21,18 @@ app:
     # Chỉ có hiệu lực khi profile=local; application-prod.yml không có default nên
     # buộc phải set JWT_SECRET thật qua biến môi trường.
     secret: ${JWT_SECRET:G4A1LQM96HFW0dti04QyQZVCCP57uzwb6eONJgkfXfPU6lEtYjfxulEdcaF2GohfZenVWwJSDYqKGn9D+Hjn7g==}
+  # F06: local/test chạy bằng adapter giả — không cần credential R2/Mux thật (quyết định A12).
+  # Cùng lý do và cùng khuôn với `app.email.mock: true` ở trên.
+  review:
+    # Mặc định VẪN là true: toàn bộ test chạy ở profile này (không test nào khai
+    # @ActiveProfiles) và KHÔNG export REVIEW_MOCK, nên cả suite vẫn dùng Fake*. Biến môi
+    # trường chỉ tồn tại để một phiên live-test thủ công có thể đặt REVIEW_MOCK=false mà chạy
+    # credential thật. Trước 2026-08-25 đây là hằng `true`, nên REVIEW_MOCK trong `.env`
+    # không hề có tác dụng ở local — profile-specific yml luôn đè application.yml.
+    mock: ${REVIEW_MOCK:true}
+    mux:
+      # Secret dev-only cho HMAC webhook. KHÔNG phải secret thật của Mux — chỉ có tác dụng ở profile
+      # local/test, nơi mock=true nên không có webhook thật nào đi tới. Để trống thì
+      # MuxSignatureVerifier từ chối MỌI webhook (cấu hình thiếu không được biến thành cửa mở), và
+      # test webhook sẽ không chạy được. Cùng lý lẽ với JWT dev key ở trên.
+      webhook-secret: ${MUX_WEBHOOK_SECRET:dev-only-mux-webhook-secret}
