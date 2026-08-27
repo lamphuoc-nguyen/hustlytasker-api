@@ -1,0 +1,111 @@
+package xyz.hustlytasker.review.dto.response;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewMediaKind;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * F08 B6 — nội dung của một link chia sẻ, cho trang {@code /r/[slug]} dựng board.
+ *
+ * <p><b>Đây là DTO có danh sách trường bị cắt ngắn một cách CỐ Ý, không phải vì lười.</b> Người đọc
+ * response này là internet ẩn danh: bất cứ ai có slug. Bốn nhóm trường của {@code ReviewVersion}
+ * KHÔNG có mặt ở đây, mỗi nhóm một lý do:
+ *
+ * <ul>
+ *   <li><b>{@code muxPlaybackId}</b> — chìa khoá phát video. Nó không đủ để xem một mình (asset ký
+ *       {@code signed}, cần vé), nhưng phát nó ra ở đây là bỏ đi một lớp phòng thủ miễn phí: khách
+ *       không cần biết nó, họ xin vé qua E1 và vé đã mang playbackId về rồi.</li>
+ *   <li><b>{@code muxAssetId}, {@code r2Key}, {@code thumbnailKey}</b> — định danh nội bộ ở kho lưu
+ *       trữ. Không có ích gì cho client, và là bản đồ hạ tầng cho người khác.</li>
+ *   <li><b>{@code uploaderId}</b> — id NHÂN VIÊN. Khách không cần biết ai trong công ty đã up file,
+ *       và một id người dùng thật lọt ra ngoài là nguyên liệu cho mọi trò dò tiếp theo.</li>
+ *   <li><b>{@code errorMessage}</b> — thông điệp lỗi của Mux, ngôn ngữ nội bộ.</li>
+ * </ul>
+ *
+ * <p>Cũng KHÔNG có {@code ReviewAsset.statusId}: cột đó chứa <i>chuỗi status của Task</i> (từ vựng
+ * nội bộ, tiếng Việt, vd {@code "Hoàn tất"}). Thứ khách cần biết là {@link ReviewState} của từng bản
+ * — đó mới là khái niệm của trang {@code /r/}, và nó đã có sẵn ở dưới.
+ */
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class ShareContentResponse {
+
+    private boolean allowComments;
+    private boolean allowDownload;
+    private boolean showAllVersions;
+
+    private List<Asset> assets;
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class Asset {
+        private String id;
+        private String name;
+        private ReviewMediaKind mediaKind;
+        /** Bản đang là HEAD — client dùng để biết bản nào là "bản hiện tại" khi có nhiều bản. */
+        private String currentVersionId;
+        private List<Version> versions;
+
+        public static Asset fromEntity(ReviewAsset asset, List<Version> versions) {
+            return Asset.builder()
+                    .id(asset.getId())
+                    .name(asset.getName())
+                    .mediaKind(asset.getMediaKind())
+                    .currentVersionId(asset.getCurrentVersionId())
+                    .versions(versions)
+                    .build();
+        }
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class Version {
+        private String id;
+        private Integer versionNumber;
+        private String fileName;
+        private ReviewMediaKind mediaKind;
+        /** Có xin được vé xem không — client ẩn nút play khi chưa {@code READY}. */
+        private ReviewPipelineStatus pipelineStatus;
+        private ReviewState reviewState;
+        private Integer durationMs;
+        private Integer width;
+        private Integer height;
+        private Integer commentCount;
+        private LocalDateTime readyAt;
+
+        public static Version fromEntity(ReviewVersion v) {
+            return Version.builder()
+                    .id(v.getId())
+                    .versionNumber(v.getVersionNumber())
+                    .fileName(v.getFileName())
+                    .mediaKind(v.getMediaKind())
+                    .pipelineStatus(v.getPipelineStatus())
+                    .reviewState(v.getReviewState())
+                    .durationMs(v.getDurationMs())
+                    .width(v.getWidth())
+                    .height(v.getHeight())
+                    .commentCount(v.getCommentCount())
+                    .readyAt(v.getReadyAt())
+                    .build();
+        }
+    }
+}

@@ -23,6 +23,24 @@ public final class TaskStatusCatalog {
     // Phát hiện #1 (checklist §2): node `DaNhanTask` không có transition đi vào — rác dữ liệu legacy,
     // không code path nào tạo ra nữa nhưng row cũ vẫn phải ĐỌC được. Không xoá khỏi VALID.
     public static final String ASSIGNED_LEGACY = "Đã nhận task";
+    // Phát hiện #2 (2026-08-25, đối chiếu `SELECT DISTINCT status FROM "Task"` trên DB PROD thật
+    // trước khi F07 bắt đầu ghi status Review — TODO(F06) đã yêu cầu đúng việc này): "Đã huỷ" và
+    // "Đã hủy" KHÔNG PHẢI CÙNG MỘT CHUỖI. Khác biệt là chính tả kiểu cũ/kiểu mới của tiếng Việt (vị
+    // trí dấu hỏi: "hu[ỷ]" U+1EF7 đặt trên y, so với "h[ủ]y" U+1EE7 đặt trên u) — hai chuỗi trông y
+    // hệt nhau khi đọc mắt thường, và cùng một font. `CANCELLED` ở trên là kiểu MỚI ("huỷ"), đúng
+    // chính tả mọi test và mọi code path GHI trong repo này đang dùng — nhưng DB prod có ĐÚNG 1 row
+    // (di sản từ hệ Next.js cũ) mang kiểu CŨ ("hủy"), và trước phát hiện này nó vô hình với MỌI guard
+    // dùng `CANCELLED`/`TERMINAL`: không lọt vào `getCancelledTasks` (WHERE status = 'Đã huỷ' không
+    // khớp), và guard chặn sửa task terminal ở dòng ~556 cũng bỏ lọt nó. Cùng bài học với
+    // `ASSIGNED_LEGACY` một dòng trên: dữ liệu cũ phải ĐỌC được dù không code path nào GHI nó nữa.
+    public static final String CANCELLED_LEGACY = "Đã hủy";
+
+    // V7 (2026-08-25) đã chuẩn hoá đúng 1 row từng mang chính tả này về CANCELLED, và khoá cột
+    // status bằng CHECK constraint (NOT VALID vì có 1 row 'HIDDEN' chưa ai xác nhận — xem migration)
+    // để chính tả cũ này không thể bị ghi thêm lần nào nữa. Giữ lại hằng số này KHÔNG phải vì DB còn
+    // chứa nó, mà phòng trường hợp một đợt import dữ liệu cũ trong tương lai lại mang theo chính tả
+    // này — CANCELLED_ANY vẫn phải nhận diện được nó nếu điều đó xảy ra.
+
 
     // ---- 6 status của Review module (F06/F07/F08) — ngoài phạm vi F04 nhưng dùng chung cột status ----
     // Giá trị lấy từ chính diagram (`diagram-explorer.html`): nhãn "… — A2"/"… — A5" trong state
@@ -50,6 +68,7 @@ public final class TaskStatusCatalog {
             COMPLETED,
             CANCELLED,
             ASSIGNED_LEGACY,
+            CANCELLED_LEGACY,
             REVIEW_A2,
             REVIEW_A3,
             REVIEW_A4,
@@ -60,7 +79,12 @@ public final class TaskStatusCatalog {
 
     // Trạng thái kết thúc vòng đời — non-admin không được đẩy task vào, và cũng không được đẩy task RA
     // (guard terminal H3, D1 bước 3 + E4 reopen).
-    public static final Set<String> TERMINAL = Set.of(COMPLETED, CANCELLED);
+    // CANCELLED_LEGACY phải có mặt ở đây — nếu không, task cũ mang chuỗi kiểu cũ được coi là KHÔNG
+    // terminal, và guard "non-admin không được sửa task terminal" (H3) sẽ không chặn nó.
+    public static final Set<String> TERMINAL = Set.of(COMPLETED, CANCELLED, CANCELLED_LEGACY);
+
+    /** Cả hai chính tả đều là "đã huỷ" — dùng khi cần LỌC/ĐỌC, không dùng để so sánh bằng {@code ==}/{@code .equals}. */
+    public static final Set<String> CANCELLED_ANY = Set.of(CANCELLED, CANCELLED_LEGACY);
 
     // Status khách hàng nhìn thấy — chỉ admin được set (D1 bước 3, message #37).
     public static final Set<String> CLIENT_FACING = Set.of(COMPLETED, REVIEW_A5);

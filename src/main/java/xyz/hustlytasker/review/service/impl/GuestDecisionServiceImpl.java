@@ -1,0 +1,353 @@
+package xyz.hustlytasker.review.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.notification.entity.Notification;
+import xyz.hustlytasker.notification.entity.NotificationType;
+import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.review.dto.request.SubmitGuestDecisionRequest;
+import xyz.hustlytasker.review.dto.response.GuestDecisionResponse;
+import xyz.hustlytasker.review.entity.GuestDecision;
+import xyz.hustlytasker.review.entity.GuestSession;
+import xyz.hustlytasker.review.entity.ReviewActivity;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewComment;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.entity.ShareLink;
+import xyz.hustlytasker.review.event.GuestDecisionRecordedEvent;
+import xyz.hustlytasker.review.repository.ReviewActivityRepository;
+import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.repository.ReviewCommentRepository;
+import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.service.GuestDecisionService;
+import xyz.hustlytasker.review.service.GuestSubscriptionService;
+import xyz.hustlytasker.review.service.TaskSyncService;
+import xyz.hustlytasker.review.util.GuestShareVersionResolver;
+import xyz.hustlytasker.review.util.GuestWriteContextResolver;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskAdminNotifier;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+
+import java.time.Clock;
+import java.time.LocalDateTime;
+
+/**
+ * F08 C3-C9. Xem javadoc của {@link GuestDecisionService} cho bốn bất biến của cụm này.
+ *
+ * <p><b>Thứ tự các lời gọi trong {@link #submit} không được xáo.</b> Mọi câu
+ * {@code @Modifying(clearAutomatically = true)} (CAS reviewState, đóng dấu statusId, và cả hai
+ * method đồng bộ Task) xoá sạch persistence context — kể cả hàng đợi các {@code persist()} chưa
+ * flush. Đó chính là con bug đã tốn hai test của F06 để tìm ra
+ * ({@code ReviewPipelineServiceImpl.notifyUploader}): một {@code save()} nằm trước một câu CAS sẽ bị
+ * VỨT ĐI trong im lặng, không lỗi, không log. Ở đây mọi lệnh ghi hàng mới đều dùng
+ * {@code saveAndFlush} vì lý do đó — đừng "dọn dẹp" chúng về {@code save()}.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class GuestDecisionServiceImpl implements GuestDecisionService {
+
+    private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
+
+    /**
+     * msg#44 {@code REVIEW_STATUS_MAP} + §4 luật 2. Chỉ có MỘT chiều được diagram viết ra:
+     * "quyết định trên bản HEAD đặt {@code ReviewAsset.statusId = Hoàn tất}". Chiều ngược lại
+     * (khách đổi ý sang request_changes) KHÔNG được diagram nói tới, và bịa ra một chuỗi status thứ
+     * hai cho cột này là tự thêm từ vựng cho một cột vốn đã là nợ "string-as-business-logic". Thay
+     * vào đó dùng lại {@code clearApprovedStatus} có sẵn từ F06 — nó tồn tại đúng cho ngữ nghĩa
+     * "phê duyệt cũ không còn hiệu lực". Xem {@link #applyHeadAssetStatus}.
+     */
+    private static final String ASSET_APPROVED_STATUS = TaskStatusCatalog.COMPLETED;
+
+    private static final String ACTIVITY_GUEST_APPROVED = "GUEST_DECISION_APPROVED";
+    private static final String ACTIVITY_GUEST_CHANGES_REQUESTED = "GUEST_DECISION_CHANGES_REQUESTED";
+
+    private final ReviewVersionRepository versionRepository;
+    private final ReviewAssetRepository assetRepository;
+    private final ReviewCommentRepository commentRepository;
+    private final ReviewActivityRepository activityRepository;
+    private final NotificationRepository notificationRepository;
+    private final TaskRepository taskRepository;
+    private final TaskSyncService taskSyncService;
+    private final TaskAdminNotifier taskAdminNotifier;
+    private final GuestSubscriptionService guestSubscriptionService;
+    private final GuestWriteContextResolver guestWriteContextResolver;
+    private final GuestShareVersionResolver guestShareVersionResolver;
+    private final ApplicationEventPublisher eventPublisher;
+    private final Clock clock;
+
+    @Override
+    @Transactional
+    public GuestDecisionResponse submit(String slug,
+                                        String unlockToken,
+                                        String guestToken,
+                                        SubmitGuestDecisionRequest request,
+                                        String userAgent) {
+        // msg#33-34 (cổng) rồi msg#37-38 (danh tính), đúng thứ tự đó — xem GuestWriteContextResolver.
+        GuestWriteContextResolver.GuestWriteContext ctx =
+                guestWriteContextResolver.resolve(slug, unlockToken, guestToken, request, userAgent);
+        ShareLink share = ctx.share();
+        GuestSession guest = ctx.guest();
+
+        // msg#40-42. Không có guard DECISIONS_DISABLED: ShareLink KHÔNG có cột allowDecisions — cả
+        // schema (V1__baseline.sql) lẫn class diagram đều xác nhận nó chưa từng tồn tại (§5.6(c)).
+        // Người dùng chốt 2026-08-26: coi msg#42 là ước vọng của diagram chưa bao giờ có cột đứng
+        // sau, KHÔNG mượn tạm allowComments làm công tắc (làm vậy là gộp hai thứ khác nhau và âm
+        // thầm đổi ý nghĩa của những link đã tồn tại).
+        GuestShareVersionResolver.ResolvedVersion resolved =
+                guestShareVersionResolver.resolve(share, request.getVersionId());
+        ReviewVersion version = resolved.version();
+        ReviewAsset asset = resolved.asset();
+
+        // msg#43 (§4 luật 1): bản còn DRAFT, hoặc chưa encode xong, chưa phải thứ để duyệt.
+        if (version.getPipelineStatus() != ReviewPipelineStatus.READY
+                || version.getReviewState() == ReviewState.DRAFT) {
+            throw new AppException(ErrorCode.GUEST_DECISION_STATE_INVALID);
+        }
+
+        ReviewState current = version.getReviewState();
+        ReviewState target = request.getDecision().targetState();
+        boolean changed = current != target;
+
+        if (changed) {
+            // msg#44/#47: CAS trên trạng thái hiện tại. 0 dòng = có người đổi dưới chân (khách thứ
+            // hai đang mở cùng link, hoặc webhook Mux vừa kéo pipelineStatus khỏi READY).
+            if (versionRepository.casReviewState(version.getId(), current, target) == 0) {
+                throw new AppException(ErrorCode.GUEST_DECISION_RACE_LOST);
+            }
+        }
+
+        // msg#48 — NGOÀI khối if: ghi chú được lưu trên CẢ hai đường, kể cả no-op (msg#46). Đây là
+        // bất biến 1 của javadoc interface; khách gõ một đoạn góp ý rồi bấm lại đúng nút cũ vẫn phải
+        // thấy góp ý của mình được ghi nhận.
+        persistDecisionNote(share, guest, version, request.getNote());
+
+        // msg#49 — NGOÀI khối if, cùng lý lẽ với persistDecisionNote ngay trên: cả hai nhánh đều là
+        // một quyết định của khách, và bản thân lời gọi đã tự chống trùng (UNIQUE (email, assetId) +
+        // ON CONFLICT DO NOTHING), nên bấm lại lần thứ hai không tạo dòng nào và cũng không phát thêm
+        // một lá thư PIN nào.
+        //
+        // Dòng sinh ra ở đây là PENDING, KHÔNG phải người nhận thư (A12). Nếu ai đó sau này "đơn giản
+        // hoá" bằng cách đóng dấu verifiedAt luôn tại đây thì cú bấm duyệt video biến thành sự đồng ý
+        // nhận thư mà khách chưa từng bấm — đúng thứ V10 được viết ra để ngăn.
+        guestSubscriptionService.subscribeGuestOnDecision(share, asset.getId(), guest);
+
+        if (!changed) {
+            AUDIT_LOG.info("event=REVIEW_GUEST_DECISION_NOOP shareLinkId={} guestSessionId={} versionId={} state={}",
+                    share.getId(), guest.getId(), version.getId(), current);
+            return buildResponse(version.getId(), current, false, resolved.isHead());
+        }
+
+        // §4 luật 4: MỖI cú lật ghi một dòng. No-op ở trên đã return nên không có dòng nào cho một
+        // cú bấm không đổi gì — đó là lý do lời gọi này nằm sau khối return, không trước.
+        recordActivity(share, guest, version, asset, request.getDecision());
+
+        if (resolved.isHead()) {
+            // opt [isHead] — toàn bộ phần lan ra ngoài nằm trong khối này. Bản cũ dừng ở cú lật
+            // reviewState + dòng activity phía trên.
+            applyHeadAssetStatus(asset, request.getDecision());
+            syncTask(asset, guest, request.getDecision());
+        }
+
+        publishDecisionEvent(share, guest, version, asset, request.getDecision(), target, resolved.isHead());
+
+        AUDIT_LOG.info("event=REVIEW_GUEST_DECISION shareLinkId={} guestSessionId={} versionId={} from={} to={} head={}",
+                share.getId(), guest.getId(), version.getId(), current, target, resolved.isHead());
+
+        return buildResponse(version.getId(), target, true, resolved.isHead());
+    }
+
+    // ================================================================================ C5
+
+    /**
+     * msg#48 {@code persistDecisionNote}. Ghi chú của khách trở thành một {@code ReviewComment} —
+     * KHÔNG phải một cột trên {@code ReviewVersion}: nó là lời của một người, thuộc về cùng dòng thời
+     * gian với mọi comment khác, và {@code ReviewComment} đã mang sẵn cả ba cột danh tính khách.
+     *
+     * <p>{@code isInternal = !allowComments} là câu chữ của chính msg#48 ("public; internal nếu
+     * allowComments=false"): link tắt bình luận thì ghi chú vẫn được LƯU, chỉ không hiện lại cho
+     * khách — nội bộ vẫn đọc được. Đây là lý do {@code GUEST_COMMENTS_DISABLED} (chặn thẳng ở đường
+     * comment) KHÔNG được dùng ở đây.
+     */
+    private void persistDecisionNote(ShareLink share, GuestSession guest, ReviewVersion version, String note) {
+        if (note == null || note.isBlank()) {
+            return;
+        }
+        commentRepository.saveAndFlush(ReviewComment.builder()
+                .versionId(version.getId())
+                .body(note)
+                .internal(!share.isAllowComments())
+                .guestSessionId(guest.getId())
+                .guestName(guest.getName())
+                .shareLinkId(share.getId())
+                .build());
+        commentRepository.incrementCommentCount(version.getId());
+    }
+
+    // ================================================================================ C4
+
+    /**
+     * §4 luật 2, nửa {@code ReviewAsset}. Hai chiều KHÔNG đối xứng, và sự bất đối xứng đó là cố ý —
+     * xem {@link #ASSET_APPROVED_STATUS}: duyệt thì ĐÓNG DẤU, đổi ý thì GỠ DẤU (dùng lại
+     * {@code clearApprovedStatus} của F06), chứ không đóng một con dấu thứ hai.
+     */
+    private void applyHeadAssetStatus(ReviewAsset asset, GuestDecision decision) {
+        if (decision == GuestDecision.APPROVE) {
+            assetRepository.applyGuestDecisionStatus(asset.getId(), ASSET_APPROVED_STATUS);
+        } else {
+            assetRepository.clearApprovedStatus(asset.getId(), ASSET_APPROVED_STATUS);
+        }
+    }
+
+    // ================================================================================ C6/C7/C8
+
+    /**
+     * msg#50-56. Cả hai method của {@link TaskSyncService} đều KHÔNG ném lỗi (xem javadoc của
+     * chúng) — thất bại đồng bộ Task không được phép biến một quyết định đã commit thành một 500 với
+     * khách. Cái thua ở đây do listener backup C10 nhặt lại.
+     *
+     * <p><b>Thông báo (msg#52-53/#55-56) nằm ở ĐÂY, không nằm trong listener backup.</b> Ranh giới
+     * đó là câu trả lời cho A14: listener chạy lại được vì mọi bước của nó là ghi trạng thái có tính
+     * bất biến (idempotent) — gửi thông báo thì không, chạy lại là biên tập viên nhận đúp một tin
+     * nhắn. Cụm 4 của sequence cũng không có bước notify nào, đúng như vậy.
+     */
+    private void syncTask(ReviewAsset asset, GuestSession guest, GuestDecision decision) {
+        String taskId = asset.getTaskId();
+        if (taskId == null) {
+            // Asset chưa gắn Task là hợp lệ (F06 cho phép up file không thuộc task nào) — không phải
+            // lỗi, chỉ là không có gì để đồng bộ.
+            return;
+        }
+        if (decision == GuestDecision.REQUEST_CHANGES) {
+            taskSyncService.syncTaskOnGuestChangesRequested(taskId, guest.getId());
+        } else {
+            taskSyncService.settleTaskOnGuestApproved(taskId, guest.getId());
+        }
+        notifyStaff(taskId, guest, decision);
+    }
+
+    /**
+     * msg#52-53 / #55-56: "editor + manager". Editor = {@code Task.assigneeId} (một dòng
+     * {@code Notification} thẳng); manager = OWNER/ADMIN của workspace, qua
+     * {@link TaskAdminNotifier} có sẵn từ F05 thay vì lặp lại vòng lặp roster lần thứ ba.
+     *
+     * <p>{@code actorId = null}: người gây ra thay đổi là một KHÁCH, không phải một
+     * {@code User.id} nào — và {@code Notification.actorId} là FK sang bảng người dùng. Cùng khuôn
+     * {@code ReviewPipelineServiceImpl.notifyUploader} (webhook Mux cũng không có actor người).
+     *
+     * <p>Best-effort: một lỗi ở tầng thông báo không được kéo đổ quyết định đã ghi. Nhưng chú ý
+     * đây là {@code try/catch} TRONG cùng transaction — nó chỉ cứu được các lỗi KHÔNG đánh dấu
+     * transaction rollback-only. Đó là lý do phần notify cho manager đi qua
+     * {@code TaskAdminNotifier} (publish một sự kiện AFTER_COMMIT, không ghi gì ở đây), và chỉ
+     * đúng một dòng insert nằm lại trong transaction này.
+     */
+    private void notifyStaff(String taskId, GuestSession guest, GuestDecision decision) {
+        boolean approved = decision == GuestDecision.APPROVE;
+        NotificationType type = approved
+                ? NotificationType.VIDEO_REVIEW_APPROVED
+                : NotificationType.VIDEO_CHANGES_REQUESTED;
+        String title = approved ? "Khách đã duyệt video" : "Khách yêu cầu sửa video";
+        String body = approved
+                ? guest.getName() + " đã duyệt video trên link chia sẻ."
+                : guest.getName() + " đã yêu cầu chỉnh sửa video trên link chia sẻ.";
+
+        try {
+            Task task = taskRepository.findById(taskId).orElse(null);
+            if (task != null && task.getAssigneeId() != null) {
+                notificationRepository.saveAndFlush(Notification.builder()
+                        .userId(task.getAssigneeId())
+                        .type(type)
+                        .title(title)
+                        .body(body)
+                        .actorId(null)
+                        .build());
+            }
+            if (task != null) {
+                taskAdminNotifier.notifyAdmins(task.getWorkspaceId(), type, title, body, null);
+            }
+        } catch (Exception e) {
+            log.error("F08 C8: không gửi được thông báo cho taskId={}", taskId, e);
+        }
+    }
+
+    // ================================================================================ C9
+
+    /**
+     * msg#57-58. Sự kiện DURABLE của Modulith được ghi vào {@code event_publication} trong CÙNG
+     * transaction này — nghĩa là quyết định và bản sao lưu của nó cùng sống hoặc cùng chết, không có
+     * cửa sổ "đã gửi đi rồi mà quyết định thì rollback".
+     *
+     * <p>{@code try/catch} là msg#58 nguyên văn: phát sự kiện hỏng thì GHI LOG và khách vẫn nhận
+     * 200, vì cú lật đã nằm trong transaction đang sắp commit. Đánh đổi phải nói rõ: mất sự kiện
+     * nghĩa là mất luôn bản sao lưu C10 cho lần quyết định này — đường đồng bộ đã chạy ở trên vẫn là
+     * đường chính, và nó đã chạy trước khi tới đây.
+     */
+    private void publishDecisionEvent(ShareLink share,
+                                      GuestSession guest,
+                                      ReviewVersion version,
+                                      ReviewAsset asset,
+                                      GuestDecision decision,
+                                      ReviewState decidedState,
+                                      boolean head) {
+        try {
+            eventPublisher.publishEvent(new GuestDecisionRecordedEvent(
+                    share.getWorkspaceId(),
+                    share.getId(),
+                    asset.getId(),
+                    version.getId(),
+                    asset.getTaskId(),
+                    guest.getId(),
+                    decision,
+                    decidedState,
+                    head));
+        } catch (Exception e) {
+            AUDIT_LOG.info("event=share.decision.event_send_failed shareLinkId={} versionId={}",
+                    share.getId(), version.getId());
+            log.error("F08 C9: không phát được GuestDecisionRecordedEvent cho versionId={}", version.getId(), e);
+        }
+    }
+
+    // ================================================================================ Chung
+
+    private void recordActivity(ShareLink share,
+                                GuestSession guest,
+                                ReviewVersion version,
+                                ReviewAsset asset,
+                                GuestDecision decision) {
+        // ReviewActivity.type là text tự do và recon A15 (query 6) trả về BẢNG RỖNG — không có từ
+        // vựng di sản nào để bám theo, nên hai chuỗi này là mới. Đặt theo khuôn "TASK_SENT_TO_CLIENT"
+        // mà F07 đã ghi vào cùng cột, không theo khuôn "task.client_approved" của bản Inngest cũ
+        // (chuỗi đó thuộc feed của TaskComment, một bảng chưa có entity Java nào — xem checklist C10).
+        activityRepository.saveAndFlush(ReviewActivity.builder()
+                .type(decision == GuestDecision.APPROVE
+                        ? ACTIVITY_GUEST_APPROVED
+                        : ACTIVITY_GUEST_CHANGES_REQUESTED)
+                .workspaceId(share.getWorkspaceId())
+                .taskId(asset.getTaskId())
+                .assetId(asset.getId())
+                .versionId(version.getId())
+                .shareLinkId(share.getId())
+                .guestSessionId(guest.getId())
+                .guestName(guest.getName())
+                .createdAt(LocalDateTime.now(clock))
+                .build());
+    }
+
+    private static GuestDecisionResponse buildResponse(String versionId, ReviewState state, boolean changed, boolean head) {
+        return GuestDecisionResponse.builder()
+                .versionId(versionId)
+                .reviewState(state)
+                .changed(changed)
+                .head(head)
+                .message(state == ReviewState.APPROVED ? "Đã duyệt" : "Đã gửi yêu cầu chỉnh sửa")
+                .build();
+    }
+}

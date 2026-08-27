@@ -1,0 +1,550 @@
+package xyz.hustlytasker.review.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.review.config.ReviewProperties;
+import xyz.hustlytasker.review.dto.request.CompleteUploadRequest;
+import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
+import xyz.hustlytasker.review.dto.response.InitiateUploadResponse;
+import xyz.hustlytasker.review.dto.response.UploadStatusResponse;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewFolder;
+import xyz.hustlytasker.review.entity.ReviewMediaKind;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.entity.UploadSession;
+import xyz.hustlytasker.review.event.ReviewUploadCompletedEvent;
+import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.repository.ReviewFolderRepository;
+import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.repository.UploadSessionRepository;
+import xyz.hustlytasker.review.service.ReviewUploadService;
+import xyz.hustlytasker.review.storage.R2Storage;
+import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+
+/**
+ * Giai đoạn C + D của F06.
+ *
+ * <p><b>Ranh giới transaction — đọc trước khi sửa:</b> mỗi endpoint là MỘT transaction, và bên trong
+ * nó có vài lời gọi ra R2. Ký URL (presign) là phép tính cục bộ, không đi mạng; chỉ
+ * {@code createMultipartUpload}, {@code completeMultipartUpload}, {@code headObject},
+ * {@code abortMultipartUpload} là gọi mạng thật. Chúng giữ connection DB trong lúc chờ mạng — chấp
+ * nhận được vì chúng nhanh và số lượng ít, nhưng đừng thêm lời gọi mạng nào nữa vào đây mà không cân
+ * lại pool (VPS 2GB).
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ReviewUploadServiceImpl implements ReviewUploadService {
+
+    private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
+
+    /** Trần KỸ THUẬT của R2/S3, không phải ngưỡng nghiệp vụ — A5 chốt không giới hạn dung lượng. */
+    private static final long MAX_OBJECT_BYTES = 5L * 1024 * 1024 * 1024 * 1024; // 5TB
+    private static final int MAX_PARTS = 10_000;
+
+    private final ReviewProperties properties;
+    private final ReviewAccessGuard accessGuard;
+    private final ReviewFolderPathResolver folderPathResolver;
+    private final ReviewFolderRepository folderRepository;
+    private final ReviewAssetRepository assetRepository;
+    private final ReviewVersionRepository versionRepository;
+    private final UploadSessionRepository uploadSessionRepository;
+    private final TaskRepository taskRepository;
+    private final RateLimitService rateLimitService;
+    private final R2Storage r2Storage;
+    private final ApplicationEventPublisher eventPublisher;
+    private final Clock clock;
+
+    // ================================================================================ C1 / C2
+
+    @Override
+    @Transactional
+    public InitiateUploadResponse initiateUpload(String userId,
+                                                 InitiateUploadRequest request,
+                                                 String idempotencyKey,
+                                                 boolean taskHandoff) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new AppException(ErrorCode.REVIEW_IDEMPOTENCY_KEY_REQUIRED);
+        }
+        // Idempotency-Key của UploadSession là UNIQUE TOÀN CỤC (V1:3476), không phải unique theo user.
+        // Lưu thô chuỗi client gửi lên thì 2 user vô tình trùng key sẽ đá nhau — và người thứ hai nhận
+        // được presigned URL trỏ vào file của người thứ nhất. Hoá key theo userId để chuyện đó không
+        // thể xảy ra dù client đặt key kiểu gì.
+        String scopedKey = userId + ":" + idempotencyKey;
+
+        Optional<UploadSession> existing = uploadSessionRepository.findByIdempotencyKey(scopedKey);
+        if (existing.isPresent()) {
+            return resign(existing.get(), userId);
+        }
+
+        accessGuard.requireActiveWorkspaceAccess(userId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+
+        if (!rateLimitService.isReviewUploadInitiateAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        ReviewMediaKind mediaKind = resolveMediaKind(request.getMimeType());
+        int partSizeBytes = properties.getUpload().getPartSizeBytes();
+        int partsTotal = requireWithinTechnicalLimits(request.getSizeBytes(), partSizeBytes);
+
+        if (taskHandoff) {
+            requireTaskHandoffAllowed(userId, request);
+        }
+
+        ReviewFolder folder = resolveFolder(request, userId, taskHandoff);
+        AssetTarget target = resolveAssetTarget(folder, request, userId, mediaKind);
+
+        ReviewVersion version = createVersion(target.asset(), request, mediaKind, userId);
+        // r2Key cần versionId, mà versionId chỉ có sau khi insert — nên đây là hai bước, không phải
+        // một. Ghi lại tường minh bằng saveAndFlush thay vì trông vào dirty-checking: bên dưới có
+        // @Modifying(clearAutomatically = true), và một thay đổi chưa flush sẽ biến mất không dấu vết
+        // khi persistence context bị clear.
+        String r2Key = buildR2Key(request.getWorkspaceId(), target.asset().getId(), version.getId(), request.getFileName());
+        version.setR2Key(r2Key);
+        version = versionRepository.saveAndFlush(version);
+
+        UploadSession session = createSession(version, r2Key, request, partSizeBytes, partsTotal, scopedKey);
+
+        // R5/A14: counter phi chuẩn hoá của folder. itemCount chỉ tăng khi có asset MỚI (version thứ 2
+        // của cùng một file không phải một mục mới trong folder), còn totalSizeBytes tăng theo mọi
+        // version vì mọi version đều thật sự chiếm chỗ trên R2.
+        folderRepository.addToCounters(folder.getId(), target.isNewAsset() ? 1 : 0, request.getSizeBytes());
+
+        AUDIT_LOG.info("event=REVIEW_UPLOAD_INITIATE userId={} workspaceId={} assetId={} versionId={} taskId={} parts={}",
+                userId, request.getWorkspaceId(), target.asset().getId(), version.getId(), request.getTaskId(), partsTotal);
+
+        return buildInitiateResponse(target.asset(), version, session, false);
+    }
+
+    /**
+     * Sequence #16: gửi lại cùng Idempotency-Key ⇒ KÝ LẠI url cho phiên cũ, không tạo phiên mới.
+     * Đây là đường phục hồi khi presigned URL hết hạn giữa chừng (loop #4 của diagram).
+     */
+    private InitiateUploadResponse resign(UploadSession session, String userId) {
+        ReviewVersion version = versionRepository.findById(session.getVersionId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
+        accessGuard.requireSessionAccess(userId, version.getWorkspaceId());
+        // Cùng lý do như completeUpload: ký lại URL là mở lại cánh cửa ghi nội dung mới, không phải
+        // một thao tác đọc.
+        accessGuard.requireActiveWorkspace(version.getWorkspaceId());
+
+        if (session.getCompletedAt() != null || session.getAbortedAt() != null
+                || version.getPipelineStatus() != ReviewPipelineStatus.UPLOADING) {
+            // Key đã dùng cho một phiên đã đóng. KHÔNG âm thầm mở phiên mới dưới cùng key: client sẽ
+            // tưởng mình đang tiếp tục cái cũ. Nó phải sinh key mới cho lần upload mới.
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+        }
+
+        ReviewAsset asset = assetRepository.findById(version.getAssetId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
+
+        // Gia hạn cửa sổ sống cùng lúc với việc ký lại: một URL còn hạn trong khi session đã hết hạn
+        // là vô dụng, và ngược lại.
+        session.setExpiresAt(LocalDateTime.now(clock).plusHours(properties.getUpload().getSessionTtlHours()));
+        return buildInitiateResponse(asset, version, session, true);
+    }
+
+    private ReviewMediaKind resolveMediaKind(String mimeType) {
+        String normalized = mimeType.toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("video/")) {
+            return ReviewMediaKind.VIDEO;
+        }
+        if (normalized.startsWith("image/")) {
+            return ReviewMediaKind.IMAGE;
+        }
+        // A4 nhận MỌI ĐỊNH DẠNG video, nhưng "mọi định dạng" vẫn phải là video. mimeType do client
+        // khai nên đây mới chỉ là bộ lọc thô; bộ lọc thật là magic-byte sniff sau khi file đã lên R2.
+        throw new AppException(ErrorCode.REVIEW_UNSUPPORTED_MEDIA);
+    }
+
+    /**
+     * A5 chốt KHÔNG có trần dung lượng nghiệp vụ. Hai điều kiện dưới đây là trần VẬT LÝ của R2/S3 —
+     * vượt qua thì không phải "ta từ chối" mà là "kho lưu trữ không nhận được". Ghi lại cảnh báo đã
+     * nêu khi chốt A5: một lần kéo nhầm file master thô sẽ nằm lại cả R2 lẫn Mux và tính tiền hàng
+     * tháng, không ai biết cho tới lúc xem hoá đơn.
+     */
+    private int requireWithinTechnicalLimits(long sizeBytes, int partSizeBytes) {
+        if (sizeBytes > MAX_OBJECT_BYTES) {
+            throw new AppException(ErrorCode.REVIEW_FILE_TOO_LARGE);
+        }
+        long parts = (sizeBytes + partSizeBytes - 1) / partSizeBytes;
+        if (parts > MAX_PARTS) {
+            throw new AppException(ErrorCode.REVIEW_FILE_TOO_LARGE);
+        }
+        return (int) Math.max(parts, 1);
+    }
+
+    /**
+     * Sequence #10: chỉ người ĐANG được giao task mới được nộp sản phẩm cho task đó.
+     *
+     * <p>Mọi lý do từ chối trả về cùng một mã: task không tồn tại, task của workspace khác, hay người
+     * khác đang giữ task — phân biệt được là biến endpoint thành máy dò taskId có thật.
+     */
+    private void requireTaskHandoffAllowed(String userId, InitiateUploadRequest request) {
+        if (request.getTaskId() == null || request.getTaskId().isBlank()) {
+            throw new AppException(ErrorCode.REVIEW_TASK_HANDOFF_DENIED);
+        }
+        Task task = taskRepository.findByIdAndWorkspaceId(request.getTaskId(), request.getWorkspaceId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_TASK_HANDOFF_DENIED));
+        if (!userId.equals(task.getAssigneeId())) {
+            throw new AppException(ErrorCode.REVIEW_TASK_HANDOFF_DENIED);
+        }
+    }
+
+    private ReviewFolder resolveFolder(InitiateUploadRequest request, String userId, boolean taskHandoff) {
+        ReviewFolder root = folderPathResolver.ensureRootFolder(request.getWorkspaceId(), userId);
+        boolean intoTaskFolder = taskHandoff
+                || (request.getTaskId() != null && !request.getTaskId().isBlank());
+        if (!intoTaskFolder) {
+            return root;
+        }
+        return folderPathResolver.ensureTaskFolder(root, request.getTaskId(), userId);
+    }
+
+    /**
+     * File trùng tên trong cùng folder KHÔNG phải lỗi — đó chính là ngữ nghĩa "version mới của cùng
+     * một asset" (unique index {@code review_asset_name_per_folder}).
+     *
+     * <p>Đua nhau tạo asset cùng tên thì người thua nhận 409 chứ không được tự đọc lại: trong Postgres
+     * một câu lệnh lỗi làm hỏng cả transaction, nên "bắt rồi đọc lại tại chỗ" là ảo tưởng. Khác với
+     * folder (nơi đường đua xảy ra ở MỌI lần upload nên đáng để tách transaction riêng), va chạm ở
+     * đây đòi hai người up trùng tên file trong cùng một khoảnh khắc — 409 rồi client thử lại là đủ,
+     * và lần thử lại sẽ tìm thấy asset đã tồn tại.
+     */
+    private AssetTarget resolveAssetTarget(ReviewFolder folder,
+                                           InitiateUploadRequest request,
+                                           String userId,
+                                           ReviewMediaKind mediaKind) {
+        Optional<ReviewAsset> existing = assetRepository
+                .findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(folder.getId(), request.getFileName());
+        if (existing.isPresent()) {
+            return new AssetTarget(existing.get(), false);
+        }
+        ReviewAsset asset = ReviewAsset.builder()
+                .folderId(folder.getId())
+                .workspaceId(request.getWorkspaceId())
+                .taskId(request.getTaskId())
+                .name(request.getFileName())
+                .mediaKind(mediaKind)
+                .createdById(userId)
+                .build();
+        try {
+            return new AssetTarget(assetRepository.saveAndFlush(asset), true);
+        } catch (DataIntegrityViolationException e) {
+            log.warn("F06: đua nhau tạo asset trùng tên trong folder {} — trả 409 để client thử lại", folder.getId());
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+        }
+    }
+
+    /**
+     * Cấp {@code versionNumber} dưới khoá bi quan trên hàng {@code ReviewAsset}.
+     *
+     * <p>{@code MAX+1} vốn là công thức đua được, và {@code ReviewVersion_assetId_versionNumber_key}
+     * sẽ bắt được kẻ thua — nhưng bắt bằng constraint nghĩa là transaction đã hỏng và không retry tại
+     * chỗ được. Khoá hàng asset lại thì hai lần upload cùng asset xếp hàng nối đuôi, không ai va
+     * constraint và không cần vòng retry nào. Tranh chấp chỉ trong phạm vi MỘT asset nên không ảnh
+     * hưởng phần còn lại của hệ thống.
+     */
+    private ReviewVersion createVersion(ReviewAsset asset,
+                                        InitiateUploadRequest request,
+                                        ReviewMediaKind mediaKind,
+                                        String userId) {
+        assetRepository.findAndLockById(asset.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID));
+        int versionNumber = versionRepository.currentMaxVersionNumber(asset.getId()) + 1;
+
+        ReviewVersion version = ReviewVersion.builder()
+                .assetId(asset.getId())
+                .versionNumber(versionNumber)
+                .workspaceId(request.getWorkspaceId())
+                .fileName(request.getFileName())
+                .mediaKind(mediaKind)
+                .mimeType(request.getMimeType())
+                .sizeBytes(request.getSizeBytes())
+                .pipelineStatus(ReviewPipelineStatus.UPLOADING)
+                .reviewState(ReviewState.DRAFT)
+                .uploaderId(userId)
+                .build();
+        return versionRepository.saveAndFlush(version);
+    }
+
+    private UploadSession createSession(ReviewVersion version,
+                                        String r2Key,
+                                        InitiateUploadRequest request,
+                                        int partSizeBytes,
+                                        int partsTotal,
+                                        String scopedKey) {
+        boolean multipart = partsTotal > 1;
+        String uploadId = multipart
+                ? r2Storage.createMultipartUpload(r2Key, request.getMimeType())
+                : R2Storage.SINGLE_PART_UPLOAD_ID;
+
+        UploadSession session = UploadSession.builder()
+                .versionId(version.getId())
+                .idempotencyKey(scopedKey)
+                .r2Key(r2Key)
+                .r2UploadId(uploadId)
+                .partSizeBytes(partSizeBytes)
+                .partsTotal(partsTotal)
+                .expiresAt(LocalDateTime.now(clock).plusHours(properties.getUpload().getSessionTtlHours()))
+                .createdAt(LocalDateTime.now(clock))
+                .build();
+        return uploadSessionRepository.saveAndFlush(session);
+    }
+
+    /**
+     * workspaceId đứng đầu key để sau này dọn/áp lifecycle rule theo workspace làm được bằng prefix,
+     * không phải quét cả bucket. versionId nằm trong key để hai version của cùng một file không bao
+     * giờ đè lên nhau.
+     */
+    private String buildR2Key(String workspaceId, String assetId, String versionId, String fileName) {
+        return "reviews/" + workspaceId + "/" + assetId + "/" + versionId + "/" + sanitizeFileName(fileName);
+    }
+
+    /** Tên file do người dùng đặt đi thẳng vào key của object — phải chặn cả ký tự lạ lẫn "../". */
+    private static String sanitizeFileName(String fileName) {
+        String cleaned = fileName.replaceAll("[^A-Za-z0-9._-]", "_");
+        return cleaned.isBlank() ? "file" : cleaned;
+    }
+
+    private InitiateUploadResponse buildInitiateResponse(ReviewAsset asset,
+                                                         ReviewVersion version,
+                                                         UploadSession session,
+                                                         boolean reused) {
+        Duration ttl = Duration.ofHours(properties.getUpload().getSessionTtlHours());
+        List<InitiateUploadResponse.PresignedPart> parts;
+        if (R2Storage.SINGLE_PART_UPLOAD_ID.equals(session.getR2UploadId())) {
+            parts = List.of(InitiateUploadResponse.PresignedPart.builder()
+                    .partNumber(1)
+                    .url(r2Storage.presignPutObject(session.getR2Key(), version.getMimeType(), ttl))
+                    .build());
+        } else {
+            parts = r2Storage
+                    .presignUploadParts(session.getR2Key(), session.getR2UploadId(), session.getPartsTotal(), ttl)
+                    .stream()
+                    .map(part -> InitiateUploadResponse.PresignedPart.builder()
+                            .partNumber(part.partNumber())
+                            .url(part.url())
+                            .build())
+                    .toList();
+        }
+        return InitiateUploadResponse.builder()
+                .assetId(asset.getId())
+                .versionId(version.getId())
+                .versionNumber(version.getVersionNumber())
+                .uploadSessionId(session.getId())
+                .partSizeBytes(session.getPartSizeBytes())
+                .partsTotal(session.getPartsTotal())
+                .parts(parts)
+                .expiresAt(session.getExpiresAt())
+                .reused(reused)
+                .build();
+    }
+
+    // ================================================================================ D1
+
+    @Override
+    @Transactional
+    public UploadStatusResponse completeUpload(String userId, String uploadSessionId, CompleteUploadRequest request) {
+        Loaded loaded = loadForCaller(userId, uploadSessionId);
+        UploadSession session = loaded.session();
+        ReviewVersion version = loaded.version();
+        // F08 F6 (bảng rule × path, 2026-08-26): initiate kiểm ACTIVE nhưng complete thì không —
+        // tức workspace trong thùng rác vẫn nhận được nội dung mới. Xem javadoc
+        // ReviewAccessGuard.requireActiveWorkspace. abortUpload cố ý KHÔNG có dòng này: huỷ là dọn
+        // dẹp, chặn nó chỉ để lại rác cho janitor mà không ngăn được thiệt hại nào.
+        accessGuard.requireActiveWorkspace(version.getWorkspaceId());
+
+        if (session.getAbortedAt() != null || session.getCompletedAt() != null) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+        }
+        if (LocalDateTime.now(clock).isAfter(session.getExpiresAt())) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_EXPIRED);
+        }
+
+        // #20: claim atomic TRƯỚC khi gọi R2. N request cùng complete một phiên thì đúng một cái
+        // thắng — cái thua thấy 0 dòng và nhận 409, không cái nào chạy finalize hai lần.
+        if (versionRepository.casClaimUploaded(version.getId()) == 0) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+        }
+
+        finalizeOnR2(session, version, request);
+
+        LocalDateTime now = LocalDateTime.now(clock);
+        uploadSessionRepository.markCompleted(session.getId(), now);
+        driveCompletion(version, now);
+
+        AUDIT_LOG.info("event=REVIEW_UPLOAD_COMPLETE userId={} workspaceId={} versionId={} mediaKind={}",
+                userId, version.getWorkspaceId(), version.getId(), version.getMediaKind());
+
+        return getUploadStatus(userId, uploadSessionId);
+    }
+
+    /**
+     * #21-23 và edge2 — đoạn dễ sai nhất của cả F06.
+     *
+     * <p>Claim đã chạy ở trên, nên nếu R2 lỗi mà state không quay về {@code UPLOADING} thì version
+     * kẹt vĩnh viễn: client mất quyền thử lại (claim chỉ chạy từ UPLOADING) và không đường code nào
+     * finalize lại được.
+     *
+     * <p>Ở thiết kế hiện tại, {@code AppException} ném ra sẽ rollback cả transaction nên riêng việc
+     * đó cũng đủ đưa state về UPLOADING. {@code revertFinalizeClaim} vẫn được gọi tường minh để bất
+     * biến này được viết ra ở đúng chỗ nó phải đúng — ranh giới transaction là loại thứ hay bị đổi về
+     * sau, và khi đổi thì không ai suy lại chuỗi lập luận trên. Test F4 kiểm KẾT QUẢ (state UPLOADING
+     * + 502), không kiểm cơ chế, nên nó vẫn đúng dù sau này bỏ một trong hai lớp.
+     */
+    private void finalizeOnR2(UploadSession session, ReviewVersion version, CompleteUploadRequest request) {
+        try {
+            if (R2Storage.SINGLE_PART_UPLOAD_ID.equals(session.getR2UploadId())) {
+                r2Storage.headObject(session.getR2Key())
+                        .orElseThrow(() -> new IllegalStateException("R2 chưa thấy object " + session.getR2Key()));
+            } else {
+                r2Storage.completeMultipartUpload(
+                        session.getR2Key(), session.getR2UploadId(), toUploadedParts(session, request));
+            }
+        } catch (AppException e) {
+            versionRepository.revertFinalizeClaim(version.getId());
+            throw e;
+        } catch (RuntimeException e) {
+            versionRepository.revertFinalizeClaim(version.getId());
+            log.error("F06: R2 finalize lỗi cho versionId={} key={}", version.getId(), session.getR2Key(), e);
+            throw new AppException(ErrorCode.REVIEW_UPSTREAM_ERROR);
+        }
+    }
+
+    private List<R2Storage.UploadedPart> toUploadedParts(UploadSession session, CompleteUploadRequest request) {
+        List<CompleteUploadRequest.Part> parts = request.getParts();
+        // Multipart không complete được nếu thiếu etag — server không tự biết được vì byte không đi
+        // qua nó. Thiếu/thừa part cũng vậy: R2 sẽ từ chối, nên chặn sớm ở đây cho lỗi dễ đọc hơn.
+        if (parts == null || parts.isEmpty() || parts.size() != session.getPartsTotal()) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+        }
+        return parts.stream()
+                .map(part -> new R2Storage.UploadedPart(part.getPartNumber(), part.getEtag()))
+                .toList();
+    }
+
+    /**
+     * #28: IMAGE sang READY ngay, VIDEO sang PROCESSING (note trong sequence, và edge3 vs edge4).
+     *
+     * <p>IMAGE không đi qua Mux nên {@code thumbnailKey}/{@code thumbTime} để null — A7 chốt không làm
+     * thumbnail cho ảnh trong F06. Ghi lại như lỗ hổng đã biết, không phải bỏ sót.
+     */
+    private void driveCompletion(ReviewVersion version, LocalDateTime now) {
+        if (version.getMediaKind() == ReviewMediaKind.IMAGE) {
+            if (versionRepository.casImageReady(version.getId(), ReviewState.AWAITING_REVIEW, now, now) == 0) {
+                throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+            }
+            promoteToCurrentVersion(version);
+            return;
+        }
+        if (versionRepository.casStartProcessing(version.getId(), now) == 0) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+        }
+        // Sự kiện bền: được ghi cùng transaction này, chạy sau commit, sống sót restart (A1).
+        eventPublisher.publishEvent(new ReviewUploadCompletedEvent(version.getId()));
+    }
+
+    /**
+     * Trỏ asset sang version mới và XOÁ {@code statusId} nếu nó đang giữ status "đã duyệt" (A6/FR-A04):
+     * một version mới làm mất hiệu lực phê duyệt của version cũ.
+     *
+     * <p>Dùng hằng của {@link TaskStatusCatalog} chứ không viết chuỗi tay — {@code statusId} chứa
+     * chuỗi status của Task (nó KHÔNG phải khoá ngoại, xem javadoc {@code ReviewAsset}), và F04 đã
+     * dựng catalog này để chấm dứt việc rải string literal.
+     */
+    private void promoteToCurrentVersion(ReviewVersion version) {
+        assetRepository.setCurrentVersion(version.getAssetId(), version.getId());
+        assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
+    }
+
+    // ================================================================================ D2 / D3
+
+    @Override
+    @Transactional
+    public UploadStatusResponse abortUpload(String userId, String uploadSessionId) {
+        Loaded loaded = loadForCaller(userId, uploadSessionId);
+        UploadSession session = loaded.session();
+        ReviewVersion version = loaded.version();
+
+        if (session.getCompletedAt() != null) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+        }
+
+        r2Storage.abortMultipartUpload(session.getR2Key(), session.getR2UploadId());
+        r2Storage.deleteObject(session.getR2Key());
+        uploadSessionRepository.markAborted(session.getId(), LocalDateTime.now(clock));
+        versionRepository.casFailed(version.getId(), "Người dùng đã huỷ upload");
+
+        AUDIT_LOG.info("event=REVIEW_UPLOAD_ABORT userId={} workspaceId={} versionId={}",
+                userId, version.getWorkspaceId(), version.getId());
+
+        return getUploadStatus(userId, uploadSessionId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public UploadStatusResponse getUploadStatus(String userId, String uploadSessionId) {
+        Loaded loaded = loadForCaller(userId, uploadSessionId);
+        ReviewVersion version = loaded.version();
+        UploadSession session = loaded.session();
+        return UploadStatusResponse.builder()
+                .uploadSessionId(session.getId())
+                .assetId(version.getAssetId())
+                .versionId(version.getId())
+                .versionNumber(version.getVersionNumber())
+                .fileName(version.getFileName())
+                .mediaKind(version.getMediaKind())
+                .sizeBytes(version.getSizeBytes())
+                .pipelineStatus(version.getPipelineStatus())
+                .reviewState(version.getReviewState())
+                .errorMessage(version.getErrorMessage())
+                .uploadedAt(version.getUploadedAt())
+                .readyAt(version.getReadyAt())
+                .expiresAt(session.getExpiresAt())
+                .completedAt(session.getCompletedAt())
+                .abortedAt(session.getAbortedAt())
+                .build();
+    }
+
+    /**
+     * Nạp phiên + version và kiểm quyền trong một bước.
+     *
+     * <p>{@code UploadSession} không có cột {@code workspaceId}, nên quyền phải suy ra từ
+     * {@code ReviewVersion} của nó — không bao giờ từ tham số người gọi đưa lên. "Phiên không tồn
+     * tại" và "phiên của workspace khác" trả về CÙNG một lỗi.
+     */
+    private Loaded loadForCaller(String userId, String uploadSessionId) {
+        UploadSession session = uploadSessionRepository.findById(uploadSessionId)
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
+        ReviewVersion version = versionRepository.findById(session.getVersionId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
+        accessGuard.requireSessionAccess(userId, version.getWorkspaceId());
+        return new Loaded(session, version);
+    }
+
+    private record Loaded(UploadSession session, ReviewVersion version) {}
+
+    private record AssetTarget(ReviewAsset asset, boolean isNewAsset) {}
+}

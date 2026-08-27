@@ -12,14 +12,29 @@ import static org.junit.jupiter.api.Assertions.*;
 class TaskStatusCatalogTest {
 
     @Test
-    void validContainsExactlyTheFourteenKnownStatuses() {
-        assertEquals(14, TaskStatusCatalog.VALID.size(),
-                "VALID phải đúng 14 giá trị: 7 status lõi F04 + 1 legacy + 6 status Review");
+    void validContainsExactlyTheFifteenKnownStatuses() {
+        // 15 = 7 status lõi F04 + 1 legacy (ASSIGNED_LEGACY) + 6 status Review + 1 legacy (
+        // CANCELLED_LEGACY, phát hiện #2 2026-08-25: DB prod có 1 row "Đã hủy" — chính tả kiểu cũ,
+        // khác "Đã huỷ" mà catalog và mọi code path GHI đang dùng). Xem F07 checklist §2.
+        assertEquals(15, TaskStatusCatalog.VALID.size(),
+                "VALID phải đúng 15 giá trị: 7 status lõi F04 + 2 legacy + 6 status Review");
         assertTrue(TaskStatusCatalog.VALID.containsAll(java.util.List.of(
                 "Đang đợi giao", "Nhận task", "Đang thực hiện", "Revision", "Quá hạn", "Hoàn tất",
-                "Đã huỷ", "Đã nhận task",
+                "Đã huỷ", "Đã nhận task", "Đã hủy",
                 "Đã nộp video (nội bộ)", "Đang sửa feedback (nội bộ)", "Đã sửa feedback (nội bộ)",
                 "Đã gửi video (khách)", "Đã nhận feedback (khách)", "Đã sửa feedback (khách)")));
+    }
+
+    @Test
+    void cancelledLegacySpellingIsRecognizedByCancelledAnyButNotByEqualsCancelled() {
+        // Phát hiện #2 (2026-08-25): "Đã huỷ" (U+1EF7, dấu trên y) và "Đã hủy" (U+1EE7, dấu trên u)
+        // là HAI CHUỖI KHÁC NHAU trông y hệt nhau. Trước khi vá, guard nào dùng .equals(CANCELLED)
+        // đơn lẻ đều bỏ lọt row mang chính tả cũ — CANCELLED_ANY là chỗ duy nhất được dùng để ĐỌC.
+        assertNotEquals(TaskStatusCatalog.CANCELLED, TaskStatusCatalog.CANCELLED_LEGACY);
+        assertTrue(TaskStatusCatalog.CANCELLED_ANY.contains(TaskStatusCatalog.CANCELLED));
+        assertTrue(TaskStatusCatalog.CANCELLED_ANY.contains(TaskStatusCatalog.CANCELLED_LEGACY));
+        assertTrue(TaskStatusCatalog.TERMINAL.contains(TaskStatusCatalog.CANCELLED_LEGACY),
+                "Task mang chính tả cũ vẫn phải được coi là terminal, không thì guard H3 bỏ lọt nó");
     }
 
     @Test
@@ -53,7 +68,7 @@ class TaskStatusCatalogTest {
 
     @Test
     void terminalAndClientFacingHoldTheGuardedStatuses() {
-        assertEquals(java.util.Set.of("Hoàn tất", "Đã huỷ"), TaskStatusCatalog.TERMINAL);
+        assertEquals(java.util.Set.of("Hoàn tất", "Đã huỷ", "Đã hủy"), TaskStatusCatalog.TERMINAL);
         // "Đã gửi video (khách)" là status khách hàng nhìn thấy — non-admin không được tự đẩy sang.
         assertTrue(TaskStatusCatalog.CLIENT_FACING.contains("Đã gửi video (khách)"));
         assertTrue(TaskStatusCatalog.CLIENT_FACING.contains(TaskStatusCatalog.COMPLETED));

@@ -27,3 +27,58 @@ app:
       # <origin>/login/oauth2/code/google.
       client-id: ${GOOGLE_CLIENT_ID:}
       client-secret: ${GOOGLE_CLIENT_SECRET:}
+  # --- F06 · Review upload (R2 + Mux) ---
+  # CẢNH BÁO INDENT: khối này là con của `app:` ở trên (2 space), KHÔNG phải top-level. Đặt sai
+  # indent thì Spring bind âm thầm vào không đâu và mọi giá trị về null mà không có lỗi nào —
+  # đúng cái đã xảy ra với `spring.data.redis` ngày 2026-08-23. Sửa xong nhớ đọc lại file.
+  review:
+    # true  -> FakeR2Storage + FakeMuxService (in-memory, không cần credential thật)
+    # false -> R2StorageImpl + MuxServiceImpl; THIẾU credential thì app FAIL NGAY LÚC BOOT kèm tên
+    #          biến còn trống, chứ không chạy tiếp rồi vỡ giữa lúc user đang up file.
+    mock: ${REVIEW_MOCK:false}
+    # F07 C2: domain của portal khách /r/[slug], dùng để build Task.productLink tuyệt đối.
+    client-portal-base-url: ${REVIEW_CLIENT_PORTAL_BASE_URL:http://localhost:3000}
+    upload:
+      # 32MB/part. R2/S3 tối thiểu 5MB/part (trừ part cuối), tối đa 5GB/part và 10.000 part.
+      part-size-bytes: ${REVIEW_UPLOAD_PART_SIZE:33554432}
+      # Cửa sổ sống của UploadSession + presigned PUT URL. Janitor F1 dọn quá hạn.
+      session-ttl-hours: ${REVIEW_UPLOAD_SESSION_TTL_HOURS:24}
+      # Version kẹt ở UPLOADED quá lâu (không ai driveCompletion) -> janitor F2 đánh FAILED.
+      stuck-uploaded-minutes: ${REVIEW_STUCK_UPLOADED_MINUTES:60}
+      # Version ở PROCESSING quá ngần này phút -> janitor F3 tự hỏi Mux. KHÔNG đánh FAILED:
+      # webhook lạc mất là chuyện của đường truyền, không phải của video.
+      stuck-processing-minutes: ${REVIEW_STUCK_PROCESSING_MINUTES:15}
+    r2:
+      account-id: ${R2_ACCOUNT_ID:}
+      access-key-id: ${R2_ACCESS_KEY_ID:}
+      secret-access-key: ${R2_SECRET_ACCESS_KEY:}
+      bucket: ${R2_BUCKET:hustly-review}
+      # TTL của presigned GET đưa cho Mux kéo file về. Diagram F06 #35 ghi 24h; để ngắn hơn thời
+      # gian Mux xếp hàng + tải là hỏng ingest cho video lớn.
+      ingest-url-ttl-hours: ${R2_INGEST_URL_TTL_HOURS:24}
+    mux:
+      token-id: ${MUX_TOKEN_ID:}
+      token-secret: ${MUX_TOKEN_SECRET:}
+      webhook-secret: ${MUX_WEBHOOK_SECRET:}
+      signing-key-id: ${MUX_SIGNING_KEY_ID:}
+      signing-private-key: ${MUX_SIGNING_PRIVATE_KEY:}
+      # "Vé xem" (JWT RS256) — hết hạn thì client xin vé mới, không phải xin lại link.
+      playback-token-ttl-minutes: ${MUX_PLAYBACK_TOKEN_TTL_MINUTES:120}
+      # Lệch quá ngần này giây so với header Mux-Signature -> 401 (chống replay), alt #8 của sequence.
+      webhook-tolerance-seconds: ${MUX_WEBHOOK_TOLERANCE_SECONDS:300}
+    # --- F08 · Guest /r/ ---
+    # CẢNH BÁO INDENT: `share:` là con của `review:` (4 space), KHÔNG phải của `app:`.
+    share:
+      # TTL của ShareLinkUnlock — "trình duyệt này đã mở khoá link có mật khẩu". Diagram F08 KHÔNG ghi
+      # con số này (legacy dùng JWT cookie không TTL tường minh); 24h chọn cho khớp session-ttl-hours
+      # ở trên. Trước 2026-08-26 khoá này CHỈ tồn tại như default trong ReviewProperties.Share, tức
+      # prod không đổi được nếu không redeploy — ngoại lệ duy nhất của cả khối app.review.* (F08-10).
+      unlock-ttl-hours: ${REVIEW_SHARE_UNLOCK_TTL_HOURS:24}
+      # F08-6 (V9): hạn của token GuestSession. Trước V9 token guest KHÔNG có hạn. Hết hạn = token
+      # thôi dùng được, KHÔNG phải hàng bị xoá — GuestSession là bản ghi tác giả của comment/quyết
+      # định, và 2 FK trong V1 baseline khiến xoá nó vừa phá dữ liệu vừa nổ. Xem V9 để biết chi tiết.
+      guest-session-ttl-days: ${REVIEW_GUEST_SESSION_TTL_DAYS:30}
+      # F08 D2: PIN double-opt-in cho đăng ký nhận email của khách. Cùng con số với OTP đặt lại mật
+      # khẩu của F01 (10 phút / 5 lần thử) — hai cơ chế giống hệt nhau về bản chất. Diagram không ghi.
+      pin-ttl-minutes: ${REVIEW_GUEST_PIN_TTL_MINUTES:10}
+      pin-max-attempts: ${REVIEW_GUEST_PIN_MAX_ATTEMPTS:5}

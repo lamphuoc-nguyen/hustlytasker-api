@@ -1,0 +1,103 @@
+package xyz.hustlytasker.review.util;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Component;
+import xyz.hustlytasker.review.entity.ReviewFolder;
+import xyz.hustlytasker.review.repository.ReviewFolderRepository;
+
+import java.util.Optional;
+import java.util.function.Supplier;
+
+/**
+ * Dựng cây {@code ReviewFolder} (quyết định A13 — trả lời R4 của checklist).
+ *
+ * <p>Diagram F06 chỉ nhắc TÊN {@code ensureRootFolder}/{@code ensureTaskFolderPath} chứ không mô tả
+ * luật dựng cây, nên quy ước dưới đây là quyết định của dự án, không phải bản dịch từ diagram:
+ * <pre>
+ *   root của workspace : parentId=null, path="/",               depth=0, systemKey="ws:{workspaceId}:root"
+ *   folder của task    : parentId=root, path="/Tasks/{taskId}", depth=1, taskId set, systemKey=null
+ *   upload không có task: nằm thẳng ở root
+ * </pre>
+ *
+ * <p><b>systemKey BẮT BUỘC nhúng workspaceId:</b> {@code ReviewFolder_systemKey_key} là UNIQUE TOÀN
+ * CỤC (V1:3154), không phải unique theo workspace. Đặt {@code systemKey="root"} sẽ chạy đẹp cho
+ * workspace đầu tiên rồi vỡ ở workspace thứ hai — bằng constraint violation lúc runtime, không phải
+ * lúc review code.
+ *
+ * <p>Mọi insert đi qua {@link ReviewFolderWriter} (transaction riêng) — đọc javadoc của class đó để
+ * biết vì sao không được inline nó vào đây.
+ */
+@Component
+@RequiredArgsConstructor
+public class ReviewFolderPathResolver {
+
+    public static final String ROOT_FOLDER_NAME = "Review";
+    public static final String ROOT_PATH = "/";
+    public static final String TASKS_SEGMENT = "Tasks";
+
+    private final ReviewFolderRepository folderRepository;
+    private final ReviewFolderWriter folderWriter;
+
+    public static String rootSystemKey(String workspaceId) {
+        return "ws:" + workspaceId + ":root";
+    }
+
+    public static String taskFolderPath(String taskId) {
+        return ROOT_PATH + TASKS_SEGMENT + "/" + taskId;
+    }
+
+    public ReviewFolder ensureRootFolder(String workspaceId, String createdById) {
+        String systemKey = rootSystemKey(workspaceId);
+        return findOrCreate(
+                () -> folderRepository.findBySystemKey(systemKey),
+                () -> ReviewFolder.builder()
+                        .workspaceId(workspaceId)
+                        .parentId(null)
+                        .name(ROOT_FOLDER_NAME)
+                        .path(ROOT_PATH)
+                        .depth(0)
+                        .systemKey(systemKey)
+                        .createdById(createdById)
+                        .build());
+    }
+
+    /**
+     * @param taskId dùng luôn làm TÊN folder, không phải tiêu đề task: tiêu đề đổi được và trùng
+     *               được, trong khi unique index nằm trên {@code (parentId, lower(name))}.
+     */
+    public ReviewFolder ensureTaskFolder(ReviewFolder root, String taskId, String createdById) {
+        return findOrCreate(
+                () -> folderRepository.findByWorkspaceIdAndParentIdAndNameAndDeletedAtIsNull(
+                        root.getWorkspaceId(), root.getId(), taskId),
+                () -> ReviewFolder.builder()
+                        .workspaceId(root.getWorkspaceId())
+                        .parentId(root.getId())
+                        .name(taskId)
+                        .path(taskFolderPath(taskId))
+                        .depth(1)
+                        .taskId(taskId)
+                        .createdById(createdById)
+                        .build());
+    }
+
+    /**
+     * Tra trước, không có thì tạo; thua cuộc đua thì tra lại.
+     *
+     * <p>Lần tra lại nằm ở transaction NGOÀI (transaction con đã rollback và biến mất cùng lỗi), nên
+     * nó đọc được row mà người thắng vừa commit. Nếu vẫn không thấy thì ném lại đúng exception gốc —
+     * lúc đó vấn đề không còn là đua nhau nữa mà là một constraint khác, và nuốt nó đi sẽ chỉ làm
+     * nguyên nhân thật biến mất.
+     */
+    private ReviewFolder findOrCreate(Supplier<Optional<ReviewFolder>> finder, Supplier<ReviewFolder> factory) {
+        Optional<ReviewFolder> existing = finder.get();
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        try {
+            return folderWriter.insert(factory.get());
+        } catch (DataIntegrityViolationException e) {
+            return finder.get().orElseThrow(() -> e);
+        }
+    }
+}

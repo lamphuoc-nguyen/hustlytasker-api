@@ -48,4 +48,18 @@ public class NoOpEmailServiceImpl implements EmailService {
         log.warn("[DEV EMAIL - NOT SENT] Task completed for {} => task={}, workspace={}, wageVND={}",
                 toEmail, taskTitle, workspaceName, wageVND);
     }
+
+    @Override
+    public void sendGuestSubscriptionPin(String toEmail, String pin, String shareName) {
+        // Log CẢ pin ở đây là cố ý và chỉ đúng ở bản NoOp: profile local không gửi thư thật, nên đây
+        // là đường DUY NHẤT để test thủ công lấy được mã. Cùng khuôn dòng OTP ngay đầu file này.
+        log.warn("[DEV EMAIL - NOT SENT] Guest subscription PIN for {} => pin={}, share={}",
+                toEmail, pin, shareName);
+    }
+
+    @Override
+    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl) {
+        log.warn("[DEV EMAIL - NOT SENT] Guest asset ready for {} => asset={}, review={}, unsubscribe={}",
+                toEmail, assetName, reviewUrl, unsubscribeUrl);
+    }
 }
