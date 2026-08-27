@@ -1,0 +1,54 @@
+# =============================================================================
+# Caddyfile — reverse proxy cho HustlyTasker (frontend + backend chung 1 domain)
+# Mount vào container caddy tại /etc/caddy/Caddyfile (xem docker-compose.yml).
+# Caddy TỰ xin + gia hạn cert Let's Encrypt cho domain bên dưới — điều kiện:
+#   1. DNS A record hustlytasker.xyz -> IP VPS (proxy CDN phải TẮT lúc xin cert lần đầu)
+#   2. Port 80 + 443 mở trên ufw (vps-setup.md mục 2)
+#
+# Chung 1 domain thay vì tách api.hustlytasker.xyz — lý do bảo mật: browser coi
+# frontend gọi API là same-origin, nên KHÔNG có CORS nào để cấu hình sai (CWE-942).
+# Tách subdomain phải mở CORS cross-origin, tức thêm hẳn 1 lớp bề mặt tấn công không
+# cần thiết. Đổi lại: redirect URI đăng ký trong Google Cloud Console phải là
+# https://hustlytasker.xyz/login/oauth2/code/google (không phải api.hustlytasker.xyz).
+# =============================================================================
+
+hustlytasker.xyz {
+	# Email nhận cảnh báo hết hạn cert từ Let's Encrypt
+	tls admin@hustlytasker.xyz
+
+	encode zstd gzip
+
+	# Mọi path của backend Spring Boot: REST API, OAuth2 authorization + callback.
+	# `path` khớp trước static asset của frontend nên không đụng route SPA.
+	@backend {
+		path /api/* /oauth2/* /login/oauth2/*
+	}
+
+	handle @backend {
+		# Body limit: API chỉ nhận JSON — file video đi THẲNG lên R2 qua presigned
+		# URL (browser PUT trực tiếp, không qua server — giữ nguyên kiến trúc
+		# src/lib/review/r2.ts của app hiện tại). 50MB đủ dư cho mọi payload JSON
+		# + ảnh comment-attachment nếu route đó vẫn nhận multipart.
+		request_body {
+			max_size 50MB
+		}
+
+		# `api` = tên service trong docker-compose.yml, resolve qua DNS nội bộ compose
+		reverse_proxy api:8080 {
+			# 2 route download-zip cũ có maxDuration 300s trên Vercel
+			# (vercel.json:15-20) — giữ timeout tương đương để stream zip lớn
+			transport http {
+				response_header_timeout 300s
+			}
+		}
+	}
+
+	# Mọi path còn lại -> frontend SPA (image build từ repo riêng, service `web`
+	# trong docker-compose.yml, Nginx nội bộ serve trên port 80).
+	handle {
+		reverse_proxy web:80
+	}
+
+	# Ẩn version server
+	header -Server
+}

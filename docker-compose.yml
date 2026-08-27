@@ -18,9 +18,30 @@ services:
     # ngoài chỉ tăng bề mặt tấn công cho VPS public-facing mà không phục vụ mục đích gì.
     volumes:
       - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   # ---------------------------------------------------------------------------
-  # 2. Backend (Spring Boot API)
+  # 2. Redis (rate-limit counters, dùng bởi RateLimitService qua StringRedisTemplate)
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: hustlytasker-local-redis
+    restart: unless-stopped
+    # Không publish port ra host, không đặt password: chỉ api trong cùng docker
+    # network nội bộ đọc được, cùng lý do db không publish 5432. Dữ liệu là counter
+    # rate-limit, mất khi restart là vô hại (tự tính lại), nên không cần volume.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # 3. Backend (Spring Boot API)
   # ---------------------------------------------------------------------------
   api:
     image: ${API_IMAGE:-ghcr.io/lamphuoc-nguyen/hustlytasker-api:latest}
@@ -33,11 +54,16 @@ services:
       # thất bại. Đồng bộ lại default cho khớp.
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
 #      Dung khi deploy:
       SPRING_PROFILES_ACTIVE: prod
       TZ: UTC
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     expose:
       - "8080"
@@ -49,7 +75,7 @@ services:
       start_period: 40s
 
   # ---------------------------------------------------------------------------
-  # 3. Frontend (React SPA phục vụ bằng Nginx nội bộ)
+  # 4. Frontend (React SPA phục vụ bằng Nginx nội bộ)
   # ---------------------------------------------------------------------------
   web:
     image: ${WEB_IMAGE:-ghcr.io/lamphuoc-nguyen/hustlytasker-web:latest}
@@ -66,7 +92,7 @@ services:
       retries: 3
 
   # ---------------------------------------------------------------------------
-  # 4. Reverse Proxy (Caddy)
+  # 5. Reverse Proxy (Caddy)
   # ---------------------------------------------------------------------------
   caddy:
     image: caddy:2-alpine

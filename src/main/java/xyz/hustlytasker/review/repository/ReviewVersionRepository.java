@@ -1,0 +1,276 @@
+package xyz.hustlytasker.review.repository;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Mọi chuyển trạng thái của {@link ReviewVersion} đi qua một CAS ở đây, không bao giờ qua
+ * đọc-rồi-{@code save()}. Khuôn lấy từ {@code TaskRepository.casClaim} của F05: điều kiện "trạng thái
+ * hiện tại đang là X" nằm TRONG câu {@code WHERE}, và số dòng update được là câu trả lời —
+ * {@code 0 dòng} nghĩa là có người khác đã đổi dưới chân mình, phải trả CONFLICT chứ không được ghi đè.
+ *
+ * <p><b>Vì sao enum đi vào câu query bằng THAM SỐ chứ không phải hằng viết thẳng</b> (phát hiện
+ * 2026-08-24, khi 4 test đầu tiên chạm tới CAS đều trả 500): {@code pipelineStatus} là enum native của
+ * Postgres, ánh xạ bằng {@code @JdbcTypeCode(NAMED_ENUM)}. Viết hằng vào JPQL kiểu
+ * {@code v.pipelineStatus = xyz...ReviewPipelineStatus.UPLOADING} khiến Hibernate sinh ra một phép cast
+ * sang kiểu tên <i>viết thường</i> {@code reviewpipelinestatus}, trong khi kiểu thật trong DB là
+ * {@code "ReviewPipelineStatus"} — và Postgres phân biệt hoa thường cho tên kiểu đã trích dẫn:
+ * {@code ERROR: type "reviewpipelinestatus" does not exist}. Truyền qua tham số thì Hibernate suy kiểu
+ * từ chính thuộc tính được so sánh và bind đúng. <b>Đừng "dọn dẹp" chỗ này trở lại thành hằng.</b>
+ *
+ * <p>Các method {@code default} bên dưới giữ nguyên ngữ nghĩa từng transition (edge1, edge2, ...) để
+ * service không phải tự nhớ cặp trạng thái nào hợp lệ; chúng gọi qua proxy nên vẫn là câu JPQL thật.
+ */
+@Repository
+public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, String> {
+
+    Optional<ReviewVersion> findByIdAndDeletedAtIsNull(String id);
+
+    Optional<ReviewVersion> findByMuxAssetId(String muxAssetId);
+
+    /**
+     * Số version kế tiếp của một asset. Gọi dưới khoá bi quan trên hàng asset (xem
+     * {@code ReviewAssetRepository.findAndLockById}) nên {@code MAX+1} là an toàn, không cần retry.
+     */
+    @Query("SELECT COALESCE(MAX(v.versionNumber), 0) FROM ReviewVersion v WHERE v.assetId = :assetId")
+    int currentMaxVersionNumber(@Param("assetId") String assetId);
+
+    // ---- CAS nền: một câu query, nhiều transition ------------------------------------------------
+
+    // @Transactional nằm ở ĐÂY chứ không chỉ ở service — cùng lý do TaskRepository đã ghi cho casClaim
+    // của F05: query @Modifying bắt buộc chạy trong transaction ghi, mà ReviewUploadJanitor gọi
+    // casFailed từ một method @Scheduled không có transaction nào. Thiếu annotation này thì mỗi lượt
+    // cron ném TransactionRequiredException, bị đúng cái try/catch per-item nuốt mất, và janitor
+    // "chạy xanh" mà không dọn được hàng nào. Propagation mặc định REQUIRED nên service đã
+    // @Transactional vẫn join transaction cũ y như trước.
+
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.pipelineStatus = :target
+             WHERE v.id = :id
+               AND v.pipelineStatus = :expected
+            """)
+    int casPipelineStatus(@Param("id") String id,
+                          @Param("expected") ReviewPipelineStatus expected,
+                          @Param("target") ReviewPipelineStatus target);
+
+    /** edge1: UPLOADING → UPLOADED, claim atomic trước khi gọi R2 finalize (#20). */
+    default int casClaimUploaded(String id) {
+        return casPipelineStatus(id, ReviewPipelineStatus.UPLOADING, ReviewPipelineStatus.UPLOADED);
+    }
+
+    /**
+     * edge2: UPLOADED → UPLOADING. Transition dễ bỏ sót nhất của cả F06 (#22).
+     *
+     * <p>Nó tồn tại vì {@code completeUpload} claim atomic TRƯỚC khi gọi R2 finalize. Finalize lỗi mà
+     * không trả state về thì version kẹt vĩnh viễn ở UPLOADED: client đã mất quyền retry (claim chỉ
+     * chạy từ UPLOADING) và không đường code nào finalize lại được. Bỏ nó đi thì janitor
+     * {@code reconcileStuckUploadedVersion} sẽ có việc để làm mỗi ngày.
+     */
+    default int revertFinalizeClaim(String id) {
+        return casPipelineStatus(id, ReviewPipelineStatus.UPLOADED, ReviewPipelineStatus.UPLOADING);
+    }
+
+    // ---- CAS có ghi thêm dữ liệu -----------------------------------------------------------------
+
+    /** edge4: UPLOADED → PROCESSING (VIDEO). */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.pipelineStatus = :target,
+                   v.uploadedAt = :uploadedAt
+             WHERE v.id = :id
+               AND v.pipelineStatus = :expected
+            """)
+    int casStartProcessing(@Param("id") String id,
+                           @Param("expected") ReviewPipelineStatus expected,
+                           @Param("target") ReviewPipelineStatus target,
+                           @Param("uploadedAt") LocalDateTime uploadedAt);
+
+    default int casStartProcessing(String id, LocalDateTime uploadedAt) {
+        return casStartProcessing(id, ReviewPipelineStatus.UPLOADED, ReviewPipelineStatus.PROCESSING, uploadedAt);
+    }
+
+    /** edge3: UPLOADED → READY thẳng, dành cho IMAGE (không đi qua Mux). */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.pipelineStatus = :target,
+                   v.reviewState = :reviewState,
+                   v.uploadedAt = :uploadedAt,
+                   v.readyAt = :readyAt
+             WHERE v.id = :id
+               AND v.pipelineStatus = :expected
+            """)
+    int casImageReady(@Param("id") String id,
+                      @Param("expected") ReviewPipelineStatus expected,
+                      @Param("target") ReviewPipelineStatus target,
+                      @Param("reviewState") ReviewState reviewState,
+                      @Param("uploadedAt") LocalDateTime uploadedAt,
+                      @Param("readyAt") LocalDateTime readyAt);
+
+    default int casImageReady(String id, ReviewState reviewState, LocalDateTime uploadedAt, LocalDateTime readyAt) {
+        return casImageReady(id, ReviewPipelineStatus.UPLOADED, ReviewPipelineStatus.READY,
+                reviewState, uploadedAt, readyAt);
+    }
+
+    /**
+     * Lưu muxAssetId sau khi tạo asset trên Mux (#38).
+     *
+     * <p>Guard {@code muxAssetId IS NULL} là chủ đích: nếu listener chạy lại (sự kiện bền của Modulith
+     * có retry) sau khi Mux đã tạo asset lần trước, ta KHÔNG được đè id mới lên id cũ — id cũ mới là
+     * cái Mux nhắc tới trong webhook, và cột này có UNIQUE index.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.muxAssetId = :muxAssetId
+             WHERE v.id = :id
+               AND v.pipelineStatus = :expected
+               AND v.muxAssetId IS NULL
+            """)
+    int attachMuxAsset(@Param("id") String id,
+                       @Param("expected") ReviewPipelineStatus expected,
+                       @Param("muxAssetId") String muxAssetId);
+
+    default int attachMuxAsset(String id, String muxAssetId) {
+        return attachMuxAsset(id, ReviewPipelineStatus.PROCESSING, muxAssetId);
+    }
+
+    /** edge5: PROCESSING → READY từ webhook video.asset.ready (#47). */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.pipelineStatus = :target,
+                   v.reviewState = :reviewState,
+                   v.muxPlaybackId = :playbackId,
+                   v.readyAt = :readyAt,
+                   v.durationMs = :durationMs,
+                   v.width = :width,
+                   v.height = :height,
+                   v.fpsNumerator = :fpsNumerator,
+                   v.fpsDenominator = :fpsDenominator,
+                   v.videoCodec = :videoCodec,
+                   v.audioCodec = :audioCodec
+             WHERE v.id = :id
+               AND v.pipelineStatus = :expected
+            """)
+    int casMuxReady(@Param("id") String id,
+                    @Param("expected") ReviewPipelineStatus expected,
+                    @Param("target") ReviewPipelineStatus target,
+                    @Param("reviewState") ReviewState reviewState,
+                    @Param("playbackId") String playbackId,
+                    @Param("readyAt") LocalDateTime readyAt,
+                    @Param("durationMs") Integer durationMs,
+                    @Param("width") Integer width,
+                    @Param("height") Integer height,
+                    @Param("fpsNumerator") Integer fpsNumerator,
+                    @Param("fpsDenominator") Integer fpsDenominator,
+                    @Param("videoCodec") String videoCodec,
+                    @Param("audioCodec") String audioCodec);
+
+    default int casMuxReady(String id,
+                            ReviewState reviewState,
+                            String playbackId,
+                            LocalDateTime readyAt,
+                            Integer durationMs,
+                            Integer width,
+                            Integer height,
+                            Integer fpsNumerator,
+                            Integer fpsDenominator,
+                            String videoCodec,
+                            String audioCodec) {
+        return casMuxReady(id, ReviewPipelineStatus.PROCESSING, ReviewPipelineStatus.READY, reviewState,
+                playbackId, readyAt, durationMs, width, height, fpsNumerator, fpsDenominator, videoCodec, audioCodec);
+    }
+
+    /**
+     * edge6/7/8: bất kỳ trạng thái chưa terminal nào → FAILED.
+     *
+     * <p>Loại trừ theo tập trạng thái thay vì chỉ một trạng thái nguồn: đường vào FAILED có tới 4
+     * (magic-bytes sai, Mux errored, user abort, 2 janitor) và chúng không chia sẻ trạng thái nguồn.
+     * Chặn READY là bắt buộc — một video đã xem được không được phép bị một webhook đến muộn đánh hỏng.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.pipelineStatus = :target,
+                   v.errorMessage = :errorMessage
+             WHERE v.id = :id
+               AND v.pipelineStatus NOT IN :terminalStatuses
+            """)
+    int casFailed(@Param("id") String id,
+                  @Param("target") ReviewPipelineStatus target,
+                  @Param("terminalStatuses") Collection<ReviewPipelineStatus> terminalStatuses,
+                  @Param("errorMessage") String errorMessage);
+
+    default int casFailed(String id, String errorMessage) {
+        return casFailed(id, ReviewPipelineStatus.FAILED,
+                List.of(ReviewPipelineStatus.READY, ReviewPipelineStatus.FAILED), errorMessage);
+    }
+
+    // ---- CAS reviewState (F08 C3) ------------------------------------------------------------
+
+    /**
+     * msg#44/#47: khách bấm Approve / Request changes ⇒ lật {@code reviewState}. CAS trên trạng thái
+     * HIỆN TẠI chứ không trên id đơn thuần — {@code 0 dòng} nghĩa là có người (khách khác đang mở
+     * cùng link, hoặc listener backup) vừa đổi dưới chân, và câu trả lời đúng là 409
+     * {@code GUEST_DECISION_RACE_LOST}, không phải ghi đè.
+     *
+     * <p>Trường hợp "đã đúng đích rồi" KHÔNG đi qua đây: nó được chặn TRƯỚC ở service và trả 200
+     * no-op (msg#46, double-click safe). Nếu để nó rơi xuống CAS thì {@code expected == target} sẽ
+     * update 1 dòng và sinh thêm một {@code ReviewActivity} cho một cú bấm không đổi gì cả.
+     *
+     * <p>{@code pipelineStatus = READY} nằm trong WHERE thay vì chỉ kiểm ở Java: một webhook Mux đến
+     * muộn có thể đổi pipelineStatus giữa lúc service đọc và lúc nó ghi.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.reviewState = :target
+             WHERE v.id = :id
+               AND v.reviewState = :expected
+               AND v.pipelineStatus = :readyStatus
+            """)
+    int casReviewState(@Param("id") String id,
+                       @Param("expected") ReviewState expected,
+                       @Param("target") ReviewState target,
+                       @Param("readyStatus") ReviewPipelineStatus readyStatus);
+
+    default int casReviewState(String id, ReviewState expected, ReviewState target) {
+        return casReviewState(id, expected, target, ReviewPipelineStatus.READY);
+    }
+
+    /**
+     * F08 B6 — mọi bản còn sống của một asset, mới nhất trước (đúng thứ tự board của khách hiển thị).
+     * {@code workspaceId} trong WHERE vì {@link ReviewVersion} là {@code WorkspaceScopedEntity} và
+     * đây là câu đọc nhiều dòng — xem {@code WorkspaceScopedRepositoryTest}.
+     */
+    List<ReviewVersion> findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(
+            String workspaceId, String assetId);
+
+    /** Janitor F2 (edge7): version kẹt ở UPLOADED quá lâu vì không ai gọi được driveCompletion. */
+    @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
+    List<ReviewVersion> findByPipelineStatusAndUpdatedAtBefore(ReviewPipelineStatus status, LocalDateTime before);
+}

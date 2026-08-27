@@ -142,7 +142,7 @@ public class TaskServiceImpl implements TaskService {
         Task task = taskRepository.save(builder.build());
 
         // F04-12 (audit half): B1 tạo task chưa từng có dòng audit nào, khác F02/F03 log mọi thay đổi
-        // vòng đời. Đặt NGOÀI khối fire-and-forget bên dưới — cùng lý do E1 (§7.6 CODE_REVIEW_FINDINGS):
+        // vòng đời. Đặt NGOÀI khối fire-and-forget bên dưới — cùng lý do E1 (§7.6 HISTORY_CODE_REVIEWS):
         // 1 lần notification/email lỗi không được xoá luôn dấu vết kiểm toán việc tạo task.
         AUDIT_LOG.info("event=TASK_CREATE userId={} taskId={} workspaceId={} assigneeId={}",
                 callerUserId, task.getId(), workspaceId, task.getAssigneeId());
@@ -570,10 +570,13 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // Auto-archive cancelled tasks
+        // Đọc trạng thái HIỆN TẠI (task.getStatus()) phải nhận cả 2 chính tả — CANCELLED_ANY, không
+        // phải CANCELLED đơn lẻ — nếu không task di sản mang chính tả cũ ("Đã hủy") không bao giờ
+        // được bỏ lưu trữ khi admin chuyển nó sang trạng thái khác (2026-08-25, phát hiện #2).
         boolean newIsArchived = task.getIsArchived();
         if (TaskStatusCatalog.CANCELLED.equals(newStatus)) {
             newIsArchived = true;
-        } else if (TaskStatusCatalog.CANCELLED.equals(task.getStatus())) {
+        } else if (TaskStatusCatalog.CANCELLED_ANY.contains(task.getStatus())) {
             newIsArchived = false;
         }
 
@@ -614,8 +617,10 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // F04-12 (audit half, E2 huỷ) — cùng nguyên tắc với E1 ngay trên: chỉ ghi khi thật sự CHUYỂN
-        // sang Đã huỷ, không lặp lại khi set trùng status.
-        if (TaskStatusCatalog.CANCELLED.equals(newStatus) && !TaskStatusCatalog.CANCELLED.equals(task.getStatus())) {
+        // sang Đã huỷ, không lặp lại khi set trùng status. "Trùng status" phải xét cả chính tả cũ
+        // (CANCELLED_ANY) — nếu không, chuyển một task từ "Đã hủy" (cũ) sang "Đã huỷ" (mới, cùng ý
+        // nghĩa) sẽ bị ghi audit TASK_CANCEL giả, như thể task vừa bị huỷ lần nữa.
+        if (TaskStatusCatalog.CANCELLED.equals(newStatus) && !TaskStatusCatalog.CANCELLED_ANY.contains(task.getStatus())) {
             AUDIT_LOG.info("event=TASK_CANCEL userId={} taskId={} workspaceId={} assigneeId={}",
                     callerUserId, taskId, updatedTask.getWorkspaceId(), updatedTask.getAssigneeId());
         }
@@ -635,9 +640,13 @@ public class TaskServiceImpl implements TaskService {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
         Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
 
-        // Điều kiện tiên quyết của E3 — chỉ khôi phục được task đang ở "Đã huỷ". Task đã tồn tại và
-        // caller đã chứng minh quyền ADMIN, nên đây là lỗi nghiệp vụ rõ ràng, không phải oracle IDOR.
-        if (!TaskStatusCatalog.CANCELLED.equals(task.getStatus())) {
+        // Điều kiện tiên quyết của E3 — chỉ khôi phục được task đang ở "đã huỷ" (CANCELLED_ANY, cả 2
+        // chính tả). Task đã tồn tại và caller đã chứng minh quyền ADMIN, nên đây là lỗi nghiệp vụ rõ
+        // ràng, không phải oracle IDOR. Trước 2026-08-25, dòng này dùng CANCELLED đơn lẻ nên đúng 1
+        // task di sản (chính tả cũ) không bao giờ khôi phục được — admin bấm "khôi phục" và nhận
+        // TASK_NOT_CANCELLED cho một task rõ ràng đang huỷ, chỉ vì chính tả trong DB khác chính tả
+        // trong code.
+        if (!TaskStatusCatalog.CANCELLED_ANY.contains(task.getStatus())) {
             throw new AppException(ErrorCode.TASK_NOT_CANCELLED);
         }
 
@@ -690,7 +699,10 @@ public class TaskServiceImpl implements TaskService {
     public Page<TaskListItemResponse> getCancelledTasks(String callerUserId, String workspaceId, Pageable pageable) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         
-        Page<Task> tasks = taskRepository.findByWorkspaceIdAndStatus(workspaceId, TaskStatusCatalog.CANCELLED, pageable);
+        // CANCELLED_ANY (IN query), không phải CANCELLED đơn lẻ — xem javadoc của
+        // findByWorkspaceIdAndStatusIn. Thiếu chỗ này thì task di sản chính tả cũ không hiện trong
+        // màn hình "task đã huỷ" dù đang thật sự bị huỷ.
+        Page<Task> tasks = taskRepository.findByWorkspaceIdAndStatusIn(workspaceId, TaskStatusCatalog.CANCELLED_ANY, pageable);
         return tasks.map(task -> {
             TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
             return TaskFieldMasker.mask(res, true);
