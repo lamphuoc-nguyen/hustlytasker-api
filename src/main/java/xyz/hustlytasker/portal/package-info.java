@@ -32,6 +32,16 @@
 // — xem PortalDocumentServiceImpl). msg#10 (`reviewAsset.findMany (READY) + findClientReviewSlugs` của
 // B7's snapshot) và cầu nối screening (§0.1, `ensureScreeningIdentity`) VẪN CHƯA build — ranh giới mở
 // rồi không có nghĩa hai việc đó tự động xong, chỉ là không còn bị chặn bởi thiếu NamedInterface nữa.
+//
+// F10 (2026-08-28, quyết định A1 qua AskUserQuestion): `task::service`, `task::dto-request`,
+// `task::dto-response`, và `tenant::service` được thêm vào CÙNG LƯỢT với
+// `ClientRequestActionsServiceImpl` — không có công nào trong 4 công này tồn tại trước F10.
+// `ClientRequestActionsServiceImpl.accept(...)` gọi thẳng `TaskService.createTask(...)` (module `task`)
+// thay vì tự ghi `Task` qua `taskRepository.save(...)`: `task::entity`/`task::repository` đã đủ để viết
+// trực tiếp, nhưng làm vậy sẽ phải chép tay `claimSource`, `version`, `TaskStatusCatalog.statusForAssignee`,
+// và dòng audit `TASK_CREATE` — đúng loại nợ trùng-lặp-guard mà `TaskAccessGuard` của F05 đã trả giá một
+// lần rồi. `tenant::service` chỉ để gọi `WorkspaceAccessService.verifyAccess(ADMIN)` — cùng lời gọi F04
+// `createTask` và F05 B2 `toggleMarketplace` đã dùng, KHÔNG phải nguyên tắc truy cập mới.
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 "client::entity",
@@ -39,8 +49,12 @@
                 "task::entity",
                 "task::repository",
                 "task::util",
+                "task::service",
+                "task::dto-request",
+                "task::dto-response",
                 "tenant::entity",
                 "tenant::repository",
+                "tenant::service",
                 "notification::entity",
                 "notification::repository",
                 "review::entity",
