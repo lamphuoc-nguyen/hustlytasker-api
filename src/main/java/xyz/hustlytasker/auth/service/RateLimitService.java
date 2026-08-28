@@ -57,6 +57,7 @@ public class RateLimitService {
     private static final int PORTAL_DOCUMENT_LIST_LIMIT_PER_MINUTE = 60;
     private static final int PORTAL_DOCUMENT_ZIP_LIMIT = 12;
     private static final int PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS = 600;
+    private static final int CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR = 100;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -363,6 +364,15 @@ public class RateLimitService {
     public boolean isPortalDocumentZipAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:portal:document-zip:ip:" + ipAddress,
                 PORTAL_DOCUMENT_ZIP_LIMIT, Duration.ofSeconds(PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS));
+    }
+
+    // F10 A4 (2026-08-28, AskUserQuestion): sequence không vẽ limiter nào cho accept/reject, nhưng
+    // đây là hành động ADMIN+ có tác dụng phụ thật (accept tạo Task) — cùng tiền lệ isTaskCreateAllowed/
+    // isMarketplaceToggleAllowed. Key theo userId (người bấm nút), không theo workspaceId: đây là hành
+    // vi của một admin cụ thể, khác isMarketplaceToggleAllowed vốn cố ý áp trần cho cả team.
+    public boolean isClientRequestActionAllowed(String userId) {
+        return checkRateLimit("ratelimit:portal:client-request-action:" + userId,
+                CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {
