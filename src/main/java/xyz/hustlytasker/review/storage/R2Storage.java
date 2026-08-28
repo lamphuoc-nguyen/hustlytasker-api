@@ -47,6 +47,17 @@ public interface R2Storage {
     /** Dọn rác khi version chết ở bước finalize (sequence #24). Idempotent: xoá object không tồn tại là no-op. */
     void deleteObject(String key);
 
+    /**
+     * F09 E3 ({@code DownloadZipRoute}, "archiver store mode from R2") — <b>NGOẠI LỆ DUY NHẤT</b> của
+     * bất biến "bytes never touch VPS" mà javadoc class này đặt ra. Gộp nhiều object R2 thành một file
+     * zip streaming bắt buộc phải đi qua một tiến trình nào đó đọc từng byte — không có cách nào server
+     * "ký một URL rồi đưa cho người khác" làm hộ việc nén nhiều file thành một. Ngoại lệ này CHỈ được
+     * dùng cho đường zip; mọi đường tải-một-file khác vẫn phải dùng {@link #presignGetObject}.
+     *
+     * <p>Caller phải đóng stream trả về (try-with-resources) — không thứ gì ở đây tự dọn giúp.
+     */
+    java.io.InputStream openObjectStream(String key);
+
     record PresignedPart(int partNumber, String url) {}
 
     record UploadedPart(int partNumber, String etag) {}

@@ -131,5 +131,11 @@ public class FakeR2Storage implements R2Storage {
         objects.remove(key);
     }
 
+    @Override
+    public java.io.InputStream openObjectStream(String key) {
+        StoredBlob blob = objects.get(key);
+        return new java.io.ByteArrayInputStream(blob == null ? new byte[0] : blob.content());
+    }
+
     private record StoredBlob(byte[] content, String contentType) {}
 }

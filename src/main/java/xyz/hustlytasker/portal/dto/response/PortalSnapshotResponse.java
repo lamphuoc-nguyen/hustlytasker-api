@@ -1,0 +1,123 @@
+package xyz.hustlytasker.portal.dto.response;
+
+import lombok.Builder;
+import xyz.hustlytasker.portal.util.PortalTaskStatus;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * msg#8–13 — toàn bộ thứ trang portal của khách nhìn thấy trong một lần gọi.
+ *
+ * <p><b>DTO cắt ngắn có chủ đích, cùng kỷ luật {@code ShareContentResponse} của F08 B6.</b> Danh sách
+ * những gì KHÔNG có ở đây quan trọng hơn những gì có:
+ *
+ * <ul>
+ *   <li><b>{@code assigneeId} / tên người được giao</b> — msg#11 ghi thẳng "assignee null". F08 B6 đã cắt
+ *       {@code uploaderId} vì cùng lý do; ở F09 nó còn nặng hơn vì đây là danh tính một nhân viên thật
+ *       giao cho internet ẩn danh.</li>
+ *   <li><b>Mọi cột tiền của Task</b> ({@code wageVND}, {@code profitVND}, {@code jobPriceUSD},
+ *       {@code exchangeRate}) — lương và biên lợi nhuận là chuyện nội bộ. Số tiền khách cần thấy nằm ở
+ *       hoá đơn, nơi nó đã được chốt.</li>
+ *   <li><b>{@code framePassword} / {@code frameUsername} / {@code frameNote}</b> — credential.
+ *       {@code TaskFieldMasker} của F04 tồn tại vì đúng thứ này từng rò ra cho người trong workspace;
+ *       khách còn ở xa hơn thế một bậc.</li>
+ *   <li><b>{@code status} thô</b> — chỉ có {@link PortalTaskStatus} suy ra. Từ vựng A2…A7 là quy trình
+ *       nội bộ của team, không phải thứ khách được đọc.</li>
+ *   <li><b>{@code notes_vi} / {@code notes_en} / {@code submissionFolder} / {@code collectFilesLink}</b> —
+ *       ghi chú và thư mục làm việc nội bộ.</li>
+ * </ul>
+ *
+ * <p>Hoá đơn chỉ mang phần khách phải trả và thông tin thanh toán ĐÃ LỌC — msg#11
+ * "invoices (bank whitelist)", xem {@link PortalBillingInfo}. {@code filePath} KHÔNG có mặt: đó là đường
+ * dẫn lưu trữ nội bộ, khách tải qua endpoint PDF của cụm 5 chứ không tự dựng URL.
+ *
+ * <p><b>Đối chiếu với một hoá đơn PDF thật</b> (INV-2026-273, do người dùng cung cấp 2026-08-27): số
+ * khách nhìn thấy là RATE/AMOUNT của dòng hoá đơn — tức GIÁ BÁN — chứ không phải {@code wageVND} (tiền
+ * trả editor) hay {@code profitVND}. Điều đó xác nhận danh sách chặn ở trên: giấu ba cột tiền của Task
+ * khỏi portal là ĐÚNG cho mắt khách, và hoàn toàn không mâu thuẫn với việc kế toán/tính lương nội bộ vẫn
+ * phải giữ đủ cả ba — chúng nằm ở hai bề mặt khác nhau, không phải hai mức chi tiết của cùng một bề mặt.
+ *
+ * <p><b>🚫 KHÔNG có {@code taxAmount}/{@code taxPercent}, và đây là quyết định sản phẩm — A13, user chốt
+ * 2026-08-27: nghiệp vụ này KHÔNG áp thuế.</b> Hoá đơn thật xác nhận: chỉ có {@code Subtotal $45.00} rồi
+ * thẳng tới {@code Total Due $45.00}, không một dòng thuế nào. Hai cột đó tồn tại trên bảng
+ * {@code Invoice} vì schema legacy khai sẵn ({@code NOT NULL DEFAULT 0}) và luôn mang giá trị 0 — chúng
+ * là cột chết, không phải tính năng chưa dùng tới.
+ *
+ * <p>⚠️ <b>Hệ quả cho Giai đoạn E (dựng PDF):</b> template hoá đơn <b>không được</b> vẽ dòng thuế. Một
+ * template "đầy đủ" theo bản năng sẽ in {@code Tax: $0.00} — thứ tờ hoá đơn thật không có, và là một thay
+ * đổi thứ-khách-nhìn-thấy mà §1.1 cấm.
+ */
+@Builder
+public record PortalSnapshotResponse(
+        List<PortalTask> tasks,
+        List<PortalInvoice> invoices
+) {
+
+    @Builder
+    public record PortalTask(
+            String id,
+            String title,
+            PortalTaskStatus status,
+            boolean needsYourAction,
+            LocalDateTime deadline,
+            /** Link xem sản phẩm — chính là {@code /r/{slug}} của F08 nếu Task đã được gửi khách. */
+            String productLink,
+            String clientFeedback,
+            LocalDateTime clientReviewedAt,
+            String workspaceId,
+            Integer clientId
+    ) {
+    }
+
+    @Builder
+    public record PortalInvoice(
+            String id,
+            String invoiceNumber,
+            LocalDateTime issueDate,
+            LocalDateTime dueDate,
+            /** Cột Subtotal trên hoá đơn — lấy từ {@code Invoice.subtotalAmount} đã chốt lúc phát hành,
+             * KHÔNG tự cộng lại từ các dòng: cộng lại sẽ ra 0 khi hoá đơn chưa có dòng nào và hiện ra
+             * cạnh một Total Due khác 0, thứ khách nhìn là thấy sai ngay. */
+            BigDecimal subtotal,
+            BigDecimal totalDue,
+            /**
+             * Đơn vị tiền của {@code totalDue}. **Không được bỏ**: hoá đơn thật in "$45.00" kèm dòng
+             * "Change your CURRENCY ----> USD", nên một con số trần không đơn vị trên bề mặt thanh toán
+             * là mơ hồ theo đúng cái nghĩa đắt tiền. Lấy từ {@code billingSnapshot.currency}.
+             */
+            String currency,
+            String status,
+            /** msg#11 "bank whitelist" — 6 trường đã lọc, KHÔNG phải khối jsonb thô. */
+            PortalBillingInfo billing,
+            /**
+             * Các dòng của hoá đơn — khối DESCRIPTION / QTY / RATE / AMOUNT trên tờ hoá đơn thật.
+             * Không có dòng thì khách chỉ thấy một số tổng không giải thích được là tiền gì.
+             */
+            List<PortalInvoiceItem> items,
+            boolean downloadable,
+            String workspaceId,
+            Integer clientId
+    ) {
+    }
+
+    /**
+     * Một dòng hoá đơn — đối chiếu 1:1 với cột DESCRIPTION / QTY / RATE / AMOUNT của tờ hoá đơn thật.
+     *
+     * <p><b>{@code taskId} cố ý KHÔNG có mặt.</b> Cột đó tồn tại trên {@code InvoiceItem} và nối dòng
+     * hoá đơn với một Task, nhưng không diagram nào cho khách thấy mối nối đó, và bịa ra một liên kết
+     * mới trên bề mặt thanh toán là thêm ý nghĩa mà bản gốc không có (§1.1). Nếu sau này có yêu cầu thật
+     * "bấm vào dòng hoá đơn để xem deliverable", thêm nó khi đó — có chủ đích.
+     */
+    @Builder
+    public record PortalInvoiceItem(
+            String description,
+            Integer quantity,
+            /** Cột RATE trên hoá đơn. */
+            BigDecimal unitPrice,
+            /** Cột AMOUNT trên hoá đơn. */
+            BigDecimal amount
+    ) {
+    }
+}

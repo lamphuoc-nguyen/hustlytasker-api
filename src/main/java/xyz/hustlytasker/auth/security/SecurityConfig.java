@@ -101,6 +101,11 @@ public class SecurityConfig {
                 // PHẢI xuất hiện ở CẢ 2 chỗ (publicPaths và csrf.ignoringRequestMatchers dưới) — thiếu
                 // vế CSRF thì mọi POST của guest ăn 403 rỗng, đúng bẫy F06 E1 đã ghi.
                 "/api/v1/review/share/**",
+                // F09 B6: client portal. KHÔNG gộp chung pattern với /review/share/** ở trên — đó là
+                // hai KHÔNG GIAN TOKEN tách biệt (ClientShareLink vs ShareLink), và một pattern chung
+                // sẽ ngầm gợi ý rằng chúng thay thế được cho nhau. Cũng PHẢI có ở CẢ 2 chỗ, cùng lý do
+                // đã ghi hai lần phía trên.
+                "/api/v1/portal/share/**",
                 "/swagger-ui/**",
                 "/swagger-ui.html",
                 "/v3/api-docs/**"
@@ -119,6 +124,8 @@ public class SecurityConfig {
                                 "/api/v1/webhooks/**",
                                 // F08 A6/B7 — xem giải thích ở publicPaths phía trên.
                                 "/api/v1/review/share/**",
+                                // F09 B6 — xem giải thích ở publicPaths phía trên.
+                                "/api/v1/portal/share/**",
                                 "/api/mobile/**",
                                 "/api/auth/login", 
                                 "/api/auth/signup", 
