@@ -1,0 +1,248 @@
+package xyz.hustlytasker.portal;
+
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.portal.entity.ClientShareLink;
+import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
+import xyz.hustlytasker.portal.util.PortalTokenHasher;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** F09 C5 — bình luận/reaction cấp Task trên portal. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@AutoConfigureMockMvc
+@Testcontainers
+class PortalCommentIntegrationTest {
+
+    @Container
+    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private ClientShareLinkRepository shareLinkRepository;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private TaskRepository taskRepository;
+    @Autowired private JdbcTemplate jdbc;
+
+    private ch.qos.logback.classic.Logger auditLogger;
+    private ListAppender<ILoggingEvent> auditAppender;
+
+    @BeforeEach
+    void setUpAuditCapture() {
+        auditLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("AUTH_AUDIT");
+        auditAppender = new ListAppender<>();
+        auditAppender.start();
+        auditLogger.addAppender(auditAppender);
+    }
+
+    @AfterEach
+    void tearDownAuditCapture() {
+        auditLogger.detachAppender(auditAppender);
+    }
+
+    private String auditLines() {
+        return auditAppender.list.stream().map(ILoggingEvent::getFormattedMessage).reduce("", (a, b) -> a + "\n" + b);
+    }
+
+    private static final String BASE = "/api/v1/portal/share/";
+
+    private static String isolatedIp() {
+        return "203.0.113." + (1 + new java.util.Random().nextInt(250));
+    }
+
+    private Integer newClient(String profileId) {
+        return jdbc.queryForObject(
+                "INSERT INTO \"Client\" (name, \"profileId\", status, \"updatedAt\") "
+                        + "VALUES (?, ?, 'ACTIVE', now()) RETURNING id",
+                Integer.class, "C_" + UUID.randomUUID(), profileId);
+    }
+
+    private String newLink(Integer clientId, String profileId) {
+        String raw = UUID.randomUUID().toString().replace("-", "");
+        shareLinkRepository.save(ClientShareLink.builder()
+                .tokenHash(PortalTokenHasher.hash(raw))
+                .clientId(clientId).profileId(profileId)
+                .createdAt(LocalDateTime.now()).build());
+        return raw;
+    }
+
+    private record Fixture(Profile profile, Workspace workspace, Integer client, String token, Task task) {
+    }
+
+    private Fixture newFixture() {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        Integer client = newClient(profile.getId());
+        String token = newLink(client, profile.getId());
+        Task task = taskRepository.save(Task.builder()
+                .title("T_" + UUID.randomUUID())
+                .status(TaskStatusCatalog.REVIEW_A5)
+                .workspaceId(ws.getId())
+                .clientId(client)
+                .build());
+        return new Fixture(profile, ws, client, token, task);
+    }
+
+    @Test
+    void postingACommentMakesItAppearInTheFeedWithAuthorTypeClient() throws Exception {
+        Fixture f = newFixture();
+
+        mockMvc.perform(post(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"Khi nào có bản mới ạ?\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.authorType").value("CLIENT"))
+                .andExpect(jsonPath("$.data.body").value("Khi nào có bản mới ạ?"));
+
+        mockMvc.perform(get(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].authorType").value("CLIENT"));
+    }
+
+    @Test
+    void anEmptyCommentAfterSanitizeIsRejected() throws Exception {
+        Fixture f = newFixture();
+
+        mockMvc.perform(post(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"\\u0000\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1177));
+    }
+
+    @Test
+    void internalStaffCommentsNeverAppearInTheClientFeed() throws Exception {
+        Fixture f = newFixture();
+        jdbc.update("INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'STAFF', 'INTERNAL', ?, false, now())",
+                UUID.randomUUID().toString(), f.task().getId(), "ghi chú nội bộ, không cho khách xem");
+
+        mockMvc.perform(get(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+    }
+
+    @Test
+    void postingACommentOnATaskOutsideScopeReturnsTheUniform404() throws Exception {
+        Fixture f = newFixture();
+        Integer otherClient = newClient(f.profile().getId());
+        Task foreign = taskRepository.save(Task.builder()
+                .title("Foreign").status(TaskStatusCatalog.REVIEW_A5)
+                .workspaceId(f.workspace().getId()).clientId(otherClient).build());
+
+        mockMvc.perform(post(BASE + f.token() + "/tasks/" + foreign.getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"xin chào\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1171));
+    }
+
+    @Test
+    void togglingAReactionAddsThenRemovesIt() throws Exception {
+        Fixture f = newFixture();
+        String commentId = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'CLIENT', 'CLIENT', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "great!");
+
+        mockMvc.perform(post(BASE + f.token() + "/comments/" + commentId + "/reactions")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"emoji\":\"👍\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(jsonPath("$.data[0].reactions.['👍']").value(1));
+
+        // Phát hiện thiếu lúc dựng bảng rule×path Giai đoạn F: postComment (cùng service) ghi audit,
+        // toggleReaction thì không — cùng hình dạng lỗi F04-12. `added=true` cho lượt thả đầu tiên.
+        String afterAdd = auditLines();
+        org.junit.jupiter.api.Assertions.assertTrue(afterAdd.contains("event=PORTAL_TASK_REACTION_TOGGLED"), afterAdd);
+        org.junit.jupiter.api.Assertions.assertTrue(afterAdd.contains("added=true"), afterAdd);
+
+        // Toggle lần 2 — gỡ.
+        mockMvc.perform(post(BASE + f.token() + "/comments/" + commentId + "/reactions")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"emoji\":\"👍\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(jsonPath("$.data[0].reactions.['👍']").doesNotExist());
+
+        org.junit.jupiter.api.Assertions.assertTrue(auditLines().contains("added=false"), auditLines());
+    }
+
+    @Test
+    void reactingToAnInternalCommentReturnsTheUniform404() throws Exception {
+        Fixture f = newFixture();
+        String commentId = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'STAFF', 'INTERNAL', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "internal only");
+
+        mockMvc.perform(post(BASE + f.token() + "/comments/" + commentId + "/reactions")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"emoji\":\"👍\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1171));
+    }
+}

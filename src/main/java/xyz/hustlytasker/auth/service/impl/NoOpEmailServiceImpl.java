@@ -62,4 +62,10 @@ public class NoOpEmailServiceImpl implements EmailService {
         log.warn("[DEV EMAIL - NOT SENT] Guest asset ready for {} => asset={}, review={}, unsubscribe={}",
                 toEmail, assetName, reviewUrl, unsubscribeUrl);
     }
+
+    @Override
+    public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName) {
+        log.warn("[DEV EMAIL - NOT SENT] Portal notify PIN for {} => pin={}, client={}",
+                toEmail, pin, clientDisplayName);
+    }
 }
