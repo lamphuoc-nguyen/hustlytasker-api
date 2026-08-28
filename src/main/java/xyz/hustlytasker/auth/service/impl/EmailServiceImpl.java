@@ -154,6 +154,17 @@ public class EmailServiceImpl implements EmailService {
         send(toEmail, subject, html, "GUEST_ASSET_READY");
     }
 
+    @Async
+    @Override
+    public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName) {
+        String subject = "Mã xác minh email - HustlyTasker";
+        String html = "<p>Bạn vừa đăng ký nhận thông báo cho <b>" + escape(clientDisplayName) + "</b>.</p>"
+                + "<p>Nhập mã sau để xác minh: <b>" + escape(pin) + "</b>. "
+                + "Mã có hiệu lực trong " + pinTtlMinutes + " phút.</p>"
+                + "<p>Nếu bạn không yêu cầu mã này, bỏ qua email — chúng tôi sẽ không gửi gì thêm.</p>";
+        send(toEmail, subject, html, "PORTAL_NOTIFY_PIN"); // KHÔNG log pin, cùng lý do D8 của F08.
+    }
+
     /**
      * Thoát ký tự HTML cho MỌI giá trị do người dùng nhập được nhúng vào thân email.
      *

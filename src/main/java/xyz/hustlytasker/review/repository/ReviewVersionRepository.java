@@ -273,4 +273,13 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     /** Janitor F2 (edge7): version kẹt ở UPLOADED quá lâu vì không ai gọi được driveCompletion. */
     @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
     List<ReviewVersion> findByPipelineStatusAndUpdatedAtBefore(ReviewPipelineStatus status, LocalDateTime before);
+
+    /**
+     * F09 E3 — mọi version READY của một tập asset đã được scope-check bởi caller ({@code portal}).
+     * {@code workspaceId} nằm trong tên method dù {@code assetId} đã lọc gián tiếp qua asset — cùng lý
+     * do {@code findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc} ở trên đã có nó:
+     * đây là câu đọc nhiều dòng trên một {@code WorkspaceScopedEntity} ({@code WorkspaceScopedRepositoryTest}).
+     */
+    List<ReviewVersion> findByWorkspaceIdInAndAssetIdInAndPipelineStatusAndDeletedAtIsNull(
+            Collection<String> workspaceIds, Collection<String> assetIds, ReviewPipelineStatus pipelineStatus);
 }

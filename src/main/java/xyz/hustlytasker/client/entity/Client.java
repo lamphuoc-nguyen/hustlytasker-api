@@ -3,11 +3,18 @@ package xyz.hustlytasker.client.entity;
 import jakarta.persistence.*;
 import lombok.*;
 
-// A5 stopgap: Client thật có 16 cột (V1__baseline.sql:520 — aiScore, frictionIndex, tier,
-// depositBalance, mergedIntoId, soft-delete...), thuộc CRM/Client-portal (F09/F10/F15), ngoài phạm
-// vi F04. Chỉ map 3 cột tối thiểu F04 cần để validate Task.clientId (message #6) — module này chỉ
-// ĐỌC, không có code path nào ghi/tạo/xoá Client. Mở rộng dần khi F09/F10/F15 build, cùng công thức
-// stopgap của tenant.notification (F03 B0) / task.rank (F04 A7).
+import java.time.LocalDateTime;
+
+// A5 stopgap (F04): Client thật có 16 cột (V1__baseline.sql:520), thuộc CRM/Client-portal (F09/F10/F15).
+// F04 chỉ map 3 cột tối thiểu để validate Task.clientId (message #6).
+//
+// F09 Giai đoạn B (2026-08-27) mở rộng thêm 5 cột mà cổng client portal cần — đúng như comment gốc ở đây
+// dự đoán ("Mở rộng dần khi F09/F10/F15 build"). Module này VẪN CHỈ ĐỌC: không có code path nào
+// ghi/tạo/xoá Client, kể cả trong `portal`. Quyết định A12 đã cố ý gạt `createSubClientViaToken` (đường
+// cho khách ẩn danh tạo Client mới) ra khỏi bản đầu, nên không có lý do nào để thêm đường ghi ở đây.
+//
+// `Client` KHÔNG chuyển sang module `portal`: `task` đã phụ thuộc `client::repository`, nên để `client`
+// phụ thuộc ngược lên trên sẽ đóng vòng module (quyết định A9). Nó ở lại đây làm module entity dùng chung.
 @Entity
 @Table(name = "\"Client\"", schema = "public")
 @Getter
@@ -27,4 +34,40 @@ public class Client {
 
     @Column(name = "\"profileId\"", columnDefinition = "text")
     private String profileId;
+
+    // ---- F09 Giai đoạn B: cổng portal cần đọc trạng thái sống/chết của khách ----
+
+    /**
+     * {@code text DEFAULT 'ACTIVE'}, KHÔNG phải enum — nên không có gì ở tầng DB chặn một giá trị lạ.
+     * Quyết định A11: khách không ACTIVE ⇒ mọi {@code ClientShareLink} của họ chết ngay, trả về đúng
+     * {@code PORTAL_LINK_UNAVAILABLE} như token bịa.
+     */
+    @Column(name = "status", nullable = false, columnDefinition = "text")
+    private String status;
+
+    /** Soft-delete. A11: khác null ⇒ link portal chết ngay, không đợi tới hardDeleteAfter. */
+    @Column(name = "\"deletedAt\"")
+    private LocalDateTime deletedAt;
+
+    /**
+     * Cửa sổ khôi phục. Lưu ý {@code Invoice_clientId_fkey} là {@code ON DELETE RESTRICT}: khách đã có
+     * hoá đơn thì KHÔNG BAO GIỜ hard-delete được, nên với nhóm đó cột này thực tế không bao giờ tới hạn —
+     * chính là lý do A11 không chọn phương án "để link sống tới lúc hard-delete".
+     */
+    @Column(name = "\"hardDeleteAfter\"")
+    private LocalDateTime hardDeleteAfter;
+
+    /** Sub-client ("brand" trong ngôn ngữ của portal — xem §3 cụm 4, msg#39). Null = client gốc. */
+    @Column(name = "\"parentId\"")
+    private Integer parentId;
+
+    /** Khách đã bị gộp vào một client khác. */
+    @Column(name = "\"mergedIntoId\"")
+    private Integer mergedIntoId;
+
+    // CỐ Ý CHƯA MAP: tier (enum native `ClientTier`, có giá trị viết thường 'standard' lẫn với 4 giá trị
+    // viết hoa — map thành Java enum sẽ cần một hằng số tên `standard`, và chưa feature nào cần đọc nó),
+    // aiScore, frictionIndex, inputQuality, paymentRating, depositBalance, workspaceId, createdAt,
+    // updatedAt. Hibernate `validate` chỉ đòi cột ĐÃ map phải tồn tại, không đòi ngược lại — bỏ trống là
+    // an toàn. Ghi ra để lần sau không ai tưởng là sót.
 }

@@ -10,6 +10,8 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -93,4 +95,16 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
                AND a.statusId IS DISTINCT FROM :statusId
             """)
     int applyGuestDecisionStatus(@Param("id") String id, @Param("statusId") String statusId);
+
+    /**
+     * F09 E3 — asset mà một token client portal với tới được. Thêm vào repository CỦA MODULE SỞ HỮU
+     * bảng, đúng khuôn {@code TaskRepository.findPortalTasksByWorkspaceIdIn} của F09 B7, dù caller duy
+     * nhất là {@code portal}.
+     *
+     * <p>⚠️ {@code ReviewAsset.clientId} là {@code text}, KHÔNG có FK (F09-11) — so sánh bằng CHUỖI với
+     * {@code clientIds}, KHÔNG {@code CAST(... AS integer)}: cột này không có ràng buộc nào đảm bảo mọi
+     * giá trị là số, và một hàng rác sẽ làm cả câu query ném lỗi SQL thay vì chỉ đơn giản không khớp.
+     */
+    List<ReviewAsset> findByWorkspaceIdInAndClientIdInAndDeletedAtIsNull(
+            Collection<String> workspaceIds, Collection<String> clientIds);
 }

@@ -234,7 +234,86 @@ public enum ErrorCode {
     // Token hủy đăng ký không tồn tại. KHÔNG dùng cho "đã hủy rồi" — hủy hai lần là 200 no-op
     // (xem GuestSubscriptionServiceImpl.unsubscribeGuestByToken), vì khách bấm lại link cũ trong hộp
     // thư không phải là một lỗi cần báo.
-    GUEST_UNSUBSCRIBE_TOKEN_INVALID(1170, "Link hủy đăng ký không hợp lệ", HttpStatus.NOT_FOUND);
+    GUEST_UNSUBSCRIBE_TOKEN_INVALID(1170, "Link hủy đăng ký không hợp lệ", HttpStatus.NOT_FOUND),
+
+    // ======================= F09 · Client portal (`/share/{token}`) =======================
+    // Giai đoạn B — cổng.
+
+    // msg#4-5: MỘT mã duy nhất cho MỌI kiểu hỏng của token: sai định dạng, không tồn tại, đã revoke, hết
+    // hạn, client/profile không ACTIVE, và cả A11 (client bị soft-delete). Diagram gọi là "uniform failure"
+    // và trả đúng một notFound() — mạnh hơn cả F08, vì F08 còn tách riêng SHARE_EXPIRED (msg#7 của nó có
+    // màn hình "hết hạn" riêng). Ở F09 thì KHÔNG: khách cầm token của một client khác, hay đoán bừa
+    // token, hay cầm token của client vừa bị xoá — đều phải thấy y hệt nhau, nếu không endpoint thành máy
+    // dò trạng thái khách hàng cho bất kỳ ai còn giữ một token cũ. Đừng "cải thiện" thông báo này.
+    PORTAL_LINK_UNAVAILABLE(1171, "Link này không khả dụng", HttpStatus.NOT_FOUND),
+
+    // ⚠️ KHÔNG còn nơi nào ném mã này kể từ khi Giai đoạn E (OpenPDF renderer, E1/E2b) đóng — giữ nguyên
+    // giá trị số (đã public trong Swagger) thay vì xoá, nhưng đừng đọc comment cũ ("chưa được build") như
+    // mô tả hiện tại: nhánh render giờ LUÔN thành công hoặc ném PORTAL_INVOICE_PDF_RENDER_FAILED (1173).
+    // Phát hiện lúc dựng bảng rule×path Giai đoạn F (2026-08-27) — mã dự trữ, không phải lỗi.
+    PORTAL_INVOICE_PDF_UNAVAILABLE(1172, "Hoá đơn này chưa sẵn sàng để tải, vui lòng liên hệ chúng tôi",
+            HttpStatus.SERVICE_UNAVAILABLE),
+
+    // F09 cụm 5 (msg#53) — dựng PDF thất bại. Diagram trả "500 Could not build the PDF", một thông báo
+    // chung: nguyên nhân thật (font, dữ liệu snapshot hỏng) là chuyện nội bộ, khách không làm gì được
+    // với nó và cũng không nên biết. Chi tiết nằm ở log, kèm invoiceNumber để tra.
+    PORTAL_INVOICE_PDF_RENDER_FAILED(1173, "Không dựng được file PDF cho hoá đơn này",
+            HttpStatus.INTERNAL_SERVER_ERROR),
+
+    // Giai đoạn C — quyết định của khách + bình luận (msg#14-33).
+    //
+    // msg#18 (task ngoài phạm vi / scope null) KHÔNG có mã riêng — dùng lại PORTAL_LINK_UNAVAILABLE ở
+    // trên. Bản thân câu chữ của msg#18 ("This link is invalid or the deliverable no longer exists")
+    // đã gộp hai lý do làm MỘT thông báo; tách ra một mã riêng ở đây sẽ phá đúng nguyên tắc uniform
+    // failure mà B5/B7 đã dựng cho cổng — token của khách khác hoặc taskId ngoài phạm vi phải không
+    // phân biệt được với "task này không tồn tại".
+
+    // msg#19: đã Hoàn tất HOẶC clientReview đã APPROVED. Guard này chạy TRƯỚC msg#20 (§0.2(2)) — thứ
+    // tự đó là hợp đồng, không phải tình cờ.
+    PORTAL_TASK_ALREADY_APPROVED(1174, "Công việc này đã được duyệt trước đó", HttpStatus.CONFLICT),
+
+    // msg#20: isClientFacingPhase false — task chưa ở pha khách được phép bấm.
+    PORTAL_TASK_NOT_AWAITING_REVIEW(1175, "Công việc này hiện không ở trạng thái chờ bạn duyệt", HttpStatus.CONFLICT),
+
+    // msg#22 (race lost trên CAS) dùng lại TASK_VERSION_CONFLICT (1128) — cùng ý nghĩa "vừa đổi dưới
+    // chân, tải lại đi" mà F04/F05 đã định nghĩa, không bịa mã thứ hai cho cùng một tình huống.
+
+    // msg#29: feedback rỗng SAU KHI sanitizeClientText — không phải trước.
+    PORTAL_FEEDBACK_REQUIRED(1176, "Vui lòng mô tả cụ thể phần cần chỉnh sửa", HttpStatus.BAD_REQUEST),
+
+    // Bình luận rỗng sau sanitize — cùng họ với PORTAL_FEEDBACK_REQUIRED nhưng khác endpoint (C5,
+    // không có trong sequence — thêm theo tinh thần "input rỗng từ khách ẩn danh phải bị chặn" mà
+    // msg#29 đã lập tiền lệ cho cụm này).
+    PORTAL_COMMENT_BODY_REQUIRED(1177, "Nội dung bình luận không được để trống", HttpStatus.BAD_REQUEST),
+
+    // Giai đoạn D — wizard gửi yêu cầu + chấm sao + đăng ký nhận mail (msg#34-44).
+
+    // §4 rule 5 / D2: Rating.taskId UNIQUE — chấm 2 lần phải là lỗi service, không phải để UNIQUE tự
+    // nổ thành 500 (họ F08-15).
+    PORTAL_RATING_NOT_ELIGIBLE(1178, "Bạn chỉ có thể chấm sao cho công việc đã duyệt", HttpStatus.CONFLICT),
+    PORTAL_RATING_ALREADY_SUBMITTED(1179, "Bạn đã chấm sao cho công việc này rồi", HttpStatus.CONFLICT),
+
+    // msg#39 "Invalid period / Invalid brand" — MỘT thông báo cho cả hai kiểm scope (workspaceId/
+    // clientId ngoài phạm vi) cộng link raw không hợp lệ, đúng cách diagram viết (§3 cụm 4 decode).
+    PORTAL_REQUEST_SCOPE_INVALID(1180, "Kỳ làm việc hoặc thương hiệu không hợp lệ", HttpStatus.BAD_REQUEST),
+
+    // msg#41: DB create lỗi — nhánh alt riêng của diagram, không phải 500 chung chung không tên.
+    PORTAL_REQUEST_SUBMIT_FAILED(1181, "Không gửi được yêu cầu, vui lòng thử lại", HttpStatus.INTERNAL_SERVER_ERROR),
+
+    // D3 — OTP notifyEmail*, cùng khuôn GUEST_PIN_* của F08 D2 nhưng mã riêng: hai bảng khác nhau
+    // (ClientShareLink.notifyEmailCodeHash vs GuestEmailVerification), không dùng chung mã lỗi của F08.
+    PORTAL_NOTIFY_PIN_INVALID(1182, "Mã xác minh không đúng hoặc đã hết hạn", HttpStatus.BAD_REQUEST),
+    PORTAL_NOTIFY_PIN_TOO_MANY_ATTEMPTS(1183, "Bạn đã nhập sai quá số lần cho phép, vui lòng yêu cầu mã mới",
+            HttpStatus.TOO_MANY_REQUESTS),
+    PORTAL_NOTIFY_UNSUB_TOKEN_INVALID(1184, "Link hủy đăng ký không hợp lệ", HttpStatus.NOT_FOUND),
+
+    // Giai đoạn E3 — tài liệu + zip. Danh sách/link tải không tồn tại đều dùng lại PORTAL_LINK_UNAVAILABLE
+    // (allowDownload=false, tài liệu ngoài phạm vi, hoặc rỗng sau khi lọc phạm vi) — cùng nguyên tắc
+    // uniform failure của cả module, không mint mã riêng cho một biến thể "không có gì để tải".
+    //
+    // msg không vẽ nhánh lỗi dựng zip (không có sequence coverage) — 500 chung, lỗi thật nằm ở log kèm
+    // assetId để tra, khách không làm gì được với chi tiết I/O của R2.
+    PORTAL_DOCUMENT_ZIP_FAILED(1185, "Không dựng được file zip cho các tài liệu này", HttpStatus.INTERNAL_SERVER_ERROR);
 
     private final int code;
     private final String message;

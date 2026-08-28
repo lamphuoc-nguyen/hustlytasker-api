@@ -17,6 +17,11 @@
 //   review -> tenant: WorkspaceAccessService.verifyAccess cho mọi endpoint (IDOR-generic).
 // Cả hai đều là chiều ĐỌC. Không entity nào của review giữ @ManyToOne sang module khác — khoá thô
 // String, đúng tiền lệ Task.workspaceId của F05 R1.
+//
+// F09 E3 (2026-08-27): module này giờ CÓ expose NamedInterface — `entity`, `repository`, `storage`
+// (xem package-info riêng của từng gói). Trước đó module hoàn toàn đóng kín, và đó chính là lý do F09
+// B7/E3 phải hoãn (msg#10, tài liệu tải về). Mở đúng ba gói này, không hơn: `portal` chỉ cần đọc
+// ReviewAsset/ReviewVersion và gọi R2Storage, không cần comment/activity/share-link của review.
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 "tenant::entity",

@@ -250,4 +250,70 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     int settleGuestClientReview(@Param("id") String id,
                                  @Param("clientReview") String clientReview,
                                  @Param("terminalStatuses") java.util.Collection<String> terminalStatuses);
+
+    // F09 C2 (msg#21) — khách duyệt deliverable qua portal. "task.updateMany pin status+clientReview"
+    // là MỘT câu update nguyên tử, không phải hai CAS rời (khác F07's casUpdateClientReview, vốn tách
+    // riêng vì bridge của nó chạy ở một transaction khác với productLink cần ghi kèm — ở đây không có
+    // productLink nào để ghi). `expectedStatus` luôn là REVIEW_A5: guard msg#19 (đã duyệt) đã chặn
+    // COMPLETED/APPROVED ở tầng service TRƯỚC khi tới câu này, nên phase còn lại hợp lệ duy nhất là
+    // đúng A5 — đưa điều kiện đó vào WHERE là phòng thủ ở lớp thứ hai cho đúng tinh thần casClaim của
+    // F05, không phải suy đoán thêm. deadline=null theo TaskStatusCatalog.requiresNullDeadline(COMPLETED).
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.status = :status, t.clientReview = :clientReview, t.deadline = null, " +
+            "t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false " +
+            "AND t.status = :expectedStatus")
+    int casApproveByClient(@Param("id") String id,
+                            @Param("status") String status,
+                            @Param("clientReview") String clientReview,
+                            @Param("expectedVersion") int expectedVersion,
+                            @Param("expectedStatus") String expectedStatus);
+
+    // F09 C3 (msg#30) — khách yêu cầu chỉnh sửa. "qua cùng các gate như approve" (§3 cụm 3): cùng
+    // expectedStatus=REVIEW_A5 ở tầng service, cùng lý do trên. clientFeedback ghi kèm trong CÙNG câu
+    // — không tách riêng, để không có cửa sổ nào giữa "đổi status" và "ghi feedback" mà một request
+    // khác chen vào đọc thấy Revision nhưng feedback vẫn cũ.
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.status = :status, t.clientReview = :clientReview, " +
+            "t.clientFeedback = :clientFeedback, t.deadline = null, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false " +
+            "AND t.status = :expectedStatus")
+    int casRequestChangesByClient(@Param("id") String id,
+                                   @Param("status") String status,
+                                   @Param("clientReview") String clientReview,
+                                   @Param("clientFeedback") String clientFeedback,
+                                   @Param("expectedVersion") int expectedVersion,
+                                   @Param("expectedStatus") String expectedStatus);
+
+    /**
+     * F09 B7 (msg#9) — mọi Task mà một token client portal nhìn thấy.
+     *
+     * <p>Lọc theo <b>CẢ HAI</b> chiều của {@code ShareLinkScope}: {@code workspaceId} (msg#39 "period")
+     * và {@code clientId} ("brand"). Chỉ lọc một chiều là đủ để rò dữ liệu — một client có thể có Task
+     * nằm trong workspace của profile khác nếu dữ liệu legacy lệch, và ngược lại.
+     *
+     * <p><b>KHÔNG lọc {@code isArchived} ở đây, có chủ đích.</b> State diagram cho task đã huỷ hiện dưới
+     * dạng "tombstone" — nhưng chỉ khi khách ĐÃ từng hành động. Luật đó là của tầng hiển thị
+     * ({@code PortalDerive.isVisibleToClient}), không phải của câu query: nhét nó vào {@code WHERE} sẽ
+     * chôn một quy tắc sản phẩm vào JPQL nơi không ai đọc lại.
+     */
+    @Query("SELECT t FROM Task t "
+            + "WHERE t.workspaceId IN :workspaceIds AND t.clientId IN :clientIds "
+            + "ORDER BY t.createdAt DESC")
+    List<Task> findPortalTasksByWorkspaceIdIn(@Param("workspaceIds") java.util.Collection<String> workspaceIds,
+                                              @Param("clientIds") java.util.Collection<Integer> clientIds);
+
+    /**
+     * F09 C1 {@code findScopedTask} (msg#17) — probe pattern IDOR y hệt {@code findByIdAndWorkspaceId}:
+     * lọc CẢ HAI chiều của {@link xyz.hustlytasker.portal.service.ShareLinkScope} ngay trong WHERE, task
+     * thật của client/workspace khác và một {@code taskId} ngẫu nhiên trả về cùng {@code Optional.empty()}.
+     * Không lọc {@code isArchived} ở đây — cụm 2/3 tự kiểm archived qua CAS
+     * (F09 C2/C3), đúng khuôn "luật sản phẩm không nhét vào WHERE của câu đọc" mà B7 đã đặt cho
+     * {@code findPortalTasksByWorkspaceIdIn}.
+     */
+    Optional<Task> findByIdAndWorkspaceIdInAndClientIdIn(String id,
+                                                          java.util.Collection<String> workspaceIds,
+                                                          java.util.Collection<Integer> clientIds);
 }
