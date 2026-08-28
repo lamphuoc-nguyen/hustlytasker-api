@@ -212,4 +212,12 @@ public class R2StorageImpl implements R2Storage {
     public void deleteObject(String key) {
         s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
     }
+
+    @Override
+    public java.io.InputStream openObjectStream(String key) {
+        // ResponseInputStream tự stream byte về, KHÔNG tải cả object vào bộ nhớ trước — bắt buộc cho
+        // một video có thể nặng hàng GB. Đây là ngoại lệ duy nhất của bất biến "bytes never touch VPS",
+        // xem javadoc R2Storage.openObjectStream.
+        return s3.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build());
+    }
 }

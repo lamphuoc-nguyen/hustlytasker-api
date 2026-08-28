@@ -189,6 +189,24 @@
                 </exclusion>
             </exclusions>
         </dependency>
+
+        <!--
+          F09 Giai đoạn E (msg#52) — dựng PDF hoá đơn cho client portal.
+
+          GIẤY PHÉP là lý do chọn, không phải API: OpenPDF là fork của iText 4 dưới LGPL/MPL, nên KHÔNG
+          lây nhiễm sang mã nguồn đóng. iText 5/7 là AGPL — dùng trong một SaaS thương mại sẽ buộc phải
+          mở toàn bộ source, và đó là cái bẫy giấy phép phổ biến nhất khi chọn thư viện PDF cho Java.
+          Quyết định của user, 2026-08-27.
+
+          Cố ý KHÔNG dùng headless Chromium như bản legacy: nó phải cài trình duyệt lên VPS 2GB — đúng
+          thứ mà cả thiết kế "bytes never pass through the VPS" của F06 được dựng lên để tránh — tốn vài
+          trăm MB RAM mỗi lượt render và thêm một bề mặt tấn công.
+        -->
+        <dependency>
+            <groupId>com.github.librepdf</groupId>
+            <artifactId>openpdf</artifactId>
+            <version>2.0.3</version>
+        </dependency>
 	</dependencies>
     <dependencyManagement>
         <dependencies>
@@ -205,6 +223,25 @@
                 <version>2.54.2</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <!-- AWS SDK's apache5-client (kéo vào qua s3, xem <dependencies> ở trên) pin
+                 httpclient5/httpcore5 dính CVE >= 7.0 (CVE-2026-71290, CVE-2026-54399,
+                 CVE-2026-54428). Override thủ công tới bản đã vá cho tới khi AWS SDK BOM
+                 nâng cấp. Xem dependency-check report / CI job "OWASP Dependency-Check". -->
+            <dependency>
+                <groupId>org.apache.httpcomponents.client5</groupId>
+                <artifactId>httpclient5</artifactId>
+                <version>5.6.4</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.httpcomponents.core5</groupId>
+                <artifactId>httpcore5</artifactId>
+                <version>5.4.3</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.httpcomponents.core5</groupId>
+                <artifactId>httpcore5-h2</artifactId>
+                <version>5.4.3</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

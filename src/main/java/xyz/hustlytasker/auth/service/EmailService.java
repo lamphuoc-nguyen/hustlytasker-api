@@ -32,4 +32,8 @@ public interface EmailService {
      * đăng ký.
      */
     void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl);
+
+    /** F09 D3 — mã xác minh email đăng ký nhận thông báo trên client portal. Cùng khuôn PIN với
+     * {@link #sendGuestSubscriptionPin}, nhưng KHÔNG log mã (cùng lý do D8 của F08). */
+    void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName);
 }

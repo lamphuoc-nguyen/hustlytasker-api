@@ -28,6 +28,9 @@ public class RateLimitService {
     private static final int SHARE_UNLOCK_LIMIT_PER_MINUTE = 5;
     private static final int GUEST_IDENTITY_LIMIT_PER_MINUTE = 10;
     private static final int SHARE_GATE_LIMIT_PER_MINUTE = 60;
+    private static final int PORTAL_GATE_LIMIT_PER_MINUTE = 60;
+    private static final int PORTAL_INVOICE_PDF_LIMIT = 10;
+    private static final int PORTAL_INVOICE_PDF_WINDOW_SECONDS = 300;
     private static final int GUEST_COMMENT_LIMIT_PER_MINUTE = 10;
     private static final int GUEST_COMMENT_LIMIT_PER_HOUR = 60;
     private static final int GUEST_DECISION_LIMIT_PER_MINUTE = 5;
@@ -36,6 +39,24 @@ public class RateLimitService {
     private static final int GUEST_PIN_REQUEST_LIMIT_PER_HOUR = 5;
     private static final int GUEST_PIN_VERIFY_LIMIT_PER_MINUTE = 10;
     private static final int GUEST_UNSUBSCRIBE_LIMIT_PER_MINUTE = 20;
+    private static final int PORTAL_DECISION_LIMIT_PER_MINUTE = 10;
+    private static final int PORTAL_COMMENT_LIMIT_PER_MINUTE = 10;
+    private static final int PORTAL_COMMENT_LIMIT_PER_HOUR = 60;
+    private static final int PORTAL_REACTION_LIMIT_PER_MINUTE = 30;
+    private static final int PORTAL_RATING_LIMIT_PER_HOUR = 20;
+    private static final int PORTAL_REQUEST_SUBMIT_LIMIT_PER_HOUR = 20;
+    private static final int PORTAL_NOTIFY_PIN_REQUEST_LIMIT_PER_HOUR = 5;
+    private static final int PORTAL_NOTIFY_PIN_VERIFY_LIMIT_PER_MINUTE = 10;
+    private static final int PORTAL_NOTIFY_UNSUBSCRIBE_LIMIT_PER_MINUTE = 20;
+    // D3: ClientShareLink KHÔNG có cột đếm attempts (khác GuestEmailVerification.attempts của F08) —
+    // §1.1 cấm bịa cột schema không có chỗ chứa. Redis đứng vào chỗ đó, cửa sổ khớp TTL của chính mã PIN
+    // (ClientNotifySubscriptionServiceImpl.PIN_TTL_MINUTES) để một mã hết hạn cũng làm hết hạn luôn số
+    // lần đã thử của nó, không cộng dồn sang mã kế tiếp.
+    private static final int PORTAL_NOTIFY_PIN_MAX_ATTEMPTS = 5;
+    private static final int PORTAL_NOTIFY_PIN_ATTEMPT_WINDOW_MINUTES = 10;
+    private static final int PORTAL_DOCUMENT_LIST_LIMIT_PER_MINUTE = 60;
+    private static final int PORTAL_DOCUMENT_ZIP_LIMIT = 12;
+    private static final int PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS = 600;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -152,6 +173,34 @@ public class RateLimitService {
         return checkRateLimit("ratelimit:review:share-gate:" + ipAddress, SHARE_GATE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
+    // F09 B5 (msg#3 "limitDb per IP"): cổng của client portal. Bucket RIÊNG khỏi share-gate của F08 —
+    // hai không gian token khác nhau, và dùng chung bucket sẽ khiến một khách mở cả /r/{slug} lẫn
+    // /share/{token} tự ăn mòn hạn mức của chính mình.
+    //
+    // KEY THEO IP, không theo token: key theo token biến limiter thành đòn bẩy khoá-chéo (ai biết token
+    // là khoá được đúng khách hàng đó ra khỏi portal của họ) — cùng cái bẫy F08-4 đã tránh cho /gate.
+    //
+    // ⚠️ Vượt trần ở đây trả PORTAL_LINK_UNAVAILABLE (404), KHÔNG phải 429: diagram F09 xếp
+    // `rate-limited` vào đúng nhánh "uniform failure" với token sai/revoked/hết hạn (msg#4-5). Đây là
+    // chỗ F09 lệch khỏi F08 B3 (vốn trả 429 cho /unlock) một cách có chủ đích — xem javadoc
+    // ClientShareLinkAuthService.resolveShareToken. Cụm 5 (PDF hoá đơn, msg#48) thì ngược lại, vẫn 429.
+    public boolean isPortalGateAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:gate:" + ipAddress, PORTAL_GATE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // F09 cụm 5 (msg#48): "limitDb share-invoice-pdf 10/300s". Con số lấy nguyên văn từ diagram — chặt hơn
+    // hẳn /gate vì mỗi lần trượt vào nhánh render là một lượt dựng PDF, đắt hơn một lượt đọc DB nhiều bậc.
+    //
+    // ⚠️ KHÁC /gate một cách có chủ đích: vượt trần Ở ĐÂY trả **429 kèm Retry-After**, không phải 404.
+    // msg#48 vẽ đúng như vậy, và lý do đứng vững: tới được endpoint này nghĩa là token ĐÃ qua cổng, nên
+    // không còn gì để giấu — 429 chỉ nói "chậm lại", không tiết lộ hoá đơn nào tồn tại. Ngược lại ở
+    // /gate, một mã riêng cho rate-limit sẽ phân biệt được với token bịa. Hai hành vi khác nhau trên
+    // cùng một feature, cả hai đều theo diagram.
+    public boolean isPortalInvoicePdfAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:invoice-pdf:" + ipAddress,
+                PORTAL_INVOICE_PDF_LIMIT, Duration.ofSeconds(PORTAL_INVOICE_PDF_WINDOW_SECONDS));
+    }
+
     // F08 C1 msg#19: "limitDb 10/60s AND 60/3600s" — HAI cửa sổ, cả hai đều phải qua, nên là hai
     // method riêng chứ không phải một. Gộp lại thành một lời gọi sẽ chỉ tăng được MỘT trong hai bộ
     // đếm và cửa sổ còn lại không bao giờ chạm trần.
@@ -227,6 +276,93 @@ public class RateLimitService {
     public boolean isGuestUnsubscribeAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:review:guest-unsubscribe:ip:" + ipAddress,
                 GUEST_UNSUBSCRIBE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // F09 Giai đoạn C — cụm 2/3 (duyệt / yêu cầu sửa). Diagram không vẽ limiter riêng cho hai
+    // endpoint này (chỉ #3/#37/#48 nêu con số tường minh) — cùng tiền lệ isShareGateAllowed của F08:
+    // endpoint ghi DB ẩn danh mà diagram im lặng vẫn cần một limiter, không phải "diagram không nói
+    // thì bỏ qua". Key theo IP, không theo taskId hay token — lý do y hệt isGuestDecisionAllowed.
+    public boolean isPortalDecisionAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:decision:ip:" + ipAddress,
+                PORTAL_DECISION_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // C5 — bình luận/reaction cấp Task. Cùng hình dạng hai cửa sổ với isGuestCommentPerMinuteAllowed/
+    // PerHourAllowed của F08 (một cửa sổ ngắn chặn spam-click, một cửa sổ dài chặn script bền bỉ).
+    public boolean isPortalCommentPerMinuteAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:comment:min:ip:" + ipAddress,
+                PORTAL_COMMENT_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    public boolean isPortalCommentPerHourAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:comment:hour:ip:" + ipAddress,
+                PORTAL_COMMENT_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isPortalReactionAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:reaction:ip:" + ipAddress,
+                PORTAL_REACTION_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // D2 — chấm sao là one-shot per task (UNIQUE), nhưng limiter vẫn cần: token có thể chạm hàng chục
+    // task khác nhau trong phạm vi của nó, mỗi task chấm được đúng 1 lần không có nghĩa là không giới
+    // hạn được số LẦN GỌI endpoint.
+    public boolean isPortalRatingAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:rating:ip:" + ipAddress,
+                PORTAL_RATING_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // D1, msg#37 "rateLimit client-submit-request 20/h" — con số lấy nguyên văn diagram. Key theo IP,
+    // đúng khuôn mọi limiter khác của module này (portal:gate, portal:invoice-pdf) chứ không theo
+    // token: key theo token sẽ là đòn bẩy khoá-chéo, đúng cái bẫy F08-4 đã tránh cho /gate.
+    public boolean isPortalRequestSubmitAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:request-submit:ip:" + ipAddress,
+                PORTAL_REQUEST_SUBMIT_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // D3 — OTP notifyEmail*, cùng hình dạng hai khoá (email + IP) với isGuestPinRequestAllowedByEmail/
+    // ByIp của F08 D2 và cùng lý lẽ: khoá email chặn dội thư vào nạn nhân, khoá IP chặn quét hàng loạt.
+    public boolean isPortalNotifyPinRequestAllowedByEmail(String email) {
+        return checkRateLimit("ratelimit:portal:notify-pin-request:email:" + email,
+                PORTAL_NOTIFY_PIN_REQUEST_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isPortalNotifyPinRequestAllowedByIp(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:notify-pin-request:ip:" + ipAddress,
+                PORTAL_NOTIFY_PIN_REQUEST_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isPortalNotifyPinVerifyAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:notify-pin-verify:ip:" + ipAddress,
+                PORTAL_NOTIFY_PIN_VERIFY_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    public boolean isPortalNotifyUnsubscribeAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:notify-unsubscribe:ip:" + ipAddress,
+                PORTAL_NOTIFY_UNSUBSCRIBE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // D3 — thay cho cột attempts không tồn tại (xem hằng số ở trên). Key theo shareLinkId, KHÔNG theo
+    // IP: mỗi ClientShareLink chỉ có đúng một mã đang sống tại một thời điểm (notifyEmailCodeHash là
+    // scalar, không phải danh sách), nên trần "5 lần" phải gắn với CHÍNH cái mã đó, không phải với người
+    // gọi — nếu không, đổi IP là có thêm 5 lần đoán mới cho cùng một mã.
+    public boolean isPortalNotifyPinAttemptAllowed(String shareLinkId) {
+        return checkRateLimit("ratelimit:portal:notify-pin-attempt:" + shareLinkId,
+                PORTAL_NOTIFY_PIN_MAX_ATTEMPTS, Duration.ofMinutes(PORTAL_NOTIFY_PIN_ATTEMPT_WINDOW_MINUTES));
+    }
+
+    // E3 — liệt kê tài liệu / xin link tải. Diagram không vẽ số cho hai method này (không có sequence
+    // coverage cho ShareDocumentActions) — cùng tiền lệ isShareGateAllowed của F08: endpoint đọc DB ẩn
+    // danh vẫn cần một limiter dù diagram im lặng.
+    public boolean isPortalDocumentListAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:document-list:ip:" + ipAddress,
+                PORTAL_DOCUMENT_LIST_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // E3, DownloadZipRoute: "limitDb share-zip 12 per 600s" — con số lấy nguyên văn diagram.
+    public boolean isPortalDocumentZipAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:document-zip:ip:" + ipAddress,
+                PORTAL_DOCUMENT_ZIP_LIMIT, Duration.ofSeconds(PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {
