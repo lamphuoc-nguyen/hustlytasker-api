@@ -29,7 +29,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * F10 cụm 2 (msg#20-51). Xem javadoc {@link ClientRequestActionsService} và
+ * F10 cụm 2 (msg#22-52). Xem javadoc {@link ClientRequestActionsService} và
  * `F10_CLIENT_REQUEST_INBOX_CHECKLIST.md` §1 cho các quyết định A1-A6.
  */
 @Slf4j
@@ -39,7 +39,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
-    // msg#26 — inbox chỉ hiện những gì CHƯA xử lý; ACCEPTED/REJECTED "ẩn khỏi inbox" (msg#40/#51).
+    // msg#27 — inbox chỉ hiện những gì CHƯA xử lý; ACCEPTED/REJECTED "ẩn khỏi inbox" (msg#41/#52).
     private static final List<ClientRequestStatus> UNRESOLVED = List.of(
             ClientRequestStatus.NEW, ClientRequestStatus.REVIEWING);
 
@@ -51,7 +51,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
 
     @Override
     public Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId, Pageable pageable) {
-        // msg#21/#24-25 — verifyProfileAdminAccess đọc nghĩa đen là "ADMIN của Workspace này", cùng lời
+        // msg#24 (nhánh 403: msg#25-26) — verifyProfileAdminAccess đọc nghĩa đen là "ADMIN của Workspace này", cùng lời
         // gọi F04 createTask/F05 B2 toggleMarketplace đã dùng — không phải nguyên tắc truy cập mới.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
 
@@ -76,13 +76,13 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         Workspace workspace = loadActiveWorkspaceForAdmin(callerUserId, workspaceId);
         ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
 
-        // msg#33 — guard chỉ chặn "đã ACCEPTED", KHÔNG chặn "đã REJECTED": một yêu cầu bị từ chối vẫn
+        // msg#34 — guard chỉ chặn "đã ACCEPTED", KHÔNG chặn "đã REJECTED": một yêu cầu bị từ chối vẫn
         // duyệt được sau đó (checklist §1/§4 — hành vi thật của diagram, không phải lỗ hổng cần vá).
         if (request.getStatus() == ClientRequestStatus.ACCEPTED) {
             throw new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED);
         }
 
-        // msg#34 — A1: qua TaskService.createTask thật, không tự taskRepository.save(...), để
+        // msg#35 — A1: qua TaskService.createTask thật, không tự taskRepository.save(...), để
         // claimSource/version/TaskStatusCatalog.statusForAssignee(null)/dòng audit TASK_CREATE đều đến
         // từ đúng một chỗ đã sở hữu chúng. Chỉ port title/clientId/deadline — sequence không vẽ ánh xạ
         // field-by-field nào cho các trường intake dài (rawFootage/collectFile/bRoll/refs/submitFolder/
@@ -94,7 +94,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
                 .deadline(request.getDesiredDeadline())
                 .build());
 
-        // msg#37 — reviewedById/reviewedAt cùng lượt với taskId (A6's sibling: cả hai nhánh terminal đều
+        // msg#38 — reviewedById/reviewedAt cùng lượt với taskId (A6's sibling: cả hai nhánh terminal đều
         // ghi ai/khi nào xử lý, không chỉ nhánh accept).
         request.setStatus(ClientRequestStatus.ACCEPTED);
         request.setTaskId(task.getId());
@@ -126,15 +126,15 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         Workspace workspace = loadActiveWorkspaceForAdmin(callerUserId, workspaceId);
         ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
 
-        // msg#46 — cùng guard "đã ACCEPTED" như accept(), không phải "đã REJECTED" (§1/§4).
+        // msg#47 — cùng guard "đã ACCEPTED" như accept(), không phải "đã REJECTED" (§1/§4).
         if (request.getStatus() == ClientRequestStatus.ACCEPTED) {
             throw new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED);
         }
 
-        // msg#47 — sanitizeClientText, cùng hàm F09 D1 dùng cho title.
+        // msg#48 — sanitizeClientText, cùng hàm F09 D1 dùng cho title.
         request.setStatus(ClientRequestStatus.REJECTED);
         request.setRejectionNote(PortalTextSanitizer.sanitizeClientText(note));
-        // A6 — set cùng lượt với accept(), dù msg#48 chỉ nêu rejectionNote.
+        // A6 — set cùng lượt với accept(), dù msg#49 chỉ nêu rejectionNote.
         request.setReviewedById(callerUserId);
         request.setReviewedAt(LocalDateTime.now());
         requestRepository.save(request);
@@ -155,7 +155,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         return workspace;
     }
 
-    // msg#31/#44 — id + workspaceId + profileId, không bao giờ findById một mình (IDOR chuẩn của dự án).
+    // msg#32/#45 — id + workspaceId + profileId, không bao giờ findById một mình (IDOR chuẩn của dự án).
     private ClientTaskRequest loadForAction(String workspaceId, String profileId, String requestId) {
         return requestRepository.findByIdAndWorkspaceIdAndProfileId(requestId, workspaceId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_NOT_FOUND));

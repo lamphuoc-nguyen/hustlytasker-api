@@ -8,7 +8,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 /**
- * Body của {@code POST /api/v1/workspaces/{workspaceId}/client-requests/{requestId}/reject} — F10 msg#41-51.
+ * Body của {@code POST /api/v1/workspaces/{workspaceId}/client-requests/{requestId}/reject} — F10 msg#42-52.
  *
  * <p>{@code note} không {@code @NotBlank}: khác {@code RequestChangesRequest.feedback} (F09 C3, nơi diagram
  * đặt tên lỗi riêng {@code PORTAL_FEEDBACK_REQUIRED} cho trường hợp rỗng), sequence của F10 không vẽ nhánh

@@ -20,7 +20,7 @@ import xyz.hustlytasker.portal.dto.response.ClientRequestSummaryResponse;
 import xyz.hustlytasker.portal.service.ClientRequestActionsService;
 
 /**
- * F10 · Client request inbox, cụm 2 (msg#20-51) — phía ADMIN, khác hẳn {@link PortalController} (khách
+ * F10 · Client request inbox, cụm 2 (msg#22-52) — phía ADMIN, khác hẳn {@link PortalController} (khách
  * ẩn danh qua {@code /share/{token}}). Xác thực ở đây là {@code @AuthenticationPrincipal} + JWT, cùng
  * khuôn {@code TaskController}/{@code WorkspaceController}, không phải token trong path.
  */
@@ -32,7 +32,7 @@ public class ClientRequestAdminController {
     private final ClientRequestActionsService clientRequestActionsService;
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/client-requests")
-    @Operation(summary = "F10 msg#20-27: liệt kê yêu cầu chưa xử lý (NEW/REVIEWING) của Workspace (yêu cầu ADMIN+)")
+    @Operation(summary = "F10 msg#22-28: liệt kê yêu cầu chưa xử lý (NEW/REVIEWING) của Workspace (yêu cầu ADMIN+)")
     public ResponseEntity<ApiResponse<Page<ClientRequestSummaryResponse>>> list(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -53,7 +53,7 @@ public class ClientRequestAdminController {
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/client-requests/{requestId}/accept")
-    @Operation(summary = "F10 msg#28-40: duyệt yêu cầu — tạo Task mới (assigneeId null, Đang đợi giao) (yêu cầu ADMIN+)")
+    @Operation(summary = "F10 msg#29-41: duyệt yêu cầu — tạo Task mới (assigneeId null, Đang đợi giao) (yêu cầu ADMIN+)")
     public ResponseEntity<ApiResponse<ClientRequestAcceptResponse>> accept(
             @PathVariable String workspaceId,
             @PathVariable String requestId,
@@ -64,7 +64,7 @@ public class ClientRequestAdminController {
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/client-requests/{requestId}/reject")
-    @Operation(summary = "F10 msg#41-51: từ chối yêu cầu, kèm ghi chú tuỳ chọn (yêu cầu ADMIN+)")
+    @Operation(summary = "F10 msg#42-52: từ chối yêu cầu, kèm ghi chú tuỳ chọn (yêu cầu ADMIN+)")
     public ResponseEntity<ApiResponse<Void>> reject(
             @PathVariable String workspaceId,
             @PathVariable String requestId,
