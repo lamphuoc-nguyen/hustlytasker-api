@@ -718,4 +718,171 @@ class TaskMarketplaceIntegrationTest {
             assertEquals(0, reloaded.getVersion(), "version không được tăng khi UPDATE khớp 0 row");
         }
     }
+
+    // ---- N3 (OPEN_ITEMS): test sinh ra từ mutation sweep 2026-08-29 ----
+    //
+    // Sweep vô hiệu từng điều kiện của casClaim/casReturn bằng `(X OR t.id IS NOT NULL)` rồi đòi
+    // test đỏ. Mutant chứng-cho-harness (vô hiệu `t.id = :id`) ĐỎ, nên các mutant SỐNG dưới đây là
+    // lỗ hổng thật của bộ test chứ không phải harness không chạy. Mỗi test ở đây dựng đúng một row
+    // mà CHỈ điều kiện đang xét từ chối — mọi điều kiện còn lại đều thoả — nên nếu ai gỡ điều kiện
+    // đó khỏi WHERE thì đúng test này đỏ, không phải test khác đỏ hộ.
+    //
+    // Gọi thẳng repository (bỏ qua service) là có chủ đích, cùng khuôn
+    // casClaimRejectsWhenMarketplaceClosed_...: các guard này là lớp phòng thủ thứ hai, tồn tại
+    // CHÍNH VÌ tầng service đọc-rồi-ghi bằng 2 câu SQL rời. Test qua service không chứng minh được
+    // câu WHERE tự đứng vững.
+
+    /**
+     * Mutant C1 sống: vô hiệu `t.version = :expectedVersion` mà 44 test vẫn xanh. Điều kiện CAS lõi
+     * — cái duy nhất chặn "đọc cùng version rồi cùng ghi" — hoá ra không test nào canh riêng: mọi
+     * test đua khác đều bị `assigneeId IS NULL` chặn trước nên version không bao giờ là lý do thật.
+     * Row ở đây thoả TẤT CẢ điều kiện khác (chưa assignee, chưa archive, đúng status, chợ mở,
+     * workspace ACTIVE); chỉ version truyền vào là bản đã cũ — đúng cảnh task bị sửa (title/deadline)
+     * xen giữa lúc editor đọc danh sách và lúc bấm claim.
+     */
+    @Test
+    void casClaimRejectsAStaleVersion_evenWhenEveryOtherConditionIsSatisfied() {
+        Workspace ws = newWorkspace(true);
+        // Claimant phải là User CÓ THẬT. Nếu truyền một UUID bừa thì khi ai đó gỡ điều kiện đang xét,
+        // câu UPDATE khớp row và ngã vào FK Task_assigneeId_fkey — test vẫn đỏ, nhưng đỏ vì lỗi FK chứ
+        // không phải vì khẳng định của chính nó, và dòng assert bên dưới không bao giờ được chạy.
+        User claimant = newUser("n3_claim_stale_" + UUID.randomUUID());
+        addMember(ws, claimant, WorkspaceRole.MEMBER);
+        Task task = newWaitingTask(ws, "Stale version target");
+        int versionEditorSaw = task.getVersion();
+
+        // Ai đó sửa task sau khi editor đọc danh sách. `version` là cột THỦ CÔNG (Task cố ý không
+        // dùng @jakarta.persistence.Version — xem javadoc ở entity), nên phải tự tăng đúng như mọi
+        // câu update thật của repo làm; saveAndFlush() một mình sẽ KHÔNG tăng hộ.
+        task.setTitle("Đổi tên sau khi editor đã đọc");
+        task.setVersion(versionEditorSaw + 1);
+        taskRepository.saveAndFlush(task);
+        int versionNow = versionOf(task.getId());
+        assertNotEquals(versionEditorSaw, versionNow, "tiền đề của test: lần sửa phải làm tăng version");
+
+        int updatedRows = taskRepository.casClaim(
+                task.getId(),
+                claimant.getId(),
+                TaskStatusCatalog.ASSIGNED,
+                ClaimSource.MARKET,
+                java.time.LocalDateTime.now(),
+                versionEditorSaw,
+                TaskStatusCatalog.WAITING_FOR_ASSIGN
+        );
+
+        assertEquals(0, updatedRows, "version cũ phải chặn claim ngay trong câu UPDATE — đây là CAS lõi");
+        Task reloaded = taskRepository.findById(task.getId()).orElseThrow();
+        assertNull(reloaded.getAssigneeId(), "task không được có assignee sau lần casClaim bị chặn");
+        assertEquals(versionNow, reloaded.getVersion(), "version không được tăng khi UPDATE khớp 0 row");
+    }
+
+    /**
+     * Mutant C2 sống: vô hiệu `t.assigneeId IS NULL` mà 44 test vẫn xanh. Comment của casClaim nói
+     * điều kiện này để chặn "task đã có người nhận KỂ CẢ path quên tăng version" — nhưng chưa test
+     * nào dựng đúng row đó, vì task có assignee trong mọi test khác đều mang status "Nhận task", tức
+     * bị `t.status = :expectedStatus` chặn trước.
+     *
+     * Row ở đây là hình dạng lệch mà R5 mô tả: có assigneeId nhưng status vẫn "Đang đợi giao" (di sản
+     * hệ cũ, hoặc một path ghi assignee mà quên đổi status). Nếu chỉ còn `status` canh cửa thì row
+     * này claim được, và người claim mới ghi đè lên assignee đang có — mất dấu người đang làm.
+     */
+    @Test
+    void casClaimRejectsATaskThatAlreadyHasAnAssignee_evenWhenItsStatusStillSaysWaiting() {
+        Workspace ws = newWorkspace(true);
+        User incumbent = newUser("n3_incumbent_" + UUID.randomUUID());
+        // Xem ghi chú "claimant phải là User CÓ THẬT" ở test stale-version ngay trên.
+        User newcomer = newUser("n3_newcomer_" + UUID.randomUUID());
+        addMember(ws, newcomer, WorkspaceRole.MEMBER);
+        Task drifted = taskRepository.save(Task.builder()
+                .title("Có assignee nhưng status vẫn Đang đợi giao")
+                .workspaceId(ws.getId()).profileId(ws.getProfileId())
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
+                .assigneeId(incumbent.getId())
+                .isArchived(false).version(0).build());
+
+        int updatedRows = taskRepository.casClaim(
+                drifted.getId(),
+                newcomer.getId(),
+                TaskStatusCatalog.ASSIGNED,
+                ClaimSource.MARKET,
+                java.time.LocalDateTime.now(),
+                drifted.getVersion(),
+                TaskStatusCatalog.WAITING_FOR_ASSIGN
+        );
+
+        assertEquals(0, updatedRows, "assigneeId IS NULL phải tự chặn được, không cậy vào status");
+        Task reloaded = taskRepository.findById(drifted.getId()).orElseThrow();
+        assertEquals(incumbent.getId(), reloaded.getAssigneeId(), "không được ghi đè assignee đang có");
+        assertEquals(0, reloaded.getVersion(), "version không được tăng khi UPDATE khớp 0 row");
+    }
+
+    /**
+     * Mutant R1 sống: vô hiệu `t.version = :expectedVersion` trong casReturn mà 44 test vẫn xanh.
+     * casReturnRejectsArchivedOrMovedTask_... đã canh isArchived/status, nhưng nó truyền version
+     * ĐÚNG nên không nói gì về version; còn 3 test cửa sổ 10 phút thì dừng ở tầng service.
+     * Row ở đây thoả tất cả: đúng assignee, chưa archive, status "Nhận task" — chỉ version là bản cũ,
+     * đúng cảnh admin sửa task xen vào giữa lúc editor bấm return.
+     */
+    @Test
+    void casReturnRejectsAStaleVersion_evenWhenAssigneeAndStatusStillMatch() {
+        Workspace ws = newWorkspace(true);
+        User editor = newUser("n3_ret_stale_" + UUID.randomUUID());
+        addMember(ws, editor, WorkspaceRole.MEMBER);
+        Task task = claimedFromMarket(ws, editor, TaskStatusCatalog.ASSIGNED, false);
+        int versionEditorSaw = task.getVersion();
+
+        task.setTitle("Admin sửa xen vào giữa");
+        task.setVersion(versionEditorSaw + 1);
+        taskRepository.saveAndFlush(task);
+
+        int updatedRows = taskRepository.casReturn(
+                task.getId(),
+                TaskStatusCatalog.WAITING_FOR_ASSIGN,
+                ClaimSource.ADMIN,
+                editor.getId(),
+                TaskStatusCatalog.ASSIGNED,
+                versionEditorSaw
+        );
+
+        assertEquals(0, updatedRows, "version cũ phải chặn return ngay trong câu UPDATE");
+        Task reloaded = taskRepository.findById(task.getId()).orElseThrow();
+        assertEquals(editor.getId(), reloaded.getAssigneeId(), "assignee không được xoá khi UPDATE khớp 0 row");
+        assertEquals(versionEditorSaw + 1, reloaded.getVersion(), "version không được tăng khi UPDATE khớp 0 row");
+    }
+
+    /**
+     * Mutant R2 sống: vô hiệu `t.assigneeId = :expectedAssigneeId` trong casReturn mà 44 test vẫn
+     * xanh. Đây đúng là điều kiện mà comment của casReturn nói được đưa VÀO WHERE có chủ đích, thay
+     * cho ghi chú cũ của A4 ("guard caller phải là assignee nằm NGOÀI CAS, version tự lo hộ" — "đúng
+     * nhưng mong manh") — nhưng chưa test nào chứng minh nó tự đứng được: các test IDOR của E1 đều bị
+     * guard ở tầng service chặn trước khi chạm tới câu UPDATE.
+     *
+     * Row ở đây thoả TẤT CẢ điều kiện khác (đúng version, chưa archive, status "Nhận task"); chỉ
+     * assignee thật là người khác. Nếu điều kiện này biến mất thì editor A trả được task của editor B
+     * và ném nó ngược vào phiên chợ.
+     */
+    @Test
+    void casReturnRejectsSomebodyElsesTask_evenWhenVersionAndStatusMatch() {
+        Workspace ws = newWorkspace(true);
+        User owner = newUser("n3_ret_owner_" + UUID.randomUUID());
+        User intruder = newUser("n3_ret_intruder_" + UUID.randomUUID());
+        addMember(ws, owner, WorkspaceRole.MEMBER);
+        addMember(ws, intruder, WorkspaceRole.MEMBER);
+        Task task = claimedFromMarket(ws, owner, TaskStatusCatalog.ASSIGNED, false);
+
+        int updatedRows = taskRepository.casReturn(
+                task.getId(),
+                TaskStatusCatalog.WAITING_FOR_ASSIGN,
+                ClaimSource.ADMIN,
+                intruder.getId(),
+                TaskStatusCatalog.ASSIGNED,
+                task.getVersion()
+        );
+
+        assertEquals(0, updatedRows, "assigneeId phải tự chặn được trong câu UPDATE, không cậy vào guard ở service");
+        Task reloaded = taskRepository.findById(task.getId()).orElseThrow();
+        assertEquals(owner.getId(), reloaded.getAssigneeId(), "task phải còn nguyên assignee thật");
+        assertEquals(TaskStatusCatalog.ASSIGNED, reloaded.getStatus(), "status không được đổi khi UPDATE khớp 0 row");
+        assertEquals(0, reloaded.getVersion(), "version không được tăng khi UPDATE khớp 0 row");
+    }
 }

@@ -33,5 +33,49 @@ logs/
 .vscode/
 ### production ###
 .env
-.txt
-.md
+
+### TÀI LIỆU NỘI BỘ — CỐ Ý KHÔNG ĐẨY LÊN GITHUB (quyết định của chủ repo, 2026-08-29) ###
+# Mọi tài liệu quy trình của dự án nằm ở .md tại thư mục gốc: checklist Fxx, PROJECT_STATE,
+# OPEN_ITEMS, HISTORY_WORK_LOG, HISTORY_CODE_REVIEWS, WALKTHROUGH, NEON_*_RUNBOOK. Chúng là
+# ghi chép nội bộ, không phải sản phẩm bàn giao — giữ trên máy, không public.
+#
+# ĐÃ LÀM GÌ ĐỂ ĐIỀU NÀY THÀNH THẬT (gitignore một mình KHÔNG đủ):
+#   3 commit chưa push (F10 / F11+F12 / docs) đã được viết lại để cây của chúng không còn .md.
+#   Nếu chỉ thêm dòng `*.md` này mà không viết lại, commit `e992870` vẫn THÊM 18 file .md và
+#   chúng sẽ nằm vĩnh viễn trong lịch sử GitHub dù bản mới nhất đã xoá.
+#   Đối chiếu sau khi viết lại: tree của src/ TRÙNG HASH tuyệt đối, 511 file non-.md giống hệt.
+#   Branch backup: `backup/pre-md-untrack`.
+#
+# NGOẠI LỆ CÒN LẠI, ĐÃ BIẾT: `checklist-migration-security-spring.md` vẫn nằm trong lịch sử của
+# 7 branch remote (vào từ `b79bad5`, commit thứ 4/26). Gỡ khỏi lịch sử sẽ phải viết lại 28-32
+# commit và force-push cả 7 branch — đã cân nhắc và CHỌN KHÔNG LÀM: file không chứa secret nào
+# (quét 28 giá trị trong .env: 0 hit), nên rủi ro thật bằng không. Từ HEAD trở đi nó không còn.
+#
+# HỆ QUẢ PHẢI NHỚ: `git add .` sẽ bỏ qua mọi .md, kể cả checklist của feature MỚI (F13_*.md).
+# Đó là điều mong muốn ở đây — nhưng nếu sau này cần public một tài liệu (README.md chẳng hạn)
+# thì phải thêm dòng phủ định, ví dụ: !README.md
+*.md
+
+### Rác sinh ra bởi công cụ — liệt kê ĐÍCH DANH ###
+# Cố ý KHÔNG dùng `*.txt`: một LICENSE.txt hay fixture test sau này sẽ biến mất không dấu vết.
+# Rác mới thì thêm một dòng tên đích danh vào đây.
+# (Bản 2026-08-29 viết `.txt` trần — vô tác dụng, vì git đọc đó là TÊN file chứ không phải
+#  phần mở rộng; `git check-ignore -v structure.txt` khi đó không khớp gì.)
+structure.txt
+effective-pom
+
+### 9.7 MB — bản gốc ở E:\Work\HustlyTasker\drive\01-diagrams\ (xem PROJECT_STATE §7.0) ###
+diagram-explorer.html
+
+### Công cụ nội bộ, cùng lý do với khối *.md ở trên (quyết định của chủ repo, 2026-08-29) ###
+# Script vận hành/kiểm thử chỉ chạy trên máy, không phải sản phẩm bàn giao:
+#   scripts/neon_preflight_check.sql   — tiền kiểm cutover Neon (OPEN_ITEMS G2)
+#   scripts/mutation/cas_mutation.py   — mutation test cho casClaim/casReturn (OPEN_ITEMS N3)
+#
+# CẢNH BÁO GIỐNG HỆT KHỐI *.md: dòng này KHÔNG gỡ được thứ ĐÃ tracked.
+# `scripts/neon_preflight_check.sql` đã nằm trong lịch sử từ trước, nên nó vẫn được git theo dõi và
+# vẫn lên GitHub như thường dù có dòng dưới đây. Muốn nó thật sự biến mất khỏi bản mới nhất thì phải
+# gỡ khỏi index bằng tay:  git rm --cached scripts/neon_preflight_check.sql
+# (và nếu cần sạch cả lịch sử thì phải viết lại commit — xem tiền lệ ở khối *.md bên trên).
+# File chưa từng được commit — như scripts/mutation/ — thì dòng dưới chặn được ngay.
+scripts/

@@ -57,6 +57,9 @@ public class RateLimitService {
     private static final int PORTAL_DOCUMENT_LIST_LIMIT_PER_MINUTE = 60;
     private static final int PORTAL_DOCUMENT_ZIP_LIMIT = 12;
     private static final int PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS = 600;
+    private static final int CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR = 100;
+    private static final int TASK_COMMENT_ACTION_LIMIT_PER_HOUR = 200;
+    private static final int NOTIFICATION_UNSUBSCRIBE_LIMIT_PER_MINUTE = 20;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -363,6 +366,40 @@ public class RateLimitService {
     public boolean isPortalDocumentZipAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:portal:document-zip:ip:" + ipAddress,
                 PORTAL_DOCUMENT_ZIP_LIMIT, Duration.ofSeconds(PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS));
+    }
+
+    // F10 A4 (2026-08-28, AskUserQuestion): sequence không vẽ limiter nào cho accept/reject, nhưng
+    // đây là hành động ADMIN+ có tác dụng phụ thật (accept tạo Task) — cùng tiền lệ isTaskCreateAllowed/
+    // isMarketplaceToggleAllowed. Key theo userId (người bấm nút), không theo workspaceId: đây là hành
+    // vi của một admin cụ thể, khác isMarketplaceToggleAllowed vốn cố ý áp trần cho cả team.
+    public boolean isClientRequestActionAllowed(String userId) {
+        return checkRateLimit("ratelimit:portal:client-request-action:" + userId,
+                CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F11 (2026-08-28): sequence không vẽ limiter nào cho create/edit/delete/react/assign/resolve/reopen —
+    // cùng khoảng trống diagram mà isTaskCreateAllowed/isClientRequestActionAllowed đã lấp trước đó, không
+    // phải "diagram im lặng thì bỏ qua". Key theo userId (người bấm nút), một bucket dùng chung cho mọi
+    // hành động comment thay vì tách theo từng loại: đây là các thao tác rẻ như nhau (một INSERT/UPDATE
+    // trên TaskComment), không có lý do sản phẩm nào để cho phép chênh lệch giữa "gõ 200 comment/giờ" và
+    // "resolve 200 action item/giờ".
+    public boolean isTaskCommentActionAllowed(String userId) {
+        return checkRateLimit("ratelimit:portal:task-comment-action:" + userId,
+                TASK_COMMENT_ACTION_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F12 msg#69-71 — endpoint huỷ nhận email: công khai, không session, xác thực bằng JWT trong query string.
+    // Key theo IP (không có userId trước khi token được verify), cùng hình dạng và cùng con số với
+    // isGuestUnsubscribeAllowed/isPortalNotifyUnsubscribeAllowed — ba đường huỷ đăng ký của ba loại người
+    // nhận khác nhau, không có lý do để cái này khắt khe hay dễ dãi hơn hai cái kia.
+    //
+    // Đây là chống DÒ CHỮ KÝ hàng loạt, không phải chống lạm dụng: thứ một token hợp lệ mở ra chỉ là tắt
+    // email của chính chủ nhân nó. Ngưỡng vì thế rộng tay — chặn nhầm một người đang cố thoát khỏi hộp thư
+    // là đúng cái sai mà F08 đã ghi lại (khoá đường huỷ nhận thư của người ngoài tổ chức thì thứ còn lại cho
+    // họ là nút báo spam).
+    public boolean isNotificationUnsubscribeAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:notification:unsubscribe:ip:" + ipAddress,
+                NOTIFICATION_UNSUBSCRIBE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {
