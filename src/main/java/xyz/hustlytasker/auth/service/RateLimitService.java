@@ -59,6 +59,7 @@ public class RateLimitService {
     private static final int PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS = 600;
     private static final int CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR = 100;
     private static final int TASK_COMMENT_ACTION_LIMIT_PER_HOUR = 200;
+    private static final int NOTIFICATION_UNSUBSCRIBE_LIMIT_PER_MINUTE = 20;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -385,6 +386,20 @@ public class RateLimitService {
     public boolean isTaskCommentActionAllowed(String userId) {
         return checkRateLimit("ratelimit:portal:task-comment-action:" + userId,
                 TASK_COMMENT_ACTION_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F12 msg#69-71 — endpoint huỷ nhận email: công khai, không session, xác thực bằng JWT trong query string.
+    // Key theo IP (không có userId trước khi token được verify), cùng hình dạng và cùng con số với
+    // isGuestUnsubscribeAllowed/isPortalNotifyUnsubscribeAllowed — ba đường huỷ đăng ký của ba loại người
+    // nhận khác nhau, không có lý do để cái này khắt khe hay dễ dãi hơn hai cái kia.
+    //
+    // Đây là chống DÒ CHỮ KÝ hàng loạt, không phải chống lạm dụng: thứ một token hợp lệ mở ra chỉ là tắt
+    // email của chính chủ nhân nó. Ngưỡng vì thế rộng tay — chặn nhầm một người đang cố thoát khỏi hộp thư
+    // là đúng cái sai mà F08 đã ghi lại (khoá đường huỷ nhận thư của người ngoài tổ chức thì thứ còn lại cho
+    // họ là nút báo spam).
+    public boolean isNotificationUnsubscribeAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:notification:unsubscribe:ip:" + ipAddress,
+                NOTIFICATION_UNSUBSCRIBE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

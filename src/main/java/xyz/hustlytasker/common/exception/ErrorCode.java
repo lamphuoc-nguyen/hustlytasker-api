@@ -342,7 +342,24 @@ public enum ErrorCode {
     PORTAL_TASK_COMMENT_ACTION_NOT_OPEN(1191, "Bình luận này chưa được giao việc", HttpStatus.CONFLICT),
 
     // reopenTaskComment gọi trên một bình luận chưa từng resolve (actionResolvedAt null).
-    PORTAL_TASK_COMMENT_ACTION_NOT_RESOLVED(1192, "Bình luận này chưa được đánh dấu hoàn thành", HttpStatus.CONFLICT);
+    PORTAL_TASK_COMMENT_ACTION_NOT_RESOLVED(1192, "Bình luận này chưa được đánh dấu hoàn thành", HttpStatus.CONFLICT),
+
+    // F12 · Notifications. "Không tìm thấy" đồng nhất cho id sai HOẶC thông báo của người khác
+    // (NotificationRepository.findByIdAndUserId trả rỗng cho cả hai) — đúng nguyên tắc IDOR chung của dự án,
+    // cùng khuôn PORTAL_TASK_COMMENT_NOT_FOUND của F11.
+    NOTIFICATION_NOT_FOUND(1193, "Không tìm thấy thông báo này", HttpStatus.NOT_FOUND),
+
+    // msg#69-70 — link huỷ nhận email hỏng vì BẤT KỲ lý do nào (sai chữ ký, hết hạn, sai claim purpose).
+    // Một mã duy nhất là có chủ ý: xem javadoc NotificationUnsubscribeTokenUtil.verify.
+    //
+    // ⚠️ Giai đoạn B CỐ Ý KHÔNG mint hai mã mà checklist Giai đoạn A dự kiến ("digest mode không hợp lệ"
+    // msg#43 và "quiet hours ngoài 0-23" msg#44). Cả hai nhánh alt đó được chặn trọn vẹn bởi bean validation
+    // trên UpdateNotificationPreferenceRequest (@Pattern / @Min @Max), không có bước xử lý nào sau đó có thể
+    // làm giá trị hợp lệ trở thành không hợp lệ — khác PORTAL_COMMENT_BODY_REQUIRED của F09, nơi @NotBlank và
+    // mã lỗi kiểm HAI thứ khác nhau (body rỗng lúc gửi, và body rỗng SAU khi sanitize). Mint mã ở đây sẽ tạo
+    // ra hằng số không bao giờ được ném. Ghi lại thay vì lặng lẽ bỏ.
+    NOTIFICATION_UNSUBSCRIBE_TOKEN_INVALID(1194, "Link huỷ nhận email không hợp lệ hoặc đã hết hạn",
+            HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
