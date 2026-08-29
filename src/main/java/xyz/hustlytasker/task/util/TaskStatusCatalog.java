@@ -49,8 +49,11 @@ public final class TaskStatusCatalog {
     // chuỗi thật không có tiền tố "A5 ". Bản trước ghi "A2 Đã nộp video (nội bộ)"/"A3"/"A4"/"A6"/"A7"
     // là sai cả 6: `CLIENT_FACING` khi đó khoá trên một chuỗi không row nào mang, nên guard "chỉ admin
     // được đẩy sang status client-facing" (H3 + HT-016) coi như không tồn tại cho status đó.
-    // TODO(F06): đối chiếu lần cuối bằng `SELECT DISTINCT status FROM "Task"` trên DB thật trước khi
-    // Review module bắt đầu GHI các giá trị này.
+    // Việc đối chiếu `SELECT DISTINCT status FROM "Task"` trên DB thật mà chỗ này từng ghi TODO(F06)
+    // ĐÃ CHẠY 2026-08-25, trước khi F07 bắt đầu ghi status Review; kết quả nằm trong V7 (nó tìm ra
+    // đúng 1 row chính tả cũ — xem CANCELLED_LEGACY ở trên) nên đừng chạy lại. Phần CÒN nợ của lượt
+    // đó không phải query nữa mà là 1 row 'HIDDEN' chưa ai giải thích, khiến CHECK của V7 vẫn
+    // NOT VALID — OPEN_ITEMS G5. KHÔNG được tự thêm 'HIDDEN' vào VALID để chữa.
     public static final String REVIEW_A2 = "Đã nộp video (nội bộ)";
     public static final String REVIEW_A3 = "Đang sửa feedback (nội bộ)";
     public static final String REVIEW_A4 = "Đã sửa feedback (nội bộ)";
@@ -58,7 +61,7 @@ public final class TaskStatusCatalog {
     public static final String REVIEW_A6 = "Đã nhận feedback (khách)";
     public static final String REVIEW_A7 = "Đã sửa feedback (khách)";
 
-    // 14 giá trị: 7 status lõi F04 + 1 legacy + 6 status Review.
+    // 15 giá trị: 7 status lõi F04 + 2 legacy (ASSIGNED_LEGACY, CANCELLED_LEGACY) + 6 status Review.
     public static final Set<String> VALID = Set.of(
             WAITING_FOR_ASSIGN,
             ASSIGNED,

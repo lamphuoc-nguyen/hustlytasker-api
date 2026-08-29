@@ -1,0 +1,163 @@
+package xyz.hustlytasker.portal.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.portal.dto.response.ClientRequestAcceptResponse;
+import xyz.hustlytasker.portal.dto.response.ClientRequestSummaryResponse;
+import xyz.hustlytasker.portal.entity.ClientRequestStatus;
+import xyz.hustlytasker.portal.entity.ClientTaskRequest;
+import xyz.hustlytasker.portal.repository.ClientTaskRequestRepository;
+import xyz.hustlytasker.portal.service.ClientRequestActionsService;
+import xyz.hustlytasker.portal.util.PortalTextSanitizer;
+import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
+import xyz.hustlytasker.task.dto.response.TaskResponse;
+import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * F10 cụm 2 (msg#22-52). Xem javadoc {@link ClientRequestActionsService} và
+ * `F10_CLIENT_REQUEST_INBOX_CHECKLIST.md` §1 cho các quyết định A1-A6.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ClientRequestActionsServiceImpl implements ClientRequestActionsService {
+
+    private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
+
+    // msg#27 — inbox chỉ hiện những gì CHƯA xử lý; ACCEPTED/REJECTED "ẩn khỏi inbox" (msg#41/#52).
+    private static final List<ClientRequestStatus> UNRESOLVED = List.of(
+            ClientRequestStatus.NEW, ClientRequestStatus.REVIEWING);
+
+    private final ClientTaskRequestRepository requestRepository;
+    private final WorkspaceRepository workspaceRepository;
+    private final WorkspaceAccessService workspaceAccessService;
+    private final TaskService taskService;
+    private final RateLimitService rateLimitService;
+
+    @Override
+    public Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId, Pageable pageable) {
+        // msg#24 (nhánh 403: msg#25-26) — verifyProfileAdminAccess đọc nghĩa đen là "ADMIN của Workspace này", cùng lời
+        // gọi F04 createTask/F05 B2 toggleMarketplace đã dùng — không phải nguyên tắc truy cập mới.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+
+        return requestRepository.findByWorkspaceIdAndStatusIn(workspaceId, UNRESOLVED, pageable)
+                .map(ClientRequestSummaryResponse::fromEntity);
+    }
+
+    @Override
+    public long unreadCount(String callerUserId, String workspaceId) {
+        // A3 — cùng guard với list(), không đọc lộ số lượng cho người ngoài workspace.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        return requestRepository.countByWorkspaceIdAndStatusIn(workspaceId, UNRESOLVED);
+    }
+
+    @Override
+    @Transactional
+    public ClientRequestAcceptResponse accept(String callerUserId, String workspaceId, String requestId) {
+        if (!rateLimitService.isClientRequestActionAllowed(callerUserId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        Workspace workspace = loadActiveWorkspaceForAdmin(callerUserId, workspaceId);
+        ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
+
+        // msg#34 — guard chỉ chặn "đã ACCEPTED", KHÔNG chặn "đã REJECTED": một yêu cầu bị từ chối vẫn
+        // duyệt được sau đó (checklist §1/§4 — hành vi thật của diagram, không phải lỗ hổng cần vá).
+        if (request.getStatus() == ClientRequestStatus.ACCEPTED) {
+            throw new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED);
+        }
+
+        // msg#35 — A1: qua TaskService.createTask thật, không tự taskRepository.save(...), để
+        // claimSource/version/TaskStatusCatalog.statusForAssignee(null)/dòng audit TASK_CREATE đều đến
+        // từ đúng một chỗ đã sở hữu chúng. Chỉ port title/clientId/deadline — sequence không vẽ ánh xạ
+        // field-by-field nào cho các trường intake dài (rawFootage/collectFile/bRoll/refs/submitFolder/
+        // script/notes/videoList/desiredType), nên bản đầu này KHÔNG đoán một ánh xạ mà không ai vẽ ra
+        // (rule 1.1) — flagged trong checklist Giai đoạn C, không phải một thiếu sót âm thầm.
+        TaskResponse task = taskService.createTask(callerUserId, workspaceId, CreateTaskRequest.builder()
+                .title(request.getTitle())
+                .clientId(request.getClientId())
+                .deadline(request.getDesiredDeadline())
+                .build());
+
+        // msg#38 — reviewedById/reviewedAt cùng lượt với taskId (A6's sibling: cả hai nhánh terminal đều
+        // ghi ai/khi nào xử lý, không chỉ nhánh accept).
+        request.setStatus(ClientRequestStatus.ACCEPTED);
+        request.setTaskId(task.getId());
+        request.setReviewedById(callerUserId);
+        request.setReviewedAt(LocalDateTime.now());
+        requestRepository.save(request);
+
+        AUDIT_LOG.info("event=PORTAL_CLIENT_REQUEST_ACCEPTED requestId={} taskId={} workspaceId={} userId={}",
+                request.getId(), task.getId(), workspaceId, callerUserId);
+
+        // A5 — sequence không vẽ bước thông báo lại cho khách; Client chưa có email/đăng nhập (cùng
+        // ranh giới notifyGuestsOfAsset của F07). TODO(F15?): gửi thông báo accept/reject cho khách khi
+        // kênh đó tồn tại.
+
+        return ClientRequestAcceptResponse.builder()
+                .requestId(request.getId())
+                .taskId(task.getId())
+                .success(true)
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public void reject(String callerUserId, String workspaceId, String requestId, String note) {
+        if (!rateLimitService.isClientRequestActionAllowed(callerUserId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        Workspace workspace = loadActiveWorkspaceForAdmin(callerUserId, workspaceId);
+        ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
+
+        // msg#47 — cùng guard "đã ACCEPTED" như accept(), không phải "đã REJECTED" (§1/§4).
+        if (request.getStatus() == ClientRequestStatus.ACCEPTED) {
+            throw new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED);
+        }
+
+        // msg#48 — sanitizeClientText, cùng hàm F09 D1 dùng cho title.
+        request.setStatus(ClientRequestStatus.REJECTED);
+        request.setRejectionNote(PortalTextSanitizer.sanitizeClientText(note));
+        // A6 — set cùng lượt với accept(), dù msg#49 chỉ nêu rejectionNote.
+        request.setReviewedById(callerUserId);
+        request.setReviewedAt(LocalDateTime.now());
+        requestRepository.save(request);
+
+        AUDIT_LOG.info("event=PORTAL_CLIENT_REQUEST_REJECTED requestId={} workspaceId={} userId={}",
+                request.getId(), workspaceId, callerUserId);
+    }
+
+    private Workspace loadActiveWorkspaceForAdmin(String callerUserId, String workspaceId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        // F04-8/F05 B2/F08 F6's lesson lặp lại lần thứ tư: verifyAccess đọc WorkspaceMember, không bao
+        // giờ tự load Workspace — thiếu dòng này thì một workspace đã trashed vẫn nhận task mới.
+        if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
+        return workspace;
+    }
+
+    // msg#32/#45 — id + workspaceId + profileId, không bao giờ findById một mình (IDOR chuẩn của dự án).
+    private ClientTaskRequest loadForAction(String workspaceId, String profileId, String requestId) {
+        return requestRepository.findByIdAndWorkspaceIdAndProfileId(requestId, workspaceId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_NOT_FOUND));
+    }
+}

@@ -313,7 +313,53 @@ public enum ErrorCode {
     //
     // msg không vẽ nhánh lỗi dựng zip (không có sequence coverage) — 500 chung, lỗi thật nằm ở log kèm
     // assetId để tra, khách không làm gì được với chi tiết I/O của R2.
-    PORTAL_DOCUMENT_ZIP_FAILED(1185, "Không dựng được file zip cho các tài liệu này", HttpStatus.INTERNAL_SERVER_ERROR);
+    PORTAL_DOCUMENT_ZIP_FAILED(1185, "Không dựng được file zip cho các tài liệu này", HttpStatus.INTERNAL_SERVER_ERROR),
+
+    // F10 · Client request inbox. msg#33/#46 — 404 đồng nhất cho id sai, workspaceId sai, hoặc
+    // profileId không khớp (đúng nguyên tắc IDOR chung của dự án: không phân biệt "không tồn tại" với
+    // "ngoài phạm vi" qua response).
+    PORTAL_CLIENT_REQUEST_NOT_FOUND(1186, "Không tìm thấy yêu cầu này", HttpStatus.NOT_FOUND),
+
+    // msg#34/#47 — guard chỉ chặn khi ĐÃ ACCEPTED (không chặn khi đã REJECTED, xem checklist §1/§4:
+    // một yêu cầu bị từ chối vẫn có thể được duyệt sau đó, đây là hành vi thật của diagram, không phải lỗi).
+    PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED(1187, "Yêu cầu này đã được duyệt trước đó", HttpStatus.CONFLICT),
+
+    // F11 · Task comments (staff). "Không tìm thấy" đồng nhất cho id sai, comment đã xoá mềm, hoặc comment
+    // có thật nhưng thuộc task/workspace khác — cùng nguyên tắc IDOR chung của dự án (không phân biệt qua
+    // response, đúng khuôn PORTAL_CLIENT_REQUEST_NOT_FOUND của F10). Bình luận rỗng-sau-sanitize dùng lại
+    // PORTAL_COMMENT_BODY_REQUIRED (1177) của F09 — cùng ý nghĩa, không mint mã trùng cho một endpoint khác.
+    PORTAL_TASK_COMMENT_NOT_FOUND(1188, "Không tìm thấy bình luận này", HttpStatus.NOT_FOUND),
+
+    // msg#17 — parentId trỏ tới một bình luận không tồn tại, đã xoá mềm, hoặc thuộc task khác.
+    PORTAL_TASK_COMMENT_PARENT_INVALID(1189, "Bình luận gốc không tồn tại", HttpStatus.BAD_REQUEST),
+
+    // assignTaskComment: assigneeUserId không phải thành viên của đúng workspace chứa Task này (diagram:
+    // "giao cho assigneeUserId thuộc workspace").
+    PORTAL_TASK_COMMENT_ASSIGNEE_INVALID(1190, "Người được giao không thuộc workspace này", HttpStatus.BAD_REQUEST),
+
+    // resolveTaskComment gọi trên một bình luận chưa từng giao việc, hoặc đã bị bỏ giao (actionAssignedToId
+    // null) — không có "action item mở" nào để đóng.
+    PORTAL_TASK_COMMENT_ACTION_NOT_OPEN(1191, "Bình luận này chưa được giao việc", HttpStatus.CONFLICT),
+
+    // reopenTaskComment gọi trên một bình luận chưa từng resolve (actionResolvedAt null).
+    PORTAL_TASK_COMMENT_ACTION_NOT_RESOLVED(1192, "Bình luận này chưa được đánh dấu hoàn thành", HttpStatus.CONFLICT),
+
+    // F12 · Notifications. "Không tìm thấy" đồng nhất cho id sai HOẶC thông báo của người khác
+    // (NotificationRepository.findByIdAndUserId trả rỗng cho cả hai) — đúng nguyên tắc IDOR chung của dự án,
+    // cùng khuôn PORTAL_TASK_COMMENT_NOT_FOUND của F11.
+    NOTIFICATION_NOT_FOUND(1193, "Không tìm thấy thông báo này", HttpStatus.NOT_FOUND),
+
+    // msg#69-70 — link huỷ nhận email hỏng vì BẤT KỲ lý do nào (sai chữ ký, hết hạn, sai claim purpose).
+    // Một mã duy nhất là có chủ ý: xem javadoc NotificationUnsubscribeTokenUtil.verify.
+    //
+    // ⚠️ Giai đoạn B CỐ Ý KHÔNG mint hai mã mà checklist Giai đoạn A dự kiến ("digest mode không hợp lệ"
+    // msg#43 và "quiet hours ngoài 0-23" msg#44). Cả hai nhánh alt đó được chặn trọn vẹn bởi bean validation
+    // trên UpdateNotificationPreferenceRequest (@Pattern / @Min @Max), không có bước xử lý nào sau đó có thể
+    // làm giá trị hợp lệ trở thành không hợp lệ — khác PORTAL_COMMENT_BODY_REQUIRED của F09, nơi @NotBlank và
+    // mã lỗi kiểm HAI thứ khác nhau (body rỗng lúc gửi, và body rỗng SAU khi sanitize). Mint mã ở đây sẽ tạo
+    // ra hằng số không bao giờ được ném. Ghi lại thay vì lặng lẽ bỏ.
+    NOTIFICATION_UNSUBSCRIBE_TOKEN_INVALID(1194, "Link huỷ nhận email không hợp lệ hoặc đã hết hạn",
+            HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

@@ -1,0 +1,350 @@
+package xyz.hustlytasker.portal;
+
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.portal.entity.ClientRequestStatus;
+import xyz.hustlytasker.portal.entity.ClientTaskRequest;
+import xyz.hustlytasker.portal.repository.ClientTaskRequestRepository;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * F10 · Client request inbox, cụm 2 (msg#20-51) — Giai đoạn D. Bao phủ: list chỉ hiện NEW/REVIEWING
+ * (msg#26), accept tạo Task thật qua {@code TaskService} (A1), reject không đụng Task, guard "đã
+ * ACCEPTED" (không phải "đã REJECTED" — §1/§4), cạnh reject-rồi-accept vẫn hợp lệ, và IDOR hai lớp
+ * (không phải thành viên workspace; đúng thành viên nhưng request thuộc workspace khác).
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@AutoConfigureMockMvc
+@Testcontainers
+class ClientRequestInboxIntegrationTest {
+
+    @Container
+    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private UserRepository userRepository;
+    @Autowired private JwtUtil jwtUtil;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private ClientTaskRequestRepository requestRepository;
+    @Autowired private TaskRepository taskRepository;
+
+    private ch.qos.logback.classic.Logger auditLogger;
+    private ListAppender<ILoggingEvent> auditAppender;
+
+    @BeforeEach
+    void setUp() {
+        auditLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("AUTH_AUDIT");
+        auditAppender = new ListAppender<>();
+        auditAppender.start();
+        auditLogger.addAppender(auditAppender);
+    }
+
+    @AfterEach
+    void tearDown() {
+        auditLogger.detachAppender(auditAppender);
+    }
+
+    private String auditLines() {
+        return auditAppender.list.stream().map(ILoggingEvent::getFormattedMessage).reduce("", (a, b) -> a + "\n" + b);
+    }
+
+    private String bearerFor(User user) {
+        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    private User newUser(String username) {
+        return userRepository.save(User.builder()
+                .username(username)
+                .email(username + "@example.com")
+                .role(UserRole.USER)
+                .sessionVersion(0)
+                .build());
+    }
+
+    private Workspace newActiveWorkspace(String name) {
+        Profile profile = profileRepository.save(Profile.builder().name(name + "Profile").build());
+        return workspaceRepository.save(Workspace.builder()
+                .name(name).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE)
+                .build());
+    }
+
+    private void addMember(Workspace workspace, User user, WorkspaceRole role) {
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(user.getId()).workspaceId(workspace.getId()).role(role).build());
+    }
+
+    private ClientTaskRequest newRequest(Workspace workspace, ClientRequestStatus status, String title) {
+        return requestRepository.save(ClientTaskRequest.builder()
+                .profileId(workspace.getProfileId())
+                .workspaceId(workspace.getId())
+                .submittedVia("SHARE_LINK")
+                .title(title)
+                .status(status)
+                .build());
+    }
+
+    // msg#26 — inbox chỉ hiện NEW/REVIEWING, ACCEPTED/REJECTED "ẩn khỏi inbox".
+    @Test
+    void list_asAdmin_returnsOnlyUnresolvedRequests() throws Exception {
+        User admin = newUser("list_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("ListWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+
+        newRequest(ws, ClientRequestStatus.NEW, "New one");
+        newRequest(ws, ClientRequestStatus.REVIEWING, "Reviewing one");
+        newRequest(ws, ClientRequestStatus.ACCEPTED, "Accepted one");
+        newRequest(ws, ClientRequestStatus.REJECTED, "Rejected one");
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(2));
+    }
+
+    @Test
+    void list_nonMember_isForbidden() throws Exception {
+        User outsider = newUser("list_outsider_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("ListOutWs");
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests")
+                        .header("Authorization", bearerFor(outsider)))
+                .andExpect(status().isForbidden());
+    }
+
+    // ADMIN+ bắt buộc — MEMBER thường bị chặn giống hệt người ngoài (§1: cùng lời gọi F04/F05 B2).
+    @Test
+    void list_memberNotAdmin_isForbidden() throws Exception {
+        User member = newUser("list_member_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("ListMemberWs");
+        addMember(ws, member, WorkspaceRole.MEMBER);
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests")
+                        .header("Authorization", bearerFor(member)))
+                .andExpect(status().isForbidden());
+    }
+
+    // A3.
+    @Test
+    void unreadCount_asAdmin_countsOnlyUnresolved() throws Exception {
+        User admin = newUser("count_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("CountWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+
+        newRequest(ws, ClientRequestStatus.NEW, "a");
+        newRequest(ws, ClientRequestStatus.NEW, "b");
+        newRequest(ws, ClientRequestStatus.ACCEPTED, "c");
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests/unread-count")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value(2));
+    }
+
+    // msg#28-40, A1: accept tạo Task thật qua TaskService (assigneeId null, "Đang đợi giao"), và ghi
+    // taskId/reviewedById/reviewedAt lên chính request.
+    @Test
+    void accept_asAdmin_createsTaskAndUpdatesRequest() throws Exception {
+        User admin = newUser("accept_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("AcceptWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest request = newRequest(ws, ClientRequestStatus.NEW, "Cần video quảng cáo");
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.success").value(true))
+                .andExpect(jsonPath("$.data.taskId").isNotEmpty());
+
+        ClientTaskRequest persisted = requestRepository.findById(request.getId()).orElseThrow();
+        assertEquals(ClientRequestStatus.ACCEPTED, persisted.getStatus());
+        assertNotNull(persisted.getTaskId());
+        assertEquals(admin.getId(), persisted.getReviewedById());
+        assertNotNull(persisted.getReviewedAt());
+
+        Task task = taskRepository.findById(persisted.getTaskId()).orElseThrow();
+        assertEquals("Cần video quảng cáo", task.getTitle());
+        assertNull(task.getAssigneeId());
+        assertEquals("Đang đợi giao", task.getStatus());
+        assertEquals(ws.getId(), task.getWorkspaceId());
+
+        assertTrue(auditLines().contains("event=PORTAL_CLIENT_REQUEST_ACCEPTED"));
+    }
+
+    // msg#33 — guard chỉ chặn "đã ACCEPTED".
+    @Test
+    void accept_alreadyAccepted_returnsConflict() throws Exception {
+        User admin = newUser("accept2_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("Accept2Ws");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest request = newRequest(ws, ClientRequestStatus.ACCEPTED, "Already done");
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1187));
+    }
+
+    // msg#41-51: reject không chạm Task nào, set rejectionNote + reviewedById/reviewedAt (A6).
+    @Test
+    void reject_asAdmin_setsRejectionNoteWithoutCreatingTask() throws Exception {
+        User admin = newUser("reject_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("RejectWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest request = newRequest(ws, ClientRequestStatus.NEW, "Không phù hợp");
+
+        long taskCountBefore = taskRepository.count();
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/reject")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content("{\"note\":\"Không đủ ngân sách\"}"))
+                .andExpect(status().isOk());
+
+        ClientTaskRequest persisted = requestRepository.findById(request.getId()).orElseThrow();
+        assertEquals(ClientRequestStatus.REJECTED, persisted.getStatus());
+        assertEquals("Không đủ ngân sách", persisted.getRejectionNote());
+        assertEquals(admin.getId(), persisted.getReviewedById());
+        assertNotNull(persisted.getReviewedAt());
+        assertNull(persisted.getTaskId());
+        assertEquals(taskCountBefore, taskRepository.count());
+
+        assertTrue(auditLines().contains("event=PORTAL_CLIENT_REQUEST_REJECTED"));
+    }
+
+    // §4 finding: rejection is not terminal — reject rồi accept lại phải thành công.
+    @Test
+    void reject_thenAccept_stillSucceeds() throws Exception {
+        User admin = newUser("cycle_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("CycleWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest request = newRequest(ws, ClientRequestStatus.NEW, "Đổi ý sau");
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/reject")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk());
+        assertEquals(ClientRequestStatus.REJECTED, requestRepository.findById(request.getId()).orElseThrow().getStatus());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.success").value(true));
+
+        ClientTaskRequest finalState = requestRepository.findById(request.getId()).orElseThrow();
+        assertEquals(ClientRequestStatus.ACCEPTED, finalState.getStatus());
+        assertNotNull(finalState.getTaskId());
+    }
+
+    // IDOR lớp 2: admin đúng của workspace A, nhưng requestId thuộc workspace B — 404 đồng nhất, không
+    // phải "workspace admin thấy được mọi request bất kể workspaceId thật của nó".
+    @Test
+    void accept_requestBelongsToDifferentWorkspace_returnsNotFound() throws Exception {
+        User admin = newUser("idor_admin_" + UUID.randomUUID());
+        Workspace wsA = newActiveWorkspace("IdorWsA");
+        Workspace wsB = newActiveWorkspace("IdorWsB");
+        addMember(wsA, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest requestInB = newRequest(wsB, ClientRequestStatus.NEW, "Thuộc workspace khác");
+
+        mockMvc.perform(post("/api/v1/workspaces/" + wsA.getId() + "/client-requests/" + requestInB.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1186));
+    }
+
+    @Test
+    void accept_randomRequestId_returnsNotFound() throws Exception {
+        User admin = newUser("random_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("RandomWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + UUID.randomUUID() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1186));
+    }
+
+    // Cùng lỗ hổng F04-8/F05 B2 áp ngược cho F10: workspace trong thùng rác không được nhận Task mới.
+    @Test
+    void accept_softDeletedWorkspace_isRejected() throws Exception {
+        User owner = newUser("softdel_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("SoftDelProfile").build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("SoftDelWs").profileId(profile.getId())
+                .status(WorkspaceStatus.SOFT_DELETED)
+                .build());
+        addMember(ws, owner, WorkspaceRole.OWNER);
+        ClientTaskRequest request = newRequest(ws, ClientRequestStatus.NEW, "Trong thùng rác");
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1109));
+    }
+}
