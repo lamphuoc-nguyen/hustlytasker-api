@@ -82,3 +82,11 @@ app:
       # khẩu của F01 (10 phút / 5 lần thử) — hai cơ chế giống hệt nhau về bản chất. Diagram không ghi.
       pin-ttl-minutes: ${REVIEW_GUEST_PIN_TTL_MINUTES:10}
       pin-max-attempts: ${REVIEW_GUEST_PIN_MAX_ATTEMPTS:5}
+  # --- F12 · Notifications ---
+  # CẢNH BÁO INDENT: `notification:` là con của `app:` (2 space), NGANG HÀNG với `review:` ở trên.
+  notification:
+    # Hạn của token JWT trong link "huỷ nhận email" ở cuối mỗi email thông báo/digest.
+    # 30 ngày chứ KHÔNG ngắn: người đọc email sau kỳ nghỉ hai tuần mà bấm phải link hết hạn thì thứ
+    # duy nhất còn lại cho họ là nút báo spam. Tiền lệ F08 (GuestSubscription.unsubscribeToken) thậm
+    # chí không có hạn — xem javadoc NotificationUnsubscribeTokenUtil.
+    unsubscribe-token-ttl-days: ${NOTIFICATION_UNSUBSCRIBE_TOKEN_TTL_DAYS:30}
