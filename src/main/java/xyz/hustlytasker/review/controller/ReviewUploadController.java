@@ -18,6 +18,7 @@ import xyz.hustlytasker.review.dto.request.CompleteUploadRequest;
 import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
 import xyz.hustlytasker.review.dto.response.InitiateUploadResponse;
 import xyz.hustlytasker.review.dto.response.PlaybackTicketResponse;
+import xyz.hustlytasker.review.dto.response.TaskReviewAssetResponse;
 import xyz.hustlytasker.review.dto.response.UploadStatusResponse;
 import xyz.hustlytasker.review.service.ReviewPlaybackService;
 import xyz.hustlytasker.review.service.ReviewUploadService;
@@ -102,5 +103,15 @@ public class ReviewUploadController {
             @PathVariable String versionId
     ) {
         return ResponseEntity.ok(ApiResponse.success(reviewPlaybackService.issueTicket(userId, versionId)));
+    }
+
+    @GetMapping("/api/v1/tasks/{taskId}/review-asset")
+    @Operation(summary = "Asset review hiện tại của một task, nếu có — xem javadoc TaskReviewAssetResponse. "
+            + "data=null nghĩa là task chưa có video nào được nộp (yêu cầu MEMBER+ của Workspace tương ứng)")
+    public ResponseEntity<ApiResponse<TaskReviewAssetResponse>> getReviewAssetForTask(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @PathVariable String taskId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(reviewUploadService.getReviewAssetForTask(userId, taskId)));
     }
 }
