@@ -13,6 +13,7 @@ import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.dto.request.CompleteUploadRequest;
 import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
 import xyz.hustlytasker.review.dto.response.InitiateUploadResponse;
+import xyz.hustlytasker.review.dto.response.TaskReviewAssetResponse;
 import xyz.hustlytasker.review.dto.response.UploadStatusResponse;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewFolder;
@@ -32,6 +33,7 @@ import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 
@@ -71,6 +73,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final ReviewVersionRepository versionRepository;
     private final UploadSessionRepository uploadSessionRepository;
     private final TaskRepository taskRepository;
+    private final TaskAccessGuard taskAccessGuard;
     private final RateLimitService rateLimitService;
     private final R2Storage r2Storage;
     private final ApplicationEventPublisher eventPublisher;
@@ -525,6 +528,51 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .expiresAt(session.getExpiresAt())
                 .completedAt(session.getCompletedAt())
                 .abortedAt(session.getAbortedAt())
+                .build();
+    }
+
+    // ================================================================================ Task lookup
+
+    /**
+     * Xem javadoc {@link TaskReviewAssetResponse} / {@link ReviewUploadService#getReviewAssetForTask}.
+     * Guard dùng {@link TaskAccessGuard} (module {@code task}) chứ không phải {@link ReviewAccessGuard}:
+     * caller tra theo taskId, không theo tài nguyên review nào, nên phải đi qua đúng guard IDOR mà
+     * mọi endpoint {@code /tasks/{taskId}} khác dùng — "task không tồn tại" và "task của workspace
+     * khác" phải trả cùng một mã lỗi (TASK_NOT_FOUND), không phải REVIEW_ACCESS_DENIED.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId) {
+        taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
+
+        List<ReviewAsset> assets = assetRepository.findByTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(taskId);
+        if (assets.isEmpty()) {
+            return null;
+        }
+        ReviewAsset asset = assets.get(0);
+
+        List<ReviewVersion> versions = versionRepository
+                .findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(
+                        asset.getWorkspaceId(), asset.getId());
+        if (versions.isEmpty()) {
+            // Không nên xảy ra (asset luôn được tạo cùng version đầu tiên), nhưng không có version thì
+            // không có gì để trả — không lộ nửa vời một assetId không có nội dung đứng sau nó.
+            return null;
+        }
+        ReviewVersion version = versions.get(0);
+
+        return TaskReviewAssetResponse.builder()
+                .assetId(asset.getId())
+                .versionId(version.getId())
+                .versionNumber(version.getVersionNumber())
+                .fileName(version.getFileName())
+                .mediaKind(version.getMediaKind())
+                .sizeBytes(version.getSizeBytes())
+                .durationMs(version.getDurationMs())
+                .pipelineStatus(version.getPipelineStatus())
+                .reviewState(version.getReviewState())
+                .errorMessage(version.getErrorMessage())
+                .createdAt(asset.getCreatedAt())
                 .build();
     }
 

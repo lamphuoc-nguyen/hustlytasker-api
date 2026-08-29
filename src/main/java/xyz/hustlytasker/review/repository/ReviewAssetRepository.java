@@ -20,6 +20,15 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
     Optional<ReviewAsset> findByIdAndDeletedAtIsNull(String id);
 
     /**
+     * Tra theo taskId — không phải để phục vụ luồng upload (asset target ở đó tra theo
+     * folderId+name, xem {@link #findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull}), mà để trang
+     * review tự tìm lại asset của một task khi mở lại (xem {@code TaskReviewAssetResponse}).
+     * Một task có thể có nhiều asset (nhiều file khác tên trong cùng folder task) — mới nhất trước,
+     * caller lấy phần tử đầu làm "asset đang được xem xét".
+     */
+    List<ReviewAsset> findByTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(String taskId);
+
+    /**
      * Khớp với unique index {@code review_asset_name_per_folder} trên
      * {@code (folderId, lower(name)) WHERE deletedAt IS NULL} (V1:3623).
      *
