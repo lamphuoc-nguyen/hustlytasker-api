@@ -18,4 +18,14 @@ public interface TaskCommentReactionRepository extends JpaRepository<TaskComment
      * {@code viaShareLinkId} khác null, {@code userId} null — xem javadoc {@code TaskCommentReaction}. */
     Optional<TaskCommentReaction> findByCommentIdAndViaShareLinkIdAndEmoji(
             String commentId, String viaShareLinkId, String emoji);
+
+    /**
+     * F11 {@code toggleTaskCommentReaction} — bản dành cho NHÂN VIÊN. Không thể tái dùng finder ở
+     * trên với {@code viaShareLinkId=null}: tham số {@code null} trong derived query dịch thành
+     * {@code IS NULL}, tức khớp MỌI reaction của MỌI nhân viên có cùng emoji trên comment đó (mọi
+     * hàng nhân viên đều có {@code viaShareLinkId=null}) — {@code Optional} trả về nhiều hơn 1 dòng sẽ
+     * ném {@code IncorrectResultSizeDataAccessException} ngay khi có 2 người khác nhau cùng thả 1 emoji.
+     * Lọc đúng theo {@code userId} thay vì {@code viaShareLinkId} mới xác định đúng 1 dòng.
+     */
+    Optional<TaskCommentReaction> findByCommentIdAndUserIdAndEmoji(String commentId, String userId, String emoji);
 }

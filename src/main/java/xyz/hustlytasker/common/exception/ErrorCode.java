@@ -322,7 +322,27 @@ public enum ErrorCode {
 
     // msg#33/#46 — guard chỉ chặn khi ĐÃ ACCEPTED (không chặn khi đã REJECTED, xem checklist §1/§4:
     // một yêu cầu bị từ chối vẫn có thể được duyệt sau đó, đây là hành vi thật của diagram, không phải lỗi).
-    PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED(1187, "Yêu cầu này đã được duyệt trước đó", HttpStatus.CONFLICT);
+    PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED(1187, "Yêu cầu này đã được duyệt trước đó", HttpStatus.CONFLICT),
+
+    // F11 · Task comments (staff). "Không tìm thấy" đồng nhất cho id sai, comment đã xoá mềm, hoặc comment
+    // có thật nhưng thuộc task/workspace khác — cùng nguyên tắc IDOR chung của dự án (không phân biệt qua
+    // response, đúng khuôn PORTAL_CLIENT_REQUEST_NOT_FOUND của F10). Bình luận rỗng-sau-sanitize dùng lại
+    // PORTAL_COMMENT_BODY_REQUIRED (1177) của F09 — cùng ý nghĩa, không mint mã trùng cho một endpoint khác.
+    PORTAL_TASK_COMMENT_NOT_FOUND(1188, "Không tìm thấy bình luận này", HttpStatus.NOT_FOUND),
+
+    // msg#17 — parentId trỏ tới một bình luận không tồn tại, đã xoá mềm, hoặc thuộc task khác.
+    PORTAL_TASK_COMMENT_PARENT_INVALID(1189, "Bình luận gốc không tồn tại", HttpStatus.BAD_REQUEST),
+
+    // assignTaskComment: assigneeUserId không phải thành viên của đúng workspace chứa Task này (diagram:
+    // "giao cho assigneeUserId thuộc workspace").
+    PORTAL_TASK_COMMENT_ASSIGNEE_INVALID(1190, "Người được giao không thuộc workspace này", HttpStatus.BAD_REQUEST),
+
+    // resolveTaskComment gọi trên một bình luận chưa từng giao việc, hoặc đã bị bỏ giao (actionAssignedToId
+    // null) — không có "action item mở" nào để đóng.
+    PORTAL_TASK_COMMENT_ACTION_NOT_OPEN(1191, "Bình luận này chưa được giao việc", HttpStatus.CONFLICT),
+
+    // reopenTaskComment gọi trên một bình luận chưa từng resolve (actionResolvedAt null).
+    PORTAL_TASK_COMMENT_ACTION_NOT_RESOLVED(1192, "Bình luận này chưa được đánh dấu hoàn thành", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;
