@@ -315,12 +315,12 @@ public enum ErrorCode {
     // assetId để tra, khách không làm gì được với chi tiết I/O của R2.
     PORTAL_DOCUMENT_ZIP_FAILED(1185, "Không dựng được file zip cho các tài liệu này", HttpStatus.INTERNAL_SERVER_ERROR),
 
-    // F10 · Client request inbox. msg#32/#45 — 404 đồng nhất cho id sai, workspaceId sai, hoặc
+    // F10 · Client request inbox. msg#33/#46 — 404 đồng nhất cho id sai, workspaceId sai, hoặc
     // profileId không khớp (đúng nguyên tắc IDOR chung của dự án: không phân biệt "không tồn tại" với
     // "ngoài phạm vi" qua response).
     PORTAL_CLIENT_REQUEST_NOT_FOUND(1186, "Không tìm thấy yêu cầu này", HttpStatus.NOT_FOUND),
 
-    // msg#33/#46 — guard chỉ chặn khi ĐÃ ACCEPTED (không chặn khi đã REJECTED, xem checklist §1/§4:
+    // msg#34/#47 — guard chỉ chặn khi ĐÃ ACCEPTED (không chặn khi đã REJECTED, xem checklist §1/§4:
     // một yêu cầu bị từ chối vẫn có thể được duyệt sau đó, đây là hành vi thật của diagram, không phải lỗi).
     PORTAL_CLIENT_REQUEST_ALREADY_ACCEPTED(1187, "Yêu cầu này đã được duyệt trước đó", HttpStatus.CONFLICT),
 

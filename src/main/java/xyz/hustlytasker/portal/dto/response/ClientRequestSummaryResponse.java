@@ -7,7 +7,7 @@ import xyz.hustlytasker.portal.entity.ClientTaskRequest;
 import java.time.LocalDateTime;
 
 /**
- * F10 msg#26-27 — một dòng trong {@code RequestsInbox}. Chỉ 9 trường cần để triage (duyệt/từ chối),
+ * F10 msg#27-28 — một dòng trong {@code RequestsInbox}. Chỉ 9 trường cần để triage (duyệt/từ chối),
  * không phải toàn bộ 16 cột của {@link ClientTaskRequest} — các trường intake dài (rawFootage,
  * collectFile, bRoll, refs, submitFolder, script) không có ánh xạ 1-1 nào được sequence vẽ ra sang
  * {@code Task} lúc accept (xem checklist §Giai đoạn C, phát hiện khi build), nên bản đầu này không

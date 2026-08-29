@@ -17,6 +17,7 @@ import xyz.hustlytasker.portal.dto.response.StaffCommentResponse;
 import xyz.hustlytasker.portal.dto.response.TaskActivityEventResponse;
 import xyz.hustlytasker.portal.dto.response.TaskFeedItemResponse;
 import xyz.hustlytasker.portal.entity.AuditLog;
+import xyz.hustlytasker.portal.entity.CommentVisibility;
 import xyz.hustlytasker.portal.entity.TaskComment;
 import xyz.hustlytasker.portal.entity.TaskCommentReaction;
 import xyz.hustlytasker.portal.entity.TaskCommentReadState;
@@ -56,7 +57,7 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
-    /** {@code auditLog(EVENT_LABELS)} msg#6-7 — targetType dùng để lọc AuditLog thuộc về một Task cụ thể.
+    /** {@code auditLog(EVENT_LABELS)} msg#7-8 — targetType dùng để lọc AuditLog thuộc về một Task cụ thể.
      * Chưa có code nào ghi vào bảng này (F11 checklist §1 A1), nên giá trị này chưa được xác nhận bởi
      * dữ liệu thật — chọn tên lớp entity ({@code "Task"}) làm quy ước, sửa lại ngay khi có writer đầu tiên
      * nếu nó dùng tên khác. */
@@ -377,12 +378,25 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
     }
 
     /**
-     * msg#18-20: {@code resolveMentions(body, taskId)} + {@code buildTaskMentionUsers(taskId)} +
+     * msg#18-21: {@code resolveMentions(body, taskId)} + {@code buildTaskMentionUsers(taskId)} +
      * lọc HT-026 — {@code searchMentionableMembers} đã lọc {@code role != CLIENT} ngay trong query
      * nguồn (module {@code tenant}), nên ở đây chỉ còn việc khớp {@code @handle} với {@code username}.
      * Mentions không được lưu (A2) — chỉ dùng để tính danh sách người nhận thông báo.
+     *
+     * <p><b>Chỉ chạy khi {@code visibility = INTERNAL}</b> — sequence bọc cả msg#20 lẫn msg#21 trong
+     * {@code opt [visibility = INTERNAL]} (đã kiểm bằng toạ độ: khối mở ngay sau msg#19, đóng trước
+     * msg#22). Một bình luận nhân viên gửi cho KHÁCH không sinh thông báo nội bộ, kể cả khi có
+     * {@code @mention}. Nhánh gác này bị bỏ sót ở Giai đoạn C và được bổ sung 2026-08-28 sau khi
+     * user chốt Q3 — xem [`HISTORY_CODE_REVIEWS.md`] §11.3 (F11-1). Đổi chiều nó là đổi "ai nhận
+     * thông báo", thứ §1.1 của PROJECT_STATE cấm làm mà không có quyết định tường minh; hai test
+     * {@code mentionInInternalCommentNotifies} / {@code mentionInClientVisibleCommentDoesNotNotify}
+     * ghim cả hai chiều.
      */
     private void notifyMentions(Task task, TaskComment comment, String actorId, String body) {
+        if (comment.getVisibility() != CommentVisibility.INTERNAL) {
+            return;
+        }
+
         Set<String> handles = new LinkedHashSet<>();
         Matcher matcher = MENTION_PATTERN.matcher(body);
         while (matcher.find()) {

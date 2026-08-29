@@ -467,6 +467,48 @@ class TaskCommentStaffIntegrationTest {
                 "chỉ thành viên role != CLIENT được nhắc; role CLIENT bị lọc bỏ (HT-026)");
     }
 
+    // ---- Q3/F11-1: opt [visibility = INTERNAL] bọc msg#20-21 — ghim CẢ HAI chiều ----
+    // Trước 2026-08-28 nhánh gác này không tồn tại và bộ test xanh với cả hai hành vi, nên sai lệch
+    // so với diagram sống sót qua cả Giai đoạn C lẫn Giai đoạn D. Hai test dưới tồn tại để lần sau
+    // ai đổi chiều thì phải đổi một test có tên nói rõ mình đang đổi cái gì.
+
+    @Test
+    void mentionInInternalCommentNotifies() throws Exception {
+        Fixture f = newFixture();
+        User staffTeammate = newUser("carol_" + UUID.randomUUID(), UserRole.USER);
+        addMember(f.ws(), staffTeammate, WorkspaceRole.MEMBER);
+        Task task = newTask(f.ws(), "Internal mention task");
+
+        postComment(f.editor(), task, "@" + staffTeammate.getUsername() + " xem giúp", "INTERNAL");
+
+        assertEquals(Set.of(staffTeammate.getId()), mentionRecipients(f.editor()),
+                "bình luận INTERNAL có @mention thì người được nhắc PHẢI nhận thông báo");
+    }
+
+    @Test
+    void mentionInClientVisibleCommentDoesNotNotify() throws Exception {
+        Fixture f = newFixture();
+        User staffTeammate = newUser("dave_" + UUID.randomUUID(), UserRole.USER);
+        addMember(f.ws(), staffTeammate, WorkspaceRole.MEMBER);
+        Task task = newTask(f.ws(), "Client-visible mention task");
+
+        // Cùng một câu, cùng một người được nhắc — chỉ khác visibility.
+        postComment(f.editor(), task, "@" + staffTeammate.getUsername() + " xem giúp", "CLIENT");
+
+        assertEquals(Set.of(), mentionRecipients(f.editor()),
+                "sequence bọc mention-notify trong opt [visibility = INTERNAL]: bình luận gửi KHÁCH "
+                        + "không sinh thông báo nội bộ, kể cả khi có @mention (F11-1, Q3 chốt 2026-08-28)");
+    }
+
+    /** Tập userId đã nhận TASK_COMMENT do {@code actor} gây ra — dùng chung cho các test mention. */
+    private Set<String> mentionRecipients(User actor) {
+        return notificationRepository.findAll().stream()
+                .filter(n -> NotificationType.TASK_COMMENT.equals(n.getType()))
+                .filter(n -> actor.getId().equals(n.getActorId()))
+                .map(Notification::getUserId)
+                .collect(Collectors.toSet());
+    }
+
     // ---- Mark read / unread counts, nhiều task lẫn nhiều user ----
 
     @Test
