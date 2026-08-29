@@ -9,7 +9,9 @@ import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 import java.time.LocalDateTime;
 
-// TODO(P7): di dời nguyên package xyz.hustlytasker.tenant.notification sang module notification khi P7 build.
+// Việc "di dời package tenant.notification sang module notification" mà chỗ này từng ghi TODO(P7)
+// ĐÃ XONG (F03 A6) — package tenant.notification không còn tồn tại, file này CHÍNH LÀ đích của lần dời
+// đó. Đừng đọc comment cũ rồi đi dời lần nữa. Phần P7 CÒN nợ là parity đầy đủ, xem ngay dưới.
 // Chỉ map tối thiểu cột F03 cần ghi (B0) — không phải parity đầy đủ mọi field/index của Notification
 // thật (bell icon, real-time, đã đọc/lưu trữ...), việc đó thuộc P7.
 // KHÔNG extends BaseEntity: bảng Notification thật (V1__baseline.sql) chỉ có createdAt, không có
