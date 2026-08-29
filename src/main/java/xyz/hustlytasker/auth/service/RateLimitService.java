@@ -58,6 +58,7 @@ public class RateLimitService {
     private static final int PORTAL_DOCUMENT_ZIP_LIMIT = 12;
     private static final int PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS = 600;
     private static final int CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR = 100;
+    private static final int TASK_COMMENT_ACTION_LIMIT_PER_HOUR = 200;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -373,6 +374,17 @@ public class RateLimitService {
     public boolean isClientRequestActionAllowed(String userId) {
         return checkRateLimit("ratelimit:portal:client-request-action:" + userId,
                 CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F11 (2026-08-28): sequence không vẽ limiter nào cho create/edit/delete/react/assign/resolve/reopen —
+    // cùng khoảng trống diagram mà isTaskCreateAllowed/isClientRequestActionAllowed đã lấp trước đó, không
+    // phải "diagram im lặng thì bỏ qua". Key theo userId (người bấm nút), một bucket dùng chung cho mọi
+    // hành động comment thay vì tách theo từng loại: đây là các thao tác rẻ như nhau (một INSERT/UPDATE
+    // trên TaskComment), không có lý do sản phẩm nào để cho phép chênh lệch giữa "gõ 200 comment/giờ" và
+    // "resolve 200 action item/giờ".
+    public boolean isTaskCommentActionAllowed(String userId) {
+        return checkRateLimit("ratelimit:portal:task-comment-action:" + userId,
+                TASK_COMMENT_ACTION_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

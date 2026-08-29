@@ -15,15 +15,22 @@
 // thẳng bất kể cấu hình NamedInterface — đúng thất bại mà PROJECT_STATE ghi lại lúc `user` bị chuyển sang
 // CLOSED. `client` vì vậy ở nguyên vai trò module entity dùng chung, mỏng.
 //
-// MODULE NÀY SỞ HỮU 7 BẢNG (đều đã có sẵn trong V1__baseline.sql, chưa từng có code Java nào map):
-//   ClientShareLink, ClientTaskRequest, Rating, TaskComment, TaskCommentReaction, Invoice, InvoiceItem
+// MODULE NÀY SỞ HỮU 9 BẢNG (đều đã có sẵn trong V1__baseline.sql, chưa từng có code Java nào map trước
+// khi module này lần lượt nhận chúng):
+//   ClientShareLink, ClientTaskRequest, Rating, TaskComment, TaskCommentReaction, Invoice, InvoiceItem,
+//   TaskCommentReadState, AuditLog
 // Thêm bảng mới thì thêm vào danh sách này TRONG CÙNG LƯỢT — đó là bài học F08-11: ModulithTest kiểm
 // allowedDependencies chứ KHÔNG kiểm comment, nên danh sách này là thứ người ta tra để biết bảng thuộc về
 // ai, và nó đứng yên suốt F07 lẫn F08 vì không ai cập nhật.
 //
+// F11 (2026-08-28): thêm TaskCommentReadState (dấu mốc đã đọc) và AuditLog (ĐỌC-ONLY, xem javadoc entity —
+// module này không bao giờ ghi vào AuditLog, chỉ merge nó vào feed bình luận). AuditLog là entity Java ĐẦU
+// TIÊN của cả dự án map bảng này; mọi audit trước F11 (F01-F10) chỉ là dòng text qua logger AUTH_AUDIT,
+// chưa từng có ai INSERT thật.
+//
 // `Client` KHÔNG thuộc module này — nó vẫn do `client` sở hữu; `portal` chỉ đọc.
 //
-// Chiều phụ thuộc: TẤT CẢ đều là chiều ĐỌC, trừ 7 bảng của chính nó. Không entity nào của `portal` giữ
+// Chiều phụ thuộc: TẤT CẢ đều là chiều ĐỌC, trừ 9 bảng của chính nó. Không entity nào của `portal` giữ
 // @ManyToOne sang module khác — khoá thô String/Integer, đúng tiền lệ `Task.workspaceId` của F05 R1.
 //
 // F09 E3 (2026-08-27): `review::entity`/`review::repository`/`review::storage` được thêm vào — module
@@ -42,6 +49,13 @@
 // và dòng audit `TASK_CREATE` — đúng loại nợ trùng-lặp-guard mà `TaskAccessGuard` của F05 đã trả giá một
 // lần rồi. `tenant::service` chỉ để gọi `WorkspaceAccessService.verifyAccess(ADMIN)` — cùng lời gọi F04
 // `createTask` và F05 B2 `toggleMarketplace` đã dùng, KHÔNG phải nguyên tắc truy cập mới.
+// F11 (2026-08-28): `user::entity`/`user::repository` được thêm vào CÙNG LƯỢT với
+// `TaskCommentActionsServiceImpl` — không có công nào trong 2 công này tồn tại trước F11 (`portal` trước đó
+// chỉ biết `userId` như một chuỗi thô, chưa bao giờ cần load `User` thật). Cần để: (a) resolve tên hiển thị
+// của tác giả/assignee một bình luận STAFF (client-side comment của F09 không cần vì không hiện tên nhân
+// viên cụ thể — xem javadoc `PortalCommentResponse`), và (b) lọc `role = CLIENT` khỏi danh sách mention
+// target (msg#20, HT-026 — xem `WorkspaceMemberRepository.searchMentionableMembers`, module `tenant`, vốn
+// đã import `User` sẵn từ trước F11 nên không cần allowedDependencies riêng ở phía `tenant`).
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 "client::entity",
@@ -55,6 +69,8 @@
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",
+                "user::entity",
+                "user::repository",
                 "notification::entity",
                 "notification::repository",
                 "review::entity",

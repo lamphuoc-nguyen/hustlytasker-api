@@ -8,6 +8,7 @@ import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.user.entity.UserRole;
 
 import java.util.Collection;
 import java.util.List;
@@ -58,4 +59,41 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
                                                           @Param("role") WorkspaceRole role,
                                                           @Param("profileId") String profileId,
                                                           @Param("status") WorkspaceStatus status);
+
+    // F11 getTaskMentionTargets(taskId, workspaceId, q): WorkspaceMember tự thân không có tên/email để
+    // tìm — join sang User (đúng khuôn join Workspace ở trên, entity không liên kết @ManyToOne, chỉ join
+    // JPQL tường minh). Loại role=CLIENT (HT-026, xem F11 checklist §1) — hiện tại là code chết vì chưa
+    // có User nào mang role đó, giữ lại vì diagram vẽ tường minh và một tính năng đăng nhập khách trong
+    // tương lai có thể bắt đầu dùng tới. Trả về projection thay vì WorkspaceMember trần để caller (portal)
+    // không phải load lại từng User một (N+1) chỉ để lấy tên hiển thị.
+    // F11 (phát hiện lúc chạy test thật, không phải lúc đọc code): hằng số enum viết thẳng vào JPQL
+    // (`u.role <> xyz.hustlytasker.user.entity.UserRole.CLIENT`) khiến Hibernate cast literal sang tên
+    // type CHỮ THƯỜNG (`'CLIENT'::UserRole`, không dấu ngoặc kép) trong khi type Postgres thật là
+    // `"UserRole"` (native enum, quoted mixed-case) — lỗi y hệt F06 đã ghi lại với
+    // `ReviewPipelineStatus` (`type "reviewpipelinestatus" does not exist`). Compile sạch, chỉ vỡ lúc
+    // chạy vì đây là lần đầu tiên query này thực sự được gọi (F11 Giai đoạn D). Truyền enum qua bind
+    // parameter thay vì literal — Hibernate tự resolve đúng type quoted khi giá trị đến từ tham số.
+    @Query("""
+            select u.id as userId, u.displayName as displayName, u.username as username, u.email as email
+            from WorkspaceMember m
+            join User u on u.id = m.userId
+            where m.workspaceId = :workspaceId
+              and u.role <> :excludedRole
+              and (lower(u.displayName) like lower(concat('%', :q, '%'))
+                   or lower(u.username) like lower(concat('%', :q, '%'))
+                   or lower(u.email) like lower(concat('%', :q, '%')))
+            order by u.displayName
+            """)
+    List<MentionCandidate> searchMentionableMembers(@Param("workspaceId") String workspaceId, @Param("q") String q,
+                                                      @Param("excludedRole") UserRole excludedRole);
+
+    interface MentionCandidate {
+        String getUserId();
+
+        String getDisplayName();
+
+        String getUsername();
+
+        String getEmail();
+    }
 }

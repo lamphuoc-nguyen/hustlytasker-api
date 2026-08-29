@@ -34,12 +34,16 @@ import java.time.LocalDateTime;
  *
  * <p>⚠️ {@code viaShareLinkId} là {@code text} <b>không có FK</b> — Postgres không bắt được tham chiếu treo.
  *
- * <p><b>Các cột CỐ Ý KHÔNG map, và lý do:</b> {@code mentions} ({@code text[]} — dự án chưa có tiền lệ map
- * mảng Postgres, và F09 không cần nó), cùng nhóm {@code actionAssignedAt/ById/ToId},
- * {@code actionResolvedAt/ById}, {@code pinnedAt}, {@code pinnedById}, {@code spawnedTaskId} — toàn bộ thuộc
- * một luồng giao việc/ghim bình luận phía NHÂN VIÊN chưa được port. Bỏ trống là an toàn: Hibernate
- * {@code validate} chỉ đòi cột đã map phải tồn tại, không đòi ngược lại, và cả nhóm đều nullable. Ghi ra đây
- * để lần sau không ai tưởng là sót.
+ * <p><b>F11 (2026-08-28) mapped the action-item group</b> ({@code actionAssignedAt/ById/ToId},
+ * {@code actionResolvedAt/ById}) below — the "giao việc" half of the NHÂN VIÊN flow F09 explicitly left open.
+ *
+ * <p><b>Vẫn CỐ Ý KHÔNG map, và lý do:</b> {@code mentions} ({@code text[]} — dự án chưa có tiền lệ map mảng
+ * Postgres; F11 resolves mentions transiently for notify-targeting instead of persisting them, since no
+ * diagram method ever reads the column back), {@code pinnedAt}, {@code pinnedById}, {@code spawnedTaskId} —
+ * neither the F09 nor the F11 class/state diagrams draw a single method that writes any of these three
+ * ("pin comment", "spawn task from comment" don't exist anywhere in either diagram). Bỏ trống là an toàn:
+ * Hibernate {@code validate} chỉ đòi cột đã map phải tồn tại, không đòi ngược lại, và cả nhóm đều nullable.
+ * Ghi ra đây để lần sau không ai tưởng là sót.
  */
 @Entity
 @Table(name = "\"TaskComment\"", schema = "public")
@@ -96,4 +100,24 @@ public class TaskComment {
     /** Trả lời một bình luận khác. FK tự trỏ, {@code ON DELETE CASCADE}. */
     @Column(name = "\"parentId\"", columnDefinition = "text")
     private String parentId;
+
+    /** F11 — action item: {@code assignTaskComment(assigneeUserId)} set cả 3 cột assign cùng lúc. */
+    @Column(name = "\"actionAssignedAt\"")
+    private LocalDateTime actionAssignedAt;
+
+    /** Ai giao (không phải "ai được giao" — xem {@code actionAssignedToId}). */
+    @Column(name = "\"actionAssignedById\"", columnDefinition = "text")
+    private String actionAssignedById;
+
+    /** Người được giao action item này. Null nghĩa là chưa/không còn giao việc. */
+    @Column(name = "\"actionAssignedToId\"", columnDefinition = "text")
+    private String actionAssignedToId;
+
+    /** F11 — {@code resolveTaskComment} set; {@code reopenTaskComment} xoá lại thành null. */
+    @Column(name = "\"actionResolvedAt\"")
+    private LocalDateTime actionResolvedAt;
+
+    /** Ai bấm resolve. */
+    @Column(name = "\"actionResolvedById\"", columnDefinition = "text")
+    private String actionResolvedById;
 }
