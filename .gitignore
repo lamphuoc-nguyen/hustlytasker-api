@@ -64,5 +64,18 @@ logs/
 structure.txt
 effective-pom
 
-### 9.7 MB — bản gốc ở E:\Work\HustlyTasker\drive\01-diagrams\ (xem OPEN_ITEMS §2 N9) ###
+### 9.7 MB — bản gốc ở E:\Work\HustlyTasker\drive\01-diagrams\ (xem PROJECT_STATE §7.0) ###
 diagram-explorer.html
+
+### Công cụ nội bộ, cùng lý do với khối *.md ở trên (quyết định của chủ repo, 2026-08-29) ###
+# Script vận hành/kiểm thử chỉ chạy trên máy, không phải sản phẩm bàn giao:
+#   scripts/neon_preflight_check.sql   — tiền kiểm cutover Neon (OPEN_ITEMS G2)
+#   scripts/mutation/cas_mutation.py   — mutation test cho casClaim/casReturn (OPEN_ITEMS N3)
+#
+# CẢNH BÁO GIỐNG HỆT KHỐI *.md: dòng này KHÔNG gỡ được thứ ĐÃ tracked.
+# `scripts/neon_preflight_check.sql` đã nằm trong lịch sử từ trước, nên nó vẫn được git theo dõi và
+# vẫn lên GitHub như thường dù có dòng dưới đây. Muốn nó thật sự biến mất khỏi bản mới nhất thì phải
+# gỡ khỏi index bằng tay:  git rm --cached scripts/neon_preflight_check.sql
+# (và nếu cần sạch cả lịch sử thì phải viết lại commit — xem tiền lệ ở khối *.md bên trên).
+# File chưa từng được commit — như scripts/mutation/ — thì dòng dưới chặn được ngay.
+scripts/

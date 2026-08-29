@@ -22,12 +22,11 @@ public class CookieUtil {
     // revoke. Vẫn không lọt ra ngoài /api/auth, và SameSite=Strict + HttpOnly giữ nguyên.
     private static final String REFRESH_TOKEN_PATH = "/api/auth";
 
-    // Path cũ của refresh cookie, trước khi mở rộng thành REFRESH_TOKEN_PATH. Browser của
-    // user đã đăng nhập trước lần deploy này vẫn giữ cookie ở path cũ; nếu không xoá, cả 2
-    // cookie cùng tên được gửi tới /api/auth/refresh và bản cũ (path cụ thể hơn nên đứng
-    // trước theo RFC 6265) sẽ thắng — refresh hỏng cho tới khi cookie cũ hết hạn 7 ngày.
-    // Có thể xoá hằng số này cùng toàn bộ clearLegacyRefreshCookie() sau ~7 ngày kể từ deploy.
-    private static final String LEGACY_REFRESH_TOKEN_PATH = "/api/auth/refresh";
+    // Từng có LEGACY_REFRESH_TOKEN_PATH = "/api/auth/refresh" + clearLegacyRefreshCookie():
+    // cookie ở path cũ của các browser đăng nhập TRƯỚC lần deploy 2026-08-14 phải được xoá riêng,
+    // nếu không 2 cookie cùng tên cùng tới /api/auth/refresh và bản path-hẹp thắng (RFC 6265).
+    // Đã xoá 2026-08-29 (OPEN_ITEMS N2): cookie cũ có maxAge 7 ngày nên hạn cuối còn có thể tồn
+    // tại là 2026-08-21 — quá hạn. Đừng thêm lại nếu không kèm một mốc deploy mới.
 
     public void setAccessTokenCookie(HttpServletResponse response, String accessToken, long maxAgeMs, boolean secure) {
         ResponseCookie cookie = ResponseCookie.from(ACCESS_TOKEN_COOKIE, accessToken)
@@ -41,7 +40,6 @@ public class CookieUtil {
     }
 
     public void setRefreshTokenCookie(HttpServletResponse response, String refreshToken, long maxAgeMs, boolean secure) {
-        clearLegacyRefreshCookie(response, secure);
         ResponseCookie cookie = ResponseCookie.from(REFRESH_TOKEN_COOKIE, refreshToken)
                 .httpOnly(true)
                 .secure(secure)
@@ -71,20 +69,6 @@ public class CookieUtil {
 
         response.addHeader(HttpHeaders.SET_COOKIE, accessCookie.toString());
         response.addHeader(HttpHeaders.SET_COOKIE, refreshCookie.toString());
-        clearLegacyRefreshCookie(response, secure);
-    }
-
-    // Xoá cookie chỉ khớp khi name + domain + path trùng nhau, nên bản ở path cũ phải được
-    // xoá riêng chứ không bị bản path mới ghi đè. Xem LEGACY_REFRESH_TOKEN_PATH.
-    private void clearLegacyRefreshCookie(HttpServletResponse response, boolean secure) {
-        ResponseCookie legacyCookie = ResponseCookie.from(REFRESH_TOKEN_COOKIE, "")
-                .httpOnly(true)
-                .secure(secure)
-                .sameSite("Strict")
-                .path(LEGACY_REFRESH_TOKEN_PATH)
-                .maxAge(0)
-                .build();
-        response.addHeader(HttpHeaders.SET_COOKIE, legacyCookie.toString());
     }
 
     public Optional<String> getCookieValue(HttpServletRequest request, String name) {
