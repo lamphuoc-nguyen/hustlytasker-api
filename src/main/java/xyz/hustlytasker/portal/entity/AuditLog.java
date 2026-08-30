@@ -16,15 +16,17 @@ import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 import java.time.LocalDateTime;
 
 /**
- * F11 · đọc (KHÔNG BAO GIỜ ghi) bảng {@code AuditLog} baseline, để {@code getTaskActivityFeed} gộp sự kiện hệ
- * thống (giao việc, đổi trạng thái, ...) vào cùng dòng thời gian với {@link TaskComment}. Đối chiếu
+ * F11 · đọc bảng {@code AuditLog} baseline, để {@code getTaskActivityFeed} gộp sự kiện hệ thống (giao việc,
+ * đổi trạng thái, ...) vào cùng dòng thời gian với {@link TaskComment}. Đối chiếu
  * {@code V1__baseline.sql:442}. Entity Java đầu tiên map bảng này trong cả dự án — F01-F10 ghi audit hoàn
  * toàn qua logger {@code AUTH_AUDIT} (dòng text trong log file), chưa từng có dòng nào thật sự INSERT vào đây.
  *
- * <p>⚠️ <b>Đọc mà không có ai ghi vẫn luôn trả về rỗng.</b> Repository của entity này là read-only có chủ ý
- * (không có bất kỳ {@code save}/{@code @Modifying} nào) — quyết định F11 A1 chỉ chốt phần ĐỌC; việc có module
- * nào bắt đầu ghi thật vào bảng này hay không là câu hỏi phạm vi riêng, chưa trả lời ở đây. Xem
- * {@code F11_TASK_COMMENTS_CHECKLIST.md} §1 A1.
+ * <p><b>F13 (2026-08-30, D3) là writer THẬT ĐẦU TIÊN.</b> F11 A1 khi đó chỉ chốt phần ĐỌC và để ngỏ câu hỏi
+ * "có module nào bắt đầu ghi thật hay không" như một quyết định phạm vi riêng — đây là quyết định đó.
+ * {@code portal} vẫn là module SỞ HỮU và là nơi DUY NHẤT gọi {@code AuditLogRepository.save(...)} trực tiếp;
+ * module khác (như {@code payroll}) ghi audit qua {@link xyz.hustlytasker.portal.audit.AuditLogService}
+ * (NamedInterface {@code portal::audit}), không phụ thuộc thẳng vào entity/repository này — giữ nguyên tắc
+ * A1 của F05 "chỉ module sở hữu mới ghi bảng của nó". Xem {@code F13_PAYROLL_CHECKLIST.md} §1 D3.
  *
  * <p><b>{@code id} là {@code bigint}/sequence, KHÔNG PHẢI {@code text} UUID</b> — khác mọi entity còn lại của
  * dự án này. Copy nhầm {@code GenerationType.UUID} từ một entity khác sẽ compile sạch và chỉ vỡ lúc insert

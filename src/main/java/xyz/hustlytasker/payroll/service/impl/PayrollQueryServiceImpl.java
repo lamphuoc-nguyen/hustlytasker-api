@@ -1,0 +1,149 @@
+package xyz.hustlytasker.payroll.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.payroll.dto.response.MonthlyBonusResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollLockStatusResponse;
+import xyz.hustlytasker.payroll.entity.MonthlyBonus;
+import xyz.hustlytasker.payroll.entity.MonthlyRank;
+import xyz.hustlytasker.payroll.entity.Payroll;
+import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
+import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
+import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
+import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayrollRepository;
+import xyz.hustlytasker.payroll.service.PayrollQueryService;
+import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/**
+ * Cluster 1 (msg#1-7). Composed read — one call instead of the diagram's four separate round-trips
+ * (users, tasks, bonuses, payrolls), same rationale as F09's {@code PortalSnapshotService}.
+ */
+@Service
+@RequiredArgsConstructor
+public class PayrollQueryServiceImpl implements PayrollQueryService {
+
+    private final PayrollCycleResolver payrollCycleResolver;
+    private final ProfileAccessService profileAccessService;
+    private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final UserRepository userRepository;
+    private final TaskRepository taskRepository;
+    private final ErrorLogRepository errorLogRepository;
+    private final MonthlyRankRepository monthlyRankRepository;
+    private final MonthlyBonusRepository monthlyBonusRepository;
+    private final PayrollRepository payrollRepository;
+    private final PayrollLockRepository payrollLockRepository;
+
+    @Override
+    public PayrollDataResponse getPayrollData(String callerUserId, String workspaceId) {
+        Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // msg#2: verifyProfileAdminAccess — DUY NHẤT guard cấp profile của F13 (D9), không phải workspace.
+        //
+        // ⚠️ IDOR fix, found writing Giai đoạn D's PayrollIdorIntegrationTest: resolveProfileId (throws
+        // PAYROLL_PROFILE_UNRESOLVED) and profileAccessService.verifyAccess (throws PROFILE_ACCESS_DENIED)
+        // used to propagate their own distinct ErrorCodes past this point. For a caller with ZERO
+        // relationship to workspaceId, that let a foreign-but-real workspace ("exists, I'm just not its
+        // profile's admin" -> 1102) be told apart from a random UUID ("doesn't exist" -> 1103) — exactly
+        // the oracle WorkspaceAccessService's own javadoc says the generic WORKSPACE_ACCESS_DENIED exists
+        // to prevent, and the same class of bug TaskServiceImpl.createTask's "Security fix: verify first"
+        // comment already fixed once elsewhere in this codebase. Both failures are normalized to the one
+        // generic code here. Every other F13 cluster gets this property for free because they call
+        // workspaceAccessService.verifyAccess(...) FIRST, before loading anything workspace-specific —
+        // cluster 1 can't do that (the guard is profile-scoped, and the profileId to check only exists
+        // on the workspace row, D9), so the normalization has to happen after the fact instead.
+        String profileId;
+        try {
+            profileId = payrollCycleResolver.resolveProfileId(workspace);
+            profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        } catch (AppException e) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
+
+        PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
+
+        List<WorkspaceMember> members = workspaceMemberRepository.findByWorkspaceId(workspaceId);
+        Map<String, User> usersById = userRepository.findAllById(
+                        members.stream().map(WorkspaceMember::getUserId).toList())
+                .stream().collect(Collectors.toMap(User::getId, u -> u));
+
+        Map<String, BigDecimal> completedRevenue = toRevenueMap(
+                taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.SALARY_COMPLETED));
+        Map<String, BigDecimal> pendingRevenue = toRevenueMap(
+                taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.SALARY_PENDING));
+        Map<String, Integer> penalties = errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(workspaceId)
+                .stream().collect(Collectors.toMap(ErrorLogRepository.UserPenaltyProjection::getUserId,
+                        ErrorLogRepository.UserPenaltyProjection::getTotalPenalty));
+        Map<String, MonthlyRank> ranks = monthlyRankRepository
+                .findByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year())
+                .stream().collect(Collectors.toMap(MonthlyRank::getUserId, r -> r));
+        Map<String, MonthlyBonus> bonuses = monthlyBonusRepository
+                .findByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year())
+                .stream().collect(Collectors.toMap(MonthlyBonus::getUserId, b -> b));
+        Map<String, Payroll> payrolls = payrollRepository
+                .findByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year())
+                .stream().collect(Collectors.toMap(Payroll::getUserId, p -> p));
+
+        PayrollLockStatusResponse lockStatus = payrollLockRepository
+                .findByMonthAndYearAndWorkspaceId(cycle.month(), cycle.year(), workspaceId)
+                .map(PayrollLockStatusResponse::fromEntity)
+                .orElseGet(() -> PayrollLockStatusResponse.unlocked(cycle.month(), cycle.year()));
+
+        List<PayrollDataResponse.EditorRow> rows = members.stream()
+                .map(member -> {
+                    String userId = member.getUserId();
+                    User user = usersById.get(userId);
+                    Payroll payroll = payrolls.get(userId);
+                    MonthlyBonus bonus = bonuses.get(userId);
+                    MonthlyRank rank = ranks.get(userId);
+                    return PayrollDataResponse.EditorRow.builder()
+                            .userId(userId)
+                            .username(user != null ? user.getUsername() : null)
+                            .nickname(user != null ? user.getNickname() : null)
+                            .completedRevenue(completedRevenue.getOrDefault(userId, BigDecimal.ZERO))
+                            .pendingRevenue(pendingRevenue.getOrDefault(userId, BigDecimal.ZERO))
+                            .totalPenalty(penalties.getOrDefault(userId, 0))
+                            .rank(rank != null ? rank.getRank() : null)
+                            .bonus(bonus != null ? MonthlyBonusResponse.fromEntity(bonus) : null)
+                            .paidBaseSalary(payroll != null ? payroll.getBaseSalary() : null)
+                            .paidBonus(payroll != null ? payroll.getBonus() : null)
+                            .paidTotalAmount(payroll != null ? payroll.getTotalAmount() : null)
+                            .paymentStatus(payroll != null ? payroll.getStatus() : null)
+                            .paidAt(payroll != null ? payroll.getPaidAt() : null)
+                            .build();
+                })
+                .toList();
+
+        return PayrollDataResponse.builder()
+                .month(cycle.month())
+                .year(cycle.year())
+                .lockStatus(lockStatus)
+                .editors(rows)
+                .build();
+    }
+
+    private Map<String, BigDecimal> toRevenueMap(List<TaskRepository.AssigneeRevenueProjection> projections) {
+        Map<String, BigDecimal> map = new HashMap<>();
+        for (TaskRepository.AssigneeRevenueProjection p : projections) {
+            map.put(p.getAssigneeId(), p.getTotalValue());
+        }
+        return map;
+    }
+}
