@@ -543,9 +543,11 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     @Override
     @Transactional(readOnly = true)
     public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId) {
-        taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
+        var context = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
 
-        List<ReviewAsset> assets = assetRepository.findByTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(taskId);
+        List<ReviewAsset> assets = assetRepository
+                .findByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(
+                        context.task().getWorkspaceId(), taskId);
         if (assets.isEmpty()) {
             return null;
         }

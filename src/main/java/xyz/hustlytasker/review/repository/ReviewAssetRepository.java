@@ -25,8 +25,13 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
      * review tự tìm lại asset của một task khi mở lại (xem {@code TaskReviewAssetResponse}).
      * Một task có thể có nhiều asset (nhiều file khác tên trong cùng folder task) — mới nhất trước,
      * caller lấy phần tử đầu làm "asset đang được xem xét".
+     *
+     * <p>Lọc kèm {@code workspaceId} (lấy từ chính Task mà {@code loadTaskForCaller} đã verify, không
+     * bao giờ từ tham số người gọi đưa lên): query trả về NHIỀU dòng nên taskId một mình là không đủ
+     * — xem {@code WorkspaceScopedRepositoryTest}.
      */
-    List<ReviewAsset> findByTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(String taskId);
+    List<ReviewAsset> findByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(
+            String workspaceId, String taskId);
 
     /**
      * Khớp với unique index {@code review_asset_name_per_folder} trên
