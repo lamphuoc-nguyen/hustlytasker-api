@@ -297,6 +297,11 @@ UNION ALL SELECT 'ShareLink', count(*) FROM "ShareLink"
 UNION ALL SELECT 'Notification', count(*) FROM "Notification"
 UNION ALL SELECT 'Invoice', count(*) FROM "Invoice"
 UNION ALL SELECT 'Payroll', count(*) FROM "Payroll"
+UNION ALL SELECT 'MonthlyRank', count(*) FROM "MonthlyRank"
+UNION ALL SELECT 'MonthlyBonus', count(*) FROM "MonthlyBonus"
+UNION ALL SELECT 'PayrollLock', count(*) FROM "PayrollLock"
+UNION ALL SELECT 'BonusConfig', count(*) FROM "BonusConfig"
+UNION ALL SELECT 'ErrorLog', count(*) FROM "ErrorLog"
 ORDER BY 2 DESC;
 
 \echo ''
@@ -319,4 +324,39 @@ FROM "ReviewVersion" v WHERE v."assetId" IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM "ReviewAsset" a WHERE a.id = v."assetId");
 
 \echo ''
-\echo '######## HET -- doc ky muc 4 va 5 truoc tien, do la 2 cho chan cutover ########'
+\echo '######## 10. MonthlyRank.rank -- HAI GUARD SE TU BAT NGAY SAU RESTORE ########'
+\echo '--- assignTask (F04 C1) va claim (F05 A8) TU CHOI moi assignee co rank = D.  ---'
+\echo '--- He Spring hom nay khong co dong MonthlyRank nao nen 2 guard do dang chet. ---'
+\echo '--- Restore xong la chung SONG LAI ngay, tren du lieu cu, khong ai bam nut gi. ---'
+\echo '--- Moi dong D duoi day = 1 editor KHONG THE duoc giao viec trong workspace do. ---'
+SELECT rank AS "rank", count(*) AS "so dong"
+FROM "MonthlyRank"
+GROUP BY rank
+ORDER BY 2 DESC;
+
+\echo ''
+\echo '--- 10b. So nguoi that su bi chan: rank moi nhat theo tung (userId, workspaceId). ---'
+\echo '--- Neu ket qua nay TRUNG voi 10 o tren thi moi cap chi co dung 1 dong rank.     ---'
+SELECT latest.rank AS "rank", count(*) AS "so nguoi bi anh huong"
+FROM (
+    SELECT DISTINCT ON ("userId", "workspaceId") "userId", "workspaceId", rank
+    FROM "MonthlyRank"
+    ORDER BY "userId", "workspaceId", year DESC, month DESC
+) latest
+GROUP BY latest.rank
+ORDER BY 2 DESC;
+
+\echo ''
+\echo '--- 10c. Ai bi chan, o workspace nao -- de quyet dinh giu / xoa / trung hoa. ---'
+SELECT latest."userId", u.username, latest."workspaceId", w.name AS "workspace"
+FROM (
+    SELECT DISTINCT ON ("userId", "workspaceId") "userId", "workspaceId", rank
+    FROM "MonthlyRank"
+    ORDER BY "userId", "workspaceId", year DESC, month DESC
+) latest
+LEFT JOIN "User" u ON u.id = latest."userId"
+LEFT JOIN "Workspace" w ON w.id = latest."workspaceId"
+WHERE latest.rank = 'D';
+
+\echo ''
+\echo '######## HET -- doc ky muc 4, 5 va 10 truoc tien, do la 3 cho chan cutover ########'

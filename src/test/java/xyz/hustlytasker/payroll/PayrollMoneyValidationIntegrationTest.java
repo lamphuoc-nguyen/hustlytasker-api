@@ -1,0 +1,159 @@
+package xyz.hustlytasker.payroll;
+
+import tools.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.payroll.repository.PayrollRepository;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * F13 Giai đoạn D — msg#37 (D4), the ONLY money validation in the whole feature: bean-level
+ * {@code @DecimalMin("0")} catches negative amounts before the service even runs, and the service's own
+ * cross-field check ({@code totalAmount == baseSalary + bonus}) is the one constraint no annotation can
+ * express. Boundary at exactly zero must succeed — {@code @DecimalMin("0")} is inclusive and 0 == 0+0.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@AutoConfigureMockMvc
+@Testcontainers
+class PayrollMoneyValidationIntegrationTest {
+
+    @Container
+    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private UserRepository userRepository;
+    @Autowired private JwtUtil jwtUtil;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private PayrollRepository payrollRepository;
+    @Autowired private ObjectMapper objectMapper;
+
+    private String bearerFor(User user) {
+        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    private record Fixture(String workspaceId, String adminBearer, String editorId) {
+    }
+
+    private Fixture newFixture() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("F13MoneyProfile_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("Tháng 8/2026 F13Money_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
+        User admin = userRepository.save(User.builder()
+                .username("f13_money_admin_" + UUID.randomUUID()).email("f13money@example.com")
+                .role(UserRole.USER).sessionVersion(0).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        User editor = userRepository.save(User.builder()
+                .username("f13_money_editor_" + UUID.randomUUID()).email("f13moneyeditor@example.com")
+                .role(UserRole.USER).sessionVersion(0).build());
+        return new Fixture(ws.getId(), bearerFor(admin), editor.getId());
+    }
+
+    private String body(Fixture f, Object base, Object bonus, Object total) {
+        return objectMapper.writeValueAsString(Map.of(
+                "userId", f.editorId(), "baseSalary", base, "bonus", bonus, "totalAmount", total));
+    }
+
+    @Test
+    void confirmPayment_negativeBaseSalary_rejectedByBeanValidation() throws Exception {
+        Fixture f = newFixture();
+        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
+                        .with(csrf()).header("Authorization", f.adminBearer())
+                        .contentType("application/json").content(body(f, -100, 0, -100)))
+                .andExpect(status().isBadRequest());
+        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(f.editorId(), 8, 2026, f.workspaceId()).isEmpty());
+    }
+
+    @Test
+    void confirmPayment_negativeBonus_rejectedByBeanValidation() throws Exception {
+        Fixture f = newFixture();
+        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
+                        .with(csrf()).header("Authorization", f.adminBearer())
+                        .contentType("application/json").content(body(f, 100, -50, 50)))
+                .andExpect(status().isBadRequest());
+    }
+
+    // msg#37 (D4) — the cross-field check bean validation cannot express.
+    @Test
+    void confirmPayment_totalDoesNotEqualBasePlusBonus_throwsPayrollAmountInvalid() throws Exception {
+        Fixture f = newFixture();
+        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
+                        .with(csrf()).header("Authorization", f.adminBearer())
+                        .contentType("application/json").content(body(f, 100, 20, 999)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content -> assertTrue(content.getResponse().getContentAsString().contains("\"code\":1200")));
+        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(f.editorId(), 8, 2026, f.workspaceId()).isEmpty());
+    }
+
+    // Boundary — exactly zero on all three fields must succeed: @DecimalMin("0") is inclusive, and
+    // 0 == 0 + 0 passes the cross-field check.
+    @Test
+    void confirmPayment_allZero_succeeds() throws Exception {
+        Fixture f = newFixture();
+        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
+                        .with(csrf()).header("Authorization", f.adminBearer())
+                        .contentType("application/json").content(body(f, 0, 0, 0)))
+                .andExpect(status().isOk());
+        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(f.editorId(), 8, 2026, f.workspaceId()).isPresent());
+    }
+
+    // Boundary — fractional cents must still satisfy the cross-field check exactly (BigDecimal scale
+    // differences, e.g. "120.00" vs "120", must not make an otherwise-correct sum look invalid).
+    @Test
+    void confirmPayment_fractionalAmountsSummingExactly_succeeds() throws Exception {
+        Fixture f = newFixture();
+        String requestBody = "{\"userId\":\"" + f.editorId() + "\",\"baseSalary\":100.25,\"bonus\":19.75,\"totalAmount\":120.00}";
+        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
+                        .with(csrf()).header("Authorization", f.adminBearer())
+                        .contentType("application/json").content(requestBody))
+                .andExpect(status().isOk());
+    }
+}

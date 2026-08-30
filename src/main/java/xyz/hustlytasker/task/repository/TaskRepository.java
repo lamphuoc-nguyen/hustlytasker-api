@@ -331,4 +331,32 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     Optional<Task> findByIdAndWorkspaceIdInAndClientIdIn(String id,
                                                           java.util.Collection<String> workspaceIds,
                                                           java.util.Collection<Integer> clientIds);
+
+    /**
+     * F13 msg#16/#17 — doanh thu ({@code SUM(value)}) theo {@code assigneeId} cho một cycle, dùng lại
+     * cho CẢ HAI aggregate: {@code SALARY_COMPLETED} (msg#16, gọi với {@code Set.of(COMPLETED)}) và
+     * {@code SALARY_PENDING} (msg#17, gọi với D2's mười status) — hai tập hợp thật sự khác nhau lần đầu
+     * tiên (D2), nên caller phải tự chọn tập truyền vào, câu query không mã hoá ý nghĩa "hoàn tất" hay
+     * "đang chờ". Aggregate ĐẦU TIÊN mà repository này từng mang.
+     *
+     * <p>KHÔNG lọc {@code isArchived} — không message nào của F13 nhắc tới archived, và loại nó ra
+     * khỏi doanh thu đã hoàn tất/đang chờ sẽ là một luật nghiệp vụ tự bịa, không phải điều diagram vẽ.
+     *
+     * <p>{@code taskCount} đi kèm trong CÙNG câu query (không phải round-trip riêng) — Giai đoạn C dùng
+     * nó làm {@code MonthlyRank.totalTasks} khi gọi với {@code SALARY_COMPLETED}; caller cho msg#17
+     * (pending) đơn giản bỏ qua field này.
+     */
+    @Query("SELECT t.assigneeId AS assigneeId, COALESCE(SUM(t.value), 0) AS totalValue, COUNT(t) AS taskCount " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.assigneeId IS NOT NULL " +
+            "AND t.status IN :statuses GROUP BY t.assigneeId")
+    List<AssigneeRevenueProjection> sumValueByAssigneeIdForStatuses(@Param("workspaceId") String workspaceId,
+                                                                     @Param("statuses") Collection<String> statuses);
+
+    interface AssigneeRevenueProjection {
+        String getAssigneeId();
+
+        BigDecimal getTotalValue();
+
+        Long getTaskCount();
+    }
 }

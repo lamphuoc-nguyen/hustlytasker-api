@@ -22,7 +22,7 @@ import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
 import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
@@ -73,7 +73,7 @@ class TaskAuditLogTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankRepository monthlyRankRepository;
+    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
 
     @InjectMocks

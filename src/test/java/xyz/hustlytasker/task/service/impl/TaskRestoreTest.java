@@ -18,7 +18,7 @@ import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
@@ -72,7 +72,7 @@ class TaskRestoreTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankRepository monthlyRankRepository;
+    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
 
     @InjectMocks
