@@ -126,12 +126,60 @@ public interface NotificationRepository extends JpaRepository<Notification, Stri
      *
      * <p>Đọc-rồi-{@code save()} ở đây là sai: hai đường đua nhau trên đúng một cột, và cửa sổ giữa đọc và
      * ghi là cửa sổ gửi hai email cho cùng một thông báo.
+     *
+     * <p><b>F12 Giai đoạn C — BỎ {@code clearAutomatically = true}, THÊM {@code flushAutomatically = true}.</b>
+     * Giai đoạn B viết method này khi chưa có ai gọi nó; Giai đoạn C nối nó vào 5 chỗ nằm GIỮA transaction
+     * nghiệp vụ của module khác ({@code TaskServiceImpl}, {@code WorkspaceInvitationServiceImpl}), và ở đó
+     * hai cờ này đổi nghĩa hoàn toàn:
+     * <ul>
+     *   <li>{@code clearAutomatically} gọi {@code EntityManager.clear()}, thứ xoá sạch persistence context
+     *       <b>kể cả action queue</b> — một {@code persist} chưa flush bị vứt đi IM LẶNG, không lỗi nào
+     *       được ném. Đúng cái bẫy {@code ReviewPipelineServiceImpl.notifyUploader} đã tốn 2 test để tìm
+     *       ra (2026-08-24). {@code createTask} gọi {@code taskRepository.save(...)} rồi mới báo cho
+     *       assignee: giữ cờ này nghĩa là <b>tạo task có người nhận thì mất luôn dòng Task</b>. Không có
+     *       gì trong transaction đọc lại {@code emailSentAt} sau lời gọi này, nên cờ đó không mua được gì
+     *       để đánh đổi.</li>
+     *   <li>{@code flushAutomatically} thì ngược lại, PHẢI có: Hibernate chỉ tự flush theo "query space"
+     *       trùng nhau, mà câu này chạm bảng {@code Notification} còn dòng chưa flush có thể là
+     *       {@code Task}. Ép flush trước làm cho CAS luôn nhìn thấy dòng vừa được lưu, không phụ thuộc
+     *       vào việc caller có nhớ dùng {@code saveAndFlush} hay không.</li>
+     * </ul>
      */
     @Transactional
-    @Modifying(clearAutomatically = true)
+    @Modifying(flushAutomatically = true)
     @Query("update Notification n set n.emailSentAt = :sentAt " +
             "where n.id = :id and n.emailSentAt is null")
     int claimForEmail(@Param("id") String id, @Param("sentAt") LocalDateTime sentAt);
+
+    /**
+     * F12 Giai đoạn C — nhả lại quyền tuyển của {@link #claimForEmail} khi việc gửi hỏng NGAY TẠI CHỖ.
+     *
+     * <p>Không có trong kế hoạch Giai đoạn B, và lý do nó phải có chỉ lộ ra lúc viết cổng email: sau khi
+     * CAS thắng, {@code emailSentAt} đã khác null, nên nếu lời gọi {@code EmailService} ném ngay lập tức
+     * thì dòng đó vừa KHÔNG được gửi vừa không còn nằm trong tầm quét của
+     * {@link #findUndeliveredForDigest} — một thông báo biến mất im lặng khỏi cả hai đường gửi.
+     *
+     * <p><b>Không có vế {@code emailSentAt = :claimedAt}, và điều đó CÓ CHỦ ĐÍCH.</b> Bản đầu của method
+     * này nhận thêm mốc vừa tuyển để "chỉ nhả đúng quyền tuyển của chính lượt này". Nó KHÔNG BAO GIỜ
+     * khớp: {@code LocalDateTime.now()} của Java mang độ chính xác nano-giây, cột {@code timestamp} của
+     * Postgres chỉ giữ micro-giây, nên giá trị đọc lại không bằng giá trị đã ghi và câu UPDATE luôn trả
+     * 0 — tức lưới an toàn này im lặng không tồn tại. {@code NotificationRepositorySmokeTest} bắt được
+     * ngay lượt chạy đầu; không có nó thì lỗi chỉ lộ ra khi một lần gửi thư hỏng thật trên prod.
+     *
+     * <p>Bỏ vế đó cũng không mất gì về đúng đắn: caller ({@code NotificationEmailGateImpl}) nhả TRONG
+     * CÙNG transaction vừa tuyển, nên dòng đang bị chính transaction đó khoá ghi — không transaction
+     * nào khác có thể đã đặt một mốc thật vào giữa hai bước để mà bị xoá nhầm. Vế
+     * {@code emailSentAt is not null} giữ cho method này là no-op nếu ai đó gọi nó ngoài ngữ cảnh ấy.
+     *
+     * <p>Đường bình thường không bao giờ gọi tới đây: {@code EmailService} là {@code @Async} nên nó
+     * return trước khi Resend được chạm tới, và một lỗi của Resend kết thúc ở {@code AsyncConfig}. Đây
+     * là lưới an toàn cho việc dispatch async hỏng, và cho test gọi thẳng bản đồng bộ.
+     */
+    @Transactional
+    @Modifying
+    @Query("update Notification n set n.emailSentAt = null " +
+            "where n.id = :id and n.emailSentAt is not null")
+    int releaseEmailClaim(@Param("id") String id);
 
     /**
      * msg#64 — lô thông báo chưa gửi email của một user cho cron digest. Trần 50 dòng do caller truyền qua

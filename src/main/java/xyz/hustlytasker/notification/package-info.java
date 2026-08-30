@@ -1,7 +1,12 @@
 // Notification — F12 · trung tâm thông báo (chuông in-app, tuỳ chọn nhận email, digest theo giờ/ngày,
 // link huỷ nhận email). Trước F12 module này chỉ có `entity` + `repository`: một chỗ để F03-F11 GHI thông
 // báo vào, không có ai ĐỌC ra. F12 Giai đoạn B thêm NotificationPreference, các finder, DTO và tiện ích
-// token; Giai đoạn C sẽ thêm `service`/`controller`/`scheduler` — lớp service đầu tiên module này từng có.
+// token; Giai đoạn C thêm `service`/`controller`/`scheduler` — lớp service đầu tiên module này từng có,
+// và cùng với nó là NotificationEmailGate, cổng DUY NHẤT được phép gửi email cho một dòng Notification.
+//
+// `notification::service` là NamedInterface MỞ RA cho module khác (`task` và `tenant` gọi vào cổng email
+// để 5 chỗ gửi thư vốn vô điều kiện từ F03/F04 bắt đầu tôn trọng NotificationPreference).
+// `notification::scheduler` và `notification::controller` thì KHÔNG mở — không ai ngoài Spring gọi chúng.
 //
 // MODULE NÀY SỞ HỮU 2 BẢNG:
 //   Notification (map từ F03, hoàn tất parity ở F12), NotificationPreference (F12 — có sẵn trong
@@ -22,6 +27,11 @@
 //                           Notification). Cạnh này KHÔNG có trong dự kiến của checklist Giai đoạn A; nó lộ
 //                           ra lúc viết entity thật, xem khối "Giai đoạn B" của F12_NOTIFICATIONS_CHECKLIST.
 //   common::exception     — AppException/ErrorCode cho nhánh token huỷ đăng ký và 404 đồng nhất.
+//   common::util          — IpUtil, cho rate limit của HAI route huỷ nhận công khai. Cạnh THỨ BẢY, và
+//                           lại là một cạnh không có trong dự kiến: Giai đoạn A liệt kê 5, Giai đoạn B
+//                           phát hiện `common::entity` là cạnh thứ 6, và cạnh này chỉ lộ ra khi
+//                           controller thật được viết. Bài học lặp lại đúng hai lần: danh sách cạnh
+//                           KHÔNG suy được từ kế hoạch, chỉ suy được từ code đã viết.
 //   common::dto-response  — ApiResponse, thứ mọi controller trong repo này trả về.
 //   auth::service         — EmailService (gửi email thông báo + digest) và RateLimitService (endpoint huỷ
 //                           đăng ký công khai).
@@ -42,6 +52,7 @@
                 "common::entity",
                 "common::exception",
                 "common::dto-response",
+                "common::util",
                 "auth::service",
                 "user::entity",
                 "user::repository"

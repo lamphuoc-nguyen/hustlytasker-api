@@ -16,6 +16,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
@@ -72,6 +73,12 @@ public class TaskServiceImpl implements TaskService {
     private final ClientRepository clientRepository;
     private final NotificationRepository notificationRepository;
     private final EmailService emailService;
+    /**
+     * F12 Giai đoạn C — cổng gác preference cho MỌI thư do một thông báo sinh ra. Ba chỗ trong file này
+     * gửi thư kèm thông báo, và cả ba trước F12 đều bắn vô điều kiện: bảng {@code NotificationPreference}
+     * có trong baseline từ đầu nhưng không có dòng code nào đọc nó. Xem javadoc {@code NotificationEmailGate}.
+     */
+    private final NotificationEmailGate notificationEmailGate;
     private final RateLimitService rateLimitService;
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
     private final MonthlyRankRepository monthlyRankRepository;
@@ -462,14 +469,20 @@ public class TaskServiceImpl implements TaskService {
             // Gửi thông báo & email cho Editor mới
             User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
             if (assignee != null) {
-                notificationRepository.save(Notification.builder()
+                // F12 retrofit (1/5): saveAndFlush chứ không save — cổng email chạy một câu UPDATE
+                // theo id (claimForEmail) và một dòng chưa flush thì update trúng 0 dòng.
+                Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
+                        .taskId(task.getId())
                         .title("Bạn được giao task mới")
                         .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
                         .actorId(task.getAssignedById())
                         .build());
-                emailService.sendTaskAssignedEmail(assignee.getEmail(), task.getTitle(), workspace.getName());
+                // F12: thư này KHÔNG đổi một chữ nào — chỉ đi thêm qua cổng gác preference. Trước F12
+                // nó bắn vô điều kiện, tức "tắt email" trên trang cài đặt không có tác dụng gì ở đây.
+                notificationEmailGate.maybeSend(saved, email ->
+                        emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
             }
         } catch (Exception e) {
             log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
@@ -509,17 +522,19 @@ public class TaskServiceImpl implements TaskService {
         try {
             User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
             if (assignee != null) {
-                // Save notification
-                notificationRepository.save(Notification.builder()
+                // Save notification — F12 retrofit (2/5), xem sendAssignmentEvent về saveAndFlush.
+                Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
+                        .taskId(task.getId())
                         .title("Bạn được giao task mới")
                         .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
                         .actorId(task.getAssignedById())
                         .build());
 
-                // Send email
-                emailService.sendTaskAssignedEmail(assignee.getEmail(), task.getTitle(), workspace.getName());
+                // Send email — qua cổng gác preference của F12, nội dung thư giữ nguyên.
+                notificationEmailGate.maybeSend(saved, email ->
+                        emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
             }
         } catch (Exception e) {
             log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
@@ -770,20 +785,23 @@ public class TaskServiceImpl implements TaskService {
             // đường hoàn tất thứ hai chỉ tạo thêm bề mặt rule × path.
             else if (TaskStatusCatalog.COMPLETED.equals(newStatus)) {
                 if (newTask.getAssigneeId() != null) {
-                    notificationRepository.save(Notification.builder()
+                    // F12 retrofit (3/5), xem sendAssignmentEvent về saveAndFlush.
+                    Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                             .userId(newTask.getAssigneeId())
                             .type(NotificationType.TASK_STATUS_CHANGED)
+                            .taskId(newTask.getId())
                             .title("Task đã hoàn tất")
                             .body("Task: " + newTask.getTitle() + " trong workspace " + workspace.getName()
                                     + " đã được duyệt hoàn tất." + notesSuffix)
                             .actorId(callerUserId)
                             .build());
 
-                    User assignee = userRepository.findById(newTask.getAssigneeId()).orElse(null);
-                    if (assignee != null) {
-                        emailService.sendTaskCompletedEmail(assignee.getEmail(), newTask.getTitle(),
-                                workspace.getName(), newTask.getWageVND());
-                    }
+                    // Cổng email tự resolve userId → email, nên lời gọi userRepository.findById ở đây
+                    // không còn cần nữa — một lượt tra ít đi, và địa chỉ dùng để gửi luôn là địa chỉ
+                    // mà chính cổng đã kiểm.
+                    notificationEmailGate.maybeSend(saved, email ->
+                            emailService.sendTaskCompletedEmail(email, newTask.getTitle(),
+                                    workspace.getName(), newTask.getWageVND()));
                 }
             }
             // 4. Other status changes

@@ -13,6 +13,7 @@ import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
@@ -60,6 +61,8 @@ class TaskStatusInvariantTest {
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
     @Mock private ClientRepository clientRepository;
     @Mock private NotificationRepository notificationRepository;
+    /** F12 Giai đoạn C: TaskServiceImpl gửi thư qua cổng gác preference, không gọi EmailService thẳng. */
+    @Mock private NotificationEmailGate notificationEmailGate;
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;

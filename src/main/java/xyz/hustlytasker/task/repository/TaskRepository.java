@@ -55,6 +55,21 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "job nội bộ, không có caller ngoài để rò dữ liệu cho.")
     List<Task> findByStatusAndDeadlineBefore(String status, LocalDateTime now);
 
+    /**
+     * F12 msg#4 — cửa sổ "sắp tới hạn": deadline nằm giữa BÂY GIỜ và ngưỡng cảnh báo.
+     *
+     * <p>Cận dưới là {@code now} chứ không phải mở: task đã quá hạn thuộc về
+     * {@link #findByStatusAndDeadlineBefore} ngay phía trên, và lượt quét quá hạn chạy TRƯỚC trong cùng
+     * một method {@code @Scheduled} nên chúng đã rời khỏi {@code IN_PROGRESS} trước khi câu này chạy.
+     * Không có dedup ở tầng query — nó nằm ở {@code existsByUserIdAndTaskIdAndType} của
+     * {@code NotificationRepository}, vì thứ cần dedup là THÔNG BÁO, không phải TASK.
+     */
+    @CrossWorkspaceQuery("F12 cron quét task SẮP tới hạn trên TOÀN hệ thống, cùng lý do và cùng khuôn " +
+            "findByStatusAndDeadlineBefore ngay trên: một lượt quét theo lịch không có 'workspace hiện " +
+            "tại' nào để lọc, và kết quả không đi ra ngoài qua response nào — nó chỉ sinh thông báo cho " +
+            "đúng assignee của từng task.")
+    List<Task> findByStatusAndDeadlineBetween(String status, LocalDateTime from, LocalDateTime to);
+
     // F1 rollover copy: task còn "sống" của workspace nguồn.
     List<Task> findByWorkspaceIdAndStatusNotInAndIsArchivedFalse(String workspaceId, Collection<String> excludedStatuses);
 

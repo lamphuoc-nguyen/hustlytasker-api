@@ -165,6 +165,48 @@ public class EmailServiceImpl implements EmailService {
         send(toEmail, subject, html, "PORTAL_NOTIFY_PIN"); // KHÔNG log pin, cùng lý do D8 của F08.
     }
 
+    @Async
+    @Override
+    public void sendNotificationEmail(String toEmail, String title, String body, String unsubscribeUrl) {
+        String subject = title + " - HustlyTasker";
+        String html = "<p><b>" + escape(title) + "</b></p>"
+                + "<p>" + escape(body) + "</p>"
+                + unsubscribeFooter(unsubscribeUrl);
+        send(toEmail, subject, html, "NOTIFICATION");
+    }
+
+    @Async
+    @Override
+    public void sendNotificationDigestEmail(String toEmail, String digestMode, List<String> lines,
+                                            String unsubscribeUrl) {
+        boolean daily = "DAILY".equals(digestMode);
+        String subject = (daily ? "Tổng hợp thông báo trong ngày" : "Tổng hợp thông báo mới")
+                + " (" + lines.size() + ") - HustlyTasker";
+        StringBuilder html = new StringBuilder()
+                .append("<p>Bạn có <b>").append(lines.size()).append("</b> thông báo mới ")
+                .append(daily ? "trong 24 giờ qua" : "trong một giờ qua").append(":</p><ul>");
+        for (String line : lines) {
+            html.append("<li>").append(escape(line)).append("</li>");
+        }
+        html.append("</ul>").append(unsubscribeFooter(unsubscribeUrl));
+        send(toEmail, subject, html.toString(), "NOTIFICATION_DIGEST");
+    }
+
+    /**
+     * F12 — chân thư huỷ nhận, dùng chung cho cả thư tức thì lẫn thư digest.
+     *
+     * <p>Cùng khuôn với {@link #sendGuestAssetReadyEmail} của F08, và cùng lý do nó là bắt buộc ở đó:
+     * một lá thư định kỳ mà không có đường huỷ thì đường duy nhất còn lại cho người nhận là nút báo
+     * spam — thứ làm hỏng danh tiếng gửi thư của cả domain, không riêng lá thư đó.
+     */
+    private static String unsubscribeFooter(String unsubscribeUrl) {
+        if (unsubscribeUrl == null || unsubscribeUrl.isBlank()) {
+            return "";
+        }
+        return "<hr><p style=\"font-size:12px;color:#666\">"
+                + "<a href=\"" + escape(unsubscribeUrl) + "\">Huỷ nhận email thông báo</a></p>";
+    }
+
     /**
      * Thoát ký tự HTML cho MỌI giá trị do người dùng nhập được nhúng vào thân email.
      *

@@ -68,6 +68,13 @@ app:
       # F08 D2 — xem application.yml cho lý do chọn 10 phút / 5 lần.
       pin-ttl-minutes: ${REVIEW_GUEST_PIN_TTL_MINUTES:10}
       pin-max-attempts: ${REVIEW_GUEST_PIN_MAX_ATTEMPTS:5}
+  # --- F12 · Notifications ---
+  # Khối này có mặt ở prod CHỈ vì web-base-url: default của application.yml lồng qua
+  # REVIEW_CLIENT_PORTAL_BASE_URL, và biến đó có thể không được set trên máy prod — lúc đó mọi link huỷ
+  # nhận trong thư sẽ trỏ về http://localhost:3000, tức người dùng không có cách nào huỷ nhận thư.
+  # Ba khoá còn lại giữ default của application.yml.
+  notification:
+    web-base-url: ${NOTIFICATION_WEB_BASE_URL:https://hustlytasker.xyz}
 
 springdoc:
   api-docs:

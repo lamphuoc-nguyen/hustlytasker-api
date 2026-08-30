@@ -90,3 +90,19 @@ app:
     # duy nhất còn lại cho họ là nút báo spam. Tiền lệ F08 (GuestSubscription.unsubscribeToken) thậm
     # chí không có hạn — xem javadoc NotificationUnsubscribeTokenUtil.
     unsubscribe-token-ttl-days: ${NOTIFICATION_UNSUBSCRIBE_TOKEN_TTL_DAYS:30}
+    # Giai đoạn C ---------------------------------------------------------------------------------
+    # Domain của FRONTEND, để dựng link huỷ nhận trong thư. Link trỏ tới TRANG /notifications/unsubscribe
+    # (chỗ có nút bấm), KHÔNG trỏ thẳng vào API — GET của API chỉ xem trước, POST mới huỷ (F08 D3).
+    # Mặc định bám theo REVIEW_CLIENT_PORTAL_BASE_URL vì đó là cùng một host (xem Caddyfile).
+    web-base-url: ${NOTIFICATION_WEB_BASE_URL:${REVIEW_CLIENT_PORTAL_BASE_URL:http://localhost:3000}}
+    # Múi giờ dùng để so "giờ im lặng" (quietHoursStart/End là GIỜ trong ngày 0-23, bảng không có cột
+    # timezone và diagram không vẽ múi giờ nào). KHÔNG để UTC: người đặt 22→7 với ý "ban đêm" sẽ được
+    # hiểu thành 05:00→14:00 giờ VN, tức im lặng cả buổi sáng và bắn thư lúc nửa đêm — xem javadoc
+    # NotificationEmailGateImpl. Digest DAILY vẫn gác theo giờ UTC=1 theo đúng msg#61 (= 08:00 giờ VN).
+    quiet-hours-zone: ${NOTIFICATION_QUIET_HOURS_ZONE:Asia/Ho_Chi_Minh}
+    # Trần số dòng gom vào MỘT thư digest của MỘT người trong MỘT lượt (msg#64 vẽ "up to 50"). Phần
+    # vượt trần bị đẩy sang lượt sau, không mất.
+    digest-batch-size: ${NOTIFICATION_DIGEST_BATCH_SIZE:50}
+    # Báo "sắp tới hạn" trước bao nhiêu giờ. Diagram KHÔNG ghi con số này; 24 giờ chọn cho khớp nhịp
+    # quét hằng giờ của TaskDeadlineScheduler — đủ sớm để còn kịp làm, đủ muộn để không thành tiếng ồn.
+    deadline-approaching-hours: ${NOTIFICATION_DEADLINE_APPROACHING_HOURS:24}
