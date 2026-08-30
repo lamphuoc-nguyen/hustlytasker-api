@@ -31,9 +31,14 @@
 		<!-- Spring Boot 4.1.0's BOM còn kéo bản netty/tomcat dính CVE >= 7.0
 		     (netty-transport 4.2.15.Final, tomcat-embed-core 11.0.22) — override
 		     thủ công tới bản đã vá cho tới khi có Boot patch release mới hơn.
-		     Xem dependency-check report / CI job "OWASP Dependency-Check". -->
-		<netty.version>4.2.16.Final</netty.version>
-		<tomcat.version>11.0.24</tomcat.version>
+		     Xem dependency-check report / CI job "OWASP Dependency-Check".
+
+		     2026-08-30: cả hai bản override cũ (netty 4.2.16.Final, tomcat 11.0.24)
+		     đã dính CVE mới nên phải nâng tiếp — netty CVE-2026-62380 (7.5, vá ở
+		     4.2.17), tomcat CVE-2026-65637/65905 (9.8) + 65182/68525 (9.1) +
+		     65183/66422/68569 (8.1) + 65927/68763 (7.5), tất cả vá ở 11.0.25. -->
+		<netty.version>4.2.17.Final</netty.version>
+		<tomcat.version>11.0.25</tomcat.version>
 	</properties>
 	<dependencies>
         <dependency>

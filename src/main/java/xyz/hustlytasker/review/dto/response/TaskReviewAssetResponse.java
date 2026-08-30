@@ -1,0 +1,44 @@
+package xyz.hustlytasker.review.dto.response;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import xyz.hustlytasker.review.entity.ReviewMediaKind;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewState;
+
+import java.time.LocalDateTime;
+
+/**
+ * Trả về từ {@code GET /api/v1/tasks/{taskId}/review-asset}.
+ *
+ * <p>Không endpoint nào khác của F06/F07 cho phép tra ngược "task này đang có asset nào" — assetId/
+ * versionId chỉ lộ ra một lần, trong response của initiate/complete. Endpoint này tồn tại để một
+ * trang review có thể tự tìm lại video sau khi rời đi và quay lại, thay vì chỉ dùng được trong đúng
+ * phiên vừa upload.
+ *
+ * <p>{@code null} (toàn bộ response, không phải riêng field) nghĩa là task chưa có video nào được nộp —
+ * đây là trạng thái bình thường, không phải lỗi.
+ */
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class TaskReviewAssetResponse {
+
+    private String assetId;
+    private String versionId;
+    private Integer versionNumber;
+    private String fileName;
+    private ReviewMediaKind mediaKind;
+    private Long sizeBytes;
+    private Integer durationMs;
+    private ReviewPipelineStatus pipelineStatus;
+    private ReviewState reviewState;
+    /** Only set when {@code pipelineStatus == FAILED}. */
+    private String errorMessage;
+    private LocalDateTime createdAt;
+}

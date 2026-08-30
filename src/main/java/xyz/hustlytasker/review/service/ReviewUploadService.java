@@ -3,6 +3,7 @@ package xyz.hustlytasker.review.service;
 import xyz.hustlytasker.review.dto.request.CompleteUploadRequest;
 import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
 import xyz.hustlytasker.review.dto.response.InitiateUploadResponse;
+import xyz.hustlytasker.review.dto.response.TaskReviewAssetResponse;
 import xyz.hustlytasker.review.dto.response.UploadStatusResponse;
 
 /**
@@ -34,4 +35,10 @@ public interface ReviewUploadService {
 
     /** D3 (sequence #31-32): client poll mỗi 3s, tối đa 1h. */
     UploadStatusResponse getUploadStatus(String userId, String uploadSessionId);
+
+    /**
+     * Asset đang được xem xét của một task (nếu có) — xem javadoc {@link TaskReviewAssetResponse}
+     * cho lý do endpoint này tồn tại. {@code null} = task chưa có video nào được nộp.
+     */
+    TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId);
 }

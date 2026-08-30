@@ -15,7 +15,6 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
-import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -118,7 +117,16 @@ public class SecurityConfig {
         http
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
-                        .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
+                        // CsrfTokenRequestAttributeHandler (mặc định trước đây) chỉ resolve CsrfToken khi có
+                        // thứ gì đó đọc model attribute "_csrf" — đúng cho view render phía server (Thymeleaf),
+                        // nhưng API REST thuần không bao giờ đọc nó, nên CookieCsrfTokenRepository không bao
+                        // giờ ghi Set-Cookie: XSRF-TOKEN. Hệ quả: MỌI request đầu tiên của một trình duyệt
+                        // sạch (chưa có cookie này) ăn 403 rỗng ("Không có quyền truy cập") trên MỌI
+                        // POST/PUT/PATCH/DELETE không nằm trong ignoringRequestMatchers — vĩnh viễn, vì cookie
+                        // không bao giờ được cấp để phá vòng lặp. .spa() (Spring Security 6.5+/7.x) ép resolve
+                        // token trên MỌI request qua một filter sau CsrfFilter, đúng khuyến nghị chính thức
+                        // cho backend REST/SPA thuần.
+                        .spa()
                         .ignoringRequestMatchers(
                                 // F06 E1 — xem giải thích ở publicPaths phía trên.
                                 "/api/v1/webhooks/**",
