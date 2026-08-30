@@ -359,6 +359,22 @@ public enum ErrorCode {
     // mã lỗi kiểm HAI thứ khác nhau (body rỗng lúc gửi, và body rỗng SAU khi sanitize). Mint mã ở đây sẽ tạo
     // ra hằng số không bao giờ được ném. Ghi lại thay vì lặng lẽ bỏ.
     NOTIFICATION_UNSUBSCRIBE_TOKEN_INVALID(1194, "Link huỷ nhận email không hợp lệ hoặc đã hết hạn",
+            HttpStatus.BAD_REQUEST),
+
+    // F12 Giai đoạn C — hai mã dưới đây KHÔNG mâu thuẫn với B-2 ở trên, mà là mặt kia của chính lý lẽ đó:
+    // mint khi và chỉ khi có một nhánh thật sự ném được. Cả hai đều nằm ngoài tầm với của bean validation.
+    //
+    // Con trỏ phân trang là tham số query tự do (chuỗi Base64URL do chính response trước trả ra). Trả trang
+    // đầu cho một con trỏ rác sẽ khiến client lặp vô hạn qua cùng 20 dòng mà không có tín hiệu nào —
+    // xem javadoc NotificationCursor.
+    NOTIFICATION_CURSOR_INVALID(1195, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+
+    // updateMyNotificationPreferences nhận clearQuietHours=true CÙNG LÚC với quietHoursStart/End khác null.
+    // Đây là ràng buộc CHÉO giữa ba field — @Min/@Max chỉ kiểm từng field một, không diễn đạt được "cái này
+    // loại trừ cái kia". Im lặng chọn một vế là cách chắc chắn để người dùng đặt giờ im lặng xong mở lại
+    // trang thấy nó biến mất. Xem javadoc UpdateNotificationPreferenceRequest.
+    NOTIFICATION_QUIET_HOURS_CONFLICT(1196,
+            "Không thể vừa xoá giờ im lặng vừa đặt giờ im lặng trong cùng một yêu cầu",
             HttpStatus.BAD_REQUEST);
 
     private final int code;

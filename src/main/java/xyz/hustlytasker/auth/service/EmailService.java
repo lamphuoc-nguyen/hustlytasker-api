@@ -36,4 +36,30 @@ public interface EmailService {
     /** F09 D3 — mã xác minh email đăng ký nhận thông báo trên client portal. Cùng khuôn PIN với
      * {@link #sendGuestSubscriptionPin}, nhưng KHÔNG log mã (cùng lý do D8 của F08). */
     void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName);
+
+    /**
+     * F12 msg#16-17 — thư thông báo TỨC THÌ, mẫu CHUNG. Chỉ dùng bởi những loại chưa từng có mẫu thư
+     * riêng (hai loại hạn chót của cron). 5 chỗ retrofit của F12 giữ nguyên mẫu thư riêng của chúng
+     * ({@link #sendTaskAssignedEmail}, {@link #sendWorkspaceInvitationEmail}, …) và chỉ đi thêm qua
+     * {@code NotificationEmailGate} — xem javadoc interface đó.
+     *
+     * <p>{@code title}/{@code body} là chuỗi tiếng Việt ĐÃ render sẵn trên chính dòng
+     * {@code Notification}, không phải khoá i18n.
+     */
+    void sendNotificationEmail(String toEmail, String title, String body, String unsubscribeUrl);
+
+    /**
+     * F12 msg#64-66 — thư digest gom nhiều thông báo, gửi bởi cron theo giờ/ngày.
+     *
+     * <p><b>{@code lines} là {@code List<String>} chứ không phải một kiểu của module {@code notification}</b>,
+     * và đó là ràng buộc kiến trúc chứ không phải sự lười: {@code EmailService} sống trong module
+     * {@code auth}, một module NỀN mà {@code notification} phụ thuộc vào. Cho nó nhận
+     * {@code List<Notification>} sẽ đóng vòng {@code auth → notification → auth} mà Spring Modulith từ
+     * chối thẳng. Việc dựng từng dòng chữ ({@code buildTemplateParams} của diagram) vì thế ở lại đúng
+     * chỗ diagram đặt nó — trong module {@code notification}.
+     *
+     * @param digestMode {@code HOURLY} hoặc {@code DAILY}, chỉ để chọn câu mở đầu
+     */
+    void sendNotificationDigestEmail(String toEmail, String digestMode, java.util.List<String> lines,
+                                     String unsubscribeUrl);
 }
