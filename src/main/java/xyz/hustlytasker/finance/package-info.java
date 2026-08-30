@@ -1,0 +1,46 @@
+// Finance — F14 · Finance & invoice. Giai đoạn B (2026-08-30, D1/D2 qua AskUserQuestion): module MỚI sở
+// hữu 4 bảng — `Invoice`/`InvoiceItem` dời từ `portal.entity` (viết DUY NHẤT lần đầu tiên, F09 chỉ từng
+// đọc), cộng `Payment`/`BillingProfile` map mới hoàn toàn từ baseline DDL sẵn có
+// (`V1__baseline.sql:481`/`:986`). `InvoiceStatus` dời theo `Invoice`.
+//
+// D1 — `finance -> portal::invoice`: `portal` khai NamedInterface hẹp `portal.invoice.InvoicePortalQuery`
+// (đọc-only, hình dạng y hệt những gì `PortalInvoiceServiceImpl`/`PortalSnapshotServiceImpl` cần), `finance`
+// cung cấp bean implement (`finance.invoice.InvoicePortalQueryAdapter`) — đúng khuôn port/adapter
+// `task.rank.MonthlyRankQuery` / `payroll.rank.MonthlyRankQueryAdapter` của F13. KHÔNG có cạnh ngược
+// `portal -> finance::*` nào: `portal` chỉ biết interface của chính nó, không import package `finance`.
+//
+// D3-của-F13 tiếp tục: `finance` là caller THỨ HAI của `portal::audit` (`payroll` là caller đầu tiên) —
+// msg#53 `auditLog.create(action finance.payment_recorded) best effort`.
+//
+// D2 — `client.service.ClientBillingService` (NamedInterface `client::service`, MỞ LẦN ĐẦU TIÊN cho module
+// `client` — trước F14 module đó chưa từng có service nào, chỉ entity/repository đọc-only) là cổng DUY NHẤT
+// `finance` được phép ghi `Client.depositBalance` — KHÔNG mở `client::entity`/`client::repository` rồi tự
+// `save()`, đúng nguyên tắc A1 (F05) "chỉ module sở hữu mới ghi bảng của nó". `finance` vẫn cần
+// `client::entity`/`client::repository` cho các lượt ĐỌC (msg#7 gom family, msg#47 `client.findFirst`).
+//
+// Không entity nào của `finance` giữ `@ManyToOne` sang module khác — khoá thô String/Integer, đúng tiền lệ
+// `Task.workspaceId` của F05 R1. `Payment` scalar không FK ở CẢ hai chiều `invoiceId`/`clientId` (đúng baseline
+// DDL, không phải sơ suất — xem F14_FINANCE_INVOICE_CHECKLIST.md §0 bảng "schema facts").
+@org.springframework.modulith.ApplicationModule(
+        allowedDependencies = {
+                "client::entity",
+                "client::repository",
+                "client::service",
+                "task::entity",
+                "task::repository",
+                "task::util",
+                "tenant::entity",
+                "tenant::repository",
+                "tenant::service",
+                "user::entity",
+                "user::repository",
+                "portal::audit",
+                "portal::invoice",
+                "auth::service",
+                "common::entity",
+                "common::exception",
+                "common::dto-response",
+                "common::repository"
+        }
+)
+package xyz.hustlytasker.finance;
