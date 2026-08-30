@@ -7,6 +7,10 @@
                 "tenant::event",
                 "notification::entity",
                 "notification::repository",
+                // F12 Giai đoạn C: NotificationEmailGate + NotificationActionsService. Cạnh này đi
+                // đúng chiều đã có (task → notification) nên không đóng vòng nào; chiều ngược
+                // (notification → task) vẫn không tồn tại và không được thêm.
+                "notification::service",
                 "user::entity",
                 "user::repository",
                 "auth::service",

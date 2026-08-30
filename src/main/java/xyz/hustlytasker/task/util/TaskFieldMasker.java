@@ -6,9 +6,16 @@ import xyz.hustlytasker.task.dto.response.TaskResponse;
 public class TaskFieldMasker {
 
     /**
-     * Masks sensitive client price/profit fields (non-admin) and Frame.io login credentials
-     * (non-admin, non-owner). {@code isOwner} = caller is the task's CURRENT assignee — an
-     * unclaimed task or one assigned to someone else must not leak its credentials either.
+     * Masks sensitive client price/profit fields (non-admin) and Frame.io login credentials AND
+     * {@code wageVND} (non-admin, non-owner). {@code isOwner} = caller is the task's CURRENT assignee —
+     * an unclaimed task or one assigned to someone else must not leak its credentials or pay either.
+     *
+     * <p><b>OPEN_ITEMS H3, closed 2026-08-30 (F13 Giai đoạn E):</b> {@code wageVND} used to pass through
+     * unmasked for every workspace MEMBER, same shape the framePassword/frameUsername leak had before the
+     * F05 2026-08-19 patch — any editor could read any OTHER editor's per-task pay on every endpoint that
+     * routes through this method. Joined into the same {@code !isAdmin && !isOwner} branch as the
+     * credential fields rather than a new one: the assignee of a task obviously still needs to see their
+     * own wage, exactly the same "self" exception credentials already had.
      */
     public static TaskResponse mask(TaskResponse res, boolean isAdmin, boolean isOwner) {
         if (res == null) {
@@ -21,6 +28,7 @@ public class TaskFieldMasker {
         if (!isAdmin && !isOwner) {
             res.setFramePassword(null);
             res.setFrameUsername(null);
+            res.setWageVND(null);
         }
         return res;
     }

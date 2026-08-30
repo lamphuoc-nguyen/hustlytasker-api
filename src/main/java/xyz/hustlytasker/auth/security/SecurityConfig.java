@@ -105,6 +105,15 @@ public class SecurityConfig {
                 // sẽ ngầm gợi ý rằng chúng thay thế được cho nhau. Cũng PHẢI có ở CẢ 2 chỗ, cùng lý do
                 // đã ghi hai lần phía trên.
                 "/api/v1/portal/share/**",
+                // F12: link huỷ nhận email trong thư thông báo/digest. Người bấm nó có thể chưa đăng
+                // nhập (hoặc đọc thư trên máy khác) — xác thực là JWT một-mục-đích trong chính token,
+                // claim `purpose = notification-unsubscribe`, KHÔNG phải phiên đăng nhập. Đường dẫn
+                // CHÍNH XÁC, không phải /api/v1/notifications/** — mọi route còn lại của module này
+                // là dữ liệu riêng của từng người và phải qua JWT thường.
+                // PHẢI có ở CẢ 2 chỗ (publicPaths và csrf.ignoringRequestMatchers dưới), đúng bẫy
+                // F06 E1 / F08 A6 / F09 B6 đã ghi ba lần phía trên: thiếu vế CSRF thì POST huỷ nhận
+                // ăn 403 rỗng và người debug đi tìm lỗi ở tầng token.
+                "/api/v1/notifications/unsubscribe",
                 "/swagger-ui/**",
                 "/swagger-ui.html",
                 "/v3/api-docs/**"
@@ -134,6 +143,8 @@ public class SecurityConfig {
                                 "/api/v1/review/share/**",
                                 // F09 B6 — xem giải thích ở publicPaths phía trên.
                                 "/api/v1/portal/share/**",
+                                // F12 — xem giải thích ở publicPaths phía trên.
+                                "/api/v1/notifications/unsubscribe",
                                 "/api/mobile/**",
                                 "/api/auth/login", 
                                 "/api/auth/signup", 

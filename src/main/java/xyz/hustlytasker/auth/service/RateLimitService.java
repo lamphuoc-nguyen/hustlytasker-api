@@ -60,6 +60,10 @@ public class RateLimitService {
     private static final int CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR = 100;
     private static final int TASK_COMMENT_ACTION_LIMIT_PER_HOUR = 200;
     private static final int NOTIFICATION_UNSUBSCRIBE_LIMIT_PER_MINUTE = 20;
+    private static final int PAYROLL_BONUS_CALCULATE_LIMIT_PER_HOUR = 20;
+    private static final int PAYROLL_BONUS_REVERT_LIMIT_PER_HOUR = 20;
+    private static final int PAYROLL_PAYMENT_ACTION_LIMIT_PER_HOUR = 100;
+    private static final int PAYROLL_BONUS_CONFIG_UPDATE_LIMIT_PER_HOUR = 20;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -400,6 +404,33 @@ public class RateLimitService {
     public boolean isNotificationUnsubscribeAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:notification:unsubscribe:ip:" + ipAddress,
                 NOTIFICATION_UNSUBSCRIBE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // F13: sequence không vẽ limiter cho bất kỳ endpoint nào của module này — cùng khoảng trống mà
+    // isTaskCreateAllowed (F04)/isClientRequestActionAllowed (F10) đã lấp trước đó: hành động ADMIN có
+    // tác dụng phụ thật (tính lương, xác nhận/hoàn tác chi trả, đổi % thưởng) vẫn cần trần dù diagram
+    // im lặng. Key theo userId (người bấm nút) như isClientRequestActionAllowed, không theo workspaceId
+    // — đây là hành vi của một admin cụ thể, khác isMarketplaceToggleAllowed vốn áp trần cho cả team.
+    // GET endpoints (getPayrollData, getLockStatus, getBonusConfig) KHÔNG có limiter riêng, cùng tiền lệ
+    // getMarketplaceTasks — đọc trong phiên đã xác thực, không phải bề mặt ẩn danh.
+    public boolean isPayrollBonusCalculateAllowed(String userId) {
+        return checkRateLimit("ratelimit:payroll:bonus-calculate:" + userId,
+                PAYROLL_BONUS_CALCULATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isPayrollBonusRevertAllowed(String userId) {
+        return checkRateLimit("ratelimit:payroll:bonus-revert:" + userId,
+                PAYROLL_BONUS_REVERT_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isPayrollPaymentActionAllowed(String userId) {
+        return checkRateLimit("ratelimit:payroll:payment-action:" + userId,
+                PAYROLL_PAYMENT_ACTION_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isPayrollBonusConfigUpdateAllowed(String userId) {
+        return checkRateLimit("ratelimit:payroll:bonus-config-update:" + userId,
+                PAYROLL_BONUS_CONFIG_UPDATE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

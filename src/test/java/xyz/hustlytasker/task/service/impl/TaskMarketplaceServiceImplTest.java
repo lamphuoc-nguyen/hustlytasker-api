@@ -21,8 +21,7 @@ import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.entity.MonthlyRank;
-import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskAdminNotifier;
@@ -62,7 +61,7 @@ class TaskMarketplaceServiceImplTest {
 
     @Mock private TaskRepository taskRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
-    @Mock private MonthlyRankRepository monthlyRankRepository;
+    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private RateLimitService rateLimitService;
     @Mock private TaskAccessGuard taskAccessGuard;
     @Mock private TaskAdminNotifier taskAdminNotifier;
@@ -74,12 +73,12 @@ class TaskMarketplaceServiceImplTest {
     @BeforeEach
     void setUp() {
         clock = Clock.fixed(FIXED_NOW.atZone(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
-        service = new TaskMarketplaceServiceImpl(taskRepository, workspaceMemberRepository, monthlyRankRepository,
+        service = new TaskMarketplaceServiceImpl(taskRepository, workspaceMemberRepository, monthlyRankQuery,
                 rateLimitService, taskAccessGuard, taskAdminNotifier, clock);
 
         when(rateLimitService.isTaskClaimAllowed(anyString())).thenReturn(true);
-        when(monthlyRankRepository.findFirstByUserIdAndWorkspaceIdOrderByYearDescMonthDesc(anyString(), anyString()))
-                .thenReturn(Optional.empty());
+        when(monthlyRankQuery.latestRankFor(anyString(), anyString()))
+                .thenReturn(null);
     }
 
     private Workspace openWorkspace() {
@@ -173,9 +172,8 @@ class TaskMarketplaceServiceImplTest {
         Task task = waitingTask();
         when(taskAccessGuard.loadTaskForCaller(EDITOR_ID, TASK_ID, WorkspaceRole.MEMBER)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
         when(taskAccessGuard.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(openWorkspace());
-        when(monthlyRankRepository.findFirstByUserIdAndWorkspaceIdOrderByYearDescMonthDesc(EDITOR_ID, WORKSPACE_ID))
-                .thenReturn(Optional.of(MonthlyRank.builder().id("mr-1").userId(EDITOR_ID).workspaceId(WORKSPACE_ID)
-                        .month(8).year(2026).rank("D").build()));
+        when(monthlyRankQuery.latestRankFor(EDITOR_ID, WORKSPACE_ID))
+                .thenReturn("D");
 
         AppException ex = assertThrows(AppException.class, () -> service.claimTask(EDITOR_ID, TASK_ID, 3));
 

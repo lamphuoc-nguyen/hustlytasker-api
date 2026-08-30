@@ -7,9 +7,10 @@ import xyz.hustlytasker.portal.entity.AuditLog;
 import java.util.List;
 
 /**
- * Read-only theo thiết kế — xem javadoc {@link AuditLog}. Không khai báo bất kỳ phương thức ghi nào; nếu một
- * caller trong tương lai cần ghi thật vào {@code AuditLog}, đó là một quyết định phạm vi riêng (F11
- * checklist §1 A1), không phải một bổ sung âm thầm vào interface này.
+ * Không khai báo phương thức ghi tường minh nào — {@code save()} kế thừa từ {@code JpaRepository} được gọi
+ * DUY NHẤT bởi {@link xyz.hustlytasker.portal.audit.AuditLogServiceImpl}, cùng module. F13 (2026-08-30, D3)
+ * là caller đầu tiên viết thật, qua cổng đó chứ không phải gọi interface này trực tiếp từ module khác — xem
+ * javadoc {@link AuditLog} và {@link xyz.hustlytasker.portal.audit.AuditLogService}.
  */
 @Repository
 public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {

@@ -359,7 +359,47 @@ public enum ErrorCode {
     // mã lỗi kiểm HAI thứ khác nhau (body rỗng lúc gửi, và body rỗng SAU khi sanitize). Mint mã ở đây sẽ tạo
     // ra hằng số không bao giờ được ném. Ghi lại thay vì lặng lẽ bỏ.
     NOTIFICATION_UNSUBSCRIBE_TOKEN_INVALID(1194, "Link huỷ nhận email không hợp lệ hoặc đã hết hạn",
-            HttpStatus.BAD_REQUEST);
+            HttpStatus.BAD_REQUEST),
+
+    // F12 Giai đoạn C — hai mã dưới đây KHÔNG mâu thuẫn với B-2 ở trên, mà là mặt kia của chính lý lẽ đó:
+    // mint khi và chỉ khi có một nhánh thật sự ném được. Cả hai đều nằm ngoài tầm với của bean validation.
+    //
+    // Con trỏ phân trang là tham số query tự do (chuỗi Base64URL do chính response trước trả ra). Trả trang
+    // đầu cho một con trỏ rác sẽ khiến client lặp vô hạn qua cùng 20 dòng mà không có tín hiệu nào —
+    // xem javadoc NotificationCursor.
+    NOTIFICATION_CURSOR_INVALID(1195, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+
+    // updateMyNotificationPreferences nhận clearQuietHours=true CÙNG LÚC với quietHoursStart/End khác null.
+    // Đây là ràng buộc CHÉO giữa ba field — @Min/@Max chỉ kiểm từng field một, không diễn đạt được "cái này
+    // loại trừ cái kia". Im lặng chọn một vế là cách chắc chắn để người dùng đặt giờ im lặng xong mở lại
+    // trang thấy nó biến mất. Xem javadoc UpdateNotificationPreferenceRequest.
+    NOTIFICATION_QUIET_HOURS_CONFLICT(1196,
+            "Không thể vừa xoá giờ im lặng vừa đặt giờ im lặng trong cùng một yêu cầu",
+            HttpStatus.BAD_REQUEST),
+
+    // Lỗi F13 · Payroll — bắt đầu từ 1197. Chỉ mint mã mới cho lỗi mà bean validation không tự chặn
+    // được (F12 B-2's rule) — validate số tiền âm/định dạng dùng @DecimalMin trực tiếp trên DTO.
+    // msg#15/#36/#44 — calculateMonthlyBonus/confirmPayment/revertPayment đều chặn khi cycle đã khoá.
+    PAYROLL_CYCLE_LOCKED(1197, "Kỳ lương này đã bị khóa", HttpStatus.BAD_REQUEST),
+    // Workspace.cycleMonth/cycleYear null (chưa từng khớp tên "Tháng M/YYYY" lúc tạo, hoặc tạo trước
+    // V4) — nhánh §5 diagram không vẽ, nhưng entry point nào của F13 cũng phải xử lý.
+    PAYROLL_CYCLE_UNRESOLVED(1198, "Không xác định được kỳ lương của workspace này", HttpStatus.BAD_REQUEST),
+    // msg#19 — calculateMonthlyBonus không có task nào SALARY_COMPLETED trong cycle.
+    PAYROLL_NO_COMPLETED_TASKS(1199, "Không có dữ liệu task hoàn tất để tính lương", HttpStatus.BAD_REQUEST),
+    // msg#37 — validation DUY NHẤT về tiền trong cả feature (D4): tiền âm hoặc total khác base + bonus.
+    PAYROLL_AMOUNT_INVALID(1200, "Số tiền lương không hợp lệ", HttpStatus.BAD_REQUEST),
+    // msg#45 — revertPayment không tìm thấy record Payroll để xoá.
+    PAYROLL_PAYMENT_NOT_FOUND(1201, "Không tìm thấy record payment để revert", HttpStatus.BAD_REQUEST),
+    // msg#22-23 — re-check PayrollLock TRONG advisory-locked transaction thua race (admin khác đã khoá
+    // trước). Khác PAYROLL_CYCLE_LOCKED (msg#14 fast-path NGOÀI transaction) ở chỗ đây là kết quả của
+    // chính re-check bảo vệ hai lớp (§1 "Answerable from code"), không phải lỗi input.
+    PAYROLL_CALCULATION_RACE_LOST(1202, "Kỳ lương đã được tính hoặc khóa bởi thao tác khác",
+            HttpStatus.BAD_REQUEST),
+    // D9 (Giai đoạn C) — "PAYROLL_CYCLE_UNRESOLVED's sibling" mà §1 D9 gọi tên nhưng chưa mint:
+    // Workspace.profileId null chặn cả msg#2 (mở trang, verifyProfileAdminAccess cần profileId để
+    // resolve) lẫn msg#20 (đọc BonusConfig, profile-scoped). Fail closed theo Chốt D9 — KHÔNG coi
+    // "không có profile" là "không có bonus config, thưởng 0%".
+    PAYROLL_PROFILE_UNRESOLVED(1203, "Workspace này chưa được gán vào Profile nào", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

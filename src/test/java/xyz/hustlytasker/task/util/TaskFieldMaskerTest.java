@@ -16,6 +16,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * C1-mask (audit F05 2026-08-19): `framePassword`/`frameUsername` là credential Frame.io, chỉ admin
  * hoặc chính assignee HIỆN TẠI của task được thấy — trước bản vá này {@code getTask} trả nguyên 2
  * field đó cho mọi MEMBER của workspace, kể cả người không liên quan đến task.
+ *
+ * OPEN_ITEMS H3 (đóng F13 Giai đoạn E, 2026-08-30): `wageVND` join cùng nhóm che với credential —
+ * trước bản vá này mọi MEMBER đọc được tiền công của MỌI editor khác trong cùng workspace.
  */
 class TaskFieldMaskerTest {
 
@@ -59,15 +62,15 @@ class TaskFieldMaskerTest {
         assertEquals(new BigDecimal("1500000"), masked.getProfitVND());
         assertEquals("s3cr3t", masked.getFramePassword());
         assertEquals("frame_login", masked.getFrameUsername());
+        assertEquals(new BigDecimal("800000"), masked.getWageVND());
     }
 
     @Test
     void maskingDoesNotTouchOtherFields() {
-        // Chỉ jobPriceUSD/profitVND/framePassword/frameUsername bị che — mask nhầm sang field khác
-        // thì editor mất luôn thông tin hợp lệ của chính mình (wageVND là tiền công, không phải giá khách).
-        TaskResponse masked = TaskFieldMasker.mask(detail(), false, false);
+        // Chỉ jobPriceUSD/profitVND/framePassword/frameUsername/wageVND bị che, và chỉ khi non-owner —
+        // mask nhầm sang field khác (vd id) thì mọi caller đều mất luôn thông tin hợp lệ.
+        TaskResponse masked = TaskFieldMasker.mask(detail(), false, true);
         assertEquals("t1", masked.getId());
-        assertEquals(new BigDecimal("800000"), masked.getWageVND());
     }
 
     @Test
@@ -84,6 +87,21 @@ class TaskFieldMaskerTest {
         TaskResponse masked = TaskFieldMasker.mask(detail(), false, true);
         assertEquals("s3cr3t", masked.getFramePassword());
         assertEquals("frame_login", masked.getFrameUsername());
+    }
+
+    @Test
+    void nonAdminNonOwnerLosesWageVND() {
+        // H3: MEMBER của workspace nhưng KHÔNG phải assignee của task này không được thấy tiền công
+        // của editor khác.
+        TaskResponse masked = TaskFieldMasker.mask(detail(), false, false);
+        assertNull(masked.getWageVND());
+    }
+
+    @Test
+    void nonAdminOwnerKeepsOwnWageVND() {
+        // Editor đang thật sự làm task này vẫn phải thấy mình được trả bao nhiêu.
+        TaskResponse masked = TaskFieldMasker.mask(detail(), false, true);
+        assertEquals(new BigDecimal("800000"), masked.getWageVND());
     }
 
     @Test

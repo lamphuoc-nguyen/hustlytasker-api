@@ -13,7 +13,9 @@ import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
 import xyz.hustlytasker.tenant.entity.*;
+import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceInvitationRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
@@ -24,6 +26,7 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -53,6 +56,11 @@ class WorkspaceInvitationNotifyTest {
     @Mock private RateLimitService rateLimitService;
     @Mock private EmailService emailService;
     @Mock private InvitationLazyExpiryWriter invitationLazyExpiryWriter;
+    /**
+     * F12 Giai đoạn C — {@code notifyTarget} không còn gọi {@code EmailService} thẳng, nó gọi qua cổng
+     * gác preference. Không mock cổng thì field là null và test này NPE trước khi chạm tới thứ nó đo.
+     */
+    @Mock private NotificationEmailGate notificationEmailGate;
 
     @InjectMocks
     private WorkspaceInvitationServiceImpl service;
@@ -76,6 +84,15 @@ class WorkspaceInvitationNotifyTest {
         when(workspaceInvitationRepository.findByWorkspaceIdAndInvitedUserIdAndStatus(
                 "ws1", "u_target", InvitationStatus.PENDING)).thenReturn(Optional.empty());
         when(workspaceMemberRepository.save(any(WorkspaceMember.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(notificationRepository.saveAndFlush(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
+        // Cổng email thật resolve userId → User.email rồi gọi callback; ở đây thay bằng bản tối giản
+        // gọi callback với địa chỉ của người được mời. Test này đo NỘI DUNG lá thư (F03-5: lời nhắn của
+        // người mời có tới nơi không), không đo cái cổng — luật gác preference là việc của Giai đoạn D.
+        when(notificationEmailGate.maybeSend(any(Notification.class), any())).thenAnswer(inv -> {
+            Consumer<String> sender = inv.getArgument(1);
+            sender.accept(target.getEmail());
+            return true;
+        });
 
         InviteToWorkspaceRequest request = new InviteToWorkspaceRequest();
         request.setUsernameOrEmail("target");
