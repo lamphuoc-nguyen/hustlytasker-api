@@ -192,6 +192,18 @@ public class EmailServiceImpl implements EmailService {
         send(toEmail, subject, html.toString(), "NOTIFICATION_DIGEST");
     }
 
+    @Async
+    @Override
+    public void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue,
+                                        String currency) {
+        String subject = "Hoá đơn mới #" + invoiceNumber + " - HustlyTasker";
+        String amount = totalDue == null ? "" : totalDue.toPlainString();
+        String html = "<p>Một hoá đơn mới đã được phát hành: <b>#" + escape(invoiceNumber) + "</b>.</p>"
+                + "<p>Tổng tiền: <b>" + (currency == null ? "" : escape(currency)) + amount + "</b>.</p>"
+                + "<p>Vui lòng liên hệ chúng tôi nếu cần thêm chi tiết hoặc bản PDF của hoá đơn.</p>";
+        send(toEmail, subject, html, "INVOICE_CREATED");
+    }
+
     /**
      * F12 — chân thư huỷ nhận, dùng chung cho cả thư tức thì lẫn thư digest.
      *

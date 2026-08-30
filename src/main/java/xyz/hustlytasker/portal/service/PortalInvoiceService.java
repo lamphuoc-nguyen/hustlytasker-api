@@ -1,9 +1,13 @@
 package xyz.hustlytasker.portal.service;
 
-import xyz.hustlytasker.portal.entity.Invoice;
+import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
 
 /**
  * F09 cụm 5 (msg#45–55) — phục vụ file PDF hoá đơn cho khách.
+ *
+ * <p>F14 D1 (2026-08-30): {@code Invoice} thật đã dời sang module {@code finance} — mọi tham chiếu ở đây
+ * đổi từ entity {@code portal.entity.Invoice} sang {@link InvoicePortalQuery.InvoiceView}, đọc qua cổng
+ * {@link InvoicePortalQuery} mà {@code finance} implement. Hành vi không đổi, chỉ đổi kiểu dữ liệu.
  */
 public interface PortalInvoiceService {
 
@@ -18,7 +22,7 @@ public interface PortalInvoiceService {
      * PHẢI trùng khớp định nghĩa mà danh sách ở msg#9 dùng. Lệch nhau thì portal bày ra một hoá đơn mà
      * endpoint này trả 404, và khách là người phát hiện.
      */
-    Invoice requireInvoiceInScope(ShareLinkScope scope, String invoiceId);
+    InvoicePortalQuery.InvoiceView requireInvoiceInScope(ShareLinkScope scope, String invoiceId);
 
     /**
      * msg#50-51 vs #52 — quyết định phục vụ file đã lưu hay phải dựng lại.
@@ -30,22 +34,23 @@ public interface PortalInvoiceService {
     record ServeDecision(boolean useStoredFile, String storedFileLocation) {
     }
 
-    ServeDecision decideHowToServe(Invoice invoice);
+    ServeDecision decideHowToServe(InvoicePortalQuery.InvoiceView invoice);
 
     /**
      * Ánh xạ hoá đơn sang DTO của khách — <b>đường DUY NHẤT</b>, dùng chung cho danh sách msg#9 và tờ PDF
      * msg#52. Hai bản sao của phép whitelist này là một cửa rò chờ sẵn.
      */
     xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse.PortalInvoice toPortalInvoice(
-            Invoice invoice, java.util.List<xyz.hustlytasker.portal.entity.InvoiceItem> rawItems);
+            InvoicePortalQuery.InvoiceView invoice, java.util.List<InvoicePortalQuery.InvoiceItemView> rawItems);
 
     /** Như trên, nhưng tự nạp các dòng — dùng cho đường PDF, nơi chỉ có đúng một hoá đơn. */
-    xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse.PortalInvoice loadForPdf(Invoice invoice);
+    xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse.PortalInvoice loadForPdf(
+            InvoicePortalQuery.InvoiceView invoice);
 
     /**
      * msg#50/#54 {@code audit share_link.invoice_downloaded} — nguyên văn diagram, gọi Ở CẢ HAI nhánh phục
      * vụ (redirect file đã lưu VÀ render lại), với {@code generated} phân biệt nhánh nào. Không gọi khi
      * render thất bại (msg#53): dựng lỗi thì chưa có gì được "tải".
      */
-    void auditDownload(ShareLinkScope scope, Invoice invoice, boolean generated);
+    void auditDownload(ShareLinkScope scope, InvoicePortalQuery.InvoiceView invoice, boolean generated);
 }

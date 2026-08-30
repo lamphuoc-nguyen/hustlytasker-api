@@ -37,7 +37,7 @@ import xyz.hustlytasker.portal.dto.response.PortalNotifySubscriptionResponse;
 import xyz.hustlytasker.portal.dto.response.PortalRatingResponse;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
 import xyz.hustlytasker.portal.dto.response.PortalUnsubscribePreviewResponse;
-import xyz.hustlytasker.portal.entity.Invoice;
+import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
 import xyz.hustlytasker.portal.service.ClientCommentService;
 import xyz.hustlytasker.portal.service.ClientDecisionService;
 import xyz.hustlytasker.portal.service.ClientPortalSubscriptionService;
@@ -138,7 +138,7 @@ public class PortalController {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
-        Invoice invoice = invoiceService.requireInvoiceInScope(scope, invoiceId);
+        InvoicePortalQuery.InvoiceView invoice = invoiceService.requireInvoiceInScope(scope, invoiceId);
         PortalInvoiceService.ServeDecision decision = invoiceService.decideHowToServe(invoice);
 
         if (decision.useStoredFile()) {
@@ -163,7 +163,7 @@ public class PortalController {
                 .contentType(MediaType.APPLICATION_PDF)
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "inline; filename=\"" + safeFilename(invoice.getInvoiceNumber()) + ".pdf\"")
+                        "inline; filename=\"" + safeFilename(invoice.invoiceNumber()) + ".pdf\"")
                 .body(pdf);
     }
 

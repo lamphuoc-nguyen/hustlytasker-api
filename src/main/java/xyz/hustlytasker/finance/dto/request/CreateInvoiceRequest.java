@@ -1,0 +1,51 @@
+package xyz.hustlytasker.finance.dto.request;
+
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * F14 msg#14-15 — body của {@code createInvoiceRecord} (cụm 2). <b>Dùng CHUNG cho cả
+ * {@code calculateInvoicePreview}</b> (D8: "phải trả về đúng những con số createInvoiceRecord sẽ commit") —
+ * hai endpoint đọc CÙNG một request, tránh hai hình dạng lệch nhau cho cùng một phép tính.
+ *
+ * <p>{@code taskIds} là tập task ĐÃ chọn từ kết quả {@code getUnbilledTasks} (msg#8) — service tự đọc lại
+ * {@code jobPriceUSD}/{@code description} từ {@code Task}, KHÔNG nhận số tiền dòng nào từ client (khác
+ * F13's {@code ConfirmPaymentRequest}, nơi client tự gửi số đã tính — ở đây nguồn sự thật là {@code Task}
+ * đã tồn tại sẵn trong DB, tính lại phía server tránh một admin sửa tay số tiền dòng qua DevTools).
+ *
+ * <p>{@code requestedDepositDeduction} là số YÊU CẦU trừ cọc, có thể vượt số dư thật — service clamp qua
+ * {@code ClientBillingService.deductForInvoice} (D5), số THỰC trừ mới là số ghi vào
+ * {@code Invoice.clientDepositDeducted}.
+ */
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class CreateInvoiceRequest {
+
+    @NotNull(message = "clientId không được để trống")
+    private Integer clientId;
+
+    @NotEmpty(message = "Phải chọn ít nhất 1 task")
+    private List<String> taskIds;
+
+    @NotNull(message = "billingProfileId không được để trống")
+    private String billingProfileId;
+
+    @NotNull(message = "requestedDepositDeduction không được để trống")
+    @DecimalMin(value = "0", message = "requestedDepositDeduction không được âm")
+    private BigDecimal requestedDepositDeduction;
+
+    private LocalDateTime dueDate;
+}
