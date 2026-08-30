@@ -55,6 +55,21 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "job nội bộ, không có caller ngoài để rò dữ liệu cho.")
     List<Task> findByStatusAndDeadlineBefore(String status, LocalDateTime now);
 
+    /**
+     * F12 msg#4 — cửa sổ "sắp tới hạn": deadline nằm giữa BÂY GIỜ và ngưỡng cảnh báo.
+     *
+     * <p>Cận dưới là {@code now} chứ không phải mở: task đã quá hạn thuộc về
+     * {@link #findByStatusAndDeadlineBefore} ngay phía trên, và lượt quét quá hạn chạy TRƯỚC trong cùng
+     * một method {@code @Scheduled} nên chúng đã rời khỏi {@code IN_PROGRESS} trước khi câu này chạy.
+     * Không có dedup ở tầng query — nó nằm ở {@code existsByUserIdAndTaskIdAndType} của
+     * {@code NotificationRepository}, vì thứ cần dedup là THÔNG BÁO, không phải TASK.
+     */
+    @CrossWorkspaceQuery("F12 cron quét task SẮP tới hạn trên TOÀN hệ thống, cùng lý do và cùng khuôn " +
+            "findByStatusAndDeadlineBefore ngay trên: một lượt quét theo lịch không có 'workspace hiện " +
+            "tại' nào để lọc, và kết quả không đi ra ngoài qua response nào — nó chỉ sinh thông báo cho " +
+            "đúng assignee của từng task.")
+    List<Task> findByStatusAndDeadlineBetween(String status, LocalDateTime from, LocalDateTime to);
+
     // F1 rollover copy: task còn "sống" của workspace nguồn.
     List<Task> findByWorkspaceIdAndStatusNotInAndIsArchivedFalse(String workspaceId, Collection<String> excludedStatuses);
 
@@ -316,4 +331,32 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     Optional<Task> findByIdAndWorkspaceIdInAndClientIdIn(String id,
                                                           java.util.Collection<String> workspaceIds,
                                                           java.util.Collection<Integer> clientIds);
+
+    /**
+     * F13 msg#16/#17 — doanh thu ({@code SUM(value)}) theo {@code assigneeId} cho một cycle, dùng lại
+     * cho CẢ HAI aggregate: {@code SALARY_COMPLETED} (msg#16, gọi với {@code Set.of(COMPLETED)}) và
+     * {@code SALARY_PENDING} (msg#17, gọi với D2's mười status) — hai tập hợp thật sự khác nhau lần đầu
+     * tiên (D2), nên caller phải tự chọn tập truyền vào, câu query không mã hoá ý nghĩa "hoàn tất" hay
+     * "đang chờ". Aggregate ĐẦU TIÊN mà repository này từng mang.
+     *
+     * <p>KHÔNG lọc {@code isArchived} — không message nào của F13 nhắc tới archived, và loại nó ra
+     * khỏi doanh thu đã hoàn tất/đang chờ sẽ là một luật nghiệp vụ tự bịa, không phải điều diagram vẽ.
+     *
+     * <p>{@code taskCount} đi kèm trong CÙNG câu query (không phải round-trip riêng) — Giai đoạn C dùng
+     * nó làm {@code MonthlyRank.totalTasks} khi gọi với {@code SALARY_COMPLETED}; caller cho msg#17
+     * (pending) đơn giản bỏ qua field này.
+     */
+    @Query("SELECT t.assigneeId AS assigneeId, COALESCE(SUM(t.value), 0) AS totalValue, COUNT(t) AS taskCount " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.assigneeId IS NOT NULL " +
+            "AND t.status IN :statuses GROUP BY t.assigneeId")
+    List<AssigneeRevenueProjection> sumValueByAssigneeIdForStatuses(@Param("workspaceId") String workspaceId,
+                                                                     @Param("statuses") Collection<String> statuses);
+
+    interface AssigneeRevenueProjection {
+        String getAssigneeId();
+
+        BigDecimal getTotalValue();
+
+        Long getTaskCount();
+    }
 }

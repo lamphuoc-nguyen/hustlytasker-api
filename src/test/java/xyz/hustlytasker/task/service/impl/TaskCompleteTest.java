@@ -15,10 +15,12 @@ import org.slf4j.LoggerFactory;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
@@ -71,10 +73,12 @@ class TaskCompleteTest {
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
     @Mock private ClientRepository clientRepository;
     @Mock private NotificationRepository notificationRepository;
+    /** F12 Giai đoạn C: TaskServiceImpl gửi thư qua cổng gác preference, không gọi EmailService thẳng. */
+    @Mock private NotificationEmailGate notificationEmailGate;
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankRepository monthlyRankRepository;
+    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
 
     @InjectMocks
@@ -93,6 +97,18 @@ class TaskCompleteTest {
         when(taskRepository.casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt())).thenReturn(1);
         when(userRepository.findById(EDITOR_ID)).thenReturn(Optional.of(
                 User.builder().id(EDITOR_ID).email("editor@hustlytasker.xyz").build()));
+        when(notificationRepository.saveAndFlush(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
+        // Cổng email của F12 thay bằng bản tối giản làm ĐÚNG việc bản thật làm với preference mặc định:
+        // resolve userId → User.email rồi gọi callback. Giữ nguyên nguồn địa chỉ (userRepository) thay vì
+        // hằng số, để test này vẫn hỏng nếu ai đó đổi chỗ lấy email. Luật GÁC (tắt email, digest, giờ im
+        // lặng) là việc của test F12 Giai đoạn D, không phải của file này.
+        when(notificationEmailGate.maybeSend(any(Notification.class), any())).thenAnswer(inv -> {
+            Notification n = inv.getArgument(0);
+            java.util.function.Consumer<String> sender = inv.getArgument(1);
+            java.util.Optional<String> email = userRepository.findById(n.getUserId()).map(User::getEmail);
+            email.ifPresent(sender::accept);
+            return email.isPresent();
+        });
 
         auditLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("AUTH_AUDIT");
         auditAppender = new ListAppender<>();
@@ -155,7 +171,11 @@ class TaskCompleteTest {
         // Điểm chính của việc đặt audit NGOÀI khối fire-and-forget: Redis/DB notification hỏng thì
         // vẫn phải còn dấu vết kiểm toán cho mốc tính lương.
         givenTransition(TaskStatusCatalog.REVISION, TaskStatusCatalog.COMPLETED, EDITOR_ID);
-        when(notificationRepository.save(any())).thenThrow(new RuntimeException("notification store down"));
+        // saveAndFlush, không phải save: F12 Giai đoạn C đổi nhánh COMPLETED sang saveAndFlush (cổng
+        // email chạy một câu UPDATE theo id nên dòng phải có mặt trong DB). Để nguyên `save` ở đây thì
+        // stub không còn khớp lời gọi nào, không có exception nào được ném, và test này xanh MÀ KHÔNG
+        // còn kiểm gì cả — đúng loại hỏng âm thầm nó sinh ra để bắt.
+        when(notificationRepository.saveAndFlush(any())).thenThrow(new RuntimeException("notification store down"));
 
         complete();
 

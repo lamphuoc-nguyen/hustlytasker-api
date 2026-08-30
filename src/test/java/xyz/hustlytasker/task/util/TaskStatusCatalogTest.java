@@ -62,8 +62,24 @@ class TaskStatusCatalogTest {
     void subsetsStayInsideValid() {
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.TERMINAL));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.CLIENT_FACING));
+        assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.SALARY_COMPLETED));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.SALARY_PENDING));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.OVERDUE_ELIGIBLE));
+    }
+
+    // F13 D2 (2026-08-30): SALARY_COMPLETED và SALARY_PENDING phải là hai tập KHÔNG GIAO NHAU — trước
+    // D2 cả hai cùng trỏ Set.of(COMPLETED), nên phép giao rỗng là bằng chứng cụ thể chúng đã tách thật,
+    // không chỉ đổi tên. 10 phần tử đúng bằng con số D2 tái dựng (VALID 15, trừ 3 terminal, trừ
+    // WAITING_FOR_ASSIGN, trừ ASSIGNED_LEGACY).
+    @Test
+    void salaryCompletedAndSalaryPendingAreDisjoint() {
+        assertEquals(java.util.Set.of(TaskStatusCatalog.COMPLETED), TaskStatusCatalog.SALARY_COMPLETED);
+        assertEquals(10, TaskStatusCatalog.SALARY_PENDING.size());
+        assertTrue(java.util.Collections.disjoint(TaskStatusCatalog.SALARY_COMPLETED, TaskStatusCatalog.SALARY_PENDING));
+        assertFalse(TaskStatusCatalog.SALARY_PENDING.contains(TaskStatusCatalog.WAITING_FOR_ASSIGN),
+                "Chưa có assignee thì không ai để nợ lương");
+        assertFalse(TaskStatusCatalog.SALARY_PENDING.contains(TaskStatusCatalog.ASSIGNED_LEGACY),
+                "statusForAssignee không bao giờ trả về chính tả cũ này");
     }
 
     @Test

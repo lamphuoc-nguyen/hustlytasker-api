@@ -13,8 +13,7 @@ import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.entity.MonthlyRank;
-import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskMarketplaceService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
@@ -44,7 +43,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
 
     private final TaskRepository taskRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
-    private final MonthlyRankRepository monthlyRankRepository;
+    // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
+    private final MonthlyRankQuery monthlyRankQuery;
     private final RateLimitService rateLimitService;
     private final TaskAccessGuard taskAccessGuard;
     private final TaskAdminNotifier taskAdminNotifier;
@@ -99,10 +99,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
 
         // A8: lỗ hổng diagram không hề nhắc — Rank D áp dụng cho claim giống C1 assignTask (F04), nếu
         // không thì editor bị "phạt thẻ đỏ" chỉ cần vào phiên chợ tự nhận task là lách xong án phạt.
-        MonthlyRank latestRank = monthlyRankRepository
-                .findFirstByUserIdAndWorkspaceIdOrderByYearDescMonthDesc(callerUserId, task.getWorkspaceId())
-                .orElse(null);
-        if (latestRank != null && "D".equalsIgnoreCase(latestRank.getRank())) {
+        String latestRank = monthlyRankQuery.latestRankFor(callerUserId, task.getWorkspaceId());
+        if (latestRank != null && "D".equalsIgnoreCase(latestRank)) {
             throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
         }
 

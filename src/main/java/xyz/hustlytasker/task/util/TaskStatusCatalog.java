@@ -92,8 +92,28 @@ public final class TaskStatusCatalog {
     // Status khách hàng nhìn thấy — chỉ admin được set (D1 bước 3, message #37).
     public static final Set<String> CLIENT_FACING = Set.of(COMPLETED, REVIEW_A5);
 
-    // Hợp đồng với F13 · Payroll: payroll đếm lương theo tập này, không đổi tuỳ tiện (E1).
-    public static final Set<String> SALARY_PENDING = Set.of(COMPLETED);
+    // Hợp đồng với F13 · Payroll (E1) — D2 (2026-08-30, AskUserQuestion), thay cho Set.of(COMPLETED) ban
+    // đầu. SALARY_COMPLETED (msg#16, "đã kiếm được") và SALARY_PENDING (msg#17, "đang chờ") là HAI tập
+    // khác nhau lần đầu tiên: trước D2 cả hai đều trỏ về cùng Set.of(COMPLETED) nên hai aggregate query
+    // của payroll trông như trùng nhau, dù ý nghĩa hoàn toàn khác. Không đổi tuỳ tiện — đổi CÙNG D2.
+    public static final Set<String> SALARY_COMPLETED = Set.of(COMPLETED);
+
+    // D2's "mười trạng thái tái dựng": VALID (15) trừ 3 trạng thái kết thúc (COMPLETED/CANCELLED/
+    // CANCELLED_LEGACY), trừ WAITING_FOR_ASSIGN (chưa có assignee, không ai để nợ lương), trừ
+    // ASSIGNED_LEGACY (chính tả chết, statusForAssignee không bao giờ trả về) — còn lại đúng 10 trạng
+    // thái nghĩa là "đã giao việc, chưa xong". Xem F13_PAYROLL_CHECKLIST.md §1 D2 cho lý lẽ đầy đủ.
+    public static final Set<String> SALARY_PENDING = Set.of(
+            ASSIGNED,
+            IN_PROGRESS,
+            REVISION,
+            OVERDUE,
+            REVIEW_A2,
+            REVIEW_A3,
+            REVIEW_A4,
+            REVIEW_A5,
+            REVIEW_A6,
+            REVIEW_A7
+    );
 
     // C4: 3 status mà ý nghĩa của chúng bị RÀNG BUỘC với việc task có assignee hay không — không được
     // set trực tiếp từ request, luôn phải suy ra bằng statusForAssignee(). Mọi status khác thì caller

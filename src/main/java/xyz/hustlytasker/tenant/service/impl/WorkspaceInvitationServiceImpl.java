@@ -26,6 +26,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceInvitationRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
@@ -59,6 +60,11 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     private final ProfileAccessService profileAccessService;
     private final RateLimitService rateLimitService;
     private final EmailService emailService;
+    /**
+     * F12 Giai đoạn C — cổng gác preference. Hai chỗ trong file này gửi thư kèm thông báo (thư mời, và
+     * thư báo đã chấp nhận/từ chối) và cả hai trước F12 đều bắn vô điều kiện.
+     */
+    private final NotificationEmailGate notificationEmailGate;
     private final InvitationLazyExpiryWriter invitationLazyExpiryWriter;
 
     @Override
@@ -234,16 +240,24 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     // nhưng trước đây truyền cứng null xuống email nên người được mời không bao giờ đọc được.
     private void notifyTarget(User target, Workspace workspace, String inviterId, String title, String body, String message) {
         String inviterUsername = userRepository.findById(inviterId).map(User::getUsername).orElse(inviterId);
-        emailService.sendWorkspaceInvitationEmail(target.getEmail(), workspace.getName(), inviterUsername, message);
 
-        // B0: chỉ 1 dòng ghi thẳng vào bảng Notification (chưa có bell icon/real-time — TODO(P7)).
-        notificationRepository.save(Notification.builder()
+        // F12 retrofit (4/5). Thứ tự ĐỔI: trước đây thư đi TRƯỚC rồi mới ghi dòng Notification; nay
+        // dòng phải tồn tại (và đã flush) trước, vì cổng email tuyển quyền gửi bằng một câu UPDATE theo
+        // id của chính nó (claimForEmail). Ghi trước-gửi sau cũng đúng chiều an toàn hơn: chuông là thứ
+        // người dùng còn xem lại được, lá thư thì không.
+        // Bell icon/real-time mà comment B0 cũ ghi TODO(P7): chuông đã có từ F12 Giai đoạn C; đẩy
+        // realtime tới chuông vẫn là khoảng trống CÓ TÊN (D2) — chuông poll 30 giây.
+        Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                 .userId(target.getId())
                 .type(NotificationType.WORKSPACE_INVITATION_RECEIVED)
                 .title(title)
                 .body(body)
                 .actorId(inviterId)
                 .build());
+
+        // Nội dung thư giữ NGUYÊN — chỉ thêm lớp gác preference.
+        notificationEmailGate.maybeSend(saved, email ->
+                emailService.sendWorkspaceInvitationEmail(email, workspace.getName(), inviterUsername, message));
     }
 
     @Override
@@ -460,14 +474,17 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
                 : NotificationType.WORKSPACE_INVITATION_DECLINED;
         String action = accepted ? "đã chấp nhận" : "đã từ chối";
 
-        emailService.sendWorkspaceInvitationRespondedEmail(inviter.getEmail(), workspace.getName(), target.getUsername(), accepted);
-
-        notificationRepository.save(Notification.builder()
+        // F12 retrofit (5/5) — ghi trước, gửi sau. Xem notifyTarget về lý do thứ tự đổi.
+        Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                 .userId(inviter.getId())
                 .type(type)
                 .title(target.getUsername() + " " + action + " lời mời")
                 .body(target.getUsername() + " " + action + " lời mời tham gia workspace " + workspace.getName() + ".")
                 .actorId(targetId)
                 .build());
+
+        notificationEmailGate.maybeSend(saved, email ->
+                emailService.sendWorkspaceInvitationRespondedEmail(
+                        email, workspace.getName(), target.getUsername(), accepted));
     }
 }

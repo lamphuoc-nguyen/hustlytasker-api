@@ -16,6 +16,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
@@ -29,8 +30,7 @@ import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
-import xyz.hustlytasker.task.rank.entity.MonthlyRank;
-import xyz.hustlytasker.task.rank.repository.MonthlyRankRepository;
+import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskService;
@@ -72,9 +72,16 @@ public class TaskServiceImpl implements TaskService {
     private final ClientRepository clientRepository;
     private final NotificationRepository notificationRepository;
     private final EmailService emailService;
+    /**
+     * F12 Giai đoạn C — cổng gác preference cho MỌI thư do một thông báo sinh ra. Ba chỗ trong file này
+     * gửi thư kèm thông báo, và cả ba trước F12 đều bắn vô điều kiện: bảng {@code NotificationPreference}
+     * có trong baseline từ đầu nhưng không có dòng code nào đọc nó. Xem javadoc {@code NotificationEmailGate}.
+     */
+    private final NotificationEmailGate notificationEmailGate;
     private final RateLimitService rateLimitService;
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
-    private final MonthlyRankRepository monthlyRankRepository;
+    // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
+    private final MonthlyRankQuery monthlyRankQuery;
     private final TaskRawFootageRepository taskRawFootageRepository;
     private final TaskAdminNotifier taskAdminNotifier;
     // Bean Spring auto-config (Jackson 3, `tools.jackson.databind.ObjectMapper`) — KHÔNG PHẢI
@@ -159,7 +166,7 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
-        loadActiveWorkspace(task.getWorkspaceId());
+        loadActiveWorkspace(task);
 
         // "Field null = giữ nguyên" (partial update) — casUpdateDetails không có ngữ nghĩa đó ở tầng
         // SQL (SET t.x = :x luôn ghi đè), nên merge phải làm ở đây trước khi gọi CAS. Trước bản vá này
@@ -351,20 +358,40 @@ public class TaskServiceImpl implements TaskService {
         return workspace;
     }
 
+    // OPEN_ITEMS H5 (F05-R6) — "Task.profileId tồn tại nhưng không ai canh". Every WRITE path already
+    // loads the task's Workspace via loadActiveWorkspace(String), so cross-checking profileId here is
+    // free (no extra query) — this overload is the one detection point H5 said didn't exist. Log-only,
+    // not a thrown AppException: nobody has measured whether any row already carries a mismatch (Neon
+    // import, or a future write path that derives profileId independently), and this table has no CHECK
+    // constraint — same "shadow mode before enforcement" discipline D8 used for MonthlyRank.rank. Read
+    // paths (getTask, getTasks) are deliberately NOT wired to this — they don't load Workspace today, and
+    // adding a query to the highest-traffic endpoint just to detect a data-integrity issue isn't worth the
+    // per-request cost. Task.profileId is always derived from workspace.getProfileId() at creation
+    // (createTask/createTasksBatch) and never part of any update request, so this should never actually
+    // fire against data this codebase itself produced — it exists to catch pre-existing drift or a future
+    // regression, not a live threat model.
+    private Workspace loadActiveWorkspace(Task task) {
+        Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
+        if (task.getProfileId() != null && workspace.getProfileId() != null
+                && !task.getProfileId().equals(workspace.getProfileId())) {
+            log.warn("[H5] Task {} carries profileId={} but its Workspace {} has profileId={} — drift, not guessed",
+                    task.getId(), task.getProfileId(), workspace.getId(), workspace.getProfileId());
+        }
+        return workspace;
+    }
+
     @Override
     @Transactional
     public TaskResponse assignTask(String callerUserId, String taskId, AssignTaskRequest request) {
         String assigneeId = request.getAssigneeId();
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
 
-        Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
+        Workspace workspace = loadActiveWorkspace(task);
         workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
         
-        MonthlyRank latesRank = monthlyRankRepository
-                .findFirstByUserIdAndWorkspaceIdOrderByYearDescMonthDesc(assigneeId, task.getWorkspaceId())
-                .orElse(null); 
-        if (latesRank != null && "D".equalsIgnoreCase(latesRank.getRank())) {
+        String latestRank = monthlyRankQuery.latestRankFor(assigneeId, task.getWorkspaceId());
+        if (latestRank != null && "D".equalsIgnoreCase(latestRank)) {
             throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
         }
 
@@ -401,7 +428,7 @@ public class TaskServiceImpl implements TaskService {
     public TaskResponse unassignTask(String callerUserId, String taskId, Integer expectedVersion) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
 
-        Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
+        Workspace workspace = loadActiveWorkspace(task);
 
         String oldAssigneeId = task.getAssigneeId();
         if (oldAssigneeId == null) {
@@ -462,14 +489,20 @@ public class TaskServiceImpl implements TaskService {
             // Gửi thông báo & email cho Editor mới
             User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
             if (assignee != null) {
-                notificationRepository.save(Notification.builder()
+                // F12 retrofit (1/5): saveAndFlush chứ không save — cổng email chạy một câu UPDATE
+                // theo id (claimForEmail) và một dòng chưa flush thì update trúng 0 dòng.
+                Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
+                        .taskId(task.getId())
                         .title("Bạn được giao task mới")
                         .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
                         .actorId(task.getAssignedById())
                         .build());
-                emailService.sendTaskAssignedEmail(assignee.getEmail(), task.getTitle(), workspace.getName());
+                // F12: thư này KHÔNG đổi một chữ nào — chỉ đi thêm qua cổng gác preference. Trước F12
+                // nó bắn vô điều kiện, tức "tắt email" trên trang cài đặt không có tác dụng gì ở đây.
+                notificationEmailGate.maybeSend(saved, email ->
+                        emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
             }
         } catch (Exception e) {
             log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
@@ -509,17 +542,19 @@ public class TaskServiceImpl implements TaskService {
         try {
             User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
             if (assignee != null) {
-                // Save notification
-                notificationRepository.save(Notification.builder()
+                // Save notification — F12 retrofit (2/5), xem sendAssignmentEvent về saveAndFlush.
+                Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
+                        .taskId(task.getId())
                         .title("Bạn được giao task mới")
                         .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
                         .actorId(task.getAssignedById())
                         .build());
 
-                // Send email
-                emailService.sendTaskAssignedEmail(assignee.getEmail(), task.getTitle(), workspace.getName());
+                // Send email — qua cổng gác preference của F12, nội dung thư giữ nguyên.
+                notificationEmailGate.maybeSend(saved, email ->
+                        emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
             }
         } catch (Exception e) {
             log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
@@ -541,7 +576,7 @@ public class TaskServiceImpl implements TaskService {
 
         // G2 (rule "workspace phải ACTIVE" × path D1): B1/C1/C2 đều check, riêng D1 bỏ trống — tức
         // task trong workspace đã soft-delete vẫn đổi trạng thái thoải mái. Đúng dạng lỗi rule × path.
-        loadActiveWorkspace(task.getWorkspaceId());
+        loadActiveWorkspace(task);
 
         // C4 (rule "status ↔ assignee nhất quán" × path D1): 3 status ràng buộc với assignee không được
         // nhận thẳng từ request — suy lại từ assignee THẬT của task. D1 từng là path duy nhất bỏ trống
@@ -638,7 +673,7 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public TaskResponse restoreCancelledTask(String callerUserId, String taskId, Integer expectedVersion) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
-        Workspace workspace = loadActiveWorkspace(task.getWorkspaceId());
+        Workspace workspace = loadActiveWorkspace(task);
 
         // Điều kiện tiên quyết của E3 — chỉ khôi phục được task đang ở "đã huỷ" (CANCELLED_ANY, cả 2
         // chính tả). Task đã tồn tại và caller đã chứng minh quyền ADMIN, nên đây là lỗi nghiệp vụ rõ
@@ -770,20 +805,23 @@ public class TaskServiceImpl implements TaskService {
             // đường hoàn tất thứ hai chỉ tạo thêm bề mặt rule × path.
             else if (TaskStatusCatalog.COMPLETED.equals(newStatus)) {
                 if (newTask.getAssigneeId() != null) {
-                    notificationRepository.save(Notification.builder()
+                    // F12 retrofit (3/5), xem sendAssignmentEvent về saveAndFlush.
+                    Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                             .userId(newTask.getAssigneeId())
                             .type(NotificationType.TASK_STATUS_CHANGED)
+                            .taskId(newTask.getId())
                             .title("Task đã hoàn tất")
                             .body("Task: " + newTask.getTitle() + " trong workspace " + workspace.getName()
                                     + " đã được duyệt hoàn tất." + notesSuffix)
                             .actorId(callerUserId)
                             .build());
 
-                    User assignee = userRepository.findById(newTask.getAssigneeId()).orElse(null);
-                    if (assignee != null) {
-                        emailService.sendTaskCompletedEmail(assignee.getEmail(), newTask.getTitle(),
-                                workspace.getName(), newTask.getWageVND());
-                    }
+                    // Cổng email tự resolve userId → email, nên lời gọi userRepository.findById ở đây
+                    // không còn cần nữa — một lượt tra ít đi, và địa chỉ dùng để gửi luôn là địa chỉ
+                    // mà chính cổng đã kiểm.
+                    notificationEmailGate.maybeSend(saved, email ->
+                            emailService.sendTaskCompletedEmail(email, newTask.getTitle(),
+                                    workspace.getName(), newTask.getWageVND()));
                 }
             }
             // 4. Other status changes
@@ -807,7 +845,7 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public TaskRawFootageResponse saveRawFootage(String callerUserId, String taskId, SaveHookGraphRequest request) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
-        loadActiveWorkspace(task.getWorkspaceId());
+        loadActiveWorkspace(task);
 
         // B3: không có schema Zod hookGraphSchema gốc để dịch 1:1 (legacy validate cấu trúc node/edge
         // chi tiết) — chỉ validate tối thiểu ở tầng có thể kiểm chứng được: manualGraph không được null

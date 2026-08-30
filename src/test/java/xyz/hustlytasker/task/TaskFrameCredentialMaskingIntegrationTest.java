@@ -30,6 +30,7 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.nullValue;
@@ -43,6 +44,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Frame.io) đi thẳng ra ngoài cho BẤT KỲ MEMBER nào của workspace, không riêng gì assignee của
  * task. Endpoint minh hoạ đúng lỗ hổng này trong code ĐANG CHẠY là {@code GET /api/v1/tasks/{id}}
  * (F05's C1 — danh sách phiên chợ — chưa có dòng code nào, xem F05_MARKETPLACE_CHECKLIST.md).
+ *
+ * <p>OPEN_ITEMS H3 (đóng F13 Giai đoạn E, 2026-08-30): {@code wageVND} join cùng nhóm che — cùng
+ * endpoint đang chạy này trước bản vá cho MỌI MEMBER thấy tiền công của MỌI editor khác.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
@@ -110,6 +114,7 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .claimSource(ClaimSource.ADMIN)
                 .framePassword("s3cr3t-pass")
                 .frameUsername("frame_login")
+                .wageVND(new BigDecimal("800000"))
                 .isArchived(false)
                 .isPenalized(false)
                 .version(0)
@@ -121,14 +126,16 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.title").value("Task with Frame.io login"))
                 .andExpect(jsonPath("$.data.framePassword").value(nullValue()))
-                .andExpect(jsonPath("$.data.frameUsername").value(nullValue()));
+                .andExpect(jsonPath("$.data.frameUsername").value(nullValue()))
+                .andExpect(jsonPath("$.data.wageVND").value(nullValue()));
 
-        // Assignee: chính chủ task, phải vẫn thấy credential để đăng nhập Frame.io mà làm việc.
+        // Assignee: chính chủ task, phải vẫn thấy credential VÀ tiền công của chính mình để làm việc.
         mockMvc.perform(get("/api/v1/tasks/" + task.getId())
                         .header("Authorization", bearerFor(assignee)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.framePassword").value("s3cr3t-pass"))
-                .andExpect(jsonPath("$.data.frameUsername").value("frame_login"));
+                .andExpect(jsonPath("$.data.frameUsername").value("frame_login"))
+                .andExpect(jsonPath("$.data.wageVND").value(800000));
     }
 
     @Test
@@ -153,6 +160,7 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .claimSource(ClaimSource.ADMIN)
                 .framePassword("admin-visible-pass")
                 .frameUsername("admin-visible-user")
+                .wageVND(new BigDecimal("900000"))
                 .isArchived(false)
                 .isPenalized(false)
                 .version(0)
@@ -162,7 +170,8 @@ class TaskFrameCredentialMaskingIntegrationTest {
                         .header("Authorization", bearerFor(admin)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.framePassword").value("admin-visible-pass"))
-                .andExpect(jsonPath("$.data.frameUsername").value("admin-visible-user"));
+                .andExpect(jsonPath("$.data.frameUsername").value("admin-visible-user"))
+                .andExpect(jsonPath("$.data.wageVND").value(900000));
     }
 
     @Test

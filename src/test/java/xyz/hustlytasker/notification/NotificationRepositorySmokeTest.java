@@ -136,8 +136,20 @@ class NotificationRepositorySmokeTest {
         assertEquals(unread2.getId(), digest.get(0).getId(), "digest sắp xếp createdAt asc");
 
         // CAS: lần đầu thắng, lần hai thua (msg#14 / msg#15)
-        assertEquals(1, notificationRepository.claimForEmail(unread1.getId(), LocalDateTime.now()));
+        LocalDateTime firstClaim = LocalDateTime.now();
+        assertEquals(1, notificationRepository.claimForEmail(unread1.getId(), firstClaim));
         assertEquals(0, notificationRepository.claimForEmail(unread1.getId(), LocalDateTime.now()));
+
+        // F12 Giai đoạn C — releaseEmailClaim. Gọi thật một lần ở đây theo đúng lý do file test này
+        // tồn tại, và nó đã trả công ngay: bản đầu của method nhận thêm mốc vừa tuyển và so
+        // `emailSentAt = :claimedAt`, câu đó KHÔNG BAO GIỜ khớp vì LocalDateTime.now() mang nano-giây
+        // còn cột timestamp của Postgres chỉ giữ micro-giây. Compile sạch, cả suite xanh, lưới an toàn
+        // im lặng không tồn tại — xem javadoc releaseEmailClaim.
+        assertEquals(1, notificationRepository.releaseEmailClaim(unread1.getId()));
+        assertEquals(0, notificationRepository.releaseEmailClaim(unread1.getId()),
+                "nhả lần hai là no-op — emailSentAt đã null");
+        assertEquals(1, notificationRepository.claimForEmail(unread1.getId(), firstClaim),
+                "sau khi nhả, CAS lại thắng được — dòng không bị mất khỏi cả hai đường gửi");
 
         assertEquals(1, notificationRepository.markEmailDelivered(
                 List.of(unread1.getId(), unread2.getId()), LocalDateTime.now()),

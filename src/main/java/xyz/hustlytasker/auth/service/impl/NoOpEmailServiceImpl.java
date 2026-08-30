@@ -68,4 +68,19 @@ public class NoOpEmailServiceImpl implements EmailService {
         log.warn("[DEV EMAIL - NOT SENT] Portal notify PIN for {} => pin={}, client={}",
                 toEmail, pin, clientDisplayName);
     }
+
+    @Override
+    public void sendNotificationEmail(String toEmail, String title, String body, String unsubscribeUrl) {
+        log.warn("[DEV EMAIL - NOT SENT] Notification for {} => title={}, body={}, unsubscribe={}",
+                toEmail, title, body, unsubscribeUrl);
+    }
+
+    @Override
+    public void sendNotificationDigestEmail(String toEmail, String digestMode, java.util.List<String> lines,
+                                            String unsubscribeUrl) {
+        // Log CẢ danh sách dòng: profile local không gửi thư thật, nên đây là đường duy nhất để một
+        // phiên test thủ công kiểm chứng digest gom đúng những gì — cùng lý lẽ dòng PIN ở trên.
+        log.warn("[DEV EMAIL - NOT SENT] Notification digest ({}) for {} => {} dòng: {}, unsubscribe={}",
+                digestMode, toEmail, lines.size(), lines, unsubscribeUrl);
+    }
 }
