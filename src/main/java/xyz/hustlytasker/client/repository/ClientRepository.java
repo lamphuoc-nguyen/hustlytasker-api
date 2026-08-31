@@ -1,16 +1,20 @@
 package xyz.hustlytasker.client.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.client.entity.Client;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 
-// A5 stopgap — module chỉ đọc, không có method insert/update/delete nào ngoài những gì
-// JpaRepository kế thừa sẵn (cố tình không dùng save()/delete() ở bất kỳ đâu trong task module).
+// A5 stopgap — module chỉ đọc KHÔNG còn đúng tuyệt đối từ F14 D2: ba method cuối file là đường ghi DUY
+// NHẤT vào depositBalance, gọi qua client.service.ClientBillingService (NamedInterface mới), không phải
+// từ bất kỳ module ngoài nào gọi thẳng repository này.
 @Repository
 public interface ClientRepository extends JpaRepository<Client, Integer> {
 
@@ -44,4 +48,35 @@ public interface ClientRepository extends JpaRepository<Client, Integer> {
             + "AND (c.id = :rootClientId OR c.parentId = :rootClientId)")
     List<Client> findPortalScope(@Param("rootClientId") Integer rootClientId,
                                  @Param("profileId") String profileId);
+
+    // F09 B5 msg#47's shape, F14 msg#47 reuses it — client tồn tại + sống + đúng profile.
+    Optional<Client> findByIdAndStatusAndProfileId(Integer id, String status, String profileId);
+
+    // ---- F14 D2 — CAS depositBalance. Ba method dưới CHỈ được gọi từ ClientBillingServiceImpl, không
+    // export ra ngoài repository này cho service khác của module client (chưa có, nhưng để lại làm rào).
+
+    /**
+     * Khoá row TRƯỚC khi tính clamp (D2 note: "clamp phải atomic trong một statement... hoặc một
+     * SELECT ... FOR UPDATE tương đương"). Native vì JPQL không diễn đạt được {@code FOR UPDATE} trên một
+     * cột đơn lẻ gọn — cùng lý do {@code PayrollLockRepository.acquireAdvisoryLock} (F13) đi native.
+     * Khoá tự nhả khi transaction hiện tại commit/rollback; caller PHẢI ở trong transaction
+     * {@code Propagation.REQUIRED} (xem javadoc {@code ClientBillingService}) để một rollback ở msg#24
+     * cũng nhả khoá và hoàn tác luôn phần tính clamp.
+     */
+    @Query(value = "SELECT \"depositBalance\" FROM \"Client\" WHERE id = :clientId FOR UPDATE", nativeQuery = true)
+    BigDecimal lockDepositBalanceForUpdate(@Param("clientId") Integer clientId);
+
+    // Giá trị TRỪ đã được service tính clamp SẴN (min(requested, balance đã khoá), floor 0, D5) — câu
+    // này chỉ ghi, không tự clamp lần hai, để không có hai nơi diễn đạt cùng một công thức.
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Client c SET c.depositBalance = c.depositBalance - :amount WHERE c.id = :clientId")
+    void decrementDepositBalance(@Param("clientId") Integer clientId, @Param("amount") BigDecimal amount);
+
+    // voidInvoice — hoàn lại đúng số đã trừ (clientDepositDeducted, D5). Không cần khoá/clamp: cộng dồn
+    // luôn an toàn với concurrent update trên cùng một câu UPDATE nguyên tử, không có giá trị nào bị mất.
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Client c SET c.depositBalance = c.depositBalance + :amount WHERE c.id = :clientId")
+    void incrementDepositBalance(@Param("clientId") Integer clientId, @Param("amount") BigDecimal amount);
 }

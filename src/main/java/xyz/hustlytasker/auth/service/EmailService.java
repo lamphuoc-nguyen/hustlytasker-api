@@ -62,4 +62,17 @@ public interface EmailService {
      */
     void sendNotificationDigestEmail(String toEmail, String digestMode, java.util.List<String> lines,
                                      String unsubscribeUrl);
+
+    /**
+     * F14 msg#29 — báo khách có hoá đơn mới, fire-and-forget ngay sau khi {@code createInvoiceRecord}
+     * commit. <b>KHÔNG đi qua {@code NotificationEmailGate}</b> — gate đó scope theo {@code Notification.userId}
+     * + {@code NotificationPreference}, còn đây là thư gửi thẳng cho khách (không có {@code User.id} nào
+     * trong hệ thống), cùng hình dạng ba thư {@link #sendGuestSubscriptionPin}/{@link #sendGuestAssetReadyEmail}/
+     * {@link #sendPortalNotifyPin} vốn đã bypass gate đó một cách CẤU TRÚC, không phải một ngoại lệ.
+     *
+     * @param totalDue tổng tiền đã chốt lúc phát hành ({@code Invoice.totalDue}), KHÔNG tính lại.
+     * @param currency lấy từ {@code billingSnapshot.currency} — có thể null (xem cách xử lý null ở
+     *                 {@code OpenPdfInvoiceRenderer.amount}, cùng quy tắc "thiếu thì in số trần").
+     */
+    void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue, String currency);
 }

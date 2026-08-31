@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.task.entity.ClaimSource;
+import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
 
 import java.math.BigDecimal;
@@ -351,6 +352,47 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND t.status IN :statuses GROUP BY t.assigneeId")
     List<AssigneeRevenueProjection> sumValueByAssigneeIdForStatuses(@Param("workspaceId") String workspaceId,
                                                                      @Param("statuses") Collection<String> statuses);
+
+    /**
+     * F14 msg#8 — gom task chưa bill trên toàn client family (root + sub-client, resolved bởi
+     * {@code client.repository.ClientRepository.findPortalScope} phía {@code finance}) trong MỘT
+     * workspace. Thêm trực tiếp vào file này thay vì viết query riêng ở {@code finance}, đúng tiền lệ F13
+     * msg#16/#17 thêm aggregate cho một feature khác không sở hữu {@code Task}.
+     */
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.clientId IN :clientIds "
+            + "AND t.invoiceStatus = xyz.hustlytasker.task.entity.InvoiceTaskStatus.UNBILLED")
+    List<Task> findUnbilledTasksByWorkspaceIdAndClientIdIn(@Param("workspaceId") String workspaceId,
+                                                            @Param("clientIds") Collection<Integer> clientIds);
+
+    /**
+     * F14 msg#19 — pre-check TRƯỚC khi mở transaction claim: đếm trong tập {@code taskIds} admin đã chọn
+     * bao nhiêu dòng ĐÃ {@code INVOICED} rồi. {@code billedCount > 0} ném lỗi "already invoiced" trước cả
+     * khi chạm transaction — cùng hình dạng msg#14 fast-path của F13 ({@code PayrollLockRepository}),
+     * khác với race guard thật (msg#23-25 ngay dưới) chạy TRONG transaction.
+     */
+    long countByIdInAndInvoiceStatus(Collection<String> ids, InvoiceTaskStatus status);
+
+    /**
+     * F14 msg#23 — claim nguyên tử {@code UNBILLED -> INVOICED} + gán {@code invoiceId}, chỉ những task
+     * ĐANG {@code UNBILLED}. Số dòng trả về LÀ race guard msg#24-25: {@code claimed != taskIds.size()}
+     * nghĩa là một invoice khác đã claim mất một phần tập này giữa lúc msg#19 pre-check chạy và transaction
+     * này mở — cùng khuôn optimistic re-check {@code PayrollCalculationRaceLost} (F13 msg#22), KHÔNG advisory
+     * lock (không có một tài nguyên serialize duy nhất ở đây, chỉ là set-membership race — xem checklist
+     * Giai đoạn C).
+     *
+     * <p>{@code workspaceId} trong {@code WHERE} là phòng thủ tầng thứ hai (task đã qua validate cùng
+     * workspace ở msg#8) — bắt buộc phải có để {@code WorkspaceScopedRepositoryTest} chấp nhận, vì
+     * {@code IN :taskIds} không phải khoá chính đơn dòng như {@code casUpdateStatus}'s {@code id = :id}
+     * nên không được miễn tự động.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.invoiceStatus = xyz.hustlytasker.task.entity.InvoiceTaskStatus.INVOICED, "
+            + "t.invoiceId = :invoiceId WHERE t.id IN :taskIds AND t.workspaceId = :workspaceId "
+            + "AND t.invoiceStatus = xyz.hustlytasker.task.entity.InvoiceTaskStatus.UNBILLED")
+    int claimUnbilledTasksForInvoice(@Param("taskIds") Collection<String> taskIds,
+                                      @Param("workspaceId") String workspaceId,
+                                      @Param("invoiceId") String invoiceId);
 
     interface AssigneeRevenueProjection {
         String getAssigneeId();

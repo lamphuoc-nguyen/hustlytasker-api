@@ -399,7 +399,31 @@ public enum ErrorCode {
     // Workspace.profileId null chặn cả msg#2 (mở trang, verifyProfileAdminAccess cần profileId để
     // resolve) lẫn msg#20 (đọc BonusConfig, profile-scoped). Fail closed theo Chốt D9 — KHÔNG coi
     // "không có profile" là "không có bonus config, thưởng 0%".
-    PAYROLL_PROFILE_UNRESOLVED(1203, "Workspace này chưa được gán vào Profile nào", HttpStatus.BAD_REQUEST);
+    PAYROLL_PROFILE_UNRESOLVED(1203, "Workspace này chưa được gán vào Profile nào", HttpStatus.BAD_REQUEST),
+
+    // Lỗi F14 · Finance & invoice — bắt đầu từ 1204. Cùng nguyên tắc F12 B-2/F13: chỉ mint mã mới cho
+    // nhánh mà bean validation không tự chặn được. SECURITY_VIOLATION (verifyFinanceAccess/
+    // verifyWorkspaceAccess, cả hai resolve về cùng WorkspaceAccessService.verifyAccess — checklist §0/§1)
+    // dùng lại WORKSPACE_ACCESS_DENIED (1103), KHÔNG mint FINANCE_ACCESS_DENIED riêng. Workspace.profileId
+    // null dùng lại PAYROLL_PROFILE_UNRESOLVED (1203), không mint bản sao cho cùng một điều kiện.
+
+    // msg#20 — createInvoiceRecord: một trong các task được chọn đã INVOICED từ trước (billedCount > 0),
+    // pre-check NGOÀI transaction claim (TaskRepository.countByIdInAndInvoiceStatus).
+    FINANCE_TASK_ALREADY_INVOICED(1204, "Một số task đã được lập hoá đơn trước đó", HttpStatus.BAD_REQUEST),
+    // msg#23-25 — race guard TRONG transaction: claimUnbilledTasksForInvoice trả về ít dòng hơn taskIds
+    // gửi lên, nghĩa là một invoice khác đã claim mất một phần tập này giữa lúc pre-check và transaction
+    // mở. Cùng ngữ nghĩa PAYROLL_CALCULATION_RACE_LOST (1202): "vừa đổi dưới chân, tải lại đi".
+    FINANCE_CONCURRENT_INVOICE(1205, "Một số task vừa được lập hoá đơn bởi thao tác khác, vui lòng tải lại",
+            HttpStatus.CONFLICT),
+    // msg#46 — recordPayment: amount <= 0.
+    FINANCE_INVALID_PAYMENT_AMOUNT(1206, "Số tiền thanh toán không hợp lệ", HttpStatus.BAD_REQUEST),
+    // msg#49 — recordPayment: client.findFirst(id, status ACTIVE, profileId) rỗng. Dùng chung 1 mã cho
+    // "không tồn tại" và "không thuộc profile/workspace này" — đúng nguyên tắc IDOR-generic của cả dự án.
+    FINANCE_CLIENT_NOT_FOUND(1207, "Khách hàng không tồn tại trong workspace này", HttpStatus.NOT_FOUND),
+    // §4 state diagram — guard TRƯỚC tx của voidInvoice: "Invoice is already void". Double-void là no-op
+    // theo đúng chữ diagram ("voidInvoice lần 2 no-op") — mã này ném ở guard NGOÀI tx (fast-path); re-read
+    // TRONG tx dưới pg_advisory_xact_lock cũng có thể ném lại cùng mã nếu thua race (Giai đoạn C).
+    FINANCE_INVOICE_ALREADY_VOID(1208, "Hoá đơn này đã bị huỷ trước đó", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

@@ -15,13 +15,18 @@
 // thẳng bất kể cấu hình NamedInterface — đúng thất bại mà PROJECT_STATE ghi lại lúc `user` bị chuyển sang
 // CLOSED. `client` vì vậy ở nguyên vai trò module entity dùng chung, mỏng.
 //
-// MODULE NÀY SỞ HỮU 9 BẢNG (đều đã có sẵn trong V1__baseline.sql, chưa từng có code Java nào map trước
+// MODULE NÀY SỞ HỮU 7 BẢNG (đều đã có sẵn trong V1__baseline.sql, chưa từng có code Java nào map trước
 // khi module này lần lượt nhận chúng):
-//   ClientShareLink, ClientTaskRequest, Rating, TaskComment, TaskCommentReaction, Invoice, InvoiceItem,
+//   ClientShareLink, ClientTaskRequest, Rating, TaskComment, TaskCommentReaction,
 //   TaskCommentReadState, AuditLog
 // Thêm bảng mới thì thêm vào danh sách này TRONG CÙNG LƯỢT — đó là bài học F08-11: ModulithTest kiểm
 // allowedDependencies chứ KHÔNG kiểm comment, nên danh sách này là thứ người ta tra để biết bảng thuộc về
 // ai, và nó đứng yên suốt F07 lẫn F08 vì không ai cập nhật.
+//
+// F14 D1 (2026-08-30): Invoice/InvoiceItem (cùng InvoiceStatus) DỜI RA khỏi danh sách trên, sang module
+// `finance` — module đó trở thành writer đầu tiên (portal chỉ từng đọc, F09). `portal` vẫn đọc hai bảng
+// này y hệt trước, nhưng qua NamedInterface mới `portal.invoice` (package con của chính portal — xem
+// package-info ở đó) mà `finance` implement, không còn map entity trực tiếp.
 //
 // F11 (2026-08-28): thêm TaskCommentReadState (dấu mốc đã đọc) và AuditLog (ĐỌC-ONLY, xem javadoc entity —
 // module này không bao giờ ghi vào AuditLog, chỉ merge nó vào feed bình luận). AuditLog là entity Java ĐẦU
