@@ -65,9 +65,21 @@ public class Client {
     @Column(name = "\"mergedIntoId\"")
     private Integer mergedIntoId;
 
+    /**
+     * F14 D2 (2026-08-30) — cột GHI đầu tiên của cả module {@code client}. {@code numeric(65,30) DEFAULT 0
+     * NOT NULL}. KHÔNG được set trực tiếp qua {@code clientRepository.save()} ở bất kỳ module ngoài nào —
+     * đường ghi DUY NHẤT là {@link xyz.hustlytasker.client.service.ClientBillingService}
+     * ({@code deductForInvoice}/{@code refund}), cả hai đều là một câu {@code UPDATE ... LEAST(...)} nguyên
+     * tử ở {@code ClientRepository}, không phải read-then-write qua entity này — xem javadoc service đó vì
+     * sao (race giữa hai invoice đồng thời cho cùng một khách).
+     */
+    @Builder.Default
+    @Column(name = "\"depositBalance\"", nullable = false, precision = 65, scale = 30)
+    private java.math.BigDecimal depositBalance = java.math.BigDecimal.ZERO;
+
     // CỐ Ý CHƯA MAP: tier (enum native `ClientTier`, có giá trị viết thường 'standard' lẫn với 4 giá trị
     // viết hoa — map thành Java enum sẽ cần một hằng số tên `standard`, và chưa feature nào cần đọc nó),
-    // aiScore, frictionIndex, inputQuality, paymentRating, depositBalance, workspaceId, createdAt,
-    // updatedAt. Hibernate `validate` chỉ đòi cột ĐÃ map phải tồn tại, không đòi ngược lại — bỏ trống là
-    // an toàn. Ghi ra để lần sau không ai tưởng là sót.
+    // aiScore, frictionIndex, inputQuality, paymentRating, workspaceId, createdAt, updatedAt. Hibernate
+    // `validate` chỉ đòi cột ĐÃ map phải tồn tại, không đòi ngược lại — bỏ trống là an toàn. Ghi ra để lần
+    // sau không ai tưởng là sót.
 }

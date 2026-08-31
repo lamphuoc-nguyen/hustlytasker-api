@@ -1,4 +1,4 @@
-package xyz.hustlytasker.portal.entity;
+package xyz.hustlytasker.finance.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -15,10 +15,13 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * F09 · một dòng trong {@link Invoice}. Đối chiếu {@code V1__baseline.sql:856}.
+ * F09 · một dòng trong {@link Invoice}, dời sang {@code finance} cùng lượt với {@code Invoice} (F14 D1).
+ * Đối chiếu {@code V1__baseline.sql:856}.
  *
- * <p>Bảng duy nhất trong nhóm F09 <b>không có cột thời gian nào</b> — không {@code createdAt}, không
- * {@code updatedAt}. Vòng đời của nó gắn chặt vào hoá đơn cha ({@code ON DELETE CASCADE}).
+ * <p>Bảng duy nhất trong nhóm này <b>không có cột thời gian nào</b> — không {@code createdAt}, không
+ * {@code updatedAt}. Vòng đời của nó gắn chặt vào hoá đơn cha ({@code ON DELETE CASCADE}) — F14's
+ * {@code voidInvoice} chỉ flip {@code status}, không xoá {@code Invoice} nên FK CASCADE này không thực sự
+ * chạy trong luồng F14.
  *
  * <p>{@code taskId} nullable ({@code ON DELETE SET NULL}): một dòng hoá đơn có thể mô tả công việc không
  * ứng với Task nào, và xoá Task không được phép làm hỏng hoá đơn đã phát hành.

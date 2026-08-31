@@ -1,4 +1,4 @@
-package xyz.hustlytasker.portal.entity;
+package xyz.hustlytasker.finance.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -22,22 +22,33 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
- * F09 · hoá đơn hiển thị và tải về trên portal (msg#9, #11, và cả cụm 5). Đối chiếu
- * {@code V1__baseline.sql:826}.
+ * F09 · hoá đơn — mapped đọc-only lần đầu bởi {@code portal} (msg#9, #11, cụm 5 của F09), <b>dời sang
+ * module {@code finance} ở F14 D1 (2026-08-30)</b>: {@code finance} là writer DUY NHẤT
+ * ({@code createInvoiceRecord}/{@code voidInvoice}), {@code portal} vẫn đọc nhưng qua cổng
+ * {@code xyz.hustlytasker.portal.invoice.InvoicePortalQuery} mà {@code finance} implement, không còn import
+ * entity này trực tiếp. Đối chiếu {@code V1__baseline.sql:826}.
  *
- * <p><b>Thông tin ngân hàng là ẢNH CHỤP, không phải join sống</b> (quyết định A6). {@code billingSnapshot}
+ * <p><b>Thông tin ngân hàng là ẢNH CHỤP, không phải join sống</b> (quyết định A6 của F09). {@code billingSnapshot}
  * và {@code clientSnapshot} là {@code jsonb} đã đông cứng lúc phát hành, nên một hoá đơn cũ hiển thị số tài
  * khoản <i>tại thời điểm đó</i> chứ không phải hôm nay. Đó là chuẩn mực kế toán, không phải bug cần "sửa"
- * bằng cách join sang {@code BillingProfile}. msg#11 "invoices (bank whitelist)" là lọc trắng trên chính
- * JSON này.
+ * bằng cách join sang {@code BillingProfile}. F14's {@code createInvoiceRecord} (msg#22) là nơi DUY NHẤT
+ * ghi hai cột này — chụp lại {@code BillingProfile}/{@code Client} tại đúng thời điểm phát hành.
  *
  * <p>{@code jsonb} map thành {@code String} thô + {@code @JdbcTypeCode(SqlTypes.JSON)} — đúng tiền lệ đã có
  * của {@code TaskRawFootage}, {@code ReviewActivity}, {@code Profile}, không phát minh kiểu mới.
  *
  * <p>⚠️ <b>{@code clientId} là {@code ON DELETE RESTRICT}</b> ({@code Invoice_clientId_fkey}) — một client
- * đã có bất kỳ hoá đơn nào thì <b>không bao giờ hard-delete được</b>. Điều đó thu hẹp A11 xuống chỉ còn cửa
- * sổ soft-delete: với nhóm khách này, "sống tới lúc hard-delete" đồng nghĩa "sống mãi", và đó chính là lý do
- * A11 chọn khai tử link ngay khi soft-delete.
+ * đã có bất kỳ hoá đơn nào thì <b>không bao giờ hard-delete được</b>. F14 checklist §5 rủi ro: mọi hoá đơn
+ * mới F14 tạo càng khoá chặt thêm client đó vào trạng thái không thể hard-delete.
+ *
+ * <p>⚠️ <b>{@code workspaceId} là {@code ON DELETE SET NULL}</b> ({@code Invoice_workspaceId_fkey}) — hard-
+ * delete một workspace KHÔNG chặn (khác {@code clientId}), mà âm thầm null hoá cột này, để lại một hàng
+ * implement {@link WorkspaceScopedEntity} nhưng không còn khớp bất kỳ finder theo {@code workspaceId} nào.
+ * Xem F14 checklist §5/Giai đoạn C — cần một quyết định riêng, không dùng lại pattern RESTRICT của F13.
+ *
+ * <p>{@code clientDepositDeducted} nullable — số tiền THỰC đã trừ từ {@code Client.depositBalance} sau khi
+ * clamp (F14 D5), khác {@code depositDeducted} (luôn có giá trị, presumably số YÊU CẦU). {@code voidInvoice}
+ * đọc cột này để hoàn tiền, phải xử lý {@code null} như 0 (D5).
  */
 @Entity
 @Table(name = "\"Invoice\"", schema = "public")
@@ -90,7 +101,7 @@ public class Invoice extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "status", nullable = false, columnDefinition = "\"InvoiceStatus\"")
     private InvoiceStatus status = InvoiceStatus.DRAFT;
 
-    /** Đường dẫn tới PDF đã render và lưu. Null ⇒ cụm 5 phải render lại (msg#52). */
+    /** Đường dẫn tới PDF đã render và lưu. Null ⇒ phải render lại. */
     @Column(name = "\"filePath\"", columnDefinition = "text")
     private String filePath;
 

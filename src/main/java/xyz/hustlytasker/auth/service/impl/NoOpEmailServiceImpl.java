@@ -83,4 +83,11 @@ public class NoOpEmailServiceImpl implements EmailService {
         log.warn("[DEV EMAIL - NOT SENT] Notification digest ({}) for {} => {} dòng: {}, unsubscribe={}",
                 digestMode, toEmail, lines.size(), lines, unsubscribeUrl);
     }
+
+    @Override
+    public void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue,
+                                        String currency) {
+        log.warn("[DEV EMAIL - NOT SENT] Invoice created for {} => invoiceNumber={}, totalDue={}{}",
+                toEmail, invoiceNumber, currency, totalDue);
+    }
 }

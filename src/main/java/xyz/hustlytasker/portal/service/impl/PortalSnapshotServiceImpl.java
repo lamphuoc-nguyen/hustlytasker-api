@@ -4,10 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
-import xyz.hustlytasker.portal.entity.Invoice;
-import xyz.hustlytasker.portal.entity.InvoiceItem;
-import xyz.hustlytasker.portal.repository.InvoiceItemRepository;
-import xyz.hustlytasker.portal.repository.InvoiceRepository;
+import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
 import xyz.hustlytasker.portal.service.PortalInvoiceService;
 import xyz.hustlytasker.portal.service.PortalSnapshotService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
@@ -34,8 +31,9 @@ import java.util.stream.Collectors;
 public class PortalSnapshotServiceImpl implements PortalSnapshotService {
 
     private final TaskRepository taskRepository;
-    private final InvoiceRepository invoiceRepository;
-    private final InvoiceItemRepository invoiceItemRepository;
+    // F14 D1: Invoice/InvoiceItem thật đã dời sang module finance — đọc qua cổng InvoicePortalQuery
+    // (finance implement) thay vì InvoiceRepository/InvoiceItemRepository trực tiếp.
+    private final InvoicePortalQuery invoicePortalQuery;
     // Mapping hoá đơn sống ở MỘT chỗ: danh sách (msg#9) và PDF (msg#52) phải whitelist y hệt
     // nhau. Hai bản sao là một cửa rò chờ sẵn — chỉ cần sửa một bên là bên kia lệch.
     private final PortalInvoiceService invoiceService;
@@ -49,16 +47,17 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
         }
 
         List<Task> tasks = taskRepository.findPortalTasksByWorkspaceIdIn(scope.workspaceIds(), scope.clientIds());
-        List<Invoice> invoices = invoiceRepository.findPortalInvoicesByWorkspaceIdIn(
+        List<InvoicePortalQuery.InvoiceView> invoices = invoicePortalQuery.findPortalInvoicesByWorkspaceIdIn(
                 scope.workspaceIds(), scope.clientIds());
 
         // MỘT truy vấn cho toàn bộ dòng của mọi hoá đơn, rồi gom trong bộ nhớ — không phải một truy vấn
         // mỗi hoá đơn. Đây là endpoint khách mở đầu tiên và mở nhiều nhất; N+1 ở đây là N+1 ở chỗ tệ nhất.
-        Map<String, List<InvoiceItem>> itemsByInvoice = invoices.isEmpty()
+        Map<String, List<InvoicePortalQuery.InvoiceItemView>> itemsByInvoice = invoices.isEmpty()
                 ? Map.of()
-                : invoiceItemRepository.findByInvoiceIdIn(invoices.stream().map(Invoice::getId).toList())
+                : invoicePortalQuery.findItemsByInvoiceIdIn(invoices.stream()
+                                .map(InvoicePortalQuery.InvoiceView::id).toList())
                         .stream()
-                        .collect(Collectors.groupingBy(InvoiceItem::getInvoiceId));
+                        .collect(Collectors.groupingBy(InvoicePortalQuery.InvoiceItemView::invoiceId));
 
         return PortalSnapshotResponse.builder()
                 .tasks(tasks.stream()
@@ -67,7 +66,7 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                         .map(this::toPortalTask)
                         .toList())
                 .invoices(invoices.stream()
-                        .map(i -> invoiceService.toPortalInvoice(i, itemsByInvoice.getOrDefault(i.getId(), List.of())))
+                        .map(i -> invoiceService.toPortalInvoice(i, itemsByInvoice.getOrDefault(i.id(), List.of())))
                         .toList())
                 .build();
     }

@@ -9,11 +9,7 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.portal.dto.response.PortalBillingInfo;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
-import xyz.hustlytasker.portal.entity.Invoice;
-import xyz.hustlytasker.portal.entity.InvoiceItem;
-import xyz.hustlytasker.portal.entity.InvoiceStatus;
-import xyz.hustlytasker.portal.repository.InvoiceItemRepository;
-import xyz.hustlytasker.portal.repository.InvoiceRepository;
+import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
 import xyz.hustlytasker.portal.service.PortalInvoiceService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
 
@@ -27,6 +23,10 @@ import java.util.List;
  * tin ngân hàng ở hai đường khác nhau thì sớm muộn một đường sẽ lộ thứ đường kia đã chặn — và không test
  * nào của đường còn lại đỏ. Đây là chính cái hình dạng lỗi mà `HISTORY_CODE_REVIEWS.md` §2.5 gọi là
  * "một luật thực thi ở một đường, để ngỏ ở đường kia".
+ *
+ * <p>F14 D1 (2026-08-30): đọc {@code Invoice}/{@code InvoiceItem} qua {@link InvoicePortalQuery}
+ * ({@code finance} module implement) thay vì {@code InvoiceRepository}/{@code InvoiceItemRepository}
+ * trực tiếp — entity thật đã dời sang {@code finance}, xem javadoc {@link InvoicePortalQuery}.
  */
 @Slf4j
 @Service
@@ -35,18 +35,17 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
-    private final InvoiceRepository invoiceRepository;
-    private final InvoiceItemRepository invoiceItemRepository;
+    private final InvoicePortalQuery invoicePortalQuery;
     // Jackson 3 — Spring Boot 4.1 auto-config bean MVC dùng là tools.jackson, KHÔNG phải com.fasterxml
     // (vốn còn trên classpath chỉ vì jjwt-jackson). Inject nhầm thì compile sạch, context chết lúc boot.
     private final ObjectMapper objectMapper;
 
     @Override
-    public Invoice requireInvoiceInScope(ShareLinkScope scope, String invoiceId) {
-        Invoice invoice = invoiceRepository.findById(invoiceId).orElse(null);
+    public InvoicePortalQuery.InvoiceView requireInvoiceInScope(ShareLinkScope scope, String invoiceId) {
+        InvoicePortalQuery.InvoiceView invoice = invoicePortalQuery.findById(invoiceId).orElse(null);
         if (invoice == null
-                || !scope.coversClient(invoice.getClientId())
-                || !scope.coversWorkspace(invoice.getWorkspaceId())) {
+                || !scope.coversClient(invoice.clientId())
+                || !scope.coversWorkspace(invoice.workspaceId())) {
             log.debug("portal.invoice.out_of_scope shareLinkId={} invoiceId={}", scope.shareLinkId(), invoiceId);
             throw new AppException(ErrorCode.PORTAL_LINK_UNAVAILABLE);
         }
@@ -54,51 +53,52 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
     }
 
     @Override
-    public ServeDecision decideHowToServe(Invoice invoice) {
-        String path = invoice.getFilePath();
+    public ServeDecision decideHowToServe(InvoicePortalQuery.InvoiceView invoice) {
+        String path = invoice.filePath();
         boolean hasFile = path != null && !path.isBlank();
-        boolean notVoid = invoice.getStatus() != InvoiceStatus.VOID;
+        boolean notVoid = !"VOID".equals(invoice.status());
         return (hasFile && notVoid) ? new ServeDecision(true, path) : new ServeDecision(false, null);
     }
 
     @Override
-    public PortalSnapshotResponse.PortalInvoice loadForPdf(Invoice invoice) {
-        return toPortalInvoice(invoice, invoiceItemRepository.findByInvoiceIdIn(List.of(invoice.getId())));
+    public PortalSnapshotResponse.PortalInvoice loadForPdf(InvoicePortalQuery.InvoiceView invoice) {
+        return toPortalInvoice(invoice, invoicePortalQuery.findItemsByInvoiceIdIn(List.of(invoice.id())));
     }
 
     @Override
-    public void auditDownload(ShareLinkScope scope, Invoice invoice, boolean generated) {
+    public void auditDownload(ShareLinkScope scope, InvoicePortalQuery.InvoiceView invoice, boolean generated) {
         AUDIT_LOG.info("event=PORTAL_INVOICE_DOWNLOADED invoiceId={} shareLinkId={} mode={}",
-                invoice.getId(), scope.shareLinkId(), generated ? "GENERATED" : "STORED");
+                invoice.id(), scope.shareLinkId(), generated ? "GENERATED" : "STORED");
     }
 
     @Override
-    public PortalSnapshotResponse.PortalInvoice toPortalInvoice(Invoice i, List<InvoiceItem> rawItems) {
-        PortalBillingInfo billing = whitelistBilling(i.getBillingSnapshot());
+    public PortalSnapshotResponse.PortalInvoice toPortalInvoice(InvoicePortalQuery.InvoiceView i,
+                                                                 List<InvoicePortalQuery.InvoiceItemView> rawItems) {
+        PortalBillingInfo billing = whitelistBilling(i.billingSnapshot());
         return PortalSnapshotResponse.PortalInvoice.builder()
-                .id(i.getId())
-                .invoiceNumber(i.getInvoiceNumber())
-                .issueDate(i.getIssueDate())
-                .dueDate(i.getDueDate())
-                .subtotal(money(i.getSubtotalAmount()))
-                .totalDue(money(i.getTotalDue()))
+                .id(i.id())
+                .invoiceNumber(i.invoiceNumber())
+                .issueDate(i.issueDate())
+                .dueDate(i.dueDate())
+                .subtotal(money(i.subtotalAmount()))
+                .totalDue(money(i.totalDue()))
                 .currency(billing == null ? null : billing.currency())
-                .status(i.getStatus() == null ? null : i.getStatus().name())
+                .status(i.status())
                 // msg#50: chỉ hoá đơn KHÔNG VOID mới có đường tắt tới file đã lưu.
-                .downloadable(i.getStatus() != InvoiceStatus.VOID)
+                .downloadable(!"VOID".equals(i.status()))
                 .billing(billing)
                 .items(rawItems == null ? List.of() : rawItems.stream().map(this::toItem).toList())
-                .workspaceId(i.getWorkspaceId())
-                .clientId(i.getClientId())
+                .workspaceId(i.workspaceId())
+                .clientId(i.clientId())
                 .build();
     }
 
-    private PortalSnapshotResponse.PortalInvoiceItem toItem(InvoiceItem it) {
+    private PortalSnapshotResponse.PortalInvoiceItem toItem(InvoicePortalQuery.InvoiceItemView it) {
         return PortalSnapshotResponse.PortalInvoiceItem.builder()
-                .description(it.getDescription())
-                .quantity(it.getQuantity())
-                .unitPrice(money(it.getUnitPrice()))
-                .amount(money(it.getAmount()))
+                .description(it.description())
+                .quantity(it.quantity())
+                .unitPrice(money(it.unitPrice()))
+                .amount(money(it.amount()))
                 .build();
     }
 
