@@ -19,6 +19,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -36,6 +37,12 @@ import java.util.stream.Collectors;
  * <p><b>KHÔNG có {@code @Transactional} ở method chính.</b> Đường đọc thuần (recordAccess=false) không được
  * mở transaction ghi — F08-3 đã trả giá đúng chỗ này. Chỉ nhánh đếm lượt truy cập mới cần, và transaction
  * đó do chính câu query mang theo, không do vòng gọi.
+ *
+ * <p><b>F15 Giai đoạn C — hai bản vá cho hai gap của checklist §0:</b> (1) {@link #resolveCanonicalClientId}
+ * đi bộ chuỗi {@code mergedIntoId} tới client chính tắc còn sống thay vì 404 ngay khi client gốc đã bị gộp
+ * (state diagram annotation #2 — "Client MERGED vẫn được honor bằng cách đi theo mergedIntoId"); (2) msg#47's
+ * per-token rate limiter ({@code isPortalShareTokenAllowed}, minted Giai đoạn B) nay được gọi thật, cùng vị
+ * trí "valid branch" của cụm 4.
  */
 @Slf4j
 @Service
@@ -43,6 +50,11 @@ import java.util.stream.Collectors;
 public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthService {
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
+
+    // Giới hạn số bước đi theo mergedIntoId trước khi coi chuỗi là hỏng (vòng lặp dữ liệu) và 404 —
+    // không có bằng chứng nào trong schema/diagram về độ sâu chuỗi gộp thật, 10 đủ rộng cho mọi trường hợp
+    // hợp lý mà vẫn chặn được một vòng lặp vô hạn nếu dữ liệu bị hỏng tay.
+    private static final int MAX_MERGE_CHAIN_HOPS = 10;
 
     private final ClientShareLinkRepository shareLinkRepository;
     private final ClientRepository clientRepository;
@@ -83,9 +95,30 @@ public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthServic
         Optional<Client> root = scopeClients.stream()
                 .filter(c -> c.getId().equals(link.getClientId()))
                 .findFirst();
+        Integer effectiveClientId = link.getClientId();
         if (root.isEmpty()) {
-            // Client gốc không ACTIVE / đã soft-delete / đã gộp / thuộc profile khác.
-            log.debug("portal.gate.client_not_live shareLinkId={} clientId={}", link.getId(), link.getClientId());
+            // §0 gap #2 — findPortalScope tự loại mergedIntoId IS NOT NULL, nên một client gốc đã gộp vào
+            // client khác luôn rơi vào nhánh rỗng này. Đi bộ theo chuỗi mergedIntoId tới client chính tắc
+            // còn sống rồi tính lại phạm vi theo NÓ, đúng annotation #2 của state diagram, thay vì 404 ngay.
+            Integer canonicalId = resolveCanonicalClientId(link.getClientId(), link.getProfileId());
+            if (canonicalId != null) {
+                scopeClients = clientRepository.findPortalScope(canonicalId, link.getProfileId());
+                root = scopeClients.stream().filter(c -> c.getId().equals(canonicalId)).findFirst();
+                effectiveClientId = canonicalId;
+            }
+            if (root.isEmpty()) {
+                // Client gốc không ACTIVE / đã soft-delete / chuỗi gộp đứt hoặc lặp / thuộc profile khác.
+                log.debug("portal.gate.client_not_live shareLinkId={} clientId={}", link.getId(), link.getClientId());
+                throw unavailable();
+            }
+        }
+
+        // msg#47 (§0 gap #1) — lớp giới hạn THỨ HAI theo tokenHash, đặt SAU khi token đã qua mọi kiểm định
+        // tính hợp lệ (đúng vị trí "valid branch" của cụm 4, khác msg#44's per-IP đặt sớm ở đầu method).
+        // Thất bại rơi vào CÙNG uniform 404 như per-IP — rate-limit không được phân biệt được với "token
+        // không tồn tại" (nguyên tắc javadoc RateLimitService.isPortalShareTokenAllowed).
+        if (!rateLimitService.isPortalShareTokenAllowed(link.getTokenHash())) {
+            log.debug("portal.gate.token_rate_limited shareLinkId={}", link.getId());
             throw unavailable();
         }
 
@@ -115,7 +148,7 @@ public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthServic
 
         return new ShareLinkScope(
                 link.getId(),
-                link.getClientId(),
+                effectiveClientId,
                 link.getProfileId(),
                 clientIds,
                 workspaceIds,
@@ -123,6 +156,31 @@ public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthServic
                 link.isAllowDownload(),
                 link.isAllowVideoComments(),
                 link.isShowAllVersions());
+    }
+
+    /**
+     * §0 gap #2 — đi bộ chuỗi {@code mergedIntoId} tới client chính tắc (KHÔNG còn bị gộp tiếp) trong CÙNG
+     * {@code profileId}. Trả {@code null} nếu chuỗi đứt (một mắt xích đã bị xoá hẳn hoặc đổi profile) hoặc
+     * có vòng lặp (dữ liệu hỏng) — cả hai coi như "không tìm được client chính tắc", để caller trả về đúng
+     * uniform 404 thay vì {@code NullPointerException} hoặc treo vô hạn.
+     */
+    private Integer resolveCanonicalClientId(Integer startClientId, String profileId) {
+        Set<Integer> visited = new HashSet<>();
+        Integer current = startClientId;
+        for (int hop = 0; hop < MAX_MERGE_CHAIN_HOPS; hop++) {
+            if (!visited.add(current)) {
+                return null;
+            }
+            Client c = clientRepository.findByIdAndProfileId(current, profileId).orElse(null);
+            if (c == null) {
+                return null;
+            }
+            if (c.getMergedIntoId() == null) {
+                return current;
+            }
+            current = c.getMergedIntoId();
+        }
+        return null;
     }
 
     private static AppException unavailable() {

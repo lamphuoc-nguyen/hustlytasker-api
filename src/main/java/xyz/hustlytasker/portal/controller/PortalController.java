@@ -75,7 +75,7 @@ public class PortalController {
     private final PortalSnapshotService snapshotService;
     private final PortalInvoiceService invoiceService;
     private final RateLimitService rateLimitService;
-    private final xyz.hustlytasker.portal.service.InvoicePdfRenderer invoicePdfRenderer;
+    private final xyz.hustlytasker.portal.pdf.InvoicePdfRenderer invoicePdfRenderer;
     private final ClientDecisionService decisionService;
     private final ClientCommentService commentService;
     private final ClientTaskRequestService clientTaskRequestService;

@@ -1,0 +1,139 @@
+package xyz.hustlytasker.finance.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.finance.dto.request.RecordPaymentRequest;
+import xyz.hustlytasker.finance.dto.response.PaymentResponse;
+import xyz.hustlytasker.finance.entity.Invoice;
+import xyz.hustlytasker.finance.entity.InvoiceStatus;
+import xyz.hustlytasker.finance.entity.Payment;
+import xyz.hustlytasker.finance.repository.InvoiceRepository;
+import xyz.hustlytasker.finance.repository.PaymentRepository;
+import xyz.hustlytasker.finance.service.PaymentService;
+import xyz.hustlytasker.finance.util.FinanceProfileResolver;
+import xyz.hustlytasker.portal.audit.AuditLogService;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * F14 Giai đoạn C — cụm 4 (msg#41-55). {@link #recordPayment} cố ý KHÔNG bọc trong một
+ * {@code @Transactional} bao trùm: {@code SimpleJpaRepository.save} tự mở transaction riêng cho từng lệnh
+ * gọi, nên {@code payment.create} (msg#51, unconditional) commit độc lập với nhánh
+ * {@code invoice.update(status PAID)} (msg#52, best-effort) — đúng ngữ nghĩa "hai opt độc lập, không lồng
+ * nhau" mà checklist §3 cụm 4 nhấn mạnh: một lỗi ở bước cập nhật invoice hoặc ghi audit KHÔNG được kéo
+ * theo rollback khoản thanh toán đã ghi.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class PaymentServiceImpl implements PaymentService {
+
+    private final WorkspaceAccessService workspaceAccessService;
+    private final FinanceProfileResolver financeProfileResolver;
+    private final ClientRepository clientRepository;
+    private final PaymentRepository paymentRepository;
+    private final InvoiceRepository invoiceRepository;
+    private final AuditLogService auditLogService;
+    private final Clock clock;
+
+    @Override
+    public PaymentResponse recordPayment(String callerUserId, String workspaceId, RecordPaymentRequest request) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+
+        // msg#46 — bean validation (@DecimalMin) đã chặn ở tầng request; giữ lại kiểm ở service cho path
+        // gọi trực tiếp không qua controller (test, call site khác) — cùng nguyên tắc F12 B-2.
+        if (request.getAmount() == null || request.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new AppException(ErrorCode.FINANCE_INVALID_PAYMENT_AMOUNT);
+        }
+
+        String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        Client client = clientRepository.findByIdAndStatusAndProfileId(request.getClientId(), "ACTIVE", profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.FINANCE_CLIENT_NOT_FOUND));
+
+        // msg#50 opt — chỉ để quyết định nhánh best-effort PAID bên dưới. KHÔNG gate việc lưu
+        // Payment.invoiceId: cột đó ghi nguyên văn request.invoiceId dù lookup này không khớp (xem javadoc
+        // lớp và Decisions §4 của plan Giai đoạn C — checklist §3 tự mô tả hành vi này).
+        Invoice linkedInvoice = request.getInvoiceId() == null ? null
+                : invoiceRepository.findByIdAndWorkspaceIdAndClientId(
+                                request.getInvoiceId(), workspaceId, request.getClientId())
+                        .orElse(null);
+
+        Payment payment = Payment.builder()
+                .clientId(client.getId())
+                .workspaceId(workspaceId)
+                .profileId(profileId)
+                .invoiceId(request.getInvoiceId())
+                .amount(request.getAmount())
+                .paidAt(LocalDateTime.now(clock))
+                .method(request.getMethod())
+                .note(request.getNote())
+                .recordedById(callerUserId)
+                .build();
+        payment = paymentRepository.save(payment);
+
+        if (linkedInvoice != null) {
+            try {
+                linkedInvoice.setStatus(InvoiceStatus.PAID);
+                invoiceRepository.save(linkedInvoice);
+            } catch (RuntimeException e) {
+                log.warn("finance.payment.invoice_status_flip_failed paymentId={} invoiceId={}",
+                        payment.getId(), linkedInvoice.getId(), e);
+            }
+        }
+
+        try {
+            auditLogService.record(workspaceId, callerUserId, "finance.payment_recorded", "Payment", payment.getId());
+        } catch (RuntimeException e) {
+            log.warn("finance.payment.audit_write_failed paymentId={}", payment.getId(), e);
+        }
+
+        return toResponse(payment);
+    }
+
+    @Override
+    public void deletePayment(String callerUserId, String workspaceId, String paymentId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        Payment payment = paymentRepository.findByIdAndWorkspaceId(paymentId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.FINANCE_PAYMENT_NOT_FOUND));
+        // D8 — KHÔNG đảo ngược một status PAID mà payment này có thể đã gây ra; không có cơ sở diagram
+        // nào cho hành vi đảo ngược đó, ghi lại như một giới hạn đã biết (checklist §1 D8).
+        paymentRepository.delete(payment);
+        try {
+            auditLogService.record(workspaceId, callerUserId, "finance.payment_deleted", "Payment", paymentId);
+        } catch (RuntimeException e) {
+            log.warn("finance.payment.delete_audit_write_failed paymentId={}", paymentId, e);
+        }
+    }
+
+    @Override
+    public List<PaymentResponse> getClientPayments(String callerUserId, String workspaceId, Integer clientId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        return paymentRepository.findByWorkspaceIdAndClientId(workspaceId, clientId).stream()
+                .map(PaymentServiceImpl::toResponse)
+                .toList();
+    }
+
+    private static PaymentResponse toResponse(Payment p) {
+        return PaymentResponse.builder()
+                .id(p.getId())
+                .clientId(p.getClientId())
+                .workspaceId(p.getWorkspaceId())
+                .invoiceId(p.getInvoiceId())
+                .amount(p.getAmount())
+                .paidAt(p.getPaidAt())
+                .method(p.getMethod())
+                .note(p.getNote())
+                .recordedById(p.getRecordedById())
+                .build();
+    }
+}

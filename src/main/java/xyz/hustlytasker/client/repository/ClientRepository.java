@@ -52,6 +52,14 @@ public interface ClientRepository extends JpaRepository<Client, Integer> {
     // F09 B5 msg#47's shape, F14 msg#47 reuses it — client tồn tại + sống + đúng profile.
     Optional<Client> findByIdAndStatusAndProfileId(Integer id, String status, String profileId);
 
+    // F15 Giai đoạn C — getClients (msg#6-8, "parentId null ... include subsidiaries") + createClient's
+    // duplicate-name check (msg#15, D5). Hai method tách theo parentId null/không-null thay vì một method
+    // nhận Integer nullable, vì Spring Data JPA dịch tham số null thành "= NULL" (không match được NULL
+    // trong SQL) chứ không tự đổi sang "IS NULL" — cùng cái bẫy đã biết ở nhiều repository khác của dự án.
+    List<Client> findByProfileIdAndParentIdIsNullAndStatus(String profileId, String status);
+
+    List<Client> findByProfileIdAndParentIdAndStatus(String profileId, Integer parentId, String status);
+
     // ---- F14 D2 — CAS depositBalance. Ba method dưới CHỈ được gọi từ ClientBillingServiceImpl, không
     // export ra ngoài repository này cho service khác của module client (chưa có, nhưng để lại làm rào).
 

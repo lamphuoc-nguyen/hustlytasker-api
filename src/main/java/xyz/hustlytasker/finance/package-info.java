@@ -21,6 +21,15 @@
 // Không entity nào của `finance` giữ `@ManyToOne` sang module khác — khoá thô String/Integer, đúng tiền lệ
 // `Task.workspaceId` của F05 R1. `Payment` scalar không FK ở CẢ hai chiều `invoiceId`/`clientId` (đúng baseline
 // DDL, không phải sơ suất — xem F14_FINANCE_INVOICE_CHECKLIST.md §0 bảng "schema facts").
+//
+// Giai đoạn C (2026-09-01): thêm hai NamedInterface mới.
+// - `portal::pdf` — `InvoicePdfRenderer` (`portal.pdf`, đúng khuôn `portal.audit`/`portal.invoice`) để
+//   `generateInvoicePDF` (msg#31-40) tái dùng `OpenPdfInvoiceRenderer` thay vì dựng OpenPDF layout lần
+//   hai. `finance` dựng `InvoicePdfData` từ payload request của chính nó, không đọc `Invoice` nào.
+// - `tenant::event` — `WorkspaceHardDeletedEvent`, `FinanceWorkspaceEventListener` đóng đúng lỗ hổng
+//   `Invoice_workspaceId_fkey ON DELETE SET NULL` mà checklist §5 nêu (xoá workspace mà không dọn sẽ để
+//   lại `Invoice`/`Payment` mồ côi, không `workspaceId`-finder nào với tới) — cùng tiền lệ
+//   `PayrollWorkspaceEventListener` (F13) cho `payroll::*`.
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 "client::entity",
@@ -32,10 +41,12 @@
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",
+                "tenant::event",
                 "user::entity",
                 "user::repository",
                 "portal::audit",
                 "portal::invoice",
+                "portal::pdf",
                 "auth::service",
                 "common::entity",
                 "common::exception",
