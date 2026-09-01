@@ -1,4 +1,4 @@
-package xyz.hustlytasker.portal.service.impl;
+package xyz.hustlytasker.portal.pdf;
 
 import com.lowagie.text.Document;
 import com.lowagie.text.Element;
@@ -14,9 +14,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.portal.dto.response.PortalBillingInfo;
-import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
-import xyz.hustlytasker.portal.service.InvoicePdfRenderer;
 
 import java.awt.Color;
 import java.io.ByteArrayOutputStream;
@@ -41,6 +38,11 @@ import java.util.List;
  * dấu). Nếu sau này có khách hoặc mô tả mang dấu tiếng Việt, PHẢI nhúng một font Unicode (vd DejaVuSans)
  * — chữ sẽ mất dấu chứ không nổ lỗi, nên lỗi này im lặng và chỉ khách nhìn thấy. Đã ghi thành rủi ro ở
  * checklist Giai đoạn E.
+ *
+ * <p>F14 Giai đoạn C (2026-09-01): dời từ {@code portal.service.impl} sang {@code portal.pdf} và đổi
+ * input từ {@code PortalSnapshotResponse.PortalInvoice} sang {@link InvoicePdfData} — LOGIC RENDER KHÔNG
+ * ĐỔI, chỉ đổi tên kiểu tham số (7 field renderer thật sự đọc, giống hệt trước). Cho phép {@code finance}
+ * (msg#31-40) tái sử dụng đúng bean này qua {@code NamedInterface("pdf")} thay vì dựng OpenPDF lần hai.
  */
 @Slf4j
 @Component
@@ -55,7 +57,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     private static final Font TOTAL = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, Color.BLACK);
 
     @Override
-    public byte[] render(PortalSnapshotResponse.PortalInvoice inv) {
+    public byte[] render(InvoicePdfData inv) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document doc = new Document(PageSize.LETTER, 54, 54, 54, 54);
         try {
@@ -78,7 +80,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         }
     }
 
-    private PdfPTable header(PortalSnapshotResponse.PortalInvoice inv) {
+    private PdfPTable header(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{1f, 1f});
         t.addCell(borderless(new Phrase("Agency Manager", BODY_BOLD), Element.ALIGN_LEFT));
         t.addCell(borderless(new Phrase("INVOICE", H1), Element.ALIGN_RIGHT));
@@ -93,7 +95,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
      * lại, "DESCRIPTION" của bảng bên dưới chen lên ngang khối này. Phát hiện bằng cách RENDER THẬT rồi
      * đọc lại bằng pdftotext, không phải bằng đọc code. Một ô nhiều dòng thì không có gì để co.
      */
-    private PdfPTable billTo(PortalSnapshotResponse.PortalInvoice inv) {
+    private PdfPTable billTo(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{1.2f, 1f});
 
         Paragraph left = new Paragraph();
@@ -132,7 +134,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         return t;
     }
 
-    private PdfPTable itemsTable(PortalSnapshotResponse.PortalInvoice inv) {
+    private PdfPTable itemsTable(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{5f, 1f, 1.6f, 1.6f});
         t.setSpacingAfter(10f);
 
@@ -141,9 +143,8 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         t.addCell(headerCell("RATE", Element.ALIGN_RIGHT));
         t.addCell(headerCell("AMOUNT", Element.ALIGN_RIGHT));
 
-        List<PortalSnapshotResponse.PortalInvoiceItem> items =
-                inv.items() == null ? List.of() : inv.items();
-        for (PortalSnapshotResponse.PortalInvoiceItem it : items) {
+        List<InvoicePdfItem> items = inv.items() == null ? List.of() : inv.items();
+        for (InvoicePdfItem it : items) {
             t.addCell(bodyCell(nz(it.description()), Element.ALIGN_LEFT));
             t.addCell(bodyCell(it.quantity() == null ? "" : it.quantity().toString(), Element.ALIGN_CENTER));
             t.addCell(bodyCell(amount(inv.currency(), it.unitPrice()), Element.ALIGN_RIGHT));
@@ -160,7 +161,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
      * — một mâu thuẫn mà khách nhìn là thấy. Hoá đơn là chứng từ: số trên đó phải là số đã chốt, không
      * phải số tính lại tại thời điểm in.
      */
-    private PdfPTable totals(PortalSnapshotResponse.PortalInvoice inv) {
+    private PdfPTable totals(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{5f, 2f, 1.6f});
         t.setSpacingAfter(26f);
         t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));

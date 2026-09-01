@@ -7,9 +7,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.portal.dto.response.PortalBillingInfo;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
 import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
+import xyz.hustlytasker.portal.pdf.InvoicePdfData;
+import xyz.hustlytasker.portal.pdf.InvoicePdfItem;
+import xyz.hustlytasker.portal.pdf.PortalBillingInfo;
 import xyz.hustlytasker.portal.service.PortalInvoiceService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
 
@@ -61,8 +63,28 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
     }
 
     @Override
-    public PortalSnapshotResponse.PortalInvoice loadForPdf(InvoicePortalQuery.InvoiceView invoice) {
-        return toPortalInvoice(invoice, invoicePortalQuery.findItemsByInvoiceIdIn(List.of(invoice.id())));
+    public InvoicePdfData loadForPdf(InvoicePortalQuery.InvoiceView invoice) {
+        // F14 Giai đoạn C: vẫn đi qua toPortalInvoice() — nguồn whitelist DUY NHẤT (xem javadoc lớp) —
+        // rồi ánh xạ xuống 7 trường InvoicePdfRenderer thật sự đọc. Không nhân bản whitelistBilling().
+        PortalSnapshotResponse.PortalInvoice pi =
+                toPortalInvoice(invoice, invoicePortalQuery.findItemsByInvoiceIdIn(List.of(invoice.id())));
+        return InvoicePdfData.builder()
+                .invoiceNumber(pi.invoiceNumber())
+                .issueDate(pi.issueDate())
+                .dueDate(pi.dueDate())
+                .subtotal(pi.subtotal())
+                .totalDue(pi.totalDue())
+                .currency(pi.currency())
+                .billing(pi.billing())
+                .items(pi.items() == null ? List.of() : pi.items().stream()
+                        .map(it -> InvoicePdfItem.builder()
+                                .description(it.description())
+                                .quantity(it.quantity())
+                                .unitPrice(it.unitPrice())
+                                .amount(it.amount())
+                                .build())
+                        .toList())
+                .build();
     }
 
     @Override

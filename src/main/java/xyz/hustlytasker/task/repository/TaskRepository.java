@@ -212,7 +212,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.title = :title, t.deadline = :deadline, t.type = :type, " +
             "t.value = :value, t.jobPriceUSD = :jobPriceUSD, t.wageVND = :wageVND, " +
-            "t.exchangeRate = :exchangeRate, t.references = :references, t.resources = :resources, " +
+            "t.exchangeRate = :exchangeRate, t.profitVND = :profitVND, t.references = :references, " +
+            "t.resources = :resources, " +
             "t.notesVi = :notesVi, t.notesEn = :notesEn, t.fileLink = :fileLink, " +
             "t.collectFilesLink = :collectFilesLink, t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion")
@@ -224,6 +225,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                           @Param("jobPriceUSD") BigDecimal jobPriceUSD,
                           @Param("wageVND") BigDecimal wageVND,
                           @Param("exchangeRate") BigDecimal exchangeRate,
+                          @Param("profitVND") BigDecimal profitVND,
                           @Param("references") String references,
                           @Param("resources") String resources,
                           @Param("notesVi") String notesVi,
@@ -358,9 +360,20 @@ public interface TaskRepository extends JpaRepository<Task, String> {
      * {@code client.repository.ClientRepository.findPortalScope} phía {@code finance}) trong MỘT
      * workspace. Thêm trực tiếp vào file này thay vì viết query riêng ở {@code finance}, đúng tiền lệ F13
      * msg#16/#17 thêm aggregate cho một feature khác không sở hữu {@code Task}.
+     *
+     * <p>{@code InvoiceTaskStatus.UNBILLED} truyền qua SpEL {@code :#{T(...)...}} (bind như tham số THẬT),
+     * KHÔNG nhúng literal enum đủ tên lớp thẳng vào text JPQL — bản gốc nhúng literal đã vỡ thật trên
+     * Postgres: Hibernate dịch literal enum embedded trong JPQL thành cast {@code ?::invoicetaskstatus}
+     * (chữ thường, không quote), trong khi kiểu enum thật trên DB được tạo
+     * {@code CREATE TYPE public."InvoiceTaskStatus"} (chữ hoa, quoted, case-sensitive) —
+     * {@code ERROR: type "invoicetaskstatus" does not exist}. Bind qua tham số (SpEL hoặc {@code :param}
+     * thường) đi đúng đường {@code PGobject} giữ nguyên case, không qua bước dịch literal vỡ này. Phát
+     * hiện bởi {@code FinanceInvoiceCreateRaceIntegrationTest}/{@code FinanceVoidInvoiceRaceIntegrationTest}/
+     * {@code FinanceUnbilledTaskFamilyScopeIntegrationTest} (Giai đoạn D, chạy thật trên Postgres) — Giai
+     * đoạn C không chạy được các test Testcontainers vì Docker không sẵn sàng lúc đó nên bug này lọt qua.
      */
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.clientId IN :clientIds "
-            + "AND t.invoiceStatus = xyz.hustlytasker.task.entity.InvoiceTaskStatus.UNBILLED")
+            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED}")
     List<Task> findUnbilledTasksByWorkspaceIdAndClientIdIn(@Param("workspaceId") String workspaceId,
                                                             @Param("clientIds") Collection<Integer> clientIds);
 
@@ -384,15 +397,40 @@ public interface TaskRepository extends JpaRepository<Task, String> {
      * workspace ở msg#8) — bắt buộc phải có để {@code WorkspaceScopedRepositoryTest} chấp nhận, vì
      * {@code IN :taskIds} không phải khoá chính đơn dòng như {@code casUpdateStatus}'s {@code id = :id}
      * nên không được miễn tự động.
+     *
+     * <p><b>{@code flushAutomatically = true}, KHÔNG {@code clearAutomatically}</b> — đúng bài học
+     * {@code NotificationRepository.claimForEmail} (F12 Giai đoạn C) đã ghi lại: câu này chạm bảng
+     * {@code Task}, nhưng {@code InvoiceServiceImpl.createInvoiceRecord} gọi nó ngay sau
+     * {@code invoiceRepository.save(invoice)} — một INSERT {@code Invoice} còn CHƯA flush vì Hibernate chỉ
+     * tự flush theo "query space" trùng bảng, mà {@code Invoice} khác {@code Task}. Không ép flush thì câu
+     * UPDATE này chạy trước khi hàng {@code Invoice} tồn tại thật trên DB, và {@code t.invoiceId = :invoiceId}
+     * vỡ {@code Task_invoiceId_fkey} — vỡ thật, bắt bởi {@code FinanceInvoiceCreateRaceIntegrationTest}/
+     * {@code FinanceDepositClampRaceIntegrationTest} (Giai đoạn D, Docker thật) sau khi Giai đoạn C không
+     * chạy được các test này. {@code clearAutomatically} không giải quyết được vấn đề (nó dọn SAU khi câu
+     * này chạy, không phải TRƯỚC) mà còn âm thầm huỷ action queue nếu có persist khác chưa flush.
      */
     @Transactional
-    @Modifying(clearAutomatically = true)
-    @Query("UPDATE Task t SET t.invoiceStatus = xyz.hustlytasker.task.entity.InvoiceTaskStatus.INVOICED, "
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE Task t SET t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).INVOICED}, "
             + "t.invoiceId = :invoiceId WHERE t.id IN :taskIds AND t.workspaceId = :workspaceId "
-            + "AND t.invoiceStatus = xyz.hustlytasker.task.entity.InvoiceTaskStatus.UNBILLED")
+            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED}")
     int claimUnbilledTasksForInvoice(@Param("taskIds") Collection<String> taskIds,
                                       @Param("workspaceId") String workspaceId,
                                       @Param("invoiceId") String invoiceId);
+
+    /**
+     * F14 Giai đoạn C — {@code voidInvoice} (§4 state diagram: "task trở về UNBILLED"), nghịch đảo
+     * {@link #claimUnbilledTasksForInvoice}. Xoá luôn {@code invoiceId} (không giữ lại tham chiếu tới một
+     * invoice đã VOID) chứ không chỉ đổi status — một {@code invoiceId} trỏ tới hoá đơn đã huỷ mà vẫn còn
+     * trên task là một dấu vết gây nhầm, và không method nào cần đọc nó sau khi task đã UNBILLED trở lại.
+     * Lọc {@code invoiceStatus = INVOICED} để không đụng task vốn dĩ đã UNBILLED vì lý do khác.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED}, "
+            + "t.invoiceId = null WHERE t.invoiceId = :invoiceId AND t.workspaceId = :workspaceId "
+            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).INVOICED}")
+    int reverseInvoicedTasksForInvoice(@Param("invoiceId") String invoiceId, @Param("workspaceId") String workspaceId);
 
     interface AssigneeRevenueProjection {
         String getAssigneeId();

@@ -37,6 +37,7 @@ import xyz.hustlytasker.task.service.TaskService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskAdminNotifier;
 import xyz.hustlytasker.task.util.TaskFieldMasker;
+import xyz.hustlytasker.task.util.TaskProfitCalculator;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -115,16 +116,21 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // Build entity
+        BigDecimal value = request.getValue() != null ? request.getValue() : BigDecimal.ZERO;
+        BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : BigDecimal.ZERO;
+        BigDecimal wageVND = request.getWageVND() != null ? request.getWageVND() : BigDecimal.ZERO;
+        BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : new BigDecimal("25300");
         Task.TaskBuilder builder = Task.builder()
                 .title(request.getTitle().trim())
                 .clientId(request.getClientId())
                 .assigneeId(request.getAssigneeId())
                 .deadline(request.getDeadline())
                 .type(request.getType() != null ? request.getType() : "Short form")
-                .value(request.getValue() != null ? request.getValue() : BigDecimal.ZERO)
-                .jobPriceUSD(request.getJobPriceUSD() != null ? request.getJobPriceUSD() : BigDecimal.ZERO)
-                .wageVND(request.getWageVND() != null ? request.getWageVND() : BigDecimal.ZERO)
-                .exchangeRate(request.getExchangeRate() != null ? request.getExchangeRate() : new BigDecimal("25300"))
+                .value(value)
+                .jobPriceUSD(jobPriceUSD)
+                .wageVND(wageVND)
+                .exchangeRate(exchangeRate)
+                .profitVND(TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, wageVND, value))
                 .references(request.getReferences())
                 .resources(request.getResources())
                 .notesVi(request.getNotesVi())
@@ -195,6 +201,7 @@ public class TaskServiceImpl implements TaskService {
         BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : task.getJobPriceUSD();
         BigDecimal wageVND = request.getWageVND() != null ? request.getWageVND() : task.getWageVND();
         BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : task.getExchangeRate();
+        BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, wageVND, value);
         String references = request.getReferences() != null ? request.getReferences() : task.getReferences();
         String resources = request.getResources() != null ? request.getResources() : task.getResources();
         String notesVi = request.getNotesVi() != null ? request.getNotesVi() : task.getNotesVi();
@@ -203,7 +210,7 @@ public class TaskServiceImpl implements TaskService {
         String collectFilesLink = request.getCollectFilesLink() != null ? request.getCollectFilesLink() : task.getCollectFilesLink();
 
         int updatedRows = taskRepository.casUpdateDetails(
-                taskId, title, deadline, type, value, jobPriceUSD, wageVND, exchangeRate,
+                taskId, title, deadline, type, value, jobPriceUSD, wageVND, exchangeRate, profitVND,
                 references, resources, notesVi, notesEn, fileLink, collectFilesLink,
                 request.getVersion()
         );
@@ -250,16 +257,21 @@ public class TaskServiceImpl implements TaskService {
             }
 
             // Build entity
+            BigDecimal rowValue = row.getValue() != null ? row.getValue() : BigDecimal.ZERO;
+            BigDecimal rowJobPriceUSD = row.getJobPriceUSD() != null ? row.getJobPriceUSD() : BigDecimal.ZERO;
+            BigDecimal rowWageVND = row.getWageVND() != null ? row.getWageVND() : BigDecimal.ZERO;
+            BigDecimal rowExchangeRate = row.getExchangeRate() != null ? row.getExchangeRate() : new BigDecimal("25300");
             Task.TaskBuilder builder = Task.builder()
                     .title(row.getTitle().trim())
                     .clientId(row.getClientId())
                     .assigneeId(row.getAssigneeId())
                     .deadline(row.getDeadline())
                     .type(row.getType() != null ? row.getType() : "Short form")
-                    .value(row.getValue() != null ? row.getValue() : BigDecimal.ZERO)
-                    .jobPriceUSD(row.getJobPriceUSD() != null ? row.getJobPriceUSD() : BigDecimal.ZERO)
-                    .wageVND(row.getWageVND() != null ? row.getWageVND() : BigDecimal.ZERO)
-                    .exchangeRate(row.getExchangeRate() != null ? row.getExchangeRate() : new BigDecimal("25300"))
+                    .value(rowValue)
+                    .jobPriceUSD(rowJobPriceUSD)
+                    .wageVND(rowWageVND)
+                    .exchangeRate(rowExchangeRate)
+                    .profitVND(TaskProfitCalculator.calculate(rowJobPriceUSD, rowExchangeRate, rowWageVND, rowValue))
                     .workspaceId(workspaceId)
                     .profileId(workspace.getProfileId())
                     .isArchived(false)

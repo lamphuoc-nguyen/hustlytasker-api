@@ -48,4 +48,14 @@ public class CreateInvoiceRequest {
     private BigDecimal requestedDepositDeduction;
 
     private LocalDateTime dueDate;
+
+    /**
+     * Giai đoạn C — KHÔNG có trong diagram (msg#29 chỉ ghi "sendEmail invoiceCreated" không nói nguồn
+     * địa chỉ). {@code Client} không map cột email nào (§0 entity — chỉ id/name/profileId/status/...);
+     * ba thư client-facing khác của dự án ({@code sendPortalNotifyPin} v.v.) đọc từ
+     * {@code ClientPortalSubscription}/{@code GuestSubscription}, hai bảng {@code finance} không có quyền
+     * đọc. Vì vậy admin tự nhập email lúc tạo hoá đơn (tuỳ chọn) — bỏ trống thì msg#29 không gửi gì, một
+     * best-effort thật sự chứ không phải lỗi.
+     */
+    private String clientEmail;
 }
