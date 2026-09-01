@@ -43,9 +43,15 @@ public interface PortalInvoiceService {
     xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse.PortalInvoice toPortalInvoice(
             InvoicePortalQuery.InvoiceView invoice, java.util.List<InvoicePortalQuery.InvoiceItemView> rawItems);
 
-    /** Như trên, nhưng tự nạp các dòng — dùng cho đường PDF, nơi chỉ có đúng một hoá đơn. */
-    xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse.PortalInvoice loadForPdf(
-            InvoicePortalQuery.InvoiceView invoice);
+    /**
+     * Như trên, nhưng tự nạp các dòng — dùng cho đường PDF, nơi chỉ có đúng một hoá đơn.
+     *
+     * <p>F14 Giai đoạn C (2026-09-01): kiểu trả về đổi sang {@link xyz.hustlytasker.portal.pdf.InvoicePdfData}
+     * (7 trường renderer thật sự đọc, xem {@code portal.pdf.package-info}) thay vì
+     * {@code PortalSnapshotResponse.PortalInvoice} — impl vẫn gọi {@link #toPortalInvoice} y hệt trước rồi
+     * ánh xạ xuống, KHÔNG đổi phép whitelist.
+     */
+    xyz.hustlytasker.portal.pdf.InvoicePdfData loadForPdf(InvoicePortalQuery.InvoiceView invoice);
 
     /**
      * msg#50/#54 {@code audit share_link.invoice_downloaded} — nguyên văn diagram, gọi Ở CẢ HAI nhánh phục

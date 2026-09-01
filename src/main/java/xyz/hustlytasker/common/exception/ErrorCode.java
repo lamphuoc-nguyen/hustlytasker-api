@@ -423,7 +423,45 @@ public enum ErrorCode {
     // §4 state diagram — guard TRƯỚC tx của voidInvoice: "Invoice is already void". Double-void là no-op
     // theo đúng chữ diagram ("voidInvoice lần 2 no-op") — mã này ném ở guard NGOÀI tx (fast-path); re-read
     // TRONG tx dưới pg_advisory_xact_lock cũng có thể ném lại cùng mã nếu thua race (Giai đoạn C).
-    FINANCE_INVOICE_ALREADY_VOID(1208, "Hoá đơn này đã bị huỷ trước đó", HttpStatus.BAD_REQUEST);
+    FINANCE_INVOICE_ALREADY_VOID(1208, "Hoá đơn này đã bị huỷ trước đó", HttpStatus.BAD_REQUEST),
+
+    // Giai đoạn C (2026-09-01) — D8's chín hành động không có sequence coverage, hai mã còn thiếu.
+    // updateBillingProfile/deleteBillingProfile: nạp findByIdAndProfileId rỗng — cùng nguyên tắc IDOR-generic
+    // FINANCE_CLIENT_NOT_FOUND đã dùng (một mã cho cả "không tồn tại" lẫn "không thuộc profile này").
+    FINANCE_BILLING_PROFILE_NOT_FOUND(1209, "Hồ sơ thanh toán không tồn tại trong workspace này",
+            HttpStatus.NOT_FOUND),
+    // deletePayment: nạp findByIdAndWorkspaceId rỗng.
+    FINANCE_PAYMENT_NOT_FOUND(1210, "Khoản thanh toán không tồn tại trong workspace này", HttpStatus.NOT_FOUND),
+
+    // Giai đoạn E (2026-09-01) — D3 được chốt lại: sản phẩm chọn CHẶN void một invoice đã PAID, khác
+    // với đọc mặc định của state diagram (checklist §1 D3 ghi rõ đây là quyết định sản phẩm, không phải
+    // suy đoán). Ném TRƯỚC advisory lock, cùng vị trí fast pre-check của FINANCE_INVOICE_ALREADY_VOID.
+    FINANCE_INVOICE_ALREADY_PAID(1211, "Hoá đơn đã thanh toán, không thể huỷ", HttpStatus.BAD_REQUEST),
+    // Giai đoạn D rule×path finding #4, chốt lại ở Giai đoạn E: createInvoiceRecord phải từ chối taskIds
+    // không thuộc gia đình clientId của request (root + sub-client, cùng phạm vi getUnbilledTasks/msg#7) —
+    // trước đây admin (hoặc UI lỗi) có thể gán task của Client X vào hoá đơn của Client Y trong cùng workspace.
+    FINANCE_TASK_CLIENT_MISMATCH(1212, "Một số task không thuộc gia đình khách hàng này", HttpStatus.BAD_REQUEST),
+
+    // Lỗi F15 · CRM & share link — bắt đầu từ 1213. Cùng nguyên tắc F12 B-2/F13/F14: chỉ mint mã mới cho
+    // nhánh mà bean validation không tự chặn được. UNAUTHORIZED (401) và PROFILE_ACCESS_DENIED (1102, qua
+    // ProfileAccessService.verifyAccess) đã có sẵn cho msg#23/#25 — không mint bản sao. msg#24 ("Phiên đăng
+    // nhập đã hết hiệu lực", D4 isSessionLive) CỐ Ý CHƯA mint: D4 chưa có lời giải (checklist §1), mint mã
+    // trước khi biết chính xác điều kiện nào ném nó là đoán trước một nhánh chưa xác nhận.
+
+    // msg#16 — createClient: parent client đã SOFT_DELETED/MERGED (Giai đoạn C, guard "chặn nếu parent đã
+    // vào Thùng rác" trước khi tạo con dưới nó).
+    CRM_CLIENT_PARENT_NOT_ACTIVE(1213, "Khách hàng cha không còn hoạt động", HttpStatus.BAD_REQUEST),
+    // msg#17 — createClient: trùng tên (NFC-normalize + lowercase, D5) cùng cấp trong cùng profile.
+    CRM_CLIENT_DUPLICATE_NAME(1214, "Tên khách hàng đã tồn tại ở cùng cấp trong hồ sơ này", HttpStatus.BAD_REQUEST),
+    // msg#27 — createClientShareLink: client.findFirst(id, profileId, status ACTIVE) rỗng. Một mã cho cả
+    // "không tồn tại"/"khác profile"/"đã xoá"/"đã gộp" — đúng nguyên tắc IDOR-generic đã dùng khắp dự án
+    // (cùng khuôn FINANCE_CLIENT_NOT_FOUND của F14).
+    CRM_CLIENT_NOT_FOUND_IN_PROFILE(1215, "Khách hàng không tồn tại trong profile này", HttpStatus.NOT_FOUND),
+    // msg#37 — revokeClientShareLink: clientShareLink.findFirst(id, profileId) rỗng (chống cross-profile).
+    CRM_SHARE_LINK_NOT_FOUND(1216, "Không tìm thấy link", HttpStatus.NOT_FOUND),
+    // msg#38 — revokeClientShareLink: revokedAt đã khác null. Mã riêng khỏi CRM_SHARE_LINK_NOT_FOUND vì
+    // diagram vẽ hai chuỗi lỗi khác nhau cho hai nhánh alt khác nhau (msg#37 vs #38).
+    CRM_SHARE_LINK_ALREADY_REVOKED(1217, "Link đã bị thu hồi trước đó", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
