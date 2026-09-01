@@ -1,6 +1,7 @@
 package xyz.hustlytasker.portal.dto.response;
 
 import lombok.Builder;
+import xyz.hustlytasker.portal.pdf.PortalBillingInfo;
 import xyz.hustlytasker.portal.util.PortalTaskStatus;
 
 import java.math.BigDecimal;

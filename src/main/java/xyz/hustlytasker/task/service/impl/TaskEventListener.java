@@ -47,6 +47,9 @@ public class TaskEventListener {
                     .jobPriceUSD(sourceTask.getJobPriceUSD())
                     .wageVND(sourceTask.getWageVND())
                     .exchangeRate(sourceTask.getExchangeRate())
+                    // D7: identical inputs (jobPriceUSD/exchangeRate/wageVND all copied unchanged) ⇒
+                    // identical profitVND — copy verbatim rather than recomputing.
+                    .profitVND(sourceTask.getProfitVND())
                     .references(sourceTask.getReferences())
                     .resources(sourceTask.getResources())
                     .notesVi(sourceTask.getNotesVi())

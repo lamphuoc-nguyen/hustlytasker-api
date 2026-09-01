@@ -82,9 +82,11 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     private BigDecimal jobPriceUSD = BigDecimal.ZERO;
 
     // B5: cùng loại field-level auth với jobPriceUSD — chỉ admin thấy.
+    // D7 (F14 Giai đoạn E): công thức = jobPriceUSD * exchangeRate - wageVND, viết bởi
+    // TaskProfitCalculator ở mọi write path (createTask/updateTask/createTaskBatch/workspace rollover copy).
     @Builder.Default
     @Column(name = "\"profitVND\"", precision = 65, scale = 30)
-    private BigDecimal profitVND = BigDecimal.ZERO;  // TODO(F14): chưa có code path nào ghi — xem HISTORY_WORK_LOG.md §4 (F04-B)
+    private BigDecimal profitVND = BigDecimal.ZERO;
 
     @Builder.Default
     @Column(name = "\"wageVND\"", precision = 65, scale = 30)

@@ -64,6 +64,13 @@ public class RateLimitService {
     private static final int PAYROLL_BONUS_REVERT_LIMIT_PER_HOUR = 20;
     private static final int PAYROLL_PAYMENT_ACTION_LIMIT_PER_HOUR = 100;
     private static final int PAYROLL_BONUS_CONFIG_UPDATE_LIMIT_PER_HOUR = 20;
+    private static final int FINANCE_INVOICE_CREATE_LIMIT_PER_HOUR = 50;
+    private static final int FINANCE_INVOICE_VOID_LIMIT_PER_HOUR = 30;
+    private static final int FINANCE_PAYMENT_RECORD_LIMIT_PER_HOUR = 100;
+    private static final int FINANCE_PAYMENT_DELETE_LIMIT_PER_HOUR = 30;
+    private static final int FINANCE_BILLING_PROFILE_WRITE_LIMIT_PER_HOUR = 30;
+    private static final int FINANCE_PDF_GENERATE_LIMIT = 10;
+    private static final int FINANCE_PDF_GENERATE_WINDOW_SECONDS = 300;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -431,6 +438,48 @@ public class RateLimitService {
     public boolean isPayrollBonusConfigUpdateAllowed(String userId) {
         return checkRateLimit("ratelimit:payroll:bonus-config-update:" + userId,
                 PAYROLL_BONUS_CONFIG_UPDATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F14 Giai đoạn C: sequence không vẽ limiter cho endpoint nào của module này — cùng khoảng trống
+    // isPayrollPaymentActionAllowed (F13)/isClientRequestActionAllowed (F10) đã lấp: hành động ADMIN có
+    // tác dụng phụ thật (tạo/huỷ hoá đơn, ghi/xoá payment, di chuyển tiền cọc) vẫn cần trần dù diagram im
+    // lặng. Key theo userId, không theo workspaceId — hành vi của một admin cụ thể. Một bucket riêng cho
+    // mỗi endpoint ghi (§0 checklist), KHÔNG gộp chung: create/void/record/delete/billing-profile-write có
+    // chi phí và tần suất dùng khác nhau đủ để không chia sẻ một trần.
+    public boolean isFinanceInvoiceCreateAllowed(String userId) {
+        return checkRateLimit("ratelimit:finance:invoice-create:" + userId,
+                FINANCE_INVOICE_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isFinanceInvoiceVoidAllowed(String userId) {
+        return checkRateLimit("ratelimit:finance:invoice-void:" + userId,
+                FINANCE_INVOICE_VOID_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isFinancePaymentRecordAllowed(String userId) {
+        return checkRateLimit("ratelimit:finance:payment-record:" + userId,
+                FINANCE_PAYMENT_RECORD_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isFinancePaymentDeleteAllowed(String userId) {
+        return checkRateLimit("ratelimit:finance:payment-delete:" + userId,
+                FINANCE_PAYMENT_DELETE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // Một bucket dùng chung cho create/update/delete BillingProfile — cùng chi phí (một UPDATE/INSERT/
+    // DELETE đơn giản), cùng khuôn TASK_COMMENT_ACTION_LIMIT_PER_HOUR (F11) gộp create/edit/delete/react
+    // vào một trần thay vì tách ba.
+    public boolean isFinanceBillingProfileWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:finance:billing-profile-write:" + userId,
+                FINANCE_BILLING_PROFILE_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // generateInvoicePDF là chi phí NẶNG mỗi lần gọi (render PDF) — cùng con số/cửa sổ với
+    // isPortalInvoicePdfAllowed (10/300s), nhưng key theo userId thay vì IP: đây là hành động admin đã
+    // xác thực (verifyFinanceAccess), không phải bề mặt ẩn danh như đường portal.
+    public boolean isFinancePdfGenerateAllowed(String userId) {
+        return checkRateLimit("ratelimit:finance:pdf-generate:" + userId,
+                FINANCE_PDF_GENERATE_LIMIT, Duration.ofSeconds(FINANCE_PDF_GENERATE_WINDOW_SECONDS));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

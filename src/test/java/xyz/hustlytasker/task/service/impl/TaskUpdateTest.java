@@ -112,7 +112,7 @@ class TaskUpdateTest {
                 .build();
         when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task));
         when(taskRepository.casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(), any(),
-                any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class)))
+                any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class)))
                 .thenReturn(1);
     }
 
@@ -133,7 +133,7 @@ class TaskUpdateTest {
 
         verify(taskRepository).casUpdateDetails(
                 anyString(), title.capture(), deadline.capture(), type.capture(),
-                any(), any(), wageVND.capture(), any(),
+                any(), any(), wageVND.capture(), any(), any(),
                 anyString(), anyString(), anyString(), anyString(), fileLink.capture(), anyString(), any(Integer.class));
 
         assertEquals("Dựng video A (bản sửa)", title.getValue());
@@ -157,7 +157,7 @@ class TaskUpdateTest {
         ArgumentCaptor<BigDecimal> wageVND = ArgumentCaptor.forClass(BigDecimal.class);
         verify(taskRepository).casUpdateDetails(
                 anyString(), title.capture(), any(), anyString(),
-                any(), any(), wageVND.capture(), any(),
+                any(), any(), wageVND.capture(), any(), any(),
                 anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
 
         assertEquals("Dựng video A", title.getValue(), "title không gửi ⇒ giữ nguyên");
@@ -178,7 +178,7 @@ class TaskUpdateTest {
 
         assertEquals(ErrorCode.TASK_TITLE_REQUIRED, ex.getErrorCode());
         verify(taskRepository, never()).casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(),
-                any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
+                any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
     }
 
     /**
@@ -197,7 +197,7 @@ class TaskUpdateTest {
 
         ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
         verify(taskRepository).casUpdateDetails(anyString(), anyString(), deadline.capture(), anyString(),
-                any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                any(), any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
                 anyString(), any(Integer.class));
 
         assertNull(deadline.getValue(), "task Hoàn tất không được nhận lại deadline qua đường sửa task");
@@ -214,7 +214,7 @@ class TaskUpdateTest {
 
         ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
         verify(taskRepository).casUpdateDetails(anyString(), anyString(), deadline.capture(), anyString(),
-                any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                any(), any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
                 anyString(), any(Integer.class));
 
         assertNull(deadline.getValue(), "task Revision không được nhận lại deadline qua đường sửa task");
@@ -236,7 +236,7 @@ class TaskUpdateTest {
 
         ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
         verify(taskRepository).casUpdateDetails(anyString(), anyString(), deadline.capture(), anyString(),
-                any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                any(), any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
                 anyString(), any(Integer.class));
 
         assertEquals(requested, deadline.getValue());
@@ -246,7 +246,7 @@ class TaskUpdateTest {
     void staleVersionIsRejected() {
         givenTask();
         when(taskRepository.casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(), any(),
-                any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class)))
+                any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class)))
                 .thenReturn(0);
 
         AppException ex = assertThrows(AppException.class, () -> taskService.updateTask(ADMIN_ID, TASK_ID,
@@ -266,6 +266,6 @@ class TaskUpdateTest {
 
         assertEquals(ErrorCode.TASK_ACCESS_DENIED, ex.getErrorCode());
         verify(taskRepository, never()).casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(),
-                any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
+                any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
     }
 }
