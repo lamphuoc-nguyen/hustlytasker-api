@@ -2,6 +2,8 @@ package xyz.hustlytasker.client.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 
@@ -15,6 +17,11 @@ import java.time.LocalDateTime;
 //
 // `Client` KHÔNG chuyển sang module `portal`: `task` đã phụ thuộc `client::repository`, nên để `client`
 // phụ thuộc ngược lên trên sẽ đóng vòng module (quyết định A9). Nó ở lại đây làm module entity dùng chung.
+//
+// F15 Giai đoạn B (2026-09-01): thêm `tier`/`inputQuality`/`paymentRating` (12/17 cột) — xem bảng "schema
+// facts" của F15_CRM_SHARELINK_CHECKLIST.md §0. `@GeneratedValue(IDENTITY)` mới thêm trên `id`: module này
+// CHƯA TỪNG tạo dòng `Client` mới trước F15 (luôn đọc-only, xem lịch sử comment ở trên), nên trước đây
+// không cần chiến lược sinh khoá — `ClientAdminService.createClient` (F15 D1) là lần ghi INSERT đầu tiên.
 @Entity
 @Table(name = "\"Client\"", schema = "public")
 @Getter
@@ -26,6 +33,7 @@ public class Client {
 
     // DB dùng serial int (Client_id_seq), KHÔNG phải text/UUID như mọi entity khác trong dự án.
     @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "id", updatable = false, nullable = false)
     private Integer id;
 
@@ -77,9 +85,51 @@ public class Client {
     @Column(name = "\"depositBalance\"", nullable = false, precision = 65, scale = 30)
     private java.math.BigDecimal depositBalance = java.math.BigDecimal.ZERO;
 
-    // CỐ Ý CHƯA MAP: tier (enum native `ClientTier`, có giá trị viết thường 'standard' lẫn với 4 giá trị
-    // viết hoa — map thành Java enum sẽ cần một hằng số tên `standard`, và chưa feature nào cần đọc nó),
-    // aiScore, frictionIndex, inputQuality, paymentRating, workspaceId, createdAt, updatedAt. Hibernate
-    // `validate` chỉ đòi cột ĐÃ map phải tồn tại, không đòi ngược lại — bỏ trống là an toàn. Ghi ra để lần
-    // sau không ai tưởng là sót.
+    /**
+     * F15 Giai đoạn B — xem javadoc {@link ClientTier} vì sao đây là enum Java thật (checklist ban đầu
+     * khuyến nghị {@code String}, thực chạy cho thấy {@code NAMED_ENUM} không hỗ trợ điều đó).
+     *
+     * <p>{@code @Builder.Default} bắt buộc phải khớp default DB ({@code standard}) — cột {@code NOT NULL},
+     * và Hibernate ghi NULL tường minh cho field không set qua builder (khác hẳn việc BỎ QUA cột để DB tự
+     * áp default). Không có default Java ở đây, {@code ClientAdminService.createClient} (F15 D1) sẽ vỡ
+     * ràng buộc NOT NULL ngay lần INSERT đầu tiên.
+     */
+    @Builder.Default
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
+    @Column(name = "tier", nullable = false)
+    private ClientTier tier = ClientTier.standard;
+
+    /**
+     * F15 Giai đoạn B — {@code integer DEFAULT 3 NOT NULL}. {@code @Builder.Default} khớp default DB, cùng
+     * lý do bắt buộc như {@link #tier} ở trên (cột NOT NULL, không set qua builder = Hibernate ghi NULL
+     * tường minh, không phải "để DB tự lo").
+     */
+    @Builder.Default
+    @Column(name = "\"inputQuality\"", nullable = false)
+    private Integer inputQuality = 3;
+
+    /** F15 Giai đoạn B — {@code integer DEFAULT 3 NOT NULL}, cùng lý do bắt buộc {@code @Builder.Default} như trên. */
+    @Builder.Default
+    @Column(name = "\"paymentRating\"", nullable = false)
+    private Integer paymentRating = 3;
+
+    /**
+     * F15 Giai đoạn D (2026-09-01) — bản vá một bug thật của Giai đoạn B: cột này
+     * {@code timestamp NOT NULL} nhưng KHÔNG có {@code DEFAULT} nào ở DB (khác {@code createdAt}, có
+     * {@code DEFAULT CURRENT_TIMESTAMP}) — để nó ngoài entity như bản Giai đoạn B làm khiến
+     * {@code ClientAdminService.createClient}'s INSERT vỡ {@code NOT NULL} constraint trên MỌI lần gọi
+     * thật, một lỗi không lộ ra ở Giai đoạn B vì chưa có test nào chạy INSERT đó qua Postgres thật —
+     * {@code CrmCreateClientNameRaceIntegrationTest} (Giai đoạn D) là lần đầu, và bắt được ngay.
+     * {@code ClientAdminServiceImpl.createClient} PHẢI set field này tường minh ở mọi INSERT — không có
+     * DB default nào đỡ hộ như {@link #tier}/{@link #inputQuality}/{@link #paymentRating}.
+     */
+    @Column(name = "\"updatedAt\"", nullable = false)
+    private LocalDateTime updatedAt;
+
+    // CỐ Ý CHƯA MAP: aiScore, frictionIndex, workspaceId, createdAt — không diagram nào của F15 đọc chúng
+    // (checklist §0/§1 "Answerable"). `workspaceId` đặc biệt: `Client` ở lại Profile-scoped, không phải
+    // Workspace-scoped (đúng `BillingProfile`/`PricingRule` của F14), nên cột này không có lý do để map dù
+    // tồn tại thật trong baseline. `createdAt` an toàn để bỏ trống vì có `DEFAULT CURRENT_TIMESTAMP` —
+    // khác hẳn `updatedAt` ở trên, đây là lý do duy nhất một cột "để trống được" còn cột kia thì không.
+    // Hibernate `validate` chỉ đòi cột ĐÃ map phải tồn tại, không đòi ngược lại — bỏ trống là an toàn.
 }

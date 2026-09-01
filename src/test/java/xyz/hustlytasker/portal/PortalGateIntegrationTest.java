@@ -314,6 +314,73 @@ class PortalGateIntegrationTest {
                 "và phải là mã của F09, không mượn mã của F08");
     }
 
+    // ---- F15 Giai đoạn C §0 gap #2: MERGED client honors mergedIntoId ---------------------------
+
+    @Test
+    void aMergedClientsPortalLinkHonorsTheCanonicalClientItWasMergedInto() {
+        Profile profile = newProfile();
+        Integer canonical = newClient(profile.getId(), "ACTIVE", null, false);
+        Integer merged = newClient(profile.getId(), "ACTIVE", null, false);
+        // findPortalScope tự loại "mergedIntoId IS NOT NULL" — trước bản vá F15, dòng dưới đây làm
+        // token của `merged` 404 ngay, đúng cái gap checklist §0 ghi lại.
+        jdbc.update("UPDATE \"Client\" SET \"mergedIntoId\" = ? WHERE id = ?", canonical, merged);
+
+        String token = newLink(merged, profile.getId());
+        ShareLinkScope scope = authService.resolveShareToken(token, false, isolatedIp());
+
+        assertEquals(canonical, scope.rootClientId(),
+                "link của client đã gộp phải honor theo client chính tắc (đi theo mergedIntoId)");
+        assertTrue(scope.coversClient(canonical));
+    }
+
+    @Test
+    void aMergeChainThatLandsOnADeadCanonicalClientStill404s() {
+        Profile profile = newProfile();
+        Integer deadCanonical = newClient(profile.getId(), "ACTIVE", null, true); // soft-deleted
+        Integer merged = newClient(profile.getId(), "ACTIVE", null, false);
+        jdbc.update("UPDATE \"Client\" SET \"mergedIntoId\" = ? WHERE id = ?", deadCanonical, merged);
+
+        assertEquals(ErrorCode.PORTAL_LINK_UNAVAILABLE,
+                expectUnavailable(newLink(merged, profile.getId())).getErrorCode(),
+                "chuỗi mergedIntoId đi tới được một client chính tắc, nhưng client đó không còn sống");
+    }
+
+    @Test
+    void aMergeCycleIsTreatedAsDeadRatherThanLoopingForever() {
+        Profile profile = newProfile();
+        Integer a = newClient(profile.getId(), "ACTIVE", null, false);
+        Integer b = newClient(profile.getId(), "ACTIVE", null, false);
+        jdbc.update("UPDATE \"Client\" SET \"mergedIntoId\" = ? WHERE id = ?", b, a);
+        jdbc.update("UPDATE \"Client\" SET \"mergedIntoId\" = ? WHERE id = ?", a, b);
+
+        assertEquals(ErrorCode.PORTAL_LINK_UNAVAILABLE,
+                expectUnavailable(newLink(a, profile.getId())).getErrorCode(),
+                "dữ liệu hỏng (vòng lặp gộp) phải kết thúc bằng 404, không phải treo/StackOverflow");
+    }
+
+    // ---- F15 Giai đoạn C §0 gap #1: msg#47 per-token rate limiter ---------------------------------
+
+    @Test
+    void exceedingThePerTokenRateLimitReturnsTheSameUniformErrorRatherThanADistinctCode() {
+        Profile profile = newProfile();
+        Integer client = newClient(profile.getId(), "ACTIVE", null, false);
+        String token = newLink(client, profile.getId());
+
+        // 2000/60s theo tokenHash — mỗi lần gọi dùng một IP khác nhau để KHÔNG chạm trần per-IP
+        // (60/phút, msg#44) trước khi chạm trần per-token đang test ở đây.
+        AppException blocked = null;
+        for (int i = 0; i < 2010 && blocked == null; i++) {
+            try {
+                authService.resolveShareToken(token, false, isolatedIp());
+            } catch (AppException e) {
+                blocked = e;
+            }
+        }
+        org.junit.jupiter.api.Assertions.assertNotNull(blocked, "phải chạm trần 2000/60s trong 2010 lần gọi");
+        assertEquals(ErrorCode.PORTAL_LINK_UNAVAILABLE, blocked.getErrorCode(),
+                "msg#47's rate-limit thất bại phải rơi vào CÙNG uniform 404, không phải mã riêng");
+    }
+
     // ---- token của link này không dùng được cho link khác ---------------------------------------
 
     @Test

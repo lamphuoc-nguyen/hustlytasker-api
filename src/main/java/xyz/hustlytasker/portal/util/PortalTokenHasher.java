@@ -3,6 +3,8 @@ package xyz.hustlytasker.portal.util;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.HexFormat;
 
 /**
@@ -17,9 +19,12 @@ import java.util.HexFormat;
  * Nếu sau này {@code portal} có lý do thật để phụ thuộc {@code review} (cầu nối screening, §0.1), hãy gộp
  * hai chỗ này lại cùng lượt đó.
  *
- * <p>Cố ý <b>không</b> có method sinh token: F09 chỉ ĐỌC token do phía nhân viên phát hành (F15 sẽ là nơi
- * tạo {@code ClientShareLink}). Thêm {@code generate()} ở đây sẽ là mời gọi một đường phát token nằm sai
- * module.
+ * <p>F15 Giai đoạn B (2026-09-01): thêm {@code generate()} — đúng nơi comment gốc ở trên dự đoán ("F15 sẽ
+ * là nơi tạo ClientShareLink"). msg#28 vẽ {@code randomBytes(9) base64url} — 9 byte ngẫu nhiên, base64url
+ * KHÔNG padding (khác {@code GuestTokenGenerator.generate()} của F08, vốn sinh 32 byte rồi hex-encode cho
+ * {@code GuestSession}/{@code ShareLinkUnlock} — hai không gian token khác nhau, không có lý do gì phải
+ * cùng hình dạng). 9 byte base64url không padding = 12 ký tự, nằm gọn trong {@code [MIN_TOKEN_LENGTH,
+ * MAX_TOKEN_LENGTH]} nên {@link #isWellFormed} vẫn chấp nhận được token do chính hàm này sinh ra.
  */
 public final class PortalTokenHasher {
 
@@ -27,7 +32,19 @@ public final class PortalTokenHasher {
     private static final int MIN_TOKEN_LENGTH = 10;
     private static final int MAX_TOKEN_LENGTH = 128;
 
+    /** msg#28 — nguyên văn "randomBytes(9)". */
+    private static final int RANDOM_TOKEN_BYTES = 9;
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     private PortalTokenHasher() {
+    }
+
+    /** msg#28 — token thô mới cho một {@code ClientShareLink}. Chỉ tồn tại trong response, không lưu DB. */
+    public static String generate() {
+        byte[] randomBytes = new byte[RANDOM_TOKEN_BYTES];
+        SECURE_RANDOM.nextBytes(randomBytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
     }
 
     /**

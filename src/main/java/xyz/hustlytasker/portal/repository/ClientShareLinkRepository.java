@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -100,4 +101,16 @@ public interface ClientShareLinkRepository extends JpaRepository<ClientShareLink
     int unsubscribeNotifyEmail(@Param("unsubToken") String unsubToken);
 
     Optional<ClientShareLink> findByNotifyEmailUnsubToken(String unsubToken);
+
+    // ---- F15 D1 (2026-09-01) — admin-facing read/write cho ClientShareLinkAdminService.
+
+    /**
+     * msg#36 — "chống cross-profile": tra theo CẢ HAI khoá, không chỉ {@code id}, để một admin của profile
+     * A không thể thu hồi/xem link thuộc profile B dù biết đúng id (IDOR). Cùng hình dạng
+     * {@code ClientRepository.findByIdAndProfileId} của F04.
+     */
+    Optional<ClientShareLink> findByIdAndProfileId(String id, String profileId);
+
+    /** msg#34 — liệt kê link của một client trong đúng profile, mới nhất trước cho admin dễ quét. */
+    List<ClientShareLink> findByClientIdAndProfileIdOrderByCreatedAtDesc(Integer clientId, String profileId);
 }

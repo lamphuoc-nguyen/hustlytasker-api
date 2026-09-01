@@ -1,0 +1,31 @@
+package xyz.hustlytasker.crm.service;
+
+import xyz.hustlytasker.crm.dto.response.ClientShareLinkResponse;
+
+import java.util.List;
+
+/**
+ * F15 Giai đoạn C — {@code ShareLinkActions} (class diagram). Giữ đúng ranh giới D1 đã vẽ: method ở đây
+ * chạy {@code gateShareLinkAdmin} (msg#22/#34 — {@code getSession + isSessionLive + canManageShareLinks})
+ * RỒI MỚI giao phần còn lại cho {@code portal.sharelink.ClientShareLinkAdminService} (D1, {@code portal} sở
+ * hữu bảng {@code ClientShareLink}).
+ *
+ * <p><b>D4 chốt qua {@code AskUserQuestion} (2026-09-01, checklist §1 D4)</b>: {@code isSessionLive} KHÔNG
+ * cần code mới — {@code JwtAuthenticationFilter} đã tự chặn một tài khoản {@code LOCKED} hoặc một session
+ * đã đổi version trên MỖI request (kiểm {@code isAccountNonLocked()} + so khớp {@code sessionVersion} trước
+ * khi set {@code Authentication}), nên một {@code callerUserId} chạm tới được method ở đây nghĩa là session
+ * của nó ĐÃ ĐANG sống. "Gate" thật sự chỉ còn một bước: {@code canManageShareLinks}. msg#24's thông báo
+ * "Phiên đăng nhập đã hết hiệu lực" vì thế không có mã lỗi riêng (Giai đoạn B đã cố ý không mint) — nhánh đó
+ * không tới được từ phía sau filter chain.
+ */
+public interface ShareLinkAdminService {
+
+    /** msg#21/#26-31 — tạo link mới cho {@code clientId}, sau khi qua {@code gateShareLinkAdmin}. */
+    ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId);
+
+    /** msg#33/#36-41 — thu hồi hiệu lực ngay lập tức, sau khi qua {@code gateShareLinkAdmin}. */
+    void revokeClientShareLink(String callerUserId, String workspaceId, String linkId);
+
+    /** {@code listClientShareLinks} — liệt kê link của một client, sau khi qua {@code gateShareLinkAdmin}. */
+    List<ClientShareLinkResponse> listClientShareLinks(String callerUserId, String workspaceId, Integer clientId);
+}
