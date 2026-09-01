@@ -71,6 +71,18 @@ public class RateLimitService {
     private static final int FINANCE_BILLING_PROFILE_WRITE_LIMIT_PER_HOUR = 30;
     private static final int FINANCE_PDF_GENERATE_LIMIT = 10;
     private static final int FINANCE_PDF_GENERATE_WINDOW_SECONDS = 300;
+    // F15 Giai đoạn B: chỉ mint stub cho 3 hành động CÓ sequence coverage (createClient/
+    // createClientShareLink/revokeClientShareLink, D3) — 9 CrmActions còn lại chưa có limiter vì bản thân
+    // hành động chưa được build (D3 "mỗi cái là một quyết định riêng"). Diagram không vẽ con số cho ba cái
+    // này (khác msg#47) — cùng tiền lệ isClientRequestActionAllowed (F10)/isFinanceInvoiceCreateAllowed
+    // (F14): hành động admin có tác dụng phụ thật vẫn cần trần dù diagram im lặng, key theo userId.
+    private static final int CRM_CLIENT_CREATE_LIMIT_PER_HOUR = 30;
+    private static final int CRM_SHARE_LINK_CREATE_LIMIT_PER_HOUR = 30;
+    private static final int CRM_SHARE_LINK_REVOKE_LIMIT_PER_HOUR = 30;
+    // msg#47 — "limitDb share-token 2000 req/60s theo tokenHash". §0 checklist gap: lớp thứ HAI ngoài
+    // isPortalGateAllowed (per-IP) đã có sẵn — chưa được gọi ở ClientShareLinkAuthServiceImpl (Giai đoạn C
+    // của F15 nối dây), nhưng method cần tồn tại trước để không chặn việc đó.
+    private static final int PORTAL_SHARE_TOKEN_LIMIT_PER_MINUTE = 2000;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -480,6 +492,30 @@ public class RateLimitService {
     public boolean isFinancePdfGenerateAllowed(String userId) {
         return checkRateLimit("ratelimit:finance:pdf-generate:" + userId,
                 FINANCE_PDF_GENERATE_LIMIT, Duration.ofSeconds(FINANCE_PDF_GENERATE_WINDOW_SECONDS));
+    }
+
+    // F15 Giai đoạn B — xem hằng số ở trên vì sao chỉ có ba stub này (không phải 11+4 method của cả
+    // CrmActions/ShareLinkActions).
+    public boolean isCrmClientCreateAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-create:" + userId,
+                CRM_CLIENT_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isCrmShareLinkCreateAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:share-link-create:" + userId,
+                CRM_SHARE_LINK_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isCrmShareLinkRevokeAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:share-link-revoke:" + userId,
+                CRM_SHARE_LINK_REVOKE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // msg#47 — KEY THEO tokenHash (không theo IP): đây là lớp giới hạn THỨ HAI, chặn một token cụ thể bị
+    // gọi quá tải bất kể từ bao nhiêu IP khác nhau, khác hẳn mục đích chống-brute-force của isPortalGateAllowed.
+    public boolean isPortalShareTokenAllowed(String tokenHash) {
+        return checkRateLimit("ratelimit:portal:share-token:" + tokenHash,
+                PORTAL_SHARE_TOKEN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {
