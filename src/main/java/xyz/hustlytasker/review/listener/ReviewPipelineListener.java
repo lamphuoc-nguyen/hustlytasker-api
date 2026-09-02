@@ -24,6 +24,25 @@ import xyz.hustlytasker.review.service.ReviewPipelineService;
  *
  * <p>Vì sự kiện có thể chạy lại, mọi thao tác trong {@link ReviewPipelineService} phải chịu được việc
  * bị gọi hai lần — đó là lý do các guard {@code PROCESSING + null} và {@code processedAt} tồn tại.
+ *
+ * <h2>⚠️ KHÔNG CÓ RETRY BUDGET NÀO Ở ĐÂY — đừng đọc diagram rồi cho là có (F16 D12)</h2>
+ * Class diagram của F16 gắn cho mỗi Inngest function một số lần thử lại (<b>4/4/2/4</b>), và msg#56 vẽ
+ * hẳn một {@code throw để Inngest retry (tối đa 4)}. <b>Những con số đó là cấu hình của Inngest và không
+ * port sang đây.</b> {@code spring-retry} không có trên classpath (đã kiểm {@code pom.xml}), nên thêm nó là
+ * một quyết định dependency chứ không phải một dòng cấu hình — và D12 đã từ chối nó vì sẽ nhân đôi một
+ * lưới đỡ đã có.
+ *
+ * <p><b>Đường phục hồi thật sự là hai janitor sweep, không phải một framework:</b>
+ * <ul>
+ *   <li>{@code ReviewUploadJanitor.reconcileStuckProcessingVersions()} (sweep <b>c</b>, 10 phút/lần) —
+ *       version kẹt ở {@code PROCESSING} vì webhook lạc mất: tự đi hỏi Mux.</li>
+ *   <li>{@code ReviewUploadJanitor.reenqueueUnprocessedWebhooks()} (sweep <b>d</b>, mỗi giờ, F16 D8) —
+ *       webhook đã ghi sổ nhưng {@link #onMuxWebhook} hỏng: phát lại sự kiện. Sau 7 ngày không phải im
+ *       lặng bỏ cuộc mà log {@code WARN} kèm id — xem {@code OPEN_ITEMS.md} <b>H19</b>, đó chính là cơ
+ *       chế sinh bằng chứng cho câu hỏi "có cần retry thật không".</li>
+ * </ul>
+ * Chên lệch quan trọng giữa hai mô hình: Inngest thử lại trong vài giây-phút, hai sweep này thử lại sau
+ * 10 phút / 1 giờ. Độ trễ khác, nhưng không có sự kiện nào rơi mất — và đó là đánh đổi D12 chọn.
  */
 @Slf4j
 @Component

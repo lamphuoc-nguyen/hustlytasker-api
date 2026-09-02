@@ -74,6 +74,13 @@
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",
+                // F16 D7 (2026-09-02) — cạnh MỚI, và nó đi ngược khuôn `portal::audit` mà
+                // `payroll`/`finance`/`crm` dùng: `tenant` KHÔNG được phụ thuộc `portal::audit` vì ba
+                // dòng ngay trên đã tạo cạnh `portal -> tenant`, nên chiều ngược sẽ ĐÓNG VÒNG và
+                // Modulith từ chối thẳng. Nên `tenant` khai port `TenantAuditPort` và `portal` — chủ
+                // sở hữu bảng `AuditLog` — implement nó (`portal.audit.TenantAuditPortAdapter`).
+                // Cạnh này cùng chiều với ba dòng trên, không vòng nào bị đóng.
+                "tenant::audit",
                 "user::entity",
                 "user::repository",
                 "notification::entity",

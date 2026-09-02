@@ -66,7 +66,23 @@ public class FakeMuxService implements MuxService {
                 : MuxInputCodecs.UNKNOWN;
     }
 
+    /**
+     * Idempotent đúng như hợp đồng {@code MuxService#deleteAsset}: xoá asset không tồn tại là no-op.
+     * {@link #hasAsset(String)} là thứ test dùng để chứng minh dry-run KHÔNG đụng tới Mux (D9.4).
+     */
+    @Override
+    public void deleteAsset(String muxAssetId) {
+        assets.remove(muxAssetId);
+        erroredAssets.remove(muxAssetId);
+        preparingAssets.remove(muxAssetId);
+    }
+
     // ---- API test-only ---------------------------------------------------------------------------
+
+    /** F16 D9.4 — "asset này còn trên Mux không": câu hỏi mà test dry-run phải trả lời được. */
+    public boolean hasAsset(String muxAssetId) {
+        return assets.containsKey(muxAssetId);
+    }
 
     public CreatedAsset requireAsset(String muxAssetId) {
         CreatedAsset asset = assets.get(muxAssetId);

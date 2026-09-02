@@ -26,7 +26,8 @@ import java.util.List;
  *   <li><b>Thêm nhánh {@code TASK_DEADLINE_APPROACHING}</b> (msg#4-6) — trước đây chỉ có
  *       {@code TASK_OVERDUE}, tức hệ thống chỉ biết báo khi đã MUỘN.</li>
  *   <li><b>Thêm dedup TƯỜNG MINH cho nhánh mới.</b> Đây là mảnh duy nhất của cụm 1 mà quyết định D1
- *       (bỏ cái vỏ HTTP {@code CRON_SECRET}) KHÔNG được phép bỏ theo, và lý do rất cụ thể:
+ *       (bỏ cái vỏ HTTP có bí mật gác cổng — biến {@code CRON_SECRET} đã bị xoá khỏi {@code .env}
+ *       ngày 2026-09-02, F16 D1 / {@code OPEN_ITEMS.md} H13) KHÔNG được phép bỏ theo, và lý do rất cụ thể:
  *       {@code TASK_OVERDUE} được gác NGẦM bởi CAS đổi status ({@code IN_PROGRESS → OVERDUE} chỉ chạy
  *       đúng một lần), nhưng "sắp tới hạn" KHÔNG có transition status nào để dựa vào — thiếu
  *       {@code existsByUserIdAndTaskIdAndType}, một task còn 2 tiếng nữa tới hạn sẽ sinh một thông báo
