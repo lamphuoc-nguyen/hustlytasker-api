@@ -36,6 +36,17 @@ import java.time.LocalDateTime;
 @Builder
 public class WebhookEvent {
 
+    /**
+     * F16 D8 — giá trị {@code provider} mà {@code ReviewPipelineServiceImpl.recordWebhook} ghi, và mà
+     * sweep (d) của {@code ReviewUploadJanitor} lọc theo.
+     *
+     * <p><b>Vì sao là hằng dùng chung chứ không phải hai chuỗi rời.</b> Trước F16 chỉ có MộT chỗ ghi
+     * cột này nên một hằng private là đủ. F16 D8 thêm một chỗ ĐỌC nó, và hai chuỗi {@code "mux"}
+     * viết rời ở hai file là cách để một lỗi chính tả làm sweep (d) <b>im lặng không tìm thấy gì</b> —
+     * không exception, không log lạ, chỉ là không bao giờ có webhook nào được phát lại.
+     */
+    public static final String PROVIDER_MUX = "mux";
+
     // Không @GeneratedValue: id là id sự kiện của nhà cung cấp — xem javadoc class.
     @Id
     @Column(name = "id", updatable = false, nullable = false, columnDefinition = "text")

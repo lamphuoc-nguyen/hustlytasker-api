@@ -1,5 +1,6 @@
 package xyz.hustlytasker.review.repository;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -282,4 +283,43 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
      */
     List<ReviewVersion> findByWorkspaceIdInAndAssetIdInAndPipelineStatusAndDeletedAtIsNull(
             Collection<String> workspaceIds, Collection<String> assetIds, ReviewPipelineStatus pipelineStatus);
+
+    // ---- F16 D9.3 — quét ứng viên purge (DRY-RUN, xem ReviewTrashPurgeService) -------------------
+
+    /**
+     * F16 D9.3 — version đã soft-delete quá cửa sổ trash, <b>trừ bản đang là head của asset nó</b>.
+     *
+     * <p><b>Vì sao quét theo VERSION chứ không theo asset/folder</b> (D9.3, chốt trên bằng chứng chứ
+     * không phải sở thích): {@code orphanedFromPurge} là cột của {@code ReviewAsset}/
+     * {@code ReviewFolder} chứ KHÔNG phải của {@code ReviewVersion} — hai cột đó chỉ có nghĩa nếu thứ
+     * bị purge là con của chúng và bản thân chúng ở lại. Hệ cũ purge theo version; F16 theo cùng
+     * workflow đó.
+     *
+     * <p><b>Vế {@code NOT EXISTS} là VÁ LỖ HỔNG CỦA THIẾT KẾ CŨ, không phải kế thừa nó.</b>
+     * {@code ReviewAsset_currentVersionId_fkey} là {@code ON DELETE SET NULL}: xoá bản đang được trỏ
+     * tới sẽ <b>THÀNH CÔNG</b> và âm thầm để {@code currentVersionId = NULL}, chứ không bị DB từ chối.
+     * Không có vế này thì một asset còn sống mất con trỏ head mà không có lỗi nào được ném ra. Trường
+     * hợp xảy ra thật: soft-delete head version rồi không upload bản mới nào.
+     *
+     * <p>Trần {@code Pageable} (batchSize) do caller truyền — một lượt purge không được phép nạp cả
+     * bảng vào RAM, và sequence của diagram cũng vẽ {@code purgeExpiredTrash(batchSize)}.
+     */
+    @CrossWorkspaceQuery("Cron purge quét toàn hệ thống — không có workspace nào để scope theo")
+    @Query("SELECT v FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND NOT EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "ORDER BY v.deletedAt ASC")
+    List<ReviewVersion> findPurgeCandidates(@Param("cutoff") LocalDateTime cutoff, Pageable pageable);
+
+    /**
+     * F16 D9.3 — số version quá hạn bị chính vế head-guard ở trên GIỮ LẠI.
+     *
+     * <p>Tồn tại để dry-run nói được "đã bỏ qua N bản vì chúng vẫn là head". Không có con số này thì
+     * guard kia là một điều kiện im lặng, và cách duy nhất biết nó có bao giờ khớp hay không là đọc code.
+     */
+    @CrossWorkspaceQuery("Cron purge quét toàn hệ thống — không có workspace nào để scope theo")
+    @Query("SELECT count(v) FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id)")
+    long countPurgeCandidatesHeldByHeadGuard(@Param("cutoff") LocalDateTime cutoff);
 }

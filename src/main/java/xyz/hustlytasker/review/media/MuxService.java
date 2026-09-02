@@ -44,4 +44,20 @@ public interface MuxService {
      * hoặc tệ hơn, làm cả webhook retry vô hạn chỉ vì một trường trang trí.
      */
     MuxInputCodecs getInputCodecs(String muxAssetId);
+
+    /**
+     * Xoá hẳn một asset khỏi Mux — {@code MuxLib.deleteMuxAsset} của class diagram F16.
+     *
+     * <p><b>Đây là method DUY NHẤT của interface này không hoàn tác được, và hiện giờ KHÔNG CÓ đường
+     * chạy nào trong production gọi tới nó.</b> Caller duy nhất là
+     * {@code ReviewTrashPurgeService} ở chế độ {@code EXECUTE}, mà scheduler luôn truyền
+     * {@code DRY_RUN} (F16 D9.4 / {@code OPEN_ITEMS.md} <b>H16</b>). Nó tồn tại vì D9 yêu cầu dựng đủ hình
+     * dạng của purge — kể cả phần sẽ chạy sau này — chứ không phải một nửa chạy được và một nửa phải viết
+     * vội vào ngày ai đó bật.
+     *
+     * <p><b>Phải idempotent:</b> xoá một asset không còn tồn tại là no-op, không được ném — cùng hợp đồng
+     * {@code R2Storage.deleteObject} đã nhận. Lý do: nó chạy <b>sau khi transaction đã commit</b> (D9.1),
+     * nên một lượt chạy lại không được biến "đã dọn xong" thành một lỗi.
+     */
+    void deleteAsset(String muxAssetId);
 }

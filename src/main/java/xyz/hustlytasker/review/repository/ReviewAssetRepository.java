@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -121,4 +122,20 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
      */
     List<ReviewAsset> findByWorkspaceIdInAndClientIdInAndDeletedAtIsNull(
             Collection<String> workspaceIds, Collection<String> clientIds);
+
+    /**
+     * F16 D9.3 / OPEN_ITEMS H18 — đếm asset đã soft-delete quá cửa sổ trash. Xem javadoc song sinh ở
+     * {@code ReviewFolderRepository.countByDeletedAtIsNotNullAndDeletedAtBefore}: purge chạy theo
+     * version nên cột {@code deletedAt} của asset không ai đọc, và F16 đo thay vì vá.
+     */
+    long countByDeletedAtIsNotNullAndDeletedAtBefore(LocalDateTime cutoff);
+
+    /**
+     * F16 D9.1 — đánh dấu asset là "có version bị purge mà việc dọn Mux/R2 sau commit đã hỏng".
+     * Xem javadoc song sinh ở {@code ReviewFolderRepository.markOrphanedFromPurge}.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE ReviewAsset a SET a.orphanedFromPurge = true WHERE a.id = :id")
+    int markOrphanedFromPurge(@Param("id") String id);
 }

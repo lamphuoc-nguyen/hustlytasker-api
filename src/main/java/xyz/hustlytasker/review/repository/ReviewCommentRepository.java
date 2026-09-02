@@ -7,6 +7,7 @@ import org.springframework.data.repository.query.Param;
 import xyz.hustlytasker.review.entity.ReviewComment;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 public interface ReviewCommentRepository extends JpaRepository<ReviewComment, String> {
@@ -59,4 +60,20 @@ public interface ReviewCommentRepository extends JpaRepository<ReviewComment, St
     int resolveAllOpenRootComments(@Param("versionId") String versionId,
                                     @Param("resolvedAt") LocalDateTime resolvedAt,
                                     @Param("resolvedById") String resolvedById);
+
+    /**
+     * F16 D9.2 — bao nhiêu {@code ReviewComment} sẽ BỊ HUỶ nếu một lô version bị purge.
+     *
+     * <p>{@code ReviewComment_versionId_fkey} là {@code ON DELETE CASCADE}: xoá một version cuốn theo
+     * mọi comment của nó, <b>kể cả comment của KHÁCH</b> ({@code internal = false}, tạo qua F08) —
+     * và class diagram của F16 KHÔNG vẽ bảng này ở đâu cả. Mất mát đó là thứ D9.2 <b>cố ý chấp nhận</b>
+     * để đi đúng workflow cũ, chứ không phải thứ chưa ai biết.
+     *
+     * <p>Câu đếm này là một trong ba cách D9.2 giữ cho nó không thành mất mát ÂM THẦM: dry-run báo con
+     * số ra log mỗi lượt, một test ghim đúng đường cascade, và H16 gác việc bật xoá thật. Không lọc
+     * {@code deletedAt}: cascade không quan tâm dòng đã soft-delete hay chưa, và con số phải nói đúng
+     * những gì DB sẽ làm.
+     */
+    @Query("SELECT count(c) FROM ReviewComment c WHERE c.versionId IN :versionIds")
+    long countByVersionIdIn(@Param("versionIds") Collection<String> versionIds);
 }

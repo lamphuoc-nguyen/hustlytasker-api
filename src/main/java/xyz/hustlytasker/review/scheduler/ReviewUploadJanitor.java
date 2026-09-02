@@ -2,22 +2,26 @@ package xyz.hustlytasker.review.scheduler;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.entity.UploadSession;
+import xyz.hustlytasker.review.entity.WebhookEvent;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.UploadSessionRepository;
+import xyz.hustlytasker.review.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.service.ReviewPipelineService;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 
 /**
- * Ba người dọn dẹp của F06 (Giai đoạn F1/F2 + F3).
+ * Người dọn dẹp của F06 (F1/F2 + F3) và của F16 (sweep <b>(d)</b>).
  *
  * <p>F1 và F2 tồn tại vì cùng một lý do: giữa {@code initiate} và {@code complete}, server không biết
  * gì cả — trình duyệt đang PUT thẳng lên R2. Người dùng đóng tab, mất mạng, hay đổi ý thì không có
@@ -32,6 +36,16 @@ import java.util.List;
  * bị mất</b>. Xem javadoc của {@code ReviewPipelineService#reconcileWithMux}.
  *
  * <p>Dùng {@link Clock} tiêm được (F05 A9) nên test cửa sổ hết hạn không cần {@code Thread.sleep}.
+ *
+ * <p><b>F16 D8 thêm sweep (d)</b> — re-enqueue webhook đã ghi sổ mà chưa xử lý. Đó là sweep thứ tư mà
+ * class diagram của F16 vẽ cho {@code ReviewJanitorFn}, và là cái duy nhất trong bốn cái đó chưa từng có
+ * code. Xem javadoc {@link #reenqueueUnprocessedWebhooks()}.
+ *
+ * <p><b>Ba nhịp cũ giữ NGUYÊN (F16 D11).</b> Diagram vẽ cả năm sweep gộp vào một lượt 20:00 UTC — đó là
+ * hình dạng của Vercel ({@code vercel.json} một dòng cho một route), không phải yêu cầu sản phẩm, và D1 đã
+ * bỏ mô hình hosting đó. Gộp theo diagram sẽ biến {@link #reconcileStuckProcessingVersions()} từ vòng 10
+ * phút thành vòng 24 giờ — một hồi quy NGƯỜI DÙNG THẤY ĐƯỢC trên code đã ship, mà javadoc của chính
+ * method đó đã viết sẵn lý do không được làm vậy. Sweep mới vì thế có nhịp riêng.
  */
 @Slf4j
 @Component
@@ -43,6 +57,14 @@ public class ReviewUploadJanitor {
     private final ReviewVersionRepository versionRepository;
     private final ReviewUploadJanitorWorker worker;
     private final ReviewPipelineService pipelineService;
+    /** F16 D8 — sweep (d). */
+    private final WebhookEventRepository webhookEventRepository;
+    /**
+     * F16 D8 — "inngest.send" của diagram dịch sang đây. Phải đi qua worker có {@code @Transactional}:
+     * phát sự kiện ngoài transaction thì {@code @ApplicationModuleListener} (= AFTER_COMMIT) BỬe QUA nó
+     * trong im lặng. Xem javadoc {@link ReviewWebhookReenqueueWorker}.
+     */
+    private final ReviewWebhookReenqueueWorker reenqueueWorker;
     private final Clock clock;
 
     /** F1 / edge8: phiên quá hạn mà chưa complete cũng chưa abort. */
@@ -116,6 +138,76 @@ public class ReviewUploadJanitor {
                 // E2 — đánh FAILED là chốt cửa vĩnh viễn, còn đây mới chỉ là "chưa hỏi được".
                 log.error("F06 janitor F3: không đối chiếu được version {}", version.getId(), e);
             }
+        }
+    }
+
+    /**
+     * <b>F16 D8 — sweep (d): webhook đã ghi sổ mà chưa ai xử lý.</b>
+     *
+     * <h3>Lỗ thủng nó vá</h3>
+     * {@code MuxWebhookController} ghi sổ rồi {@code publishEvent} và trả 200 ngay. Nếu
+     * {@code ReviewPipelineListener} hỏng, dòng {@code WebhookEvent} nằm lại với {@code processedAt = NULL}
+     * <b>vĩnh viễn</b>, và trước lượt này <b>không truy vấn nào trong dự án còn nhìn thấy nó</b>. Sweep (c)
+     * ở trên chỉ hứng được trường hợp version kẹt ở {@code PROCESSING}; một webhook hỏng vì lý do khác
+     * không có lưới nào ở dưới. Chính msg#49 của diagram cũng nói thẳng là nó dựa vào sweep này
+     * ("send lỗi chỉ log — vẫn trả 200, janitor (d) sẽ re-enqueue").
+     *
+     * <h3>Vì sao an toàn khi gửi lại</h3>
+     * Re-enqueue chỉ phát lại {@code MuxWebhookReceivedEvent} mang đúng một id; nội dung vẫn nằm yên trong
+     * bảng. {@code applyWebhook} kết thúc bằng CAS {@code markProcessed} ({@code WHERE processedAt IS NULL}),
+     * nên gửi trùng là no-op — sweep <b>idempotent theo cấu tạo</b>, và đó là toàn bộ lý do F16 D2 kết
+     * luận không cần lock nào cả.
+     *
+     * <h3>Hai chỗ khác diagram, cả hai đều là vá lỗ hổng của thiết kế cũ</h3>
+     * <ol>
+     *   <li><b>Lọc {@code provider = "mux"}.</b> Diagram bỏ vế này vì Mux là provider duy nhất nó vẽ, nhưng
+     *       cột {@code provider} có thật và {@code CalendarWebhookRoute} (D10 — không build, nhưng có thể
+     *       build sau) sẽ ghi vào đúng bảng này. Thiếu vế lọc, một sự kiện calendar sẽ bị đẩy thẳng vào
+     *       handler của Mux. Giá của vế này là một vị ngữ.</li>
+     *   <li><b>Thư chết có tiếng.</b> Diagram đơn giản là thôi gửi lại sau 7 ngày, tức biến một sự kiện
+     *       HỮNG thành một sự kiện VÔ HÌNH. Xoá thì tệ hơn (huỷ luôn bằng chứng duy nhất). Nên ở đây: log
+     *       {@code WARN} kèm id và <b>để nguyên dòng</b>. Đây cũng là cơ chế sinh bằng chứng cho
+     *       {@code OPEN_ITEMS.md} <b>H19</b> — ngày WARN này xuất hiện thật là ngày câu hỏi "có cần retry
+     *       framework không" mới có dữ liệu để trả lời.</li>
+     * </ol>
+     *
+     * <h3>Nhịp và giờ</h3>
+     * Mỗi giờ, phút 25 — nhịp riêng theo D11, và phút 25 để không đụng ba nhịp sẵn có (:15, :45, và :05
+     * mỗi 10 phút) trên pool <b>1 thread</b> mà D13/H20 ghi là đang được dựa vào. {@code zone = "UTC"} +
+     * {@code clock.withZone(UTC)} là D3: ghim cả giờ nổ lẫn phép trừ thời gian, không phải mỗi cái đầu.
+     */
+    @Scheduled(cron = "0 25 * * * *", zone = "UTC")
+    public void reenqueueUnprocessedWebhooks() {
+        ReviewProperties.Webhook config = properties.getWebhook();
+        LocalDateTime now = LocalDateTime.now(clock.withZone(ZoneOffset.UTC));
+        LocalDateTime notAfter = now.minusHours(config.getReenqueueMinAgeHours());
+        LocalDateTime notBefore = now.minusDays(config.getReenqueueMaxAgeDays());
+
+        List<WebhookEvent> stale = webhookEventRepository
+                .findUnprocessedInWindow(WebhookEvent.PROVIDER_MUX, notAfter, notBefore);
+        int republished = 0;
+        for (WebhookEvent event : stale) {
+            try {
+                reenqueueWorker.republish(event.getId());
+                republished++;
+            } catch (RuntimeException e) {
+                // Cùng khuôn ba sweep trên: một sự kiện không phát lại được không kéo cả lượt theo.
+                log.error("F16 janitor (d): không phát lại được webhook {}", event.getId(), e);
+            }
+        }
+        if (republished > 0) {
+            log.info("F16 janitor (d): phát lại {} webhook Mux chưa xử lý (cửa sổ {}h..{}d)",
+                    republished, config.getReenqueueMinAgeHours(), config.getReenqueueMaxAgeDays());
+        }
+
+        List<WebhookEvent> deadLettered = webhookEventRepository.findPermanentlyUnprocessed(
+                WebhookEvent.PROVIDER_MUX, notBefore, PageRequest.of(0, config.getDeadLetterLogLimit()));
+        for (WebhookEvent event : deadLettered) {
+            // KHÔNG xoá. Dòng này là bằng chứng duy nhất một webhook đã mất hẳn — xem H17 (bảng này cố ý
+            // chưa có sweep retention nào) và H19.
+            log.warn("F16 janitor (d): webhook {} (nhận {}) quá {} ngày vẫn chưa xử lý — THƯ CHẾT, "
+                            + "không phát lại nữa, dòng được giữ nguyên làm bằng chứng",
+                    event.getId(), event.getReceivedAt(), config.getReenqueueMaxAgeDays());
         }
     }
 }
