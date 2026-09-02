@@ -60,6 +60,14 @@ public interface ClientRepository extends JpaRepository<Client, Integer> {
 
     List<Client> findByProfileIdAndParentIdAndStatus(String profileId, Integer parentId, String status);
 
+    // F15 Giai đoạn G — permanentlyDeleteClient's D6 guard: chặn nếu còn con status khác MERGED (con ACTIVE
+    // hoặc SOFT_DELETED đều tính, chỉ MERGED mới coi là "không còn sống độc lập").
+    boolean existsByParentIdAndStatusNot(Integer parentId, String status);
+
+    // F15 Giai đoạn G — getTrashedClients (D11): danh sách phẳng, không cây, status SOFT_DELETED, mới nhất
+    // trước.
+    List<Client> findByProfileIdAndStatusOrderByDeletedAtDesc(String profileId, String status);
+
     // ---- F14 D2 — CAS depositBalance. Ba method dưới CHỈ được gọi từ ClientBillingServiceImpl, không
     // export ra ngoài repository này cho service khác của module client (chưa có, nhưng để lại làm rào).
 

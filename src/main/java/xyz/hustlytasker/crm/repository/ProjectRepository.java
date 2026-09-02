@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.crm.entity.Project;
 
 /**
@@ -29,4 +30,11 @@ public interface ProjectRepository extends JpaRepository<Project, Integer> {
      */
     @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
     void acquireAdvisoryLock(@Param("key") String key);
+
+    // F15 Giai đoạn G — getClientDetail (D11): danh sách Project của một Client, nested vào phần detail.
+    @CrossWorkspaceQuery("Client là Profile-scoped, không phải Workspace-scoped (schema facts F15 §0) — " +
+            "một client có thể có Project ở nhiều workspace khác nhau CỦA CÙNG profile đó. clientId đã " +
+            "được resolve qua clientRepository.findByIdAndProfileId (profile là ranh giới đúng) trước khi " +
+            "gọi tới đây, cùng lý do WorkspaceMemberRepository's profileId-scoped queries.")
+    java.util.List<Project> findByClientId(Integer clientId);
 }
