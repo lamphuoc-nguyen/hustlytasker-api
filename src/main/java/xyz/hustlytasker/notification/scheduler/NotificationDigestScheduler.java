@@ -28,11 +28,16 @@ import java.util.Optional;
  *
  * <h2>Vì sao là {@code @Scheduled} nội bộ chứ không phải {@code GET /api/cron/send-digest}</h2>
  * Quyết định D1 (2026-08-28): msg#58-60 vẽ một cổng HTTP có {@code CRON_SECRET} vì hệ Next.js cũ chạy
- * trên Vercel Cron, thứ chỉ gọi được vào bằng HTTP. Trên VPS + Caddy này KHÔNG có gì đóng vai trò đó,
- * và cả bốn cron sẵn có của dự án ({@code TaskDeadlineScheduler}, {@code WorkspaceHardDeleteScheduler},
- * {@code ReviewUploadJanitor}, {@code GuestShareJanitor}) đều là {@code @Scheduled} nội bộ. Dựng một
- * endpoint không ai gọi, có bí mật không ai giữ, là thêm bề mặt tấn công để mô phỏng một kiến trúc
- * không tồn tại ở đây. {@code CRON_SECRET} trong {@code .env} vì thế vẫn chưa có dòng code nào đọc.
+ * trên Vercel Cron, thứ chỉ gọi được vào bằng HTTP. Trên VPS + Caddy này KHÔNG có gì đóng vai trò đó, và
+ * mọi cron của dự án đều là {@code @Scheduled} nội bộ. Dựng một endpoint không ai gọi, có bí mật không ai
+ * giữ, là thêm bề mặt tấn công để mô phỏng một kiến trúc không tồn tại ở đây.
+ *
+ * <p><b>Cập nhật 2026-09-02 (F16 D1).</b> Câu trước đây ở đây — "{@code CRON_SECRET} trong {@code .env} vì
+ * thế vẫn chưa có dòng code nào đọc" — giờ đã SAI theo nghĩa đen: F16 D1 tái xác nhận quyết định này
+ * (lần thứ hai, sau F12-D1) và <b>đã xoá hẳn {@code CRON_SECRET} khỏi {@code .env} và {@code env.example}</b>,
+ * đóng {@code OPEN_ITEMS.md} H13. Lý lẽ ở trên vẫn nguyên giá trị; chỉ có cái biến môi trường là không còn.
+ * Nhu cầu "chạy thủ công một lượt cron" nếu phát sinh thật thì đi qua <b>H15</b> (Actuator giới hạn nội bộ /
+ * Spring Shell / JMX), <b>không</b> qua một HTTP endpoint công khai mới.
  *
  * <h2>Chạy phút thứ 5, không phải phút thứ 0</h2>
  * {@code TaskDeadlineScheduler} chạy đúng phút 0 và TẠO thông báo hạn chót. Chạy digest cùng lúc là

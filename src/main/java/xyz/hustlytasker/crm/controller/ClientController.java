@@ -12,14 +12,16 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
+import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
+import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
 import xyz.hustlytasker.crm.service.ClientService;
 
 import java.util.List;
 
 /**
- * F15 Giai đoạn C — {@code CrmActions}: chỉ 2 trong 11 method có sequence coverage (checklist §1 D3),
- * xem javadoc {@link ClientService}.
+ * F15 Giai đoạn C/G — {@code CrmActions}: 7 trong 11 method có chữ ký (checklist §1 D3, Giai đoạn F/G thêm
+ * 5), xem javadoc {@link ClientService}.
  */
 @RestController
 @RequiredArgsConstructor
@@ -50,5 +52,66 @@ public class ClientController {
         }
         return ResponseEntity.ok(ApiResponse.success(
                 clientService.createClient(userId, workspaceId, request)));
+    }
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/trash")
+    @Operation(summary = "D11: danh sách phẳng client SOFT_DELETED, mới nhất trước")
+    public ResponseEntity<ApiResponse<List<ClientTrashResponse>>> getTrashedClients(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.getTrashedClients(userId, workspaceId)));
+    }
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}")
+    @Operation(summary = "D11: chi tiết một client (mọi status) + subsidiaries 1 cấp + Project list")
+    public ResponseEntity<ApiResponse<ClientDetailResponse>> getClientDetail(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.getClientDetail(userId, workspaceId, clientId)));
+    }
+
+    @DeleteMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}")
+    @Operation(summary = "D8: soft-delete đệ quy toàn bộ subtree, idempotent")
+    public ResponseEntity<ApiResponse<Void>> deleteClient(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmClientDeleteAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        clientService.deleteClient(userId, workspaceId, clientId);
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/restore")
+    @Operation(summary = "D9: khôi phục một hàng (không cascade con)")
+    public ResponseEntity<ApiResponse<Void>> restoreClient(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmClientRestoreAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        clientService.restoreClient(userId, workspaceId, clientId);
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @DeleteMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/permanent")
+    @Operation(summary = "D10: xoá vĩnh viễn, chặn nếu còn con ACTIVE (D6) hoặc còn Invoice")
+    public ResponseEntity<ApiResponse<Void>> permanentlyDeleteClient(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmClientPermanentDeleteAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        clientService.permanentlyDeleteClient(userId, workspaceId, clientId);
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 }

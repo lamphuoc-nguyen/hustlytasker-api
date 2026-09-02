@@ -79,6 +79,11 @@ public class RateLimitService {
     private static final int CRM_CLIENT_CREATE_LIMIT_PER_HOUR = 30;
     private static final int CRM_SHARE_LINK_CREATE_LIMIT_PER_HOUR = 30;
     private static final int CRM_SHARE_LINK_REVOKE_LIMIT_PER_HOUR = 30;
+    // F15 Giai đoạn G — D3 backlog (checklist Giai đoạn F): cùng trần 30/h/user với ba stub trên, cùng lý do
+    // ("admin action needs a cap even when the diagram is silent").
+    private static final int CRM_CLIENT_DELETE_LIMIT_PER_HOUR = 30;
+    private static final int CRM_CLIENT_RESTORE_LIMIT_PER_HOUR = 30;
+    private static final int CRM_CLIENT_PERMANENT_DELETE_LIMIT_PER_HOUR = 30;
     // msg#47 — "limitDb share-token 2000 req/60s theo tokenHash". §0 checklist gap: lớp thứ HAI ngoài
     // isPortalGateAllowed (per-IP) đã có sẵn — chưa được gọi ở ClientShareLinkAuthServiceImpl (Giai đoạn C
     // của F15 nối dây), nhưng method cần tồn tại trước để không chặn việc đó.
@@ -509,6 +514,23 @@ public class RateLimitService {
     public boolean isCrmShareLinkRevokeAllowed(String userId) {
         return checkRateLimit("ratelimit:crm:share-link-revoke:" + userId,
                 CRM_SHARE_LINK_REVOKE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // F15 Giai đoạn G — D3 backlog: deleteClient/restoreClient/permanentlyDeleteClient. getTrashedClients/
+    // getClientDetail đều là read, không cần limiter (cùng tiền lệ getClients/listClientShareLinks).
+    public boolean isCrmClientDeleteAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-delete:" + userId,
+                CRM_CLIENT_DELETE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isCrmClientRestoreAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-restore:" + userId,
+                CRM_CLIENT_RESTORE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isCrmClientPermanentDeleteAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-permanent-delete:" + userId,
+                CRM_CLIENT_PERMANENT_DELETE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     // msg#47 — KEY THEO tokenHash (không theo IP): đây là lớp giới hạn THỨ HAI, chặn một token cụ thể bị

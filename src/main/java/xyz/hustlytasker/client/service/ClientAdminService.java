@@ -2,6 +2,9 @@ package xyz.hustlytasker.client.service;
 
 import xyz.hustlytasker.client.entity.Client;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
 /**
  * F15 D1 (2026-09-01) — cổng ghi INSERT đầu tiên vào bảng {@code Client} (khác {@link ClientBillingService},
  * vốn chỉ UPDATE một cột sẵn có). {@code client} sở hữu bảng này; module {@code crm} (CrmActions) muốn tạo
@@ -15,11 +18,11 @@ import xyz.hustlytasker.client.entity.Client;
  * khi gọi method này — {@code crm} đã có sẵn quyền đọc {@code client::repository} để tự làm các kiểm tra
  * đó (D1). Method ở đây chỉ còn lại đúng một câu {@code INSERT}.
  *
- * <p>Hiện tại chỉ có đúng một method — {@code createClient} là hành động DUY NHẤT trong 11 method của
- * {@code CrmActions} có sequence coverage đầy đủ (checklist §1 D3); chín method còn lại
- * (updateClient/deleteClient/restoreClient/permanentlyDeleteClient/mergeClientIntoParent/unmergeClient/…)
- * cố ý CHƯA có chữ ký ở đây — mỗi cái sẽ là một quyết định ghi lại riêng khi Giai đoạn C của F15 chạm tới
- * (D3), không đoán trước hình dạng ghi từ mỗi tên method.
+ * <p>F15 Giai đoạn G (2026-09-02, checklist Giai đoạn F D8-D10) thêm ba method ghi nữa cho D3 backlog:
+ * {@link #softDeleteSubtree}/{@link #restoreClient}/{@link #hardDeleteClient}. Cùng ranh giới như
+ * {@code createClient} — {@code crm} tự đọc {@code client::repository} để walk cây/kiểm tra guard, method ở
+ * đây chỉ còn lại câu ghi. {@code updateClient}/{@code mergeClientIntoParent}/{@code unmergeClient} vẫn CHƯA
+ * có chữ ký (cố ý bỏ qua lượt này, checklist Giai đoạn F).
  */
 public interface ClientAdminService {
 
@@ -31,4 +34,29 @@ public interface ClientAdminService {
      * khi gọi, cùng khuôn {@code FinanceProfileResolver} của F14.
      */
     Client createClient(String name, Integer parentId, String profileId);
+
+    /**
+     * D8 — {@code deleteClient}: soft-delete MỘT LƯỢT cho toàn bộ {@code clientIds} (đã được {@code crm}
+     * walk xong cả subtree, gồm cả id gốc) — một câu UPDATE bulk, không phải N câu save() riêng lẻ.
+     * {@code status} → {@code "SOFT_DELETED"}, {@code deletedAt}/{@code hardDeleteAfter}/{@code updatedAt}
+     * set đúng như tham số truyền vào (caller tính {@code now}/{@code now + window} một lần, dùng chung cho
+     * cả batch — mọi hàng trong cùng một lượt xoá phải cùng một mốc thời gian).
+     */
+    void softDeleteSubtree(List<Integer> clientIds, LocalDateTime deletedAt, LocalDateTime hardDeleteAfter);
+
+    /**
+     * D9 — {@code restoreClient}: một hàng duy nhất, {@code status} → {@code "ACTIVE"},
+     * {@code deletedAt}/{@code hardDeleteAfter} → {@code null}, {@code updatedAt} → now. Không cascade
+     * xuống con (D9 — cố ý, xem checklist).
+     */
+    void restoreClient(Integer clientId);
+
+    /**
+     * D10 — {@code permanentlyDeleteClient}: {@code DELETE} thật. Guard "còn con ACTIVE" (D6) là việc của
+     * {@code crm} TRƯỚC khi gọi (đã có {@code client::repository} đọc). Guard "còn Invoice" KHÔNG pre-check
+     * ở đây — để {@code Invoice_clientId_fkey ON DELETE RESTRICT} tự chặn ở DB, caller ({@code crm}) bắt
+     * {@code DataIntegrityViolationException} và dịch sang lỗi thân thiện (D10 — tránh mở một cạnh module
+     * mới `crm -> finance` chỉ để pre-check sự tồn tại của Invoice).
+     */
+    void hardDeleteClient(Integer clientId);
 }

@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.review.entity.WebhookEvent;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Repository
 public interface WebhookEventRepository extends JpaRepository<WebhookEvent, String> {
@@ -47,4 +48,56 @@ public interface WebhookEventRepository extends JpaRepository<WebhookEvent, Stri
     @Modifying(clearAutomatically = true)
     @Query("UPDATE WebhookEvent e SET e.processedAt = :processedAt WHERE e.id = :id AND e.processedAt IS NULL")
     int markProcessed(@Param("id") String id, @Param("processedAt") LocalDateTime processedAt);
+
+    // ---- F16 D8 — sweep (d) của janitor: re-enqueue webhook chưa xử lý ---------------------------
+    //
+    // Trước hai câu này, repository chỉ có `insertIfAbsent` + `markProcessed` và KHÔNG có query nào
+    // đọc `processedAt IS NULL`. Hệ quả, nói thẳng: nếu listener `MuxWebhookReceivedEvent` hỏng, dòng
+    // sổ cái nằm lại với `processedAt = NULL` VĨNH VIỄN và không có gì thử lại. Chính msg#49 của
+    // diagram cũng dựa vào sweep này ("send lỗi chỉ log — vẫn trả 200, janitor (d) sẽ re-enqueue").
+    //
+    // CẢ HAI câu lọc `provider = :provider` — LỖ HỔNG CỦA THIẾT KẾ CŨ ĐƯỢC VÁ Ở ĐÂY, không kế thừa.
+    // Diagram bỏ vế này vì Mux là provider duy nhất nó vẽ, nhưng cột `provider` có thật và
+    // `CalendarWebhookRoute` (D10, không build) sẽ ghi vào đúng bảng này nếu ai đó build nó sau. Thiếu
+    // vế lọc, một sự kiện calendar sẽ bị đẩy vào handler của Mux. Giá của vế này là một vị ngữ.
+
+    /**
+     * F16 D8 — sự kiện đã ghi sổ nhưng chưa xử lý, nằm trong cửa sổ [{@code notAfter}, {@code notBefore}].
+     *
+     * <p><b>Cận trên ({@code receivedAt < :notAfter}, mặc định "cũ hơn 1 giờ") không phải trang trí:</b>
+     * đường bình thường xử lý một webhook trong vài giây, nên mọi dòng chưa xử lý mà mới đến vài phút
+     * rất có thể ĐANG được listener chạy dở. Re-enqueue chúng là tự tạo ra việc trùng — vô hại nhờ CAS
+     * {@link #markProcessed}, nhưng vô ích và làm log nhiễu.
+     *
+     * <p><b>Cận dưới ({@code receivedAt >= :notBefore}, mặc định "trong 7 ngày") là chỗ diagram DỪNG,
+     * và là chỗ F16 thêm một cái đèn:</b> dòng già hơn cận dưới không còn được thử lại — xem
+     * {@link #findPermanentlyUnprocessed}, thứ tồn tại để những dòng đó KÊU LÊN thay vì lặng lẽ biến
+     * mất khỏi mọi truy vấn.
+     */
+    @Query("SELECT e FROM WebhookEvent e " +
+            "WHERE e.provider = :provider AND e.processedAt IS NULL " +
+            "AND e.receivedAt < :notAfter AND e.receivedAt >= :notBefore " +
+            "ORDER BY e.receivedAt ASC")
+    List<WebhookEvent> findUnprocessedInWindow(@Param("provider") String provider,
+                                               @Param("notAfter") LocalDateTime notAfter,
+                                               @Param("notBefore") LocalDateTime notBefore);
+
+    /**
+     * F16 D8 — thư chết: sự kiện quá cửa sổ re-enqueue mà vẫn chưa xử lý.
+     *
+     * <p>Diagram đơn giản là thôi gửi lại. Điều đó biến một sự kiện HỎNG thành một sự kiện VÔ HÌNH —
+     * không truy vấn nào của dự án còn nhìn thấy nó. Xoá thì tệ hơn (huỷ luôn bằng chứng), nên sweep
+     * chỉ log {@code WARN} kèm id và <b>để nguyên dòng</b>. Đây cũng là cơ chế sinh bằng chứng cho
+     * OPEN_ITEMS H19 ("không có retry framework"): ngày nào WARN này xuất hiện thật là ngày câu hỏi
+     * retry có dữ liệu để trả lời.
+     *
+     * <p>Trần {@code Pageable} do caller truyền: một sự cố kéo dài có thể để lại hàng nghìn dòng, và
+     * log một lượt quét không được phép nổ thành hàng nghìn dòng WARN.
+     */
+    @Query("SELECT e FROM WebhookEvent e " +
+            "WHERE e.provider = :provider AND e.processedAt IS NULL AND e.receivedAt < :notBefore " +
+            "ORDER BY e.receivedAt ASC")
+    List<WebhookEvent> findPermanentlyUnprocessed(@Param("provider") String provider,
+                                                  @Param("notBefore") LocalDateTime notBefore,
+                                                  org.springframework.data.domain.Pageable pageable);
 }

@@ -4,6 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import xyz.hustlytasker.review.config.ReviewProperties;
 
@@ -101,6 +102,21 @@ public class MuxServiceImpl implements MuxService {
             log.warn("F06: không đọc được input-info của asset {} ({}) — bỏ trống codec",
                     muxAssetId, e.getClass().getSimpleName());
             return MuxInputCodecs.UNKNOWN;
+        }
+    }
+
+    @Override
+    public void deleteAsset(String muxAssetId) {
+        try {
+            restClient.delete()
+                    .uri("/video/v1/assets/{assetId}", muxAssetId)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (HttpClientErrorException.NotFound e) {
+            // 404 = asset không còn ở đó nữa, tức đúng trạng thái ta muốn. Phải nuốt: lời gọi này chạy
+            // SAU commit (D9.1) nên một lượt chạy lại sẽ gặp chính 404 này, và biến nó thành lỗi sẽ đánh
+            // dấu orphanedFromPurge cho một asset thực ra đã sạch. Xem hợp đồng ở {@code MuxService}.
+            log.debug("F16 purge: asset Mux {} đã không còn, coi như đã xoá", muxAssetId);
         }
     }
 
