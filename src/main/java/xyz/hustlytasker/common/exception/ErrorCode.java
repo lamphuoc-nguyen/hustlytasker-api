@@ -461,7 +461,18 @@ public enum ErrorCode {
     CRM_SHARE_LINK_NOT_FOUND(1216, "Không tìm thấy link", HttpStatus.NOT_FOUND),
     // msg#38 — revokeClientShareLink: revokedAt đã khác null. Mã riêng khỏi CRM_SHARE_LINK_NOT_FOUND vì
     // diagram vẽ hai chuỗi lỗi khác nhau cho hai nhánh alt khác nhau (msg#37 vs #38).
-    CRM_SHARE_LINK_ALREADY_REVOKED(1217, "Link đã bị thu hồi trước đó", HttpStatus.BAD_REQUEST);
+    CRM_SHARE_LINK_ALREADY_REVOKED(1217, "Link đã bị thu hồi trước đó", HttpStatus.BAD_REQUEST),
+
+    // F15 Giai đoạn G (2026-09-02) — D3 backlog: deleteClient/restoreClient/permanentlyDeleteClient/
+    // getTrashedClients/getClientDetail (checklist Giai đoạn F, D8-D11). restoreClient dùng lại
+    // CRM_CLIENT_PARENT_NOT_ACTIVE (1213) và CRM_CLIENT_DUPLICATE_NAME (1214); mọi method mới dùng lại
+    // CRM_CLIENT_NOT_FOUND_IN_PROFILE (1215) cho "không tồn tại/khác profile" — không mint bản sao.
+    CRM_CLIENT_NOT_SOFT_DELETED(1218, "Khách hàng này không nằm trong thùng rác", HttpStatus.BAD_REQUEST),
+    CRM_CLIENT_RESTORE_WINDOW_EXPIRED(1219, "Đã quá hạn khôi phục khách hàng", HttpStatus.BAD_REQUEST),
+    // D6 (Giai đoạn C, chốt 2026-09-01) — còn khách hàng con status khác MERGED.
+    CRM_CLIENT_HAS_ACTIVE_CHILDREN(1220, "Không thể xoá vĩnh viễn: còn khách hàng con đang hoạt động", HttpStatus.BAD_REQUEST),
+    // D10 — dịch từ DataIntegrityViolationException thật (Invoice_clientId_fkey RESTRICT), không phải pre-check.
+    CRM_CLIENT_HAS_INVOICE(1221, "Không thể xoá vĩnh viễn: khách hàng còn hoá đơn", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
