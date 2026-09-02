@@ -33,6 +33,8 @@ public class ReviewProperties {
     private R2 r2 = new R2();
     private Mux mux = new Mux();
     private Share share = new Share();
+    private Webhook webhook = new Webhook();
+    private Purge purge = new Purge();
 
     @Getter
     @Setter
@@ -116,5 +118,50 @@ public class ReviewProperties {
          * mã rollback cả transaction thì {@code attempts} không bao giờ tăng và cap này vô nghĩa.
          */
         private int pinMaxAttempts = 5;
+    }
+
+    /**
+     * F16 D8 — sweep (d) của janitor: re-enqueue webhook đã ghi sổ mà chưa xử lý.
+     *
+     * <p>Cả hai mốc đều cấu hình được vì chúng là CHÍNH SÁCH VẬN HÀNH, không phải hằng số kỹ thuật —
+     * một chính sách lưu trữ viết cứng trong annotation không đổi được nếu không redeploy.
+     */
+    @Getter
+    @Setter
+    public static class Webhook {
+        /**
+         * Chưa xử lý mà mới đến dưới ngần này giờ thì BỎ QUA lượt này: rất có thể listener đang chạy dở.
+         * Diagram vẽ cửa sổ 1h..7d và con số này là cận trên của nó.
+         */
+        private int reenqueueMinAgeHours = 1;
+        /**
+         * Quá ngần này ngày mà vẫn chưa xử lý ⇒ thôi gửi lại, chuyển sang log {@code WARN} kèm id
+         * (thư chết). KHÔNG xoá dòng — đó là bằng chứng duy nhất một webhook đã mất hẳn.
+         */
+        private int reenqueueMaxAgeDays = 7;
+        /** Trần số dòng thư chết được log mỗi lượt — một sự cố dài không được biến log thành hàng nghìn dòng. */
+        private int deadLetterLogLimit = 20;
+    }
+
+    /**
+     * F16 D9 — {@code purgeExpiredTrash}. <b>Không có khoá "bật xoá thật" ở đây, và đó là cố ý.</b>
+     *
+     * <p>Sweep chạy DRY-RUN vĩnh viễn: {@code ReviewTrashPurgeJanitor} truyền cứng
+     * {@code PurgeMode.DRY_RUN}. Bật xoá thật là một quyết định riêng có trigger riêng
+     * (OPEN_ITEMS <b>H16</b>) và phải là một thay đổi CODE có người review — không phải một biến môi
+     * trường ai đó lật trong lúc đang làm việc khác. Cùng kỷ luật shadow-mode mà F13 D8
+     * ({@code MonthlyRank.rank}) và H5 ({@code Task.profileId}) đã dùng.
+     */
+    @Getter
+    @Setter
+    public static class Purge {
+        /**
+         * Cửa sổ thùng rác: version soft-delete lâu hơn ngần này ngày mới thành ứng viên purge.
+         * 30 ngày là con số class diagram vẽ ({@code PurgeLib.purgeExpiredTrash(batchSize) : 30 ngày}),
+         * và trùng cửa sổ khôi phục 30 ngày của {@code Workspace.hardDeleteAfter} (F02).
+         */
+        private int trashRetentionDays = 30;
+        /** {@code purgeExpiredTrash(batchSize)} — trần một lượt. Một lượt không được nạp cả bảng vào RAM. */
+        private int batchSize = 200;
     }
 }

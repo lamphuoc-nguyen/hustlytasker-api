@@ -82,6 +82,22 @@ app:
       # khẩu của F01 (10 phút / 5 lần thử) — hai cơ chế giống hệt nhau về bản chất. Diagram không ghi.
       pin-ttl-minutes: ${REVIEW_GUEST_PIN_TTL_MINUTES:10}
       pin-max-attempts: ${REVIEW_GUEST_PIN_MAX_ATTEMPTS:5}
+    # --- F16 · Sweep (d): re-enqueue webhook chưa xử lý ---
+    # CẢNH BÁO INDENT: `webhook:` và `purge:` là con của `review:` (4 space), NGANG HÀNG với `share:`.
+    webhook:
+      # Chưa xử lý mà mới đến dưới ngần này giờ -> bỏ qua, listener có thể đang chạy dở. Diagram vẽ
+      # cửa sổ re-enqueue 1h..7d; đây là cận trên của nó.
+      reenqueue-min-age-hours: ${REVIEW_WEBHOOK_REENQUEUE_MIN_AGE_HOURS:1}
+      # Quá ngần này ngày -> THÔI gửi lại, chuyển sang WARN kèm id (thư chết). Dòng KHÔNG bị xoá:
+      # nó là bằng chứng duy nhất một webhook đã mất hẳn (OPEN_ITEMS H17/H19).
+      reenqueue-max-age-days: ${REVIEW_WEBHOOK_REENQUEUE_MAX_AGE_DAYS:7}
+      dead-letter-log-limit: ${REVIEW_WEBHOOK_DEAD_LETTER_LOG_LIMIT:20}
+    # --- F16 · Sweep (e): purgeExpiredTrash — DRY-RUN VĨNH VIỄN ---
+    # KHÔNG có khoá "bật xoá thật" ở đây, và đừng thêm một khoá như vậy: bật là quyết định riêng có
+    # trigger riêng (OPEN_ITEMS H16), phải đi qua review code chứ không phải qua một biến môi trường.
+    purge:
+      trash-retention-days: ${REVIEW_PURGE_TRASH_RETENTION_DAYS:30}
+      batch-size: ${REVIEW_PURGE_BATCH_SIZE:200}
   # --- F12 · Notifications ---
   # CẢNH BÁO INDENT: `notification:` là con của `app:` (2 space), NGANG HÀNG với `review:` ở trên.
   notification:
@@ -106,3 +122,22 @@ app:
     # Báo "sắp tới hạn" trước bao nhiêu giờ. Diagram KHÔNG ghi con số này; 24 giờ chọn cho khớp nhịp
     # quét hằng giờ của TaskDeadlineScheduler — đủ sớm để còn kịp làm, đủ muộn để không thành tiếng ồn.
     deadline-approaching-hours: ${NOTIFICATION_DEADLINE_APPROACHING_HOURS:24}
+    # F16 D4 — cron cleanup-notifications. Hai cửa sổ do class diagram vẽ ("archived hơn 30 ngày",
+    # "read hơn 90 ngày"). CẢ HAI khoá theo `createdAt`, KHÔNG phải theo lúc đọc/lưu trữ: bảng
+    # Notification không có cột `readAt` lẫn `archivedAt` (14 cột, đã kiểm). Đó là xấp xỉ mà schema ép,
+    # ghi ra đây thay vì để người sau tưởng cron sai.
+    cleanup-archived-retention-days: ${NOTIFICATION_CLEANUP_ARCHIVED_DAYS:30}
+    cleanup-read-retention-days: ${NOTIFICATION_CLEANUP_READ_DAYS:90}
+  # --- F16 · Auth cleanup (D5) ---
+  # CẢNH BÁO INDENT: `auth:` là con của `app:` (2 space), NGANG HÀNG với `review:`/`notification:`.
+  # Ba cửa sổ lưu trữ của cron auth-cleanup, đúng ba vị ngữ class diagram vẽ (edge #15/#16/#17).
+  auth:
+    cleanup:
+      # PasswordResetOTP: giữ mã ĐÃ DÙNG thêm ngần này ngày (cửa sổ pháp y "ai đã đặt lại mật khẩu").
+      # Mã hết hạn thì bị dọn ngay không cần chờ — đó là vế thứ nhất, không cấu hình được vì nó không
+      # phải chính sách mà là định nghĩa của "hết hạn".
+      otp-consumed-retention-days: ${AUTH_CLEANUP_OTP_CONSUMED_DAYS:7}
+      # LoginAttempt: giữ 90 ngày. Bảng này CHỈ-GHI (OPEN_ITEMS N15 — hai query đọc chưa có caller nào),
+      # nên con số này thuần tuý là chính sách lưu trữ pháp y, không logic nào phụ thuộc nó. Đọc lại
+      # khi N15 được nối dây.
+      login-attempt-retention-days: ${AUTH_CLEANUP_LOGIN_ATTEMPT_DAYS:90}

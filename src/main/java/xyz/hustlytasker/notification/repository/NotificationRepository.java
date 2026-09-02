@@ -209,4 +209,46 @@ public interface NotificationRepository extends JpaRepository<Notification, Stri
     @Query("update Notification n set n.emailSentAt = :sentAt " +
             "where n.id in :ids and n.emailSentAt is null")
     int markEmailDelivered(@Param("ids") Collection<String> ids, @Param("sentAt") LocalDateTime sentAt);
+
+    // ---- F16 D4 (cron cleanup-notifications) — hai sweep theo TUỔI, không theo người -------------
+    //
+    // Đây là hai method đầu tiên của bảng này xoá dòng mà KHÔNG lọc userId. Mọi query nhiều dòng khác
+    // ở đây phải lọc theo `userId` (xem javadoc class: đó là ranh giới cô lập duy nhất của bảng) —
+    // ngoại lệ này có chủ đích và phải giữ đúng hình dạng đó: điều kiện DUY NHẤT là tuổi, nên không
+    // có cách nào một workspace/người này đọc hay xoá được dữ liệu của người khác qua tham số.
+    //
+    // KHÔNG có `clearAutomatically = true` ở cả hai — bài học N10/F12 lấy sẵn chứ không học lại:
+    // `EntityManager.clear()` vứt im lặng cả action queue, tức một `persist` chưa flush của caller
+    // biến mất không lỗi. Ở đây caller là scheduler nên blast radius nhỏ, nhưng cờ đó không mua được
+    // gì (không ai đọc lại entity Notification sau lời gọi này) nên bật nó là rủi ro thuần.
+
+    /**
+     * F16 D4 — thông báo ĐÃ LƯU TRỮ quá 30 ngày (cửa sổ do diagram vẽ, cấu hình được ở caller).
+     *
+     * <p>Khoá theo {@code createdAt}, KHÔNG phải "thời điểm lưu trữ": bảng không có cột
+     * {@code archivedAt}. Hệ quả thật, ghi ra thay vì giấu: một thông báo tạo 40 ngày trước rồi mới
+     * được lưu trữ hôm qua vẫn bị dọn ngay lượt tới. Đó là xấp xỉ mà schema ép, không phải lựa chọn.
+     */
+    @Transactional
+    @Modifying
+    @Query("delete from Notification n where n.isArchived = true and n.createdAt < :cutoff")
+    int deleteArchivedOlderThan(@Param("cutoff") LocalDateTime cutoff);
+
+    /**
+     * F16 D4 — thông báo ĐÃ ĐỌC quá 90 ngày.
+     *
+     * <p>Diagram vẽ "read hơn 90 ngày", nhưng {@code Notification} <b>không có cột {@code readAt}</b>
+     * (14 cột, đã kiểm) — "đã đọc được 90 ngày" là thứ không diễn đạt được. Khoá theo
+     * {@code createdAt} là cách gần nhất, và vì {@code isRead} chỉ đi một chiều (false→true) nên tập
+     * bị xoá luôn là tập con của "đã đọc" — không bao giờ dọn nhầm một thông báo chưa đọc.
+     *
+     * <p>Vế {@code isArchived = false} tránh chồng lấn với {@link #deleteArchivedOlderThan}: một dòng
+     * vừa đọc vừa lưu trữ thuộc về sweep 30 ngày ở trên (ngắn hơn), và để hai câu cùng nhắm một dòng
+     * chỉ làm con số log của mỗi sweep hết ý nghĩa.
+     */
+    @Transactional
+    @Modifying
+    @Query("delete from Notification n " +
+            "where n.isRead = true and n.isArchived = false and n.createdAt < :cutoff")
+    int deleteReadOlderThan(@Param("cutoff") LocalDateTime cutoff);
 }

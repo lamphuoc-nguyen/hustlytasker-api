@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.review.entity.ReviewFolder;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 @Repository
@@ -44,4 +45,31 @@ public interface ReviewFolderRepository extends JpaRepository<ReviewFolder, Stri
     int addToCounters(@Param("id") String id,
                       @Param("itemDelta") int itemDelta,
                       @Param("sizeDelta") long sizeDelta);
+
+    /**
+     * F16 D9.3 / OPEN_ITEMS H18 — đếm folder đã soft-delete quá cửa sổ trash.
+     *
+     * <p><b>Không có sweep nào xoá chúng, và điều đó là CỐ Ý.</b> Purge của F16 chạy theo VERSION
+     * (D9.3), nên {@code ReviewFolder.deletedAt} không ai đọc và folder đã xoá mềm tích luỹ vĩnh viễn.
+     * Đó là lỗ hổng của THIẾT KẾ CŨ, kế thừa cùng workflow — hệ Next.js cũ cũng không đọc cột này.
+     *
+     * <p>F16 <b>đo</b> nó thay vì <b>vá</b> nó: vá là build một sweep cấp folder mà không diagram nào
+     * vẽ. Đếm thì miễn phí, và nó biến một ẩn số thành một con số trong log — đúng thứ H18 cần để có
+     * ngày được quyết định thật.
+     */
+    long countByDeletedAtIsNotNullAndDeletedAtBefore(LocalDateTime cutoff);
+
+    /**
+     * F16 D9.1 — đánh dấu folder là "có con bị purge mà việc dọn ngoài DB đã hỏng".
+     *
+     * <p>Cột {@code orphanedFromPurge} có sẵn trong baseline từ hệ cũ và <b>trước F16 chưa dòng code
+     * nào ghi vào nó</b> — nó tồn tại để ghi kết quả của một cuộc purge mà không code nào thực hiện.
+     * Đường ghi duy nhất là nhánh {@code AFTER_COMMIT} của {@code ReviewTrashPurgeService}: DB đã xoá
+     * xong (commit rồi), nhưng lời gọi xoá Mux/R2 sau đó thất bại, nên media mồ côi còn nằm lại và
+     * ai đó phải biết ở đâu.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE ReviewFolder f SET f.orphanedFromPurge = true WHERE f.id = :id")
+    int markOrphanedFromPurge(@Param("id") String id);
 }

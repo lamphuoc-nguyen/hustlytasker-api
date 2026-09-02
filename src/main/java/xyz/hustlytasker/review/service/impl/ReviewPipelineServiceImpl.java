@@ -51,7 +51,8 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
-    private static final String PROVIDER = "mux";
+    /** F16 D8 — chuyển sang hằng dùng chung: sweep (d) của janitor lọc theo đúng giá trị này. */
+    private static final String PROVIDER = WebhookEvent.PROVIDER_MUX;
     private static final String EVENT_ASSET_READY = "video.asset.ready";
     private static final String EVENT_ASSET_ERRORED = "video.asset.errored";
 

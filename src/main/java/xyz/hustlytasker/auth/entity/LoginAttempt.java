@@ -27,7 +27,11 @@ public class LoginAttempt {
     @Column(name = "\"emailTried\"", nullable = false, columnDefinition = "text")
     private String emailTried;
 
-    @Column(name = "\"ipAddress\"", columnDefinition = "text")
+    // F16-1 (2026-09-02): DDL là `"ipAddress" text NOT NULL` (V1__baseline.sql:877) nhưng mapping này
+    // để mặc định nullable suốt từ F01. Không phải lỗi đang xảy ra — cả 4 call site đều truyền
+    // `IpUtil.extractClientIp` — nhưng nó làm mapping nói sai về schema, và chỗ đầu tiên va phải là
+    // AuthCleanupSchedulerIntegrationTest của F16. Sửa cho đúng; không đổi hành vi runtime nào.
+    @Column(name = "\"ipAddress\"", nullable = false, columnDefinition = "text")
     private String ipAddress;
 
     @Column(name = "\"userAgent\"", columnDefinition = "text")
