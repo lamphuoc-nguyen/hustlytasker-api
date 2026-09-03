@@ -35,6 +35,17 @@ public final class PortalTokenHasher {
     /** msg#28 — nguyên văn "randomBytes(9)". */
     private static final int RANDOM_TOKEN_BYTES = 9;
 
+    /**
+     * H7 — token mở khoá dài hơn hẳn token của link (9 byte), và đó là cố ý.
+     *
+     * <p>Hai token này chịu hai loại tấn công khác nhau. Token của link do msg#28 quy định 9 byte và nó
+     * đứng sau {@code isPortalGateAllowed} 60/phút/IP; token mở khoá thì là <b>bằng chứng đã qua cổng
+     * mật khẩu</b> — đoán được nó là bỏ qua luôn mật khẩu, tức bỏ qua đúng thứ H7 sinh ra để dựng. 32
+     * byte là con số {@code GuestTokenGenerator} của F08 dùng cho cùng vai trò
+     * ({@code ShareLinkUnlock}/{@code GuestSession}), nên đây là bám tiền lệ chứ không phải chọn bừa.
+     */
+    private static final int UNLOCK_TOKEN_BYTES = 32;
+
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private PortalTokenHasher() {
@@ -45,6 +56,21 @@ public final class PortalTokenHasher {
         byte[] randomBytes = new byte[RANDOM_TOKEN_BYTES];
         SECURE_RANDOM.nextBytes(randomBytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+    }
+
+    /**
+     * H7 — token mở khoá mới cho một {@code ClientShareLinkUnlock}. Hex 64 ký tự, đúng hình dạng
+     * {@code GuestTokenGenerator.generate()} của F08.
+     *
+     * <p><b>Method RIÊNG, không tái dùng {@link #generate()}</b>: hai không gian token khác nhau, khác
+     * độ dài, khác vòng đời, và gộp chúng lại sẽ khiến một lần đổi kích thước token của link âm thầm
+     * làm yếu token mở khoá — đúng loại phụ thuộc ngầm mà javadoc class này đã cảnh báo khi giải thích
+     * vì sao {@code portal} không dùng chung hàm băm với {@code review}.
+     */
+    public static String generateUnlockToken() {
+        byte[] randomBytes = new byte[UNLOCK_TOKEN_BYTES];
+        SECURE_RANDOM.nextBytes(randomBytes);
+        return HexFormat.of().formatHex(randomBytes);
     }
 
     /**
