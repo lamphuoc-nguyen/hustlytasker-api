@@ -42,6 +42,13 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
     }
 
     @Override
+    public void setClientShareLinkPassphrase(String callerUserId, String workspaceId, String linkId,
+                                             String rawPassphrase) {
+        String profileId = gateShareLinkAdmin(callerUserId, workspaceId);
+        clientShareLinkAdminService.setClientShareLinkPassphrase(linkId, profileId, rawPassphrase, callerUserId);
+    }
+
+    @Override
     public List<ClientShareLinkResponse> listClientShareLinks(String callerUserId, String workspaceId,
                                                                 Integer clientId) {
         String profileId = gateShareLinkAdmin(callerUserId, workspaceId);
