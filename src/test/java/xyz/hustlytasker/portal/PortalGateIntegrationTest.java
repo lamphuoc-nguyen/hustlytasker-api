@@ -142,7 +142,7 @@ class PortalGateIntegrationTest {
     }
 
     private AppException expectUnavailable(String token) {
-        return assertThrows(AppException.class, () -> authService.resolveShareToken(token, false, isolatedIp()));
+        return assertThrows(AppException.class, () -> authService.resolveShareToken(token, false, isolatedIp(), null));
     }
 
     // ---- msg#6-7: phạm vi ----------------------------------------------------------------------
@@ -156,7 +156,7 @@ class PortalGateIntegrationTest {
         Workspace trashed = newWorkspace(profile.getId(), WorkspaceStatus.SOFT_DELETED);
 
         String token = newLink(root, profile.getId());
-        ShareLinkScope scope = authService.resolveShareToken(token, false, isolatedIp());
+        ShareLinkScope scope = authService.resolveShareToken(token, false, isolatedIp(), null);
 
         assertEquals(root, scope.rootClientId());
         // msg#39 "Invalid brand" chỉ có nghĩa khi phạm vi chứa nhiều hơn một client.
@@ -177,7 +177,7 @@ class PortalGateIntegrationTest {
         // parentId trỏ đúng root, nhưng hàng này thuộc profile khác — hàng rào profileId phải chặn.
         Integer foreignBrand = newClient(other.getId(), "ACTIVE", root, false);
 
-        ShareLinkScope scope = authService.resolveShareToken(newLink(root, mine.getId()), false, isolatedIp());
+        ShareLinkScope scope = authService.resolveShareToken(newLink(root, mine.getId()), false, isolatedIp(), null);
 
         assertTrue(scope.coversClient(root));
         assertFalse(scope.coversClient(foreignBrand),
@@ -190,7 +190,7 @@ class PortalGateIntegrationTest {
         Integer root = newClient(profile.getId(), "ACTIVE", null, false);
         Integer deadBrand = newClient(profile.getId(), "ACTIVE", root, true);
 
-        ShareLinkScope scope = authService.resolveShareToken(newLink(root, profile.getId()), false, isolatedIp());
+        ShareLinkScope scope = authService.resolveShareToken(newLink(root, profile.getId()), false, isolatedIp(), null);
 
         assertTrue(scope.coversClient(root));
         assertFalse(scope.coversClient(deadBrand), "A11 áp cho TỪNG brand, không chỉ client gốc");
@@ -227,7 +227,7 @@ class PortalGateIntegrationTest {
         String token = newLink(client, profile.getId());
 
         // ca đối chứng: trước khi xoá, link chạy bình thường
-        assertEquals(client, authService.resolveShareToken(token, false, isolatedIp()).rootClientId());
+        assertEquals(client, authService.resolveShareToken(token, false, isolatedIp(), null).rootClientId());
 
         jdbc.update("UPDATE \"Client\" SET \"deletedAt\" = now() WHERE id = ?", client);
 
@@ -240,7 +240,7 @@ class PortalGateIntegrationTest {
         Profile profile = newProfile();
         Integer client = newClient(profile.getId(), "ACTIVE", null, false);
         String token = newLink(client, profile.getId());
-        assertEquals(client, authService.resolveShareToken(token, false, isolatedIp()).rootClientId());
+        assertEquals(client, authService.resolveShareToken(token, false, isolatedIp(), null).rootClientId());
 
         jdbc.update("UPDATE \"Client\" SET status = 'ARCHIVED' WHERE id = ?", client);
 
@@ -256,12 +256,12 @@ class PortalGateIntegrationTest {
         String token = newLink(client, profile.getId());
         String hash = PortalTokenHasher.hash(token);
 
-        authService.resolveShareToken(token, false, isolatedIp());
+        authService.resolveShareToken(token, false, isolatedIp(), null);
         ClientShareLink afterRead = shareLinkRepository.findByTokenHash(hash).orElseThrow();
         assertEquals(0, afterRead.getAccessCount(), "đường đọc thuần không được đếm");
         org.junit.jupiter.api.Assertions.assertNull(afterRead.getLastAccessedAt());
 
-        authService.resolveShareToken(token, true, isolatedIp());
+        authService.resolveShareToken(token, true, isolatedIp(), null);
         ClientShareLink afterRecord = shareLinkRepository.findByTokenHash(hash).orElseThrow();
         assertEquals(1, afterRecord.getAccessCount());
         org.junit.jupiter.api.Assertions.assertNotNull(afterRecord.getLastAccessedAt());
@@ -279,11 +279,11 @@ class PortalGateIntegrationTest {
         Integer client = newClient(profile.getId(), "ACTIVE", null, false);
         String token = newLink(client, profile.getId());
 
-        authService.resolveShareToken(token, false, isolatedIp());
+        authService.resolveShareToken(token, false, isolatedIp(), null);
         assertFalse(auditLines().contains("event=PORTAL_SHARE_LINK_ACCESSED"),
                 "resolve lại token ở một action (recordAccess=false) không phải một lượt \"mở portal\"");
 
-        authService.resolveShareToken(token, true, isolatedIp());
+        authService.resolveShareToken(token, true, isolatedIp(), null);
         String audit = auditLines();
         assertTrue(audit.contains("event=PORTAL_SHARE_LINK_ACCESSED"), audit);
         assertTrue(audit.contains("clientId=" + client), audit);
@@ -302,7 +302,7 @@ class PortalGateIntegrationTest {
         AppException blocked = null;
         for (int i = 0; i < 70 && blocked == null; i++) {
             try {
-                authService.resolveShareToken(token, false, ip);
+                authService.resolveShareToken(token, false, ip, null);
             } catch (AppException e) {
                 blocked = e;
             }
@@ -326,7 +326,7 @@ class PortalGateIntegrationTest {
         jdbc.update("UPDATE \"Client\" SET \"mergedIntoId\" = ? WHERE id = ?", canonical, merged);
 
         String token = newLink(merged, profile.getId());
-        ShareLinkScope scope = authService.resolveShareToken(token, false, isolatedIp());
+        ShareLinkScope scope = authService.resolveShareToken(token, false, isolatedIp(), null);
 
         assertEquals(canonical, scope.rootClientId(),
                 "link của client đã gộp phải honor theo client chính tắc (đi theo mergedIntoId)");
@@ -371,7 +371,7 @@ class PortalGateIntegrationTest {
         AppException blocked = null;
         for (int i = 0; i < 2010 && blocked == null; i++) {
             try {
-                authService.resolveShareToken(token, false, isolatedIp());
+                authService.resolveShareToken(token, false, isolatedIp(), null);
             } catch (AppException e) {
                 blocked = e;
             }
@@ -389,8 +389,8 @@ class PortalGateIntegrationTest {
         Integer a = newClient(profile.getId(), "ACTIVE", null, false);
         Integer b = newClient(profile.getId(), "ACTIVE", null, false);
 
-        ShareLinkScope scopeA = authService.resolveShareToken(newLink(a, profile.getId()), false, isolatedIp());
-        ShareLinkScope scopeB = authService.resolveShareToken(newLink(b, profile.getId()), false, isolatedIp());
+        ShareLinkScope scopeA = authService.resolveShareToken(newLink(a, profile.getId()), false, isolatedIp(), null);
+        ShareLinkScope scopeB = authService.resolveShareToken(newLink(b, profile.getId()), false, isolatedIp(), null);
 
         assertTrue(scopeA.coversClient(a));
         assertFalse(scopeA.coversClient(b), "token của khách A không được nhìn thấy khách B");

@@ -26,6 +26,15 @@ public interface ShareLinkAdminService {
     /** msg#33/#36-41 — thu hồi hiệu lực ngay lập tức, sau khi qua {@code gateShareLinkAdmin}. */
     void revokeClientShareLink(String callerUserId, String workspaceId, String linkId);
 
+    /**
+     * H7 — đặt ({@code rawPassphrase} có giá trị) hoặc gỡ ({@code null}/rỗng) mật khẩu của một link,
+     * sau khi qua {@code gateShareLinkAdmin}. Xem
+     * {@code portal.sharelink.ClientShareLinkAdminService#setClientShareLinkPassphrase} về vì sao đặt
+     * và gỡ dùng chung một đường, và về việc token mở khoá đã phát KHÔNG bị thu hồi theo.
+     */
+    void setClientShareLinkPassphrase(String callerUserId, String workspaceId, String linkId,
+                                      String rawPassphrase);
+
     /** {@code listClientShareLinks} — liệt kê link của một client, sau khi qua {@code gateShareLinkAdmin}. */
     List<ClientShareLinkResponse> listClientShareLinks(String callerUserId, String workspaceId, Integer clientId);
 }

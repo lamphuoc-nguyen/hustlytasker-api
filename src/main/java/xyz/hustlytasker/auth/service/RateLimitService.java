@@ -29,6 +29,8 @@ public class RateLimitService {
     private static final int GUEST_IDENTITY_LIMIT_PER_MINUTE = 10;
     private static final int SHARE_GATE_LIMIT_PER_MINUTE = 60;
     private static final int PORTAL_GATE_LIMIT_PER_MINUTE = 60;
+    private static final int PORTAL_UNLOCK_LIMIT_PER_MINUTE = 5;
+    private static final int PORTAL_UNLOCK_IP_LIMIT_PER_MINUTE = 20;
     private static final int PORTAL_INVOICE_PDF_LIMIT = 10;
     private static final int PORTAL_INVOICE_PDF_WINDOW_SECONDS = 300;
     private static final int GUEST_COMMENT_LIMIT_PER_MINUTE = 10;
@@ -217,6 +219,39 @@ public class RateLimitService {
     // ClientShareLinkAuthService.resolveShareToken. Cụm 5 (PDF hoá đơn, msg#48) thì ngược lại, vẫn 429.
     public boolean isPortalGateAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:portal:gate:" + ipAddress, PORTAL_GATE_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    // H7 (2026-09-03) — POST /api/v1/portal/share/{token}/unlock. Cùng 5/60s với F08 B3's msg#11:
+    // đây là brute-force mật khẩu, cùng loại tấn công, không có lý do gì cho một con số khác.
+    //
+    // KEY THEO **tokenHash**, không theo token thô: token thô không bao giờ được rời khỏi URL của khách
+    // vào một chỗ khác (đó là cả lý do PortalTokenHasher tồn tại), và một khoá Redis mang token thô là
+    // đúng "chỗ khác" đó. Băm trước rồi mới làm khoá — caller đã cầm sẵn hash vì nó vừa tra link ra.
+    //
+    // ⚠️ Vượt trần trả **429**, KHÔNG phải 404 như isPortalGateAllowed ngay trên. Cùng lý lẽ đã cho
+    // isPortalInvoicePdfAllowed lệch khỏi cổng: tới được đây nghĩa là token ĐÃ hợp lệ, nên không còn gì
+    // để giấu — và im lặng 404 với người đang gõ mật khẩu thì họ chỉ gõ tiếp, đúng thứ ta muốn chặn.
+    public boolean isPortalUnlockAllowed(String tokenHash) {
+        return checkRateLimit("ratelimit:portal:unlock:token:" + tokenHash,
+                PORTAL_UNLOCK_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    /*
+     * Bucket THỨ HAI cho cùng endpoint, theo IP — đây là **Q1** của OPEN_ITEMS §4, hiện thực đúng cách
+     * giảm nhẹ mà mục đó đề xuất, ở đường mới thay vì đợi ai đó vá đường cũ.
+     *
+     * Vấn đề Q1 nêu: một limiter chỉ khoá theo tài nguyên là cần gạt DoS — ai biết token cũng đốt được
+     * 5 lượt/phút và khoá đúng khách hàng thật ra ngoài cổng của họ. Giữ nguyên bucket theo token (nó
+     * là thứ duy nhất chặn được brute-force phân tán) và thêm một bucket theo IP bên cạnh, KHÔNG thay
+     * thế: một kẻ tấn công từ một IP chạm trần IP trước khi kịp đốt hết hạn mức của nhiều link, còn
+     * khách thật ở IP khác không bị ảnh hưởng bởi hạn mức mà kẻ kia đã tiêu.
+     *
+     * 20/phút rộng hơn hẳn 5: một văn phòng chung NAT có thể có vài người cùng mở portal, và bucket
+     * này chỉ để chặn quét diện rộng chứ không phải để đoán mật khẩu — việc đó bucket theo token lo.
+     */
+    public boolean isPortalUnlockIpAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:unlock:ip:" + ipAddress,
+                PORTAL_UNLOCK_IP_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     // F09 cụm 5 (msg#48): "limitDb share-invoice-pdf 10/300s". Con số lấy nguyên văn từ diagram — chặt hơn

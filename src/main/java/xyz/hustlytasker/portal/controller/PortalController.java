@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import lombok.extern.slf4j.Slf4j;
@@ -27,6 +28,7 @@ import xyz.hustlytasker.portal.dto.request.RequestNotifyEmailRequest;
 import xyz.hustlytasker.portal.dto.request.SubmitClientRequestRequest;
 import xyz.hustlytasker.portal.dto.request.SubmitRatingRequest;
 import xyz.hustlytasker.portal.dto.request.ToggleReactionRequest;
+import xyz.hustlytasker.portal.dto.request.UnlockPortalRequest;
 import xyz.hustlytasker.portal.dto.request.UnsubscribeNotifyEmailRequest;
 import xyz.hustlytasker.portal.dto.request.VerifyNotifyEmailRequest;
 import xyz.hustlytasker.portal.dto.response.PortalClientRequestResponse;
@@ -37,6 +39,7 @@ import xyz.hustlytasker.portal.dto.response.PortalNotifySubscriptionResponse;
 import xyz.hustlytasker.portal.dto.response.PortalRatingResponse;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
 import xyz.hustlytasker.portal.dto.response.PortalUnsubscribePreviewResponse;
+import xyz.hustlytasker.portal.dto.response.UnlockPortalResponse;
 import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
 import xyz.hustlytasker.portal.service.ClientCommentService;
 import xyz.hustlytasker.portal.service.ClientDecisionService;
@@ -90,15 +93,44 @@ public class PortalController {
      * <p>Rate limit nằm trong {@code resolveShareToken}, không lặp lại ở controller: mọi endpoint của F09
      * đều đi qua đó, nên đặt ở một chỗ là đủ và không thể quên.
      */
+    /**
+     * H7 — đổi mật khẩu của link lấy token mở khoá. Khuôn {@code POST /api/v1/review/share/{slug}/unlock}
+     * của F08 B3.
+     *
+     * <p><b>Không có endpoint "link này có cần mật khẩu không?"</b>, và đừng thêm. Client biết được điều
+     * đó theo đúng cách F08 làm: gọi trang chính, gặp {@code PORTAL_PASSPHRASE_REQUIRED} (401) thì hiện
+     * ô nhập mật khẩu. Một endpoint hỏi trước sẽ nói cho bất kỳ ai cầm token biết link nào được bảo vệ,
+     * mà không phải đoán đúng mật khẩu nào.
+     *
+     * <p><b>Rate limit ở trong service, không ở đây</b> — cùng lý do {@code resolveShareToken} giữ
+     * limiter của nó bên trong: hai bucket (theo IP và theo tokenHash) phải chạy TRƯỚC khi chạm DB, và
+     * bucket theo tokenHash cần chính giá trị băm mà service tính. Xem
+     * {@code RateLimitService.isPortalUnlockAllowed}.
+     */
+    @PostMapping("/api/v1/portal/share/{token}/unlock")
+    @Operation(summary = "H7: mở khoá link có đặt mật khẩu. 403 nếu sai mật khẩu (và cả khi link không "
+            + "đặt mật khẩu — cố ý, xem javadoc); 404 cho mọi lỗi thuộc về link; 429 khi vượt trần.")
+    public ResponseEntity<ApiResponse<UnlockPortalResponse>> unlock(
+            @PathVariable String token,
+            @Valid @RequestBody UnlockPortalRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        String unlockToken = authService.unlock(
+                token, request.getPassphrase(), IpUtil.extractClientIp(httpRequest));
+        return ResponseEntity.ok(ApiResponse.success(
+                UnlockPortalResponse.builder().unlockToken(unlockToken).build()));
+    }
+
     @GetMapping("/api/v1/portal/share/{token}")
     @Operation(summary = "F09 B7, msg#1-13: snapshot của portal — task + hoá đơn trong phạm vi token. "
             + "Mọi lỗi token trả CÙNG một mã 404 (msg#4-5).")
     public ResponseEntity<ApiResponse<PortalSnapshotResponse>> snapshot(
             @PathVariable String token,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         ShareLinkScope scope = authService.resolveShareToken(
-                token, true, IpUtil.extractClientIp(httpRequest));
+                token, true, IpUtil.extractClientIp(httpRequest), unlockToken);
         return ResponseEntity.ok(ApiResponse.success(snapshotService.build(scope)));
     }
 
@@ -129,10 +161,11 @@ public class PortalController {
     public ResponseEntity<?> invoicePdf(
             @PathVariable String token,
             @PathVariable String invoiceId,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
 
         if (!rateLimitService.isPortalInvoicePdfAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
@@ -174,10 +207,11 @@ public class PortalController {
     public ResponseEntity<ApiResponse<Void>> approveDeliverable(
             @PathVariable String token,
             @PathVariable String taskId,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalDecisionAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -191,10 +225,11 @@ public class PortalController {
             @PathVariable String token,
             @PathVariable String taskId,
             @Valid @RequestBody RequestChangesRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalDecisionAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -209,9 +244,10 @@ public class PortalController {
     public ResponseEntity<ApiResponse<List<PortalCommentResponse>>> listComments(
             @PathVariable String token,
             @PathVariable String taskId,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
-        ShareLinkScope scope = authService.resolveShareToken(token, false, IpUtil.extractClientIp(httpRequest));
+        ShareLinkScope scope = authService.resolveShareToken(token, false, IpUtil.extractClientIp(httpRequest), unlockToken);
         return ResponseEntity.ok(ApiResponse.success(commentService.listComments(scope, taskId)));
     }
 
@@ -221,10 +257,11 @@ public class PortalController {
             @PathVariable String token,
             @PathVariable String taskId,
             @Valid @RequestBody PostTaskCommentRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalCommentPerMinuteAllowed(ip) || !rateLimitService.isPortalCommentPerHourAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -238,10 +275,11 @@ public class PortalController {
             @PathVariable String token,
             @PathVariable String commentId,
             @Valid @RequestBody ToggleReactionRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalReactionAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -257,10 +295,11 @@ public class PortalController {
             @PathVariable String token,
             @PathVariable String taskId,
             @Valid @RequestBody SubmitRatingRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalRatingAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -273,10 +312,11 @@ public class PortalController {
     public ResponseEntity<ApiResponse<PortalClientRequestResponse>> submitClientRequest(
             @PathVariable String token,
             @Valid @RequestBody SubmitClientRequestRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         // msg#37 "rateLimit client-submit-request 20/h" — con số lấy nguyên văn diagram.
         if (!rateLimitService.isPortalRequestSubmitAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
@@ -291,10 +331,11 @@ public class PortalController {
     public ResponseEntity<ApiResponse<Void>> requestNotifyPin(
             @PathVariable String token,
             @Valid @RequestBody RequestNotifyEmailRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         // HAI cửa sổ (email + IP), tính CẢ HAI rồi mới ||  — bài học F01-9, xem javadoc RateLimitService.
         boolean emailAllowed = rateLimitService.isPortalNotifyPinRequestAllowedByEmail(request.getEmail());
         boolean ipAllowed = rateLimitService.isPortalNotifyPinRequestAllowedByIp(ip);
@@ -311,10 +352,11 @@ public class PortalController {
     public ResponseEntity<ApiResponse<PortalNotifySubscriptionResponse>> verifyNotifyPin(
             @PathVariable String token,
             @Valid @RequestBody VerifyNotifyEmailRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalNotifyPinVerifyAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -356,10 +398,11 @@ public class PortalController {
             + "phạm vi token. allowDownload=false ⇒ 404 đồng nhất, cùng canApprove.")
     public ResponseEntity<ApiResponse<List<PortalDocumentResponse>>> listDocuments(
             @PathVariable String token,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalDocumentListAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -372,10 +415,11 @@ public class PortalController {
     public ResponseEntity<ApiResponse<List<PortalDocumentLink>>> downloadLinks(
             @PathVariable String token,
             @RequestParam Set<String> versionIds,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest
     ) {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalDocumentListAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -397,11 +441,12 @@ public class PortalController {
     public void downloadZip(
             @PathVariable String token,
             @RequestParam Set<String> assetIds,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
             HttpServletRequest httpRequest,
             jakarta.servlet.http.HttpServletResponse httpResponse
     ) throws java.io.IOException {
         String ip = IpUtil.extractClientIp(httpRequest);
-        ShareLinkScope scope = authService.resolveShareToken(token, false, ip);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
         if (!rateLimitService.isPortalDocumentZipAllowed(ip)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }

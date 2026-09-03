@@ -39,6 +39,27 @@ public interface ClientShareLinkAdminService {
      */
     void revokeClientShareLink(String linkId, String profileId, String revokedById);
 
+    /**
+     * H7 (2026-09-03) — đặt hoặc gỡ mật khẩu của một link. Method GHI thứ ba của interface này, và là
+     * nửa còn lại của H7: cổng ở {@code ClientShareLinkAuthServiceImpl} canh {@code passphraseHash},
+     * nhưng trước lượt này <b>không code nào ghi được cột đó</b> — một cổng canh một cột vĩnh viễn
+     * {@code null} là đúng cái bẫy {@code profitVND} (H4) đã mắc một lần rồi.
+     *
+     * <p>{@code rawPassphrase} là {@code null} hoặc rỗng ⇒ <b>gỡ mật khẩu</b> (đặt cột về {@code null}).
+     * Đây là hành vi có chủ ý chứ không phải lỗi validate: người phát link phải gỡ được thứ họ đặt, và
+     * một endpoint riêng chỉ để gỡ sẽ là hai đường ghi vào cùng một cột.
+     *
+     * <p>⚠️ <b>Đổi hoặc gỡ mật khẩu KHÔNG thu hồi các token mở khoá đã phát.</b> Chúng sống tới
+     * {@code expiresAt} (mặc định 24h). Ghi ra đây vì trực giác nói ngược lại: nếu cần cắt ngay, đường
+     * đúng là {@link #revokeClientShareLink} — nó chặn ở tầng trên cổng mật khẩu, nên có hiệu lực tức
+     * thì với mọi phiên. Xoá theo tầng chỉ xảy ra khi hàng {@code ClientShareLink} bị xoá thật
+     * ({@code ON DELETE CASCADE}), mà đường thu hồi thường dùng thì không xoá hàng nào.
+     *
+     * <p>Ném {@code CRM_SHARE_LINK_NOT_FOUND} nếu không tra được theo cặp {@code (id, profileId)} —
+     * cùng khuôn chống cross-profile của {@link #revokeClientShareLink} (msg#36).
+     */
+    void setClientShareLinkPassphrase(String linkId, String profileId, String rawPassphrase, String actorUserId);
+
     /** msg#34's chị em — liệt kê link của một client trong đúng profile, mới nhất trước. Không throw nếu rỗng. */
     List<ShareLinkView> listClientShareLinks(Integer clientId, String profileId);
 

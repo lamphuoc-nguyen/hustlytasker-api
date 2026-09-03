@@ -141,3 +141,9 @@ app:
       # nên con số này thuần tuý là chính sách lưu trữ pháp y, không logic nào phụ thuộc nó. Đọc lại
       # khi N15 được nối dây.
       login-attempt-retention-days: ${AUTH_CLEANUP_LOGIN_ATTEMPT_DAYS:90}
+  # --- F09 · Client portal (H7) ---
+  # CẢNH BÁO INDENT: `portal:` là con của `app:` (2 space), NGANG HÀNG với `review:`/`notification:`/`auth:`.
+  portal:
+    # TTL của ClientShareLinkUnlock — sau ngần này giờ khách phải nhập lại mật khẩu của link.
+    # Cùng 24h với app.review.share.unlock-ttl-hours (F08) và vì cùng lý do; xem PortalProperties.
+    unlock-ttl-hours: ${PORTAL_UNLOCK_TTL_HOURS:24}

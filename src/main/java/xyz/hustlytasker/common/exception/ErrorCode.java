@@ -472,7 +472,19 @@ public enum ErrorCode {
     // D6 (Giai đoạn C, chốt 2026-09-01) — còn khách hàng con status khác MERGED.
     CRM_CLIENT_HAS_ACTIVE_CHILDREN(1220, "Không thể xoá vĩnh viễn: còn khách hàng con đang hoạt động", HttpStatus.BAD_REQUEST),
     // D10 — dịch từ DataIntegrityViolationException thật (Invoice_clientId_fkey RESTRICT), không phải pre-check.
-    CRM_CLIENT_HAS_INVOICE(1221, "Không thể xoá vĩnh viễn: khách hàng còn hoá đơn", HttpStatus.BAD_REQUEST);
+    CRM_CLIENT_HAS_INVOICE(1221, "Không thể xoá vĩnh viễn: khách hàng còn hoá đơn", HttpStatus.BAD_REQUEST),
+
+    // H7 (F09-19) / BG1, 2026-09-03 — cổng mật khẩu của ClientShareLink. Cột `passphraseHash` tồn tại
+    // từ V1__baseline.sql nhưng KHÔNG service nào đọc; hai mã này là phần thực thi còn thiếu.
+    //
+    // ⚠️ HAI MÃ RIÊNG, KHÔNG GỘP VÀO PORTAL_LINK_UNAVAILABLE (1171) — và đây là một ngoại lệ có chủ ý
+    // với luật "uniform failure" của msg#4-5, không phải quên. Luật đó tồn tại để người NGOÀI không dò
+    // được token nào có thật; nhưng để tới được hai mã này, người gọi ĐÃ cầm một token hợp lệ, chưa
+    // revoke, chưa hết hạn, của một client còn sống. Không còn gì để giấu, và một link yêu cầu mật
+    // khẩu mà trả 404 giống hệt link bịa thì chính người có mật khẩu cũng không biết phải làm gì.
+    // Đây đúng là cách F08 phân biệt SHARE_PASSWORD_REQUIRED (1161) khỏi SHARE_UNAVAILABLE.
+    PORTAL_PASSPHRASE_REQUIRED(1222, "Link này yêu cầu mật khẩu", HttpStatus.UNAUTHORIZED),
+    PORTAL_PASSPHRASE_INCORRECT(1223, "Mật khẩu không đúng", HttpStatus.FORBIDDEN);
 
     private final int code;
     private final String message;
