@@ -2,6 +2,7 @@ package xyz.hustlytasker.crm.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -10,6 +11,7 @@ import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.crm.dto.request.SetShareLinkPassphraseRequest;
 import xyz.hustlytasker.crm.dto.response.ClientShareLinkResponse;
 import xyz.hustlytasker.crm.service.ShareLinkAdminService;
 
@@ -50,6 +52,32 @@ public class ClientShareLinkAdminController {
     ) {
         return ResponseEntity.ok(ApiResponse.success(
                 shareLinkAdminService.listClientShareLinks(userId, workspaceId, clientId)));
+    }
+
+    /**
+     * H7 — đặt hoặc gỡ mật khẩu của một link. {@code PUT} chứ không {@code POST} vì thao tác là
+     * <b>idempotent và ghi đè</b>: gọi hai lần cùng một mật khẩu cho ra đúng một trạng thái, và body
+     * rỗng nghĩa là "không có mật khẩu" chứ không phải "không làm gì".
+     *
+     * <p>Dùng lại limiter của {@code revoke} thay vì mint bucket thứ ba: cả hai đều là thao tác quản trị
+     * hiếm trên cùng một tài nguyên, cùng một người gọi đã xác thực. Một bucket riêng ở đây chỉ nới trần
+     * tổng cho cùng một người mà không bảo vệ thêm gì.
+     */
+    @PutMapping("/api/v1/workspaces/{workspaceId}/crm/share-links/{linkId}/passphrase")
+    @Operation(summary = "H7: đặt mật khẩu cho link duyệt. Body rỗng/thiếu passphrase = GỠ mật khẩu. "
+            + "Token mở khoá đã phát KHÔNG bị thu hồi theo — muốn cắt ngay thì dùng /revoke.")
+    public ResponseEntity<ApiResponse<Void>> setClientShareLinkPassphrase(
+            @PathVariable String workspaceId,
+            @PathVariable String linkId,
+            @Valid @RequestBody(required = false) SetShareLinkPassphraseRequest request,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmShareLinkRevokeAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        shareLinkAdminService.setClientShareLinkPassphrase(userId, workspaceId, linkId,
+                request == null ? null : request.getPassphrase());
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/crm/share-links/{linkId}/revoke")

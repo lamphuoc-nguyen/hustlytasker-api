@@ -1,6 +1,7 @@
 package xyz.hustlytasker.portal.sharelink;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.client.entity.Client;
@@ -30,6 +31,7 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
     private final ClientShareLinkRepository clientShareLinkRepository;
     private final ClientRepository clientRepository;
     private final AuditLogService auditLogService;
+    private final PasswordEncoder passwordEncoder;
 
     @Override
     @Transactional
@@ -63,6 +65,29 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
         link.setRevokedAt(LocalDateTime.now());
 
         auditLogService.record(null, revokedById, "crm.share_link_revoked", "ClientShareLink", linkId);
+    }
+
+    /**
+     * H7 — xem javadoc interface. Không kiểm {@code revokedAt}: đặt mật khẩu cho một link đã thu hồi là
+     * vô hại (link đó đã chết ở tầng cao hơn) và chặn nó sẽ đẻ ra một mã lỗi thứ ba mà không bảo vệ
+     * thêm gì — khác {@link #revokeClientShareLink}, nơi "đã thu hồi rồi" là một trạng thái người dùng
+     * cần biết vì họ vừa định làm đúng việc đó.
+     */
+    @Override
+    @Transactional
+    public void setClientShareLinkPassphrase(String linkId, String profileId, String rawPassphrase,
+                                             String actorUserId) {
+        ClientShareLink link = clientShareLinkRepository.findByIdAndProfileId(linkId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_SHARE_LINK_NOT_FOUND));
+
+        boolean clearing = rawPassphrase == null || rawPassphrase.isBlank();
+        link.setPassphraseHash(clearing ? null : passwordEncoder.encode(rawPassphrase));
+
+        // Hai action riêng, không một action kèm cờ: một dòng audit phải đọc được mà không cần tra
+        // thêm gì, và "ai đó đã GỠ mật khẩu của link này" là sự kiện đáng tìm bằng grep hơn hẳn.
+        auditLogService.record(null, actorUserId,
+                clearing ? "crm.share_link_passphrase_cleared" : "crm.share_link_passphrase_set",
+                "ClientShareLink", linkId);
     }
 
     @Override

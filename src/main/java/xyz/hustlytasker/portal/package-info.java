@@ -18,10 +18,15 @@
 // MODULE NÀY SỞ HỮU 7 BẢNG (đều đã có sẵn trong V1__baseline.sql, chưa từng có code Java nào map trước
 // khi module này lần lượt nhận chúng):
 //   ClientShareLink, ClientTaskRequest, Rating, TaskComment, TaskCommentReaction,
-//   TaskCommentReadState, AuditLog
+//   TaskCommentReadState, AuditLog, ClientShareLinkUnlock
 // Thêm bảng mới thì thêm vào danh sách này TRONG CÙNG LƯỢT — đó là bài học F08-11: ModulithTest kiểm
 // allowedDependencies chứ KHÔNG kiểm comment, nên danh sách này là thứ người ta tra để biết bảng thuộc về
 // ai, và nó đứng yên suốt F07 lẫn F08 vì không ai cập nhật.
+//
+// H7 (2026-09-03): ClientShareLinkUnlock là bảng MỚI (V13__client_share_link_unlock.sql) — bằng chứng một
+// trình duyệt đã mở khoá một ClientShareLink có đặt mật khẩu. Cùng hình dạng ShareLinkUnlock của `review`
+// nhưng là bảng RIÊNG, có chủ ý: xem cảnh báo "hai không gian token tách biệt" ngay phía trên, và javadoc
+// của chính entity đó.
 //
 // F14 D1 (2026-08-30): Invoice/InvoiceItem (cùng InvoiceStatus) DỜI RA khỏi danh sách trên, sang module
 // `finance` — module đó trở thành writer đầu tiên (portal chỉ từng đọc, F09). `portal` vẫn đọc hai bảng
