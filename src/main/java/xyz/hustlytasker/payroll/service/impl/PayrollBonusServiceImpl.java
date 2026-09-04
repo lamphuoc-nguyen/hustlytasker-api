@@ -177,7 +177,15 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         monthlyRankRepository.backfillPayrollLockId(workspaceId, cycle.month(), cycle.year(), lock.getId());
 
         // msg#27
-        auditLogService.record(workspaceId, callerUserId, "payroll.bonus_calculated", "PayrollLock", lock.getId());
+        // P7 F1 — best-effort: audit hỏng KHÔNG được kéo theo rollback nghiệp vụ. Khối try/catch này chỉ
+        // có tác dụng vì record() là REQUIRES_NEW (P7-15) — trước đó INSERT chạy lúc flush, sau khi catch
+        // đã đóng. Bỏ REQUIRES_NEW đi thì dòng này lặng lẽ mất tác dụng mà không test nào đỏ.
+        try {
+            auditLogService.record(workspaceId, workspace.getProfileId(), callerUserId,
+            "payroll.bonus_calculated", "PayrollLock", lock.getId());
+        } catch (RuntimeException e) {
+            log.warn("payroll.bonus.audit_write_failed action=calculated", e);
+        }
 
         // msg#28-29
         return bonuses.stream().map(MonthlyBonusResponse::fromEntity).toList();
@@ -200,7 +208,15 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         payrollLockRepository.deleteByMonthAndYearAndWorkspaceId(cycle.month(), cycle.year(), workspaceId);
 
         // msg#53
-        auditLogService.record(workspaceId, callerUserId, "payroll.bonus_reverted", "Workspace", workspaceId);
+        // P7 F1 — TRẦN, không bọc. Luật ở javadoc AuditLogService, cả hai vế đúng ở đây:
+        // (a) msg#52 xoá CỨNG ba bảng cùng lúc (MonthlyBonus + MonthlyRank + PayrollLock). Sau lượt này
+        //     chu kỳ trông y hệt một chu kỳ CHƯA từng tính bonus — không cột nào, không hàng nào còn nói
+        //     rằng đã có một lượt tính rồi bị huỷ. Khác calculate() ngay trên, nơi ba bảng đó ĐƯỢC TẠO
+        //     và chính chúng là vết.
+        // (b) method này CÓ @Transactional, nên ném thật sự rollback được cả ba lệnh deleteMany.
+        // Đổi từ best-effort sang trần ngày 2026-09-03 khi luật được viết ra; xem HISTORY §13.16.
+        auditLogService.record(workspaceId, workspace.getProfileId(), callerUserId,
+                "payroll.bonus_reverted", "Workspace", workspaceId);
     }
 
     @Override

@@ -107,7 +107,7 @@ class BonusConfigServiceImplTest {
         verify(profileAccessService).verifyAccess(CALLER_ID, PROFILE_ID, ProfileRole.ADMIN);
         // Giai đoạn D finding — updateBonusConfig changes future bonus payouts but was missing from D3's
         // four audited actions; fixed alongside the rule×path table that surfaced it.
-        verify(auditLogService).record(null, CALLER_ID, "payroll.bonus_config_updated", "BonusConfig", "cfg-new");
+        verify(auditLogService).record(null, PROFILE_ID, CALLER_ID, "payroll.bonus_config_updated", "BonusConfig", "cfg-new");
     }
 
     @Test
@@ -126,5 +126,29 @@ class BonusConfigServiceImplTest {
 
         assertEquals("cfg-1", response.getId(), "same row updated in place, not a new one");
         assertFalse(response.getTop1Enabled());
+    }
+
+    // P7 F1 — bonus_config_updated is recoverable (can be updated again), so its audit write is
+    // best-effort: a failure here must not roll back the config change that already happened.
+    @Test
+    void updateBonusConfig_auditWriteThrows_stillSaves() {
+        when(bonusConfigRepository.findByProfileId(PROFILE_ID)).thenReturn(Optional.empty());
+        when(bonusConfigRepository.save(any(BonusConfig.class))).thenAnswer(inv -> {
+            BonusConfig c = inv.getArgument(0);
+            if (c.getId() == null) c.setId("cfg-new");
+            return c;
+        });
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(any(), anyString(), anyString(), anyString(), anyString(), anyString());
+        UpdateBonusConfigRequest request = UpdateBonusConfigRequest.builder()
+                .top1Enabled(true).top1Percent(BigDecimal.valueOf(15))
+                .top2Enabled(true).top2Percent(BigDecimal.TEN)
+                .top3Enabled(false).top3Percent(BigDecimal.ZERO)
+                .build();
+
+        BonusConfigResponse response = assertDoesNotThrow(
+                () -> service.updateBonusConfig(CALLER_ID, PROFILE_ID, request));
+
+        assertEquals("cfg-new", response.getId());
     }
 }

@@ -1,6 +1,7 @@
 package xyz.hustlytasker.payroll.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.payroll.dto.request.UpdateBonusConfigRequest;
@@ -27,6 +28,7 @@ import java.math.BigDecimal;
  * one F13 table with no {@code workspaceId} at all (D9), and {@link AuditLogService#record} already
  * documents that column as nullable for exactly this shape of action.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class BonusConfigServiceImpl implements BonusConfigService {
@@ -65,7 +67,16 @@ public class BonusConfigServiceImpl implements BonusConfigService {
         config.setTop3Percent(request.getTop3Percent());
 
         BonusConfig saved = bonusConfigRepository.save(config);
-        auditLogService.record(null, callerUserId, "payroll.bonus_config_updated", "BonusConfig", saved.getId());
+        // P7 D11 — workspaceId null (BonusConfig Profile-scoped); profileId là tham số của chính method này.
+        // P7 F1 — best-effort: audit hỏng KHÔNG được kéo theo rollback nghiệp vụ. Khối try/catch này chỉ
+        // có tác dụng vì record() là REQUIRES_NEW (P7-15) — trước đó INSERT chạy lúc flush, sau khi catch
+        // đã đóng. Bỏ REQUIRES_NEW đi thì dòng này lặng lẽ mất tác dụng mà không test nào đỏ.
+        try {
+            auditLogService.record(null, profileId, callerUserId,
+            "payroll.bonus_config_updated", "BonusConfig", saved.getId());
+        } catch (RuntimeException e) {
+            log.warn("payroll.bonus_config.audit_write_failed", e);
+        }
         return BonusConfigResponse.fromEntity(saved);
     }
 }

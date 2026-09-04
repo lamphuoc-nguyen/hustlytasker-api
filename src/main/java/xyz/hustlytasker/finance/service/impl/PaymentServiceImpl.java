@@ -92,7 +92,8 @@ public class PaymentServiceImpl implements PaymentService {
         }
 
         try {
-            auditLogService.record(workspaceId, callerUserId, "finance.payment_recorded", "Payment", payment.getId());
+            auditLogService.record(workspaceId, profileId, callerUserId,
+                    "finance.payment_recorded", "Payment", payment.getId());
         } catch (RuntimeException e) {
             log.warn("finance.payment.audit_write_failed paymentId={}", payment.getId(), e);
         }
@@ -109,7 +110,17 @@ public class PaymentServiceImpl implements PaymentService {
         // nào cho hành vi đảo ngược đó, ghi lại như một giới hạn đã biết (checklist §1 D8).
         paymentRepository.delete(payment);
         try {
-            auditLogService.record(workspaceId, callerUserId, "finance.payment_deleted", "Payment", paymentId);
+            // P7 D11 — deletePayment không có profileId trong scope (khác recordPayment). Resolve
+            // TRONG khối try đã có: resolveProfileId ném khi Workspace.profileId null, và ở đây một
+            // lỗi audit không được kéo theo rollback lệnh xoá đã chạy xong — đúng luật P7-8.
+            //
+            // P7 F1 — BỌC vì vế (b) của luật (javadoc AuditLogService), KHÔNG vì action này vô hại.
+            // Vế (a) đúng: hàng Payment bị xoá cứng, mất vết hoàn toàn. Nhưng method này KHÔNG có
+            // @Transactional, nên delete() ở trên đã commit xong rồi — để ném ở đây không rollback được
+            // gì cả, chỉ trả 500 cho một thao tác đã thành công. ⚠️ Nghĩa là đây là một trong ba chỗ
+            // luật không bảo vệ được; muốn an toàn thật phải kéo method vào @Transactional trước.
+            auditLogService.record(workspaceId, financeProfileResolver.resolveProfileId(workspaceId),
+                    callerUserId, "finance.payment_deleted", "Payment", paymentId);
         } catch (RuntimeException e) {
             log.warn("finance.payment.delete_audit_write_failed paymentId={}", paymentId, e);
         }
