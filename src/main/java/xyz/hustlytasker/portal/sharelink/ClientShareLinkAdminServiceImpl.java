@@ -1,6 +1,7 @@
 package xyz.hustlytasker.portal.sharelink;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,7 @@ import java.util.List;
  * "Answerable" của checklist: đây là {@code portal} tự ghi audit cho hành động ghi vào ĐÚNG bảng của mình,
  * khác với {@code crm} gọi {@code portal::audit} từ NGOÀI module cho các hành động {@code crm.client_*}.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminService {
@@ -49,7 +51,15 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 .build();
         link = clientShareLinkRepository.save(link);
 
-        auditLogService.record(null, createdById, "crm.share_link_created", "ClientShareLink", link.getId());
+        // P7 F1 — best-effort: audit hỏng KHÔNG được kéo theo rollback nghiệp vụ. Khối try/catch này chỉ
+        // có tác dụng vì record() là REQUIRES_NEW (P7-15) — trước đó INSERT chạy lúc flush, sau khi catch
+        // đã đóng. Bỏ REQUIRES_NEW đi thì dòng này lặng lẽ mất tác dụng mà không test nào đỏ.
+        try {
+            auditLogService.record(null, profileId, createdById,
+            "crm.share_link_created", "ClientShareLink", link.getId());
+        } catch (RuntimeException e) {
+            log.warn("crm.share_link.audit_write_failed action=created", e);
+        }
 
         return new CreatedShareLink(rawToken, toView(link));
     }
@@ -64,7 +74,19 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
         }
         link.setRevokedAt(LocalDateTime.now());
 
-        auditLogService.record(null, revokedById, "crm.share_link_revoked", "ClientShareLink", linkId);
+        // P7 F1 — BỌC, và đây là chỗ luật (javadoc AuditLogService) cho câu trả lời KHÁC với trực giác.
+        // "Không có đường un-revoke" nghe như một action không hoàn tác được ⇒ phải để ném. Nhưng vế (a)
+        // hỏi khác: hành động này có mất vết không? Không — hàng ClientShareLink ở lại nguyên, và
+        // revokedAt CHÍNH LÀ vết. Mất dòng audit thì vẫn đọc được ra "link này đã bị thu hồi, lúc nào".
+        // Khác hẳn payroll.payment_reverted, nơi hàng bị xoá cứng và không còn gì để đọc.
+        // Khối try/catch này chỉ có tác dụng vì record() là REQUIRES_NEW (P7-15) — trước đó INSERT chạy
+        // lúc flush, sau khi catch đã đóng. Bỏ REQUIRES_NEW thì nó lặng lẽ mất tác dụng.
+        try {
+            auditLogService.record(null, profileId, revokedById,
+            "crm.share_link_revoked", "ClientShareLink", linkId);
+        } catch (RuntimeException e) {
+            log.warn("crm.share_link.audit_write_failed action=revoked", e);
+        }
     }
 
     /**
@@ -85,9 +107,16 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
 
         // Hai action riêng, không một action kèm cờ: một dòng audit phải đọc được mà không cần tra
         // thêm gì, và "ai đó đã GỠ mật khẩu của link này" là sự kiện đáng tìm bằng grep hơn hẳn.
-        auditLogService.record(null, actorUserId,
-                clearing ? "crm.share_link_passphrase_cleared" : "crm.share_link_passphrase_set",
-                "ClientShareLink", linkId);
+        // P7 F1 — best-effort: audit hỏng KHÔNG được kéo theo rollback nghiệp vụ. Khối try/catch này chỉ
+        // có tác dụng vì record() là REQUIRES_NEW (P7-15) — trước đó INSERT chạy lúc flush, sau khi catch
+        // đã đóng. Bỏ REQUIRES_NEW đi thì dòng này lặng lẽ mất tác dụng mà không test nào đỏ.
+        try {
+            auditLogService.record(null, profileId, actorUserId,
+            clearing ? "crm.share_link_passphrase_cleared" : "crm.share_link_passphrase_set",
+            "ClientShareLink", linkId);
+        } catch (RuntimeException e) {
+            log.warn("crm.share_link.audit_write_failed action=passphrase", e);
+        }
     }
 
     @Override

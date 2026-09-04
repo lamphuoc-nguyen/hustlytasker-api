@@ -19,6 +19,7 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
+import xyz.hustlytasker.crm.dto.response.RestoreClientResponse;
 import xyz.hustlytasker.crm.entity.Project;
 import xyz.hustlytasker.crm.repository.ProjectRepository;
 import xyz.hustlytasker.portal.audit.AuditLogService;
@@ -62,12 +63,25 @@ class ClientServiceImplTest {
     @Mock private ProjectRepository projectRepository;
     @Mock private AuditLogService auditLogService;
 
+    /**
+     * P7 F3 — mốc cố định cho cổng cửa sổ khôi phục ({@code restoreClient}).
+     *
+     * <p>Trước khi bean {@code Clock} được inject, cổng đó đọc {@code LocalDateTime.now()} trần, nên
+     * <b>biên</b> của cửa sổ 30 ngày không kiểm được nếu không {@code Thread.sleep}. Nhánh "đã quá hạn"
+     * thì vẫn có test ({@code restoreClient_pastRestoreWindow_throws}, quá 1 ngày) — thứ thiếu là chính
+     * cái biên. Xem N11 / P7-10.
+     */
+    private static final java.time.Clock FIXED_CLOCK = java.time.Clock.fixed(
+            java.time.Instant.parse("2026-09-03T10:00:00Z"), java.time.ZoneId.systemDefault());
+
+    private static final LocalDateTime NOW = LocalDateTime.now(FIXED_CLOCK);
+
     private ClientServiceImpl service;
 
     @BeforeEach
     void setUp() {
         service = new ClientServiceImpl(workspaceRepository, workspaceAccessService, clientRepository,
-                clientAdminService, projectRepository, auditLogService);
+                clientAdminService, projectRepository, auditLogService, FIXED_CLOCK);
 
         when(workspaceRepository.findById(WORKSPACE_ID)).thenReturn(Optional.of(
                 Workspace.builder().id(WORKSPACE_ID).profileId(PROFILE_ID).status(WorkspaceStatus.ACTIVE).build()));
@@ -272,8 +286,24 @@ class ClientServiceImplTest {
         ArgumentCaptor<List<Integer>> idsCaptor = ArgumentCaptor.forClass(List.class);
         verify(clientAdminService).softDeleteSubtree(idsCaptor.capture(), any(), any());
         assertEquals(List.of(1, 2, 3), idsCaptor.getValue());
-        verify(auditLogService).record(eq(WORKSPACE_ID), eq(ADMIN_ID), eq("crm.client_soft_deleted"),
+        verify(auditLogService).record(eq(WORKSPACE_ID), eq(PROFILE_ID), eq(ADMIN_ID), eq("crm.client_soft_deleted"),
                 eq("Client"), eq("1"));
+    }
+
+    // P7 F1 — soft-delete IS recoverable (restoreClient undoes it), so the audit write is best-effort:
+    // a failure here must not roll back the delete that already happened.
+    @Test
+    void deleteClient_auditWriteThrows_stillSoftDeletes() {
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID))
+                .thenReturn(Optional.of(client(1, "Root", null)));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "ACTIVE"))
+                .thenReturn(List.of());
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        assertDoesNotThrow(() -> service.deleteClient(ADMIN_ID, WORKSPACE_ID, 1));
+
+        verify(clientAdminService).softDeleteSubtree(eq(List.of(1)), any(), any());
     }
 
     // ---- restoreClient (D9) -----------------------------------------------------------------------
@@ -288,10 +318,20 @@ class ClientServiceImplTest {
         verifyNoInteractions(clientAdminService);
     }
 
+    /**
+     * ⚠️ P6-12 (2026-09-04) — {@code hardDeleteAfter} phải neo vào {@code NOW} (đồng hồ CỐ ĐỊNH mà service
+     * đọc), không vào {@code LocalDateTime.now()} thật.
+     *
+     * <p>Bản trước dùng {@code LocalDateTime.now().minusDays(1)}, tức test này **xanh hay đỏ tuỳ giờ trong
+     * ngày**: {@code FIXED_CLOCK} là {@code 2026-09-03T10:00Z} = 17:00 giờ máy này, nên
+     * {@code now().minusDays(1)} chỉ nằm TRƯỚC mốc cố định khi đồng hồ thật chưa qua 17:00. Chạy lúc 15:20
+     * ⇒ xanh; chạy lúc 17:32 cùng ngày ⇒ **đỏ**, không có dòng code nào thay đổi ở giữa. Đúng như thế đã
+     * xảy ra trong lượt build B2c.
+     */
     @Test
     void restoreClient_pastRestoreWindow_throws() {
         Client trashed = client(1, "Root", null, "SOFT_DELETED");
-        trashed.setHardDeleteAfter(LocalDateTime.now().minusDays(1));
+        trashed.setHardDeleteAfter(NOW.minusDays(1));
         when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(trashed));
 
         AppException ex = assertThrows(AppException.class, () -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
@@ -336,8 +376,226 @@ class ClientServiceImplTest {
 
         var inOrder = inOrder(projectRepository, clientAdminService);
         inOrder.verify(projectRepository).acquireAdvisoryLock("crm:client-name:" + PROFILE_ID + ":acme:null");
-        inOrder.verify(clientAdminService).restoreClient(1);
-        verify(auditLogService).record(WORKSPACE_ID, ADMIN_ID, "crm.client_restored", "Client", "1");
+        inOrder.verify(clientAdminService).restoreSubtree(List.of(1));
+        verify(auditLogService).record(WORKSPACE_ID, PROFILE_ID, ADMIN_ID, "crm.client_restored", "Client", "1");
+    }
+
+    // P7 F1 — restore is itself the "undo", so its own audit write is best-effort too.
+    @Test
+    void restoreClient_auditWriteThrows_stillRestores() {
+        Client trashed = client(1, "Acme", null, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(trashed));
+        when(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of());
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        assertDoesNotThrow(() -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
+
+        verify(clientAdminService).restoreSubtree(List.of(1));
+    }
+
+    /**
+     * P6-9 (B0) — nửa GHI của cửa sổ 30 ngày phải đọc cùng đồng hồ với nửa ĐỌC.
+     *
+     * <p>Đây là test mà bản trước không thể có: khi {@code deleteClient} đóng dấu bằng
+     * {@code LocalDateTime.now()} trần, {@code hardDeleteAfter} chạy theo giờ THẬT của máy chạy test nên
+     * không assert được vào bất cứ giá trị nào. Với {@code clock} thì nó là một hằng số kiểm được, và
+     * chính điều đó khoá luôn khả năng hồi quy: đổi lại thành {@code now()} trần ⇒ test này đỏ.
+     *
+     * <p>{@code deletedAt} cũng phải là cùng mốc — mọi hàng của một lượt xoá mang một dấu thời gian duy
+     * nhất (hợp đồng của {@code softDeleteSubtree}).
+     */
+    @Test
+    void deleteClient_stampsTheRestoreDeadlineFromTheInjectedClock_notWallClock() {
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID))
+                .thenReturn(Optional.of(client(1, "Root", null)));
+
+        service.deleteClient(ADMIN_ID, WORKSPACE_ID, 1);
+
+        verify(clientAdminService).softDeleteSubtree(List.of(1), NOW, NOW.plusDays(30));
+    }
+
+    // ---- restoreClient: subtree (P6 Giai đoạn B, Q-P6-2) --------------------------------------------
+
+    /**
+     * Trái tim của Q-P6-2. Trước lượt này, đúng cùng dữ liệu cho ra {@code restoreClient(1)} — một hàng.
+     * BFS phải xuống hết cấp cháu, và thứ tự phải là BFS (gốc trước) chứ không phải thứ tự tuỳ ý, vì
+     * {@code restoreSubtree} nhận {@code List} và thứ tự đó là thứ người đọc log nhìn thấy.
+     */
+    @Test
+    void restoreClient_cascadesUpTheFullMultiLevelSubtree() {
+        Client root = client(1, "Root", null, "SOFT_DELETED");
+        Client child = client(2, "Child", 1, "SOFT_DELETED");
+        Client grandchild = client(3, "Grandchild", 2, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of(child));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 2, "SOFT_DELETED"))
+                .thenReturn(List.of(grandchild));
+
+        service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1);
+
+        verify(clientAdminService).restoreSubtree(List.of(1, 2, 3));
+    }
+
+    /**
+     * B2a — khoá advisory lấy cho MỌI cặp (tên, parentId) sắp thành ACTIVE, không chỉ của node gốc, và
+     * theo thứ tự sắp xếp cố định. Bảng {@code Client} không có unique index nào trên tên, nên khoá này
+     * là lớp bảo vệ DUY NHẤT — khoá thiếu một node là để hở đúng node đó.
+     */
+    @Test
+    void restoreClient_locksEveryNameInTheSubtree_inADeterministicOrder() {
+        Client root = client(1, "Zeta", null, "SOFT_DELETED");
+        Client child = client(2, "Alpha", 1, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of(child));
+
+        service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1);
+
+        // Sắp xếp theo chuỗi khoá ⇒ ":alpha:1" đứng trước ":zeta:null", bất kể thứ tự BFS.
+        var inOrder = inOrder(projectRepository);
+        inOrder.verify(projectRepository).acquireAdvisoryLock("crm:client-name:" + PROFILE_ID + ":alpha:1");
+        inOrder.verify(projectRepository).acquireAdvisoryLock("crm:client-name:" + PROFILE_ID + ":zeta:null");
+    }
+
+    /**
+     * B2 phép kiểm (1) + B2c — một node CON trùng tên với một client ACTIVE đang sống. Node gốc sạch, nên
+     * bản "chỉ kiểm node gốc" sẽ để lọt ca này và tạo ra hai client ACTIVE cùng tên cùng cấp.
+     *
+     * <p>P6-11 chốt (2026-09-04): hậu duệ va chạm thì <b>bỏ qua và báo lại</b>, không chặn cả lượt — gốc
+     * vẫn phải về được ACTIVE.
+     */
+    @Test
+    void restoreClient_skipsADescendantThatCollidesWithALiveActiveSibling_butStillRestoresTheRest() {
+        Client root = client(1, "Root", null, "SOFT_DELETED");
+        Client child = client(2, "Acme", 1, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of(child));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "ACTIVE"))
+                .thenReturn(List.of(client(9, "Acme", 1)));
+
+        RestoreClientResponse res = service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1);
+
+        verify(clientAdminService).restoreSubtree(List.of(1));
+        assertEquals(List.of(1), res.restoredIds());
+        assertEquals(1, res.skipped().size());
+        assertEquals(2, res.skipped().get(0).id());
+        assertEquals(RestoreClientResponse.SkipReason.DUPLICATE_NAME_WITH_ACTIVE, res.skipped().get(0).reason());
+    }
+
+    /**
+     * B2 phép kiểm (2) + B2c — hai node NGAY TRONG subtree trùng tên cùng cấp. Trạng thái này tạo được
+     * thật: guard của {@code createClient} chỉ nhìn sibling ACTIVE, nên "tạo Acme → xoá → tạo Acme → xoá"
+     * để lại hai hàng SOFT_DELETED cùng tên cùng parent. Phép kiểm (1) KHÔNG bắt được vì không hàng ACTIVE
+     * nào tồn tại để so.
+     *
+     * <p><b>Luật "không chọn hộ ai thắng": CẢ HAI bị bỏ</b>, không phải giữ cái id nhỏ hơn. Đây là phần
+     * dễ trôi nhất của quyết định P6-11 — chọn một là phát minh một quy tắc nghiệp vụ không ai yêu cầu.
+     */
+    @Test
+    void restoreClient_skipsBOTHTwinsWhenTwoTrashedNodesShareANameAtTheSameLevel() {
+        Client root = client(1, "Root", null, "SOFT_DELETED");
+        Client firstAcme = client(2, "Acme", 1, "SOFT_DELETED");
+        Client secondAcme = client(3, "acme", 1, "SOFT_DELETED"); // normalize ⇒ cùng tên
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of(firstAcme, secondAcme));
+
+        RestoreClientResponse res = service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1);
+
+        verify(clientAdminService).restoreSubtree(List.of(1));
+        assertEquals(List.of(2, 3), res.skipped().stream().map(s -> s.id()).toList(),
+                "cả HAI node trùng tên phải bị bỏ — không chọn hộ ai thắng");
+        assertTrue(res.skipped().stream().allMatch(
+                s -> s.reason() == RestoreClientResponse.SkipReason.DUPLICATE_NAME_WITHIN_TRASH));
+    }
+
+    /**
+     * B2c luật 2 — bỏ một node thì bỏ cả cây con của nó. Khôi phục một node mà cha nó ở lại thùng rác tạo
+     * ra đúng trạng thái {@code CRM_CLIENT_PARENT_NOT_ACTIVE} sinh ra để ngăn.
+     */
+    @Test
+    void restoreClient_skippingANodeAlsoSkipsItsWholeSubtree() {
+        Client root = client(1, "Root", null, "SOFT_DELETED");
+        Client blocked = client(2, "Acme", 1, "SOFT_DELETED");
+        Client grandchild = client(3, "Innocent", 2, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of(blocked));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 2, "SOFT_DELETED"))
+                .thenReturn(List.of(grandchild));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "ACTIVE"))
+                .thenReturn(List.of(client(9, "Acme", 1)));
+
+        RestoreClientResponse res = service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1);
+
+        verify(clientAdminService).restoreSubtree(List.of(1));
+        assertEquals(List.of(2, 3), res.skipped().stream().map(s -> s.id()).toList());
+        assertEquals(RestoreClientResponse.SkipReason.PARENT_SKIPPED, res.skipped().get(1).reason(),
+                "cháu không tự va chạm gì — nó bị bỏ vì cha nó bị bỏ");
+    }
+
+    /**
+     * ⚠️ Ranh giới của B2c: phép bỏ qua chỉ áp cho HẬU DUỆ. Node GỐC va chạm thì vẫn NÉM — đó là hành vi
+     * đã ship từ F15 D9 cho một ca vốn đã đúng, và một {@code 200} không khôi phục được gì thì tệ hơn một
+     * lỗi rõ ràng. Test {@code restoreClient_collidesWithAnotherActiveSibling_throws} ở trên ghim chiều
+     * này cho gốc không có con; test này ghim nó khi gốc CÓ con (tức đường đi qua đúng vòng lặp B2c).
+     */
+    @Test
+    void restoreClient_stillThrowsWhenTheROOTItselfCollides_evenThoughDescendantsAreSkippable() {
+        Client root = client(1, "Acme", null, "SOFT_DELETED");
+        Client child = client(2, "Child", 1, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of(child));
+        when(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of(client(9, "Acme", null)));
+
+        AppException ex = assertThrows(AppException.class, () -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
+        assertEquals(ErrorCode.CRM_CLIENT_DUPLICATE_NAME, ex.getErrorCode());
+        verify(clientAdminService, never()).restoreSubtree(any());
+    }
+
+    /**
+     * B3 — chỉ parent của node GỐC bị kiểm "còn ACTIVE". Parent của mọi node con nằm bên trong chính
+     * subtree đang khôi phục và vẫn đang SOFT_DELETED lúc kiểm, nên kiểm chúng sẽ ném
+     * CRM_CLIENT_PARENT_NOT_ACTIVE giả cho một thao tác hoàn toàn hợp lệ. Test này ghim đúng điều đó:
+     * gốc có parent ACTIVE, con có parent đang trong thùng rác (chính là gốc) ⇒ vẫn phải chạy trót lọt.
+     */
+    @Test
+    void restoreClient_doesNotDemandThatADescendantsParentIsAlreadyActive() {
+        Client root = client(1, "Root", 8, "SOFT_DELETED");
+        Client child = client(2, "Child", 1, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByIdAndProfileId(8, PROFILE_ID))
+                .thenReturn(Optional.of(client(8, "LiveParent", null)));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of(child));
+
+        assertDoesNotThrow(() -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
+
+        verify(clientAdminService).restoreSubtree(List.of(1, 2));
+    }
+
+    /**
+     * Nhánh MERGED — state diagram P6 ghi {@code MERGED} "không hiện trong UI, giữ làm rollback", và D9
+     * của checklist chốt để nguyên. BFS lọc theo {@code SOFT_DELETED} nên một con MERGED không được kéo
+     * lên thành ACTIVE cùng cha nó.
+     */
+    @Test
+    void restoreClient_neverDragsAMergedChildBackToLife() {
+        Client root = client(1, "Root", null, "SOFT_DELETED");
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(root));
+        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "SOFT_DELETED"))
+                .thenReturn(List.of()); // con MERGED không lọt qua bộ lọc status
+
+        service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1);
+
+        verify(clientAdminService).restoreSubtree(List.of(1));
+        verify(clientRepository, never()).findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "MERGED");
     }
 
     // ---- permanentlyDeleteClient (D10, D6) ---------------------------------------------------------
@@ -391,7 +649,22 @@ class ClientServiceImplTest {
         service.permanentlyDeleteClient(ADMIN_ID, WORKSPACE_ID, 1);
 
         verify(clientAdminService).hardDeleteClient(1);
-        verify(auditLogService).record(WORKSPACE_ID, ADMIN_ID, "crm.client_permanently_deleted", "Client", "1");
+        verify(auditLogService).record(WORKSPACE_ID, PROFILE_ID, ADMIN_ID, "crm.client_permanently_deleted", "Client", "1");
+    }
+
+    // P7 F1 / P7-15 — permanently_deleted is the ONE unrecoverable action among the 11: unlike the other
+    // ten call sites, its audit write is intentionally NOT wrapped, so a failure here must propagate and
+    // roll back the surrounding @Transactional instead of being swallowed.
+    @Test
+    void permanentlyDeleteClient_auditWriteThrows_propagates() {
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID))
+                .thenReturn(Optional.of(client(1, "Root", null, "SOFT_DELETED")));
+        when(clientRepository.existsByParentIdAndStatusNot(1, "MERGED")).thenReturn(false);
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        assertThrows(RuntimeException.class,
+                () -> service.permanentlyDeleteClient(ADMIN_ID, WORKSPACE_ID, 1));
     }
 
     // ---- getTrashedClients / getClientDetail (D11) -------------------------------------------------
@@ -446,5 +719,67 @@ class ClientServiceImplTest {
             inOrder.verify(projectRepository).acquireAdvisoryLock(keyCaptor.capture());
             inOrder.verify(clientAdminService).createClient(anyString(), any(), anyString());
         }
+    }
+
+    // ---- P7 F3 / N11 — BIÊN của cửa sổ khôi phục ----------------------------------------------------
+
+    /**
+     * {@code hardDeleteAfter} ĐÚNG BẰNG "bây giờ" ⇒ <b>vẫn khôi phục được</b>.
+     *
+     * <p>Đây là mốc đáng giá nhất trong ba mốc: cổng viết là {@code hardDeleteAfter.isBefore(now)}, nên
+     * bằng nhau KHÔNG phải "đã hết hạn". Đó là một quyết định thật về hành vi — biên đóng hay mở — và
+     * trước lượt này không dòng nào ghim nó: đổi thành {@code !isAfter(now)} sẽ siết cửa sổ đi một
+     * khoảnh khắc mà không làm đỏ test nào.
+     */
+    @Test
+    void restoreIsStillAllowedWhenTheDeadlineEqualsNow() {
+        arrangeTrashedRoot(NOW);
+
+        assertDoesNotThrow(() -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
+        verify(clientAdminService).restoreSubtree(List.of(1));
+    }
+
+    /** Một giây TRƯỚC biên ⇒ còn khôi phục được. */
+    @Test
+    void restoreIsAllowedOneSecondBeforeTheDeadline() {
+        arrangeTrashedRoot(NOW.plusSeconds(1));
+
+        assertDoesNotThrow(() -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
+        verify(clientAdminService).restoreSubtree(List.of(1));
+    }
+
+    /**
+     * Một giây SAU biên ⇒ hết hạn.
+     *
+     * <p>{@code restoreClient_pastRestoreWindow_throws} đã kiểm nhánh này ở mốc "quá 1 ngày" — mốc đó
+     * xanh kể cả khi cổng bị lệch hàng giờ. Một giây là mốc duy nhất phân biệt được cổng đúng với cổng
+     * gần đúng.
+     */
+    @Test
+    void restoreIsRejectedOneSecondAfterTheDeadline() {
+        arrangeTrashedRoot(NOW.minusSeconds(1));
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
+        assertEquals(ErrorCode.CRM_CLIENT_RESTORE_WINDOW_EXPIRED, ex.getErrorCode());
+        verifyNoInteractions(clientAdminService);
+    }
+
+    /** {@code hardDeleteAfter == null} ⇒ không có cửa sổ nào để hết hạn. */
+    @Test
+    void restoreIsAllowedWhenThereIsNoDeadlineAtAll() {
+        arrangeTrashedRoot(null);
+
+        assertDoesNotThrow(() -> service.restoreClient(ADMIN_ID, WORKSPACE_ID, 1));
+        verify(clientAdminService).restoreSubtree(List.of(1));
+    }
+
+    /** Client gốc trong thùng rác, không cha, không trùng tên — chỉ còn cổng thời gian quyết định. */
+    private void arrangeTrashedRoot(LocalDateTime hardDeleteAfter) {
+        Client trashed = client(1, "Root", null, "SOFT_DELETED");
+        trashed.setHardDeleteAfter(hardDeleteAfter);
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(trashed));
+        when(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of());
     }
 }

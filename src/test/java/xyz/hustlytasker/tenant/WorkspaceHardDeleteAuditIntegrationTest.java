@@ -115,8 +115,9 @@ class WorkspaceHardDeleteAuditIntegrationTest {
     void aPreExistingAuditRowFromAnotherModuleAlsoSurvivesTheCascade() {
         Workspace doomed = newExpiredWorkspace();
         String workspaceId = doomed.getId();
+        String profileId = doomed.getProfileId();
         String payrollTargetId = "payroll-" + UUID.randomUUID();
-        auditLogService.record(workspaceId, null, "payroll.payment_confirmed", "Payroll", payrollTargetId);
+        auditLogService.record(workspaceId, profileId, null, "payroll.payment_confirmed", "Payroll", payrollTargetId);
         em.clear();
         assertNotNull(findAuditRow("payroll.payment_confirmed", payrollTargetId), "thiết lập test hỏng");
 
@@ -127,6 +128,11 @@ class WorkspaceHardDeleteAuditIntegrationTest {
         assertNotNull(row, "vết audit của payroll KHÔNG được biến mất cùng workspace — đây là toàn bộ mục đích của G6");
         assertNull(row.getWorkspaceId());
         assertEquals(payrollTargetId, row.getTargetId(), "vẫn đọc ra được nó nói về khoản chi nào");
+        // P7 D13 — profileId đứng NGOÀI cascade của V12, nên dòng sống sót giữ được nhiều ngữ cảnh
+        // hơn trước: mất workspace nhưng vẫn biết thuộc profile nào, tức vẫn đọc được qua đường
+        // profile-scoped mà P7 sắp dựng. Không phải tình cờ — xem V14 và checklist P7 §4A D13.
+        assertEquals(profileId, row.getProfileId(),
+                "profileId phải sống sót — nó là thứ DUY NHẤT còn nói được vết audit này thuộc về ai");
     }
 
     /**
@@ -144,13 +150,15 @@ class WorkspaceHardDeleteAuditIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(false).build());
         String targetId = "invoice-" + UUID.randomUUID();
 
-        auditLogService.record(alive.getId(), null, "finance.payment_recorded", "Payment", targetId);
+        auditLogService.record(alive.getId(), alive.getProfileId(), null, "finance.payment_recorded", "Payment", targetId);
         em.clear();
 
         AuditLog row = findAuditRow("finance.payment_recorded", targetId);
         assertNotNull(row);
         assertEquals(alive.getId(), row.getWorkspaceId(),
                 "lúc bình thường cột này PHẢI có giá trị — G6 không phải là 'thôi đừng ghi nữa'");
+        assertEquals(alive.getProfileId(), row.getProfileId(),
+                "P7 D11 — trục tenant thứ hai cũng phải được điền lúc bình thường, cùng lý do trên");
     }
 
     /**

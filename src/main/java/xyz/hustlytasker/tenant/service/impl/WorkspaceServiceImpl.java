@@ -243,7 +243,10 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             // F3: log đầy đủ TRƯỚC khi xoá — đây là thao tác không thể hoàn tác.
             AUDIT_LOG.info("event=WORKSPACE_HARD_DELETE workspaceId={} profileId={} name={} memberCount={}",
                     workspace.getId(), workspace.getProfileId(), workspace.getName(), memberCount);
-            recordHardDeleteAudit(workspace.getId(), memberCount);
+            // P7 D11/D13 — profileId đọc TRƯỚC khi xoá; sau khi xoá, workspace.getProfileId() vẫn còn
+            // trên object đã detach nhưng đọc ở đây là rõ ràng hơn, và V12 để workspaceId về null nên
+            // profileId là thứ DUY NHẤT còn nói được vết audit này thuộc về ai.
+            recordHardDeleteAudit(workspace.getId(), workspace.getProfileId(), memberCount);
 
             try {
                 // F2: xử lý Task mồ côi trước khi xóa Workspace (Rating dùng FK ON DELETE RESTRICT)
@@ -286,21 +289,33 @@ public class WorkspaceServiceImpl implements WorkspaceService {
      * <h3>Nguồn nào là CHUẨN</h3>
      * <b>Bảng {@code AuditLog} là nguồn chính thức.</b> Dòng {@code AUTH_AUDIT} ngay trên là bản sao dự
      * phòng có chủ đích, không phải một sự kiện độc lập: nó được giữ lại (không thay thế) vì nó còn mang
-     * {@code profileId}/{@code name}/{@code memberCount} — những thứ sẽ biến mất cùng hàng dữ liệu và
-     * {@code AuditLog} không có cột để chứa. Đếm hai dòng này là hai lần xoá là sai.
+     * {@code name}/{@code memberCount} — những thứ sẽ biến mất cùng hàng dữ liệu và {@code AuditLog}
+     * không có cột để chứa. Đếm hai dòng này là hai lần xoá là sai.
+     *
+     * <p><b>Cập nhật P7 (2026-09-03):</b> câu trên trước đây kể cả {@code profileId} vào danh sách
+     * "AuditLog không có cột để chứa". Không còn đúng — {@code V14__auditlog_profileid.sql} đã thêm cột
+     * đó và lượt ghi này điền nó. Vế SLF4J vẫn giữ nguyên vai trò dự phòng vì {@code name} và
+     * {@code memberCount} thì vẫn không có chỗ chứa.
      *
      * <h3>Best-effort, và vì sao</h3>
      * Một dòng audit không ghi được không được phép chặn cả lượt quét — cùng khuôn
      * "{@code auditLog.create ... best effort}" mà msg#53 của F14 đã vẽ và {@code finance} đã dùng. Dòng
      * SLF4J ở trên đã chạy xong trước khi tới đây, nên kể cả nhánh này hỏng vẫn còn một vết.
      *
+     * <p><b>P7 F1 — luật nào cho phép bọc ở đây.</b> Xem javadoc {@code AuditLogService}. Vế (a) SAI:
+     * hard-delete xoá cứng {@code Workspace}, mất vết trong dữ liệu. Chỗ này được bọc vì vế (b):
+     * {@code hardDeleteExpiredWorkspaces} KHÔNG có {@code @Transactional}, nên lệnh xoá đã commit trước
+     * khi tới đây và việc ném chỉ làm chết cả vòng quét của cron chứ không rollback được gì. ⚠️ Đây là
+     * chỗ thứ ba trong ba chỗ luật không bảo vệ được — nhưng là chỗ đỡ nhất, vì dòng SLF4J
+     * {@code AUTH_AUDIT} ngay trên là vết dự phòng thật (hai chỗ {@code finance} thì không có).
+     *
      * <p>{@code actorUserId = null}: cron không có người thực hiện. Đó chính là ý của chú thích
      * "{@code workspaceId SYSTEM khi cron}" trên class diagram, và cột đó vốn đã nullable
      * ({@code AuditLog_actorUserId_fkey} là {@code ON DELETE SET NULL} từ baseline).
      */
-    private void recordHardDeleteAudit(String workspaceId, int memberCount) {
+    private void recordHardDeleteAudit(String workspaceId, String profileId, int memberCount) {
         try {
-            tenantAuditPort.record(workspaceId, null, "workspace.hard_deleted", "Workspace", workspaceId);
+            tenantAuditPort.record(workspaceId, profileId, null, "workspace.hard_deleted", "Workspace", workspaceId);
         } catch (RuntimeException e) {
             log.error("Hard-delete audit row failed for workspace id={} (memberCount={}) — dòng "
                     + "AUTH_AUDIT ngay trước đó vẫn là vết dự phòng", workspaceId, memberCount, e);

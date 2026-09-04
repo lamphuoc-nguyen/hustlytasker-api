@@ -179,7 +179,7 @@ class PayrollBonusServiceImplTest {
         assertTrue(result.isEmpty());
         verify(monthlyBonusRepository, never()).save(any());
         verify(payrollLockRepository).save(argThat(l -> Boolean.TRUE.equals(l.getIsLocked())));
-        verify(auditLogService).record(eq(WORKSPACE_ID), eq(ADMIN_ID), eq("payroll.bonus_calculated"),
+        verify(auditLogService).record(eq(WORKSPACE_ID), eq("profile-1"), eq(ADMIN_ID), eq("payroll.bonus_calculated"),
                 eq("PayrollLock"), anyString());
     }
 
@@ -234,8 +234,26 @@ class PayrollBonusServiceImplTest {
         inOrder.verify(monthlyBonusRepository).save(any(MonthlyBonus.class));
         inOrder.verify(payrollLockRepository).save(argThat(l -> Boolean.TRUE.equals(l.getIsLocked())));
         inOrder.verify(monthlyRankRepository).backfillPayrollLockId(WORKSPACE_ID, 8, 2026, "lock-1");
-        inOrder.verify(auditLogService).record(eq(WORKSPACE_ID), eq(ADMIN_ID), eq("payroll.bonus_calculated"),
+        inOrder.verify(auditLogService).record(eq(WORKSPACE_ID), eq("profile-1"), eq(ADMIN_ID), eq("payroll.bonus_calculated"),
                 eq("PayrollLock"), eq("lock-1"));
+    }
+
+    // P7 F1 — bonus_calculated is recoverable (revert() undoes it), so its audit write is best-effort:
+    // a failure here must not roll back the lock/rank/bonus rows that already saved.
+    @Test
+    void calculate_auditWriteThrows_stillLocksCycle() {
+        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
+                .thenReturn(Optional.empty());
+        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection()))
+                .thenReturn(List.of(projection(EDITOR_1, BigDecimal.valueOf(1000), 3L)));
+        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID)).thenReturn(List.of());
+        when(bonusConfigRepository.findByProfileId("profile-1")).thenReturn(Optional.empty());
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        assertDoesNotThrow(() -> service.calculate(ADMIN_ID, WORKSPACE_ID));
+
+        verify(payrollLockRepository).save(argThat(l -> Boolean.TRUE.equals(l.getIsLocked())));
     }
 
     // Cluster 5 — revert deletes bonus+rank+lock (lock deletion IS the unlock) and audits.
@@ -247,7 +265,26 @@ class PayrollBonusServiceImplTest {
         inOrder.verify(monthlyBonusRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
         inOrder.verify(monthlyRankRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
         inOrder.verify(payrollLockRepository).deleteByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
-        inOrder.verify(auditLogService).record(WORKSPACE_ID, ADMIN_ID, "payroll.bonus_reverted", "Workspace", WORKSPACE_ID);
+        inOrder.verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.bonus_reverted", "Workspace", WORKSPACE_ID);
+    }
+
+    // P7 F1 — revert() ném khi audit hỏng, calculate() ngay trên thì KHÔNG. Cặp này ghim rằng ranh giới
+    // đi qua GIỮA hai method của cùng một service. Luật ở javadoc AuditLogService: revert xoá cứng ba
+    // bảng (bonus + rank + lock) nên chu kỳ trở lại trông y hệt chưa từng tính — mất vết — và nó nằm
+    // trong @Transactional ⇒ cả hai vế đúng ⇒ để ném. Đổi từ best-effort ngày 2026-09-03.
+    @Test
+    void revert_auditWriteThrows_propagatesSoTheThreeDeletesRollBack() {
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        assertThrows(RuntimeException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID));
+
+        // Cả ba lệnh xoá vẫn chạy trước khi audit ném — transaction là thứ hoàn tác chúng, không phải
+        // luồng điều khiển. Ghim cả ba: nếu ai đó chuyển một trong ba ra ngoài @Transactional sau này,
+        // hai cái còn lại rollback và cái đó thì không.
+        verify(monthlyBonusRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
+        verify(monthlyRankRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
+        verify(payrollLockRepository).deleteByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
     }
 
     // getLockStatus — no PayrollLock row for the cycle yet -> "unlocked" default shape, not an error.

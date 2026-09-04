@@ -112,9 +112,15 @@ class CrmClientLifecycleIntegrationTest {
                 .depositBalance(BigDecimal.ZERO).updatedAt(LocalDateTime.now()).build());
     }
 
-    // D8 (cascade) + D9 (single-row restore, NOT cascading) + D11 (getTrashedClients) end to end.
+    // D8 (cascade xuống) + P6 Giai đoạn B (cascade LÊN — Q-P6-2) + D11 (getTrashedClients) end to end.
+    //
+    // ⚠️ Test này từng mang tên `..._thenRestoreIsSingleRowOnly` và assert điều NGƯỢC LẠI, ghim F15 D9
+    // ("khôi phục một hàng, không cascade con"). Đổi 2026-09-04 vì diagram P6 msg#5/#8 vẽ
+    // `collectClientSubtreeIds(id, SOFT_DELETED)` + `updateMany` — hai diagram mâu thuẫn (finding P6-4),
+    // chủ dự án chốt theo P6 (Q-P6-2). Bản cũ đã được chạy lại và **thấy đỏ đúng ở dòng assert cuối**
+    // (`expected: <SOFT_DELETED> but was: <ACTIVE>`) trước khi sửa, chứ không phải sửa mù.
     @Test
-    void deleteClient_cascadesFullSubtree_thenRestoreIsSingleRowOnly() throws Exception {
+    void deleteClient_cascadesFullSubtree_thenRestoreBringsTheWholeSubtreeBack() throws Exception {
         Fixture f = newFixture("cascade");
         Client root = insertClient(f.profile().getId(), "Root", null);
         Client child = insertClient(f.profile().getId(), "Child", root.getId());
@@ -135,16 +141,86 @@ class CrmClientLifecycleIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         assertTrue(trashJson.contains("Root") && trashJson.contains("Child") && trashJson.contains("Grandchild"));
 
-        // D9 — restoring the root does NOT cascade back down; child/grandchild stay in the trash.
+        // P6 B — khôi phục node gốc kéo NGƯỢC lên cả cây: mọi hàng về ACTIVE, deletedAt/hardDeleteAfter
+        // sạch. Đây là nghịch đảo đúng nghĩa của lượt xoá ngay trên.
         mockMvc.perform(post("/api/v1/workspaces/" + f.workspace().getId() + "/crm/clients/" + root.getId() + "/restore")
                         .with(csrf()).header("Authorization", bearerFor(f.admin())))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
 
-        Client restoredRoot = clientRepository.findById(root.getId()).orElseThrow();
-        assertEquals("ACTIVE", restoredRoot.getStatus());
-        assertNull(restoredRoot.getDeletedAt());
-        assertEquals("SOFT_DELETED", clientRepository.findById(child.getId()).orElseThrow().getStatus(),
-                "restoreClient must not cascade to descendants (D9)");
+        for (Client c : List.of(root, child, grandchild)) {
+            Client restored = clientRepository.findById(c.getId()).orElseThrow();
+            assertEquals("ACTIVE", restored.getStatus(),
+                    "restoreClient phải kéo cả subtree lên, kể cả cấp cháu (P6 Q-P6-2)");
+            assertNull(restored.getDeletedAt(), "deletedAt phải được xoá cho MỌI hàng, không chỉ hàng gốc");
+            assertNull(restored.getHardDeleteAfter(), "hardDeleteAfter phải được xoá cho MỌI hàng");
+        }
+
+        // Và thùng rác phải rỗng thật sau đó — không còn hàng nào kẹt lại như bản một-hàng để lại.
+        String trashAfter = mockMvc.perform(get("/api/v1/workspaces/" + f.workspace().getId() + "/crm/clients/trash")
+                        .header("Authorization", bearerFor(f.admin())))
+                .andReturn().getResponse().getContentAsString();
+        assertTrue(!trashAfter.contains("Grandchild"), "thùng rác không được còn sót hàng nào của cây vừa khôi phục");
+    }
+
+    /**
+     * P6 B2 phép kiểm (2) — hai hàng SOFT_DELETED cùng tên, cùng parent, dựng bằng ĐÚNG các endpoint thật
+     * chứ không phải insert tay: tạo "Acme" → xoá → tạo "Acme" lần nữa → xoá. Guard trùng tên của
+     * `createClient` chỉ soi sibling ACTIVE nên bước 3 hợp lệ, và đó là lý do trạng thái này tồn tại được.
+     *
+     * <p>Khôi phục cây cha khi đó sẽ đưa cả hai lên ACTIVE cùng lúc. Ca này KHÔNG có lưới đỡ nào ở tầng DB:
+     * bảng `Client` không có unique index nào trên tên (kiểm V1__baseline.sql), nên nếu phép kiểm trong
+     * service thiếu thì dữ liệu hỏng đi thẳng vào bảng, im lặng.
+     *
+     * <p><b>B2c (P6-11, chốt 2026-09-04):</b> gốc vẫn về ACTIVE, <b>cả hai</b> "Acme" bị bỏ lại và được
+     * liệt kê trong response — không chặn cả lượt, và không chọn hộ ai thắng. Bản đầu của Giai đoạn B trả
+     * 400 cho ca này; đổi vì nó khoá vĩnh viễn cây đó mà người dùng không có đường tự gỡ.
+     */
+    @Test
+    void restoreClient_skipsBothTwinsButStillRestoresTheParent() throws Exception {
+        Fixture f = newFixture("dupintrash");
+        String ws = f.workspace().getId();
+        String auth = bearerFor(f.admin());
+        Client root = insertClient(f.profile().getId(), "Root", null);
+
+        // "Acme" #1 qua endpoint thật, rồi xoá.
+        String firstJson = mockMvc.perform(post("/api/v1/workspaces/" + ws + "/crm/clients")
+                        .with(csrf()).header("Authorization", auth)
+                        .contentType("application/json")
+                        .content("{\"name\":\"Acme\",\"parentId\":" + root.getId() + "}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        Integer firstId = com.jayway.jsonpath.JsonPath.read(firstJson, "$.data.id");
+        mockMvc.perform(delete("/api/v1/workspaces/" + ws + "/crm/clients/" + firstId)
+                .with(csrf()).header("Authorization", auth));
+
+        // "Acme" #2 — hợp lệ, vì guard chỉ nhìn sibling ACTIVE và #1 đã rời khỏi ACTIVE.
+        mockMvc.perform(post("/api/v1/workspaces/" + ws + "/crm/clients")
+                        .with(csrf()).header("Authorization", auth)
+                        .contentType("application/json")
+                        .content("{\"name\":\"Acme\",\"parentId\":" + root.getId() + "}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        mockMvc.perform(delete("/api/v1/workspaces/" + ws + "/crm/clients/" + root.getId())
+                .with(csrf()).header("Authorization", auth));
+
+        // Khôi phục cây cha ⇒ gốc về ACTIVE, hai "Acme" bị bỏ lại và được BÁO LẠI.
+        String restoreJson = mockMvc.perform(post("/api/v1/workspaces/" + ws + "/crm/clients/" + root.getId() + "/restore")
+                        .with(csrf()).header("Authorization", auth))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertEquals("ACTIVE", clientRepository.findById(root.getId()).orElseThrow().getStatus(),
+                "gốc phải về được ACTIVE — va chạm của hậu duệ không được khoá cả lượt (P6-11)");
+        assertEquals("SOFT_DELETED", clientRepository.findById(firstId).orElseThrow().getStatus(),
+                "CẢ HAI node trùng tên phải ở lại thùng rác — không chọn hộ ai thắng");
+
+        // Response phải NÓI RA phần bị bỏ; im lặng bỏ hàng mới là thứ nguy hiểm, không phải việc bỏ hàng.
+        List<Integer> skippedIds = com.jayway.jsonpath.JsonPath.read(restoreJson, "$.data.skipped[*].id");
+        assertEquals(2, skippedIds.size(), "cả hai bản Acme phải xuất hiện trong danh sách bị bỏ");
+        assertTrue(skippedIds.contains(firstId));
+        assertTrue(restoreJson.contains("DUPLICATE_NAME_WITHIN_TRASH"),
+                "lý do phải là mã máy đọc được, không phải một câu tiếng Việt dựng ở backend");
+        assertEquals(List.of(root.getId()),
+                com.jayway.jsonpath.JsonPath.read(restoreJson, "$.data.restoredIds"));
     }
 
     // D6 — permanentlyDeleteClient blocks while a non-MERGED child still exists, then succeeds once it's gone.

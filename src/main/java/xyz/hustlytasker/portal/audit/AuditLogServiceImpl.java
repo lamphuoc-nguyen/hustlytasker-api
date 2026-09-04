@@ -2,12 +2,17 @@ package xyz.hustlytasker.portal.audit;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
 
+/**
+ * P7 F1 (2026-09-03) — xem {@link #record} về {@code REQUIRES_NEW} và đánh đổi của nó.
+ */
 @Service
 @RequiredArgsConstructor
 public class AuditLogServiceImpl implements AuditLogService {
@@ -16,10 +21,45 @@ public class AuditLogServiceImpl implements AuditLogService {
     // F05 A9: Clock injectable, không LocalDateTime.now() trần (đúng bài học OPEN_ITEMS N11).
     private final Clock clock;
 
+    /**
+     * <h2>P7 F1 — vì sao {@code REQUIRES_NEW}, và nó đánh đổi cái gì</h2>
+     *
+     * <p><b>Vấn đề nó giải quyết ({@code P7-15}).</b> Trước lượt này method không có {@code @Transactional}
+     * nào, nên nó chạy trong transaction của CALLER. Với caller có {@code @Transactional} — 11 trong 15
+     * điểm ghi — {@code save()} chỉ đưa entity vào persistence context; câu INSERT chạy lúc <b>flush</b>,
+     * tức lúc commit, <b>SAU khi khối {@code try/catch} của caller đã đóng</b>. Nghĩa là lớp bảo vệ
+     * "audit hỏng không được làm hỏng nghiệp vụ" mà {@code finance} và {@code tenant} đang dùng
+     * <b>không thể hoạt động</b> ở 11 chỗ kia, dù có viết y hệt.
+     *
+     * <p>Sự tương ứng lúc phát hiện là hoàn hảo và đáng nhớ: <b>4 chỗ đã bọc = đúng 4 chỗ nằm NGOÀI
+     * transaction; 11 chỗ chưa bọc = đúng 11 chỗ nằm TRONG transaction.</b> Không javadoc nào ở
+     * {@code crm}/{@code payroll}/{@code sharelink} nhắc tới transaction — khuôn code này lan theo
+     * <i>chỗ lỗi tình cờ phát ra ngay</i>, không theo chỗ cần.
+     *
+     * <p>{@code REQUIRES_NEW} tạm treo transaction của caller và chạy lượt ghi audit trong một transaction
+     * VẬT LÝ riêng. INSERT commit (hoặc hỏng) <b>ngay tại lời gọi này</b>, nên {@code try/catch} của caller
+     * bắt được thật.
+     *
+     * <p><b>ĐÁNH ĐỔI, quyết định của chủ dự án 2026-09-03:</b> dòng audit commit độc lập, nên nếu giao dịch
+     * nghiệp vụ <b>rollback vì lý do khác</b> sau lời gọi này, dòng audit <b>vẫn ở lại</b> — nhật ký sẽ có
+     * một dòng cho một hành động chưa từng xảy ra. Chủ dự án chọn kiểu sai này thay vì kiểu sai ngược lại
+     * (<i>thiếu dòng cho việc đã làm</i>, và tệ hơn: nghiệp vụ bị chặn chỉ vì nhật ký không ghi được).
+     * Test {@code auditRowSurvivesARollbackOfTheCallersTransaction} ghim CHÍNH đánh đổi này để nó không
+     * bị ai đó "sửa" như một bug.
+     *
+     * <p>⚠️ {@code REQUIRES_NEW} giữ HAI connection cùng lúc (của caller đang treo + của chính nó) trong
+     * suốt lời gọi. Với pool mặc định của Hikari điều đó an toàn ở tải hiện tại, nhưng nó là một ràng buộc
+     * mới về pool — ghi ra để lần nào có ai chỉnh {@code spring.datasource.hikari.maximum-pool-size} thì
+     * biết là có thứ phụ thuộc vào nó.
+     */
     @Override
-    public void record(String workspaceId, String actorUserId, String action, String targetType, String targetId) {
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void record(String workspaceId, String profileId, String actorUserId,
+                       String action, String targetType, String targetId) {
         auditLogRepository.save(AuditLog.builder()
                 .workspaceId(workspaceId)
+                // P7 D11 — trục tenant thứ hai. Nullable có chủ ý; xem javadoc AuditLogService.
+                .profileId(profileId)
                 .actorUserId(actorUserId)
                 .action(action)
                 .targetType(targetType)

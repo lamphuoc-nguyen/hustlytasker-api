@@ -132,7 +132,7 @@ class PaymentServiceImplTest {
 
         assertNull(response.getInvoiceId());
         verifyNoInteractions(invoiceRepository);
-        verify(auditLogService).record(WORKSPACE_ID, ADMIN_ID, "finance.payment_recorded", "Payment", "payment-1");
+        verify(auditLogService).record(WORKSPACE_ID, PROFILE_ID, ADMIN_ID, "finance.payment_recorded", "Payment", "payment-1");
     }
 
     // msg#50 opt resolves + msg#52 opt resolves — invoice found -> status flips to PAID.
@@ -179,14 +179,14 @@ class PaymentServiceImplTest {
                 baseRequest().invoiceId("inv-1").build()));
 
         assertNotNull(response.getId());
-        verify(auditLogService).record(anyString(), anyString(), anyString(), anyString(), anyString());
+        verify(auditLogService).record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
     }
 
     // msg#53 best-effort — an audit write failure must NOT roll back or fail the whole call.
     @Test
     void recordPayment_auditWriteThrows_stillReturnsSuccessResponse() {
         doThrow(new RuntimeException("audit down")).when(auditLogService)
-                .record(anyString(), anyString(), anyString(), anyString(), anyString());
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
 
         PaymentResponse response = assertDoesNotThrow(
                 () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, baseRequest().build()));
@@ -214,7 +214,7 @@ class PaymentServiceImplTest {
         service.deletePayment(ADMIN_ID, WORKSPACE_ID, "p-1");
 
         verify(paymentRepository).delete(payment);
-        verify(auditLogService).record(WORKSPACE_ID, ADMIN_ID, "finance.payment_deleted", "Payment", "p-1");
+        verify(auditLogService).record(WORKSPACE_ID, PROFILE_ID, ADMIN_ID, "finance.payment_deleted", "Payment", "p-1");
     }
 
     @Test
@@ -223,7 +223,7 @@ class PaymentServiceImplTest {
                 .amount(BigDecimal.TEN).paidAt(LocalDateTime.now()).build();
         when(paymentRepository.findByIdAndWorkspaceId("p-1", WORKSPACE_ID)).thenReturn(Optional.of(payment));
         doThrow(new RuntimeException("audit down")).when(auditLogService)
-                .record(anyString(), anyString(), anyString(), anyString(), anyString());
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
 
         assertDoesNotThrow(() -> service.deletePayment(ADMIN_ID, WORKSPACE_ID, "p-1"));
         verify(paymentRepository).delete(payment);

@@ -91,6 +91,11 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
                         StaffCommentResponse.fromEntity(c, reactionsByComment.getOrDefault(c.getId(), Map.of()))))
                 .collect(Collectors.toCollection(java.util.ArrayList::new));
 
+        // ⚠️ P7 F2 (2026-09-03) — câu này LUÔN trả về rỗng, và đó là giới hạn ĐÃ BIẾT chứ không phải bug.
+        // Không điểm ghi audit nào trong 15 điểm hiện có dùng targetType = "Task"; tám giá trị đang được
+        // ghi là BillingProfile/BonusConfig/Client/ClientShareLink/Payment/Payroll/PayrollLock/Workspace.
+        // Chủ dự án đã chốt GIỮ NGUYÊN: thêm writer "Task" là thêm dữ liệu người dùng thấy trên feed,
+        // thuộc loại §1.1 phải có quyết định sản phẩm. Xem HISTORY_CODE_REVIEWS §13.1 (P7-1).
         List<AuditLog> events = auditLogRepository.findByWorkspaceIdAndTargetTypeAndTargetIdOrderByCreatedAtAsc(
                 ctx.task().getWorkspaceId(), AUDIT_TARGET_TYPE_TASK, taskId);
         events.stream()

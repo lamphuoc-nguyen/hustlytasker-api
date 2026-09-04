@@ -29,11 +29,12 @@ public interface TenantAuditPort {
 
     /**
      * Ghi một dòng {@code AuditLog}. Tham số khớp 1-1 với {@code AuditLogService.record}, kể cả
-     * {@code workspaceId} nullable.
+     * {@code workspaceId} và {@code profileId} nullable (P7 D12 — chữ ký lên 6 tham số cùng lượt).
      *
      * <p><b>Best-effort là trách nhiệm của CALLER, không phải của adapter.</b> Adapter không nuốt
      * exception — nó chỉ uỷ quyền. Caller (cron hard-delete) tự bọc try/catch, vì ở đó mới biết
      * "một dòng audit hỏng không được phép chặn cả lượt quét", còn ở đây thì không.
      */
-    void record(String workspaceId, String actorUserId, String action, String targetType, String targetId);
+    void record(String workspaceId, String profileId, String actorUserId,
+                String action, String targetType, String targetId);
 }
