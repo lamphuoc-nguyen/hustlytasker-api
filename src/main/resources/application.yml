@@ -5,8 +5,33 @@ spring:
     allow-bean-definition-overriding: true
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:local}
+  servlet:
+    multipart:
+      # P8 F1a — MẶC ĐỊNH CỦA SPRING LÀ 1 MB. Không đặt hai dòng này thì giới hạn thật là 1 MB
+      # chứ không phải con số mà bốn endpoint upload công bố (4/5/10 MB tuỳ loại ảnh), và người
+      # dùng bị từ chối ở một ngưỡng không khớp bất kỳ thông điệp nào họ đọc được.
+      # 10 MB = biến thể LỚN NHẤT (avatar, banner). Trần riêng của từng loại được áp trong
+      # ImageMagickMediaService — xem ImageVariant, bốn con số đều khác nhau.
+      max-file-size: 10MB
+      # Bằng max-file-size + chỗ cho phần thân multipart còn lại (boundary, tên trường).
+      max-request-size: 12MB
 
 app:
+  # P8 Giai đoạn F — kho ảnh công khai + công cụ xử lý ảnh. Tách khỏi app.review.r2 có chủ đích:
+  # bucket của F06 chứa BẢN GỐC riêng tư, bucket này chứa ảnh công khai ai cũng đọc được.
+  media:
+    mock: ${MEDIA_MOCK:true}
+    image-magick-binary: ${IMAGE_MAGICK_BINARY:magick}
+    max-pixels: ${MEDIA_MAX_PIXELS:50000000}
+    max-concurrent-processing: ${MEDIA_MAX_CONCURRENT:2}
+    process-timeout-seconds: ${MEDIA_PROCESS_TIMEOUT:20}
+    r2:
+      account-id: ${MEDIA_R2_ACCOUNT_ID:}
+      access-key-id: ${MEDIA_R2_ACCESS_KEY_ID:}
+      secret-access-key: ${MEDIA_R2_SECRET_ACCESS_KEY:}
+      bucket: ${MEDIA_R2_BUCKET:hustly-public}
+      public-base-url: ${MEDIA_R2_PUBLIC_BASE_URL:}
+
   jwt:
     # KHÔNG đặt default ở đây: mọi profile phải tự cung cấp JWT_SECRET của riêng mình
     # (xem application-local.yml cho dev). Một default dùng chung, đã commit vào git,

@@ -16,6 +16,8 @@ import xyz.hustlytasker.tenant.dto.request.CreateProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.SelectProfileRequest;
+import xyz.hustlytasker.tenant.dto.request.UpdateProfileSettingsRequest;
+import xyz.hustlytasker.tenant.dto.response.ProfileSettingsResponse;
 import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileAccessRequestResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
@@ -122,6 +124,68 @@ public class ProfileController {
     ) {
         ProfileResponse response = profileService.restoreProfile(userId, profileId);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/{profileId}/settings")
+    @Operation(summary = "D1: Xem settings của Profile (bất kỳ vai nào có ProfileAccess) — kèm callerRole để client biết có sửa được không")
+    public ResponseEntity<ApiResponse<ProfileSettingsResponse>> getProfileSettings(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        ProfileSettingsResponse response = profileService.getProfileSettings(userId, profileId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/{profileId}/settings")
+    @Operation(
+            summary = "D2: Sửa settings của Profile (CHỈ OWNER) — name / bannerUrl / logoUrl / portalAccent",
+            description = """
+                    Ngữ nghĩa MERGE, không ghi đè: trường KHÔNG có trong JSON sẽ không bị đụng tới,
+                    còn trường gửi lên null tường minh thì bị xoá. Khác hẳn PATCH /api/v1/users/me
+                    (Giai đoạn B) vốn ghi đè mọi trường mỗi lượt — đừng suy cái này ra cái kia.
+
+                    portalAccent nằm trong cột jsonb `settings` và được merge THEO KHOÁ: mọi khoá
+                    khác trong đó được giữ nguyên. Giá trị phải là #RGB hoặc #RRGGBB; gửi giá trị
+                    sai định dạng (kể cả chuỗi rỗng) sẽ XOÁ khoá này thay vì báo lỗi — đó là cách
+                    "quay về màu mặc định" của hệ cũ, không phải thiếu sót.
+
+                    Thân request rỗng (không trường nào) trả lỗi 1233 chứ không phải 200.""")
+    public ResponseEntity<ApiResponse<ProfileSettingsResponse>> updateProfileSettings(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestBody UpdateProfileSettingsRequest request
+    ) {
+        ProfileSettingsResponse response = profileService.updateProfileSettings(userId, profileId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping(value = "/{profileId}/banner", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(
+            summary = "F1: Đổi ảnh banner của Profile (CHỈ OWNER, multipart)",
+            description = """
+                    Banner là ảnh CHỮ NHẬT 1500x500 — khác avatar/logo vốn vuông 512x512. Ảnh được
+                    xoay theo EXIF, cắt canh giữa cho vừa khung rồi chuyển webp ở phía server.
+                    Tối đa 10MB.""")
+    public ResponseEntity<ApiResponse<ProfileSettingsResponse>> updateProfileBanner(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(
+                profileService.updateProfileBanner(userId, profileId, file)));
+    }
+
+    @PostMapping(value = "/{profileId}/logo", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(
+            summary = "F1: Đổi logo của Profile (CHỈ OWNER, multipart)",
+            description = "512x512, cắt canh giữa, webp. Tối đa 5MB — trần riêng, thấp hơn avatar/banner.")
+    public ResponseEntity<ApiResponse<ProfileSettingsResponse>> updateProfileLogo(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(
+                profileService.updateProfileLogo(userId, profileId, file)));
     }
 
     @GetMapping("/{profileId}/workspaces")

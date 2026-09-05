@@ -2,6 +2,8 @@ package xyz.hustlytasker.tenant.service;
 
 import xyz.hustlytasker.tenant.dto.request.CreateProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.request.UpdateProfileSettingsRequest;
+import xyz.hustlytasker.tenant.dto.response.ProfileSettingsResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileTrashResponse;
@@ -93,5 +95,37 @@ public interface ProfileService {
 
     // B4: roster của Profile (dựa trên ProfileAccess — nguồn sự thật cho "ai có quyền vào Profile này",
     // không phải aggregate WorkspaceMember, xem giải thích trong F03_MEMBERSHIP_INVITE_CHECKLIST.md A4/B4).
+    /**
+     * P8 D1 - doc phan "settings" cua mot Profile. Guard: <b>bat ky vai nao</b> (he cu chi doi co
+     * {@code ProfileAccess}, {@code profile-actions.ts:318-319}) - chinh vi the response mang theo
+     * {@code callerRole} de client tu biet co duoc sua hay khong.
+     */
+    ProfileSettingsResponse getProfileSettings(String userId, String profileId);
+
+    /**
+     * P8 D2 - sua {@code name} / {@code bannerUrl} / {@code logoUrl} / khoa {@code portalAccent}
+     * trong jsonb {@code settings}. Guard: <b>chi {@code OWNER}</b> (state diagram nguyen van
+     * "chi OWNER"; he cu {@code profile-actions.ts:357-358}).
+     *
+     * <p>⚠️ Ngu nghia <b>MERGE</b>, khong ghi de - truong vang mat trong JSON thi khong bi dung toi.
+     * Xem javadoc {@code UpdateProfileSettingsRequest} cho co che phan biet "vang mat" voi "null
+     * tuong minh", va vi sao no nguoc voi {@code PATCH /api/v1/users/me} cua Giai doan B.
+     */
+    ProfileSettingsResponse updateProfileSettings(String userId, String profileId,
+                                                  UpdateProfileSettingsRequest request);
+
+    /**
+     * P8 F1/F2 — đổi ảnh banner của Profile. Guard <b>{@code OWNER}</b>, cùng mức
+     * {@link #updateProfileSettings} (hệ cũ {@code upload-actions.ts:214-216} cũng đòi OWNER).
+     *
+     * <p>⚠️ Banner là ảnh CHỮ NHẬT 1500×500, không phải vuông — xem {@code ImageVariant}.
+     */
+    ProfileSettingsResponse updateProfileBanner(String userId, String profileId,
+                                                org.springframework.web.multipart.MultipartFile file);
+
+    /** P8 F1/F2 — đổi logo của Profile (512×512, tối đa 5MB). Guard <b>{@code OWNER}</b>. */
+    ProfileSettingsResponse updateProfileLogo(String userId, String profileId,
+                                              org.springframework.web.multipart.MultipartFile file);
+
     List<ProfileMemberResponse> getProfileMembers(String userId, String profileId);
 }

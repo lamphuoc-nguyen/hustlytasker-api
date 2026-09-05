@@ -19,6 +19,13 @@ public class RateLimitService {
     private static final int SIGNUP_IP_LIMIT_PER_HOUR = 5;
     private static final int SIGNUP_EMAIL_LIMIT_PER_HOUR = 3;
     private static final int PROFILE_CREATE_LIMIT_PER_HOUR = 10;
+    // P8 D11 (Giai đoạn C) — SUY RA, diagram không vẽ con số nào cho changePassword.
+    // Mối đe doạ không phải "đoán mật khẩu mới" mà là đoán **mật khẩu HIỆN TẠI**: người gọi đã có
+    // session hợp lệ (máy mở khoá bỏ quên, session mượn), và đoán trúng mật khẩu hiện tại cho phép
+    // họ đổi nó — bump sessionVersion + thu hồi session ⇒ khoá chính chủ ra khỏi mọi thiết bị.
+    // Login có trần 10/phút; ở đây chọn 10/GIỜ vì đổi mật khẩu là thao tác hiếm (không ai đổi quá
+    // 10 lần một giờ một cách chính đáng) nên trần chặt hơn hẳn mà không cản người dùng thật.
+    private static final int PASSWORD_CHANGE_LIMIT_PER_HOUR = 10;
     private static final int WORKSPACE_CREATE_LIMIT_PER_HOUR = 20;
     private static final int INVITE_CALLER_LIMIT_PER_HOUR = 40;
     private static final int INVITE_TARGET_LIMIT_PER_DAY = 5;
@@ -116,6 +123,20 @@ public class RateLimitService {
 
     public boolean isProfileCreateAllowed(String userId) {
         return checkRateLimit("ratelimit:profile:create:" + userId, PROFILE_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    /**
+     * P8 C7 — trần cho {@code POST /api/v1/users/me/password}, đếm theo NGƯỜI GỌI.
+     *
+     * <p>Đếm theo {@code userId} chứ không theo IP là có chủ đích: người gọi đã xác thực, nên
+     * {@code userId} là trục định danh chắc chắn hơn IP (đổi IP không thoát được trần, và một văn
+     * phòng NAT chung IP không làm phiền nhau). Cùng khuôn {@code isProfileCreateAllowed}.
+     *
+     * <p>⚠️ Bộ đếm tăng cho MỌI lượt gọi, kể cả lượt sai mật khẩu hiện tại — đó chính là điều làm nó
+     * chặn được dò mật khẩu. Đừng "sửa" thành chỉ đếm lượt thành công.
+     */
+    public boolean isPasswordChangeAllowed(String userId) {
+        return checkRateLimit("ratelimit:password:change:" + userId, PASSWORD_CHANGE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     public boolean isWorkspaceCreateAllowed(String userId) {
