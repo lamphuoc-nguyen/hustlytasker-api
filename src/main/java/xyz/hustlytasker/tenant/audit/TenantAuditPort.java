@@ -21,8 +21,16 @@ package xyz.hustlytasker.tenant.audit;
  * <p>Nguyên tắc A1 (F05) vẫn nguyên vẹn: {@code tenant} KHÔNG ghi vào bảng của {@code portal} — nó
  * gọi qua một cổng hẹp, và người thật sự chạy câu {@code INSERT} vẫn là {@code portal}.
  *
- * <p><b>Có đúng MỘT caller</b>: {@code WorkspaceServiceImpl.hardDeleteExpiredWorkspaces}. Nếu
- * {@code tenant} cần ghi thêm loại audit khác, thêm ý nghĩa vào đây — đừng mở
+ * <p><b>Caller (cập nhật 2026-09-04, P6 Giai đoạn C — trước đó câu này ghi "có đúng MỘT"):</b>
+ * <ul>
+ *   <li>{@code WorkspaceServiceImpl.hardDeleteExpiredWorkspaces} → {@code workspace.hard_deleted}
+ *       — <b>bọc</b> vì P7 F1 vế (b) (cron không {@code @Transactional}), kèm dòng SLF4J dự phòng.</li>
+ *   <li>{@code ProfileServiceImpl.recordProfileAudit} → {@code profile.soft_deleted} /
+ *       {@code profile.restored} — <b>bọc</b> vì vế (a) (hàng {@code Profile} còn nguyên,
+ *       {@code deletedAt}/{@code status} tự kể). Đây là hai action đầu tiên của {@code tenant} đi
+ *       trục {@code profileId} với {@code workspaceId = null}, thứ {@code V14} (P7) mở đường.</li>
+ * </ul>
+ * Nếu {@code tenant} cần ghi thêm loại audit khác, thêm ý nghĩa vào đây — đừng mở
  * {@code portal::entity}/{@code portal::repository} cho {@code tenant}.
  */
 public interface TenantAuditPort {

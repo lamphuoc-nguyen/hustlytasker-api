@@ -336,15 +336,43 @@ public class WorkspaceCrudIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals(WorkspaceStatus.SOFT_DELETED, unchanged.getStatus());
     }
 
-    // D5: only Profile OWNER sees the trash listing, ADMIN of the same Profile is rejected.
+    // ⚠️ LUẬT NÀY ĐÃ ĐỔI 2026-09-05 (P6 H9, chủ dự án chốt `Q7`/`P6-22`).
+    //
+    // Luật CŨ (F02 D5): "chỉ Profile OWNER thấy thùng rác Workspace; ADMIN của cùng Profile bị 403".
+    // Luật MỚI: thùng rác Workspace theo quyền sở hữu WORKSPACE — caller thấy đúng những workspace mình
+    // là WorkspaceRole.OWNER, tức đúng những cái `restoreWorkspace` cho phép mình khôi phục.
+    //
+    // Vì sao đổi: `deleteWorkspace`/`restoreWorkspace` vốn đòi WorkspaceRole.OWNER, còn đường LIỆT KÊ này
+    // đòi ProfileRole.OWNER — hai vai không bao nhau, nên người xoá được thì không nhìn thấy còn người
+    // nhìn thấy thì không khôi phục được (`P6-22`).
+    //
+    // Test này đã được CHẠY và THẤY ĐỎ (`expected:<403> but was:<200>`) trước khi viết lại — không sửa mù
+    // một test đang ghim hành vi đã ship. Nay nó ghim luật mới: không sở hữu workspace nào thì danh sách
+    // RỖNG (200), không phải 403 — vì tới đây caller đã chứng minh có quyền vào Profile.
     @Test
-    void getWorkspaceTrash_asProfileAdmin_returnsForbidden() throws Exception {
+    void getWorkspaceTrash_asProfileAdminOwningNoWorkspace_returnsEmptyList() throws Exception {
         User admin = newUser("d5_admin_" + UUID.randomUUID());
         Profile profile = profileRepository.save(Profile.builder().name("D5Profile").build());
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        // Một workspace trong thùng rác mà admin này KHÔNG sở hữu — nó phải không hiện ra.
+        workspaceRepository.saveAndFlush(Workspace.builder()
+                .name("D5Trashed").profileId(profile.getId()).status(WorkspaceStatus.SOFT_DELETED)
+                .deletedAt(LocalDateTime.now().minusDays(1)).build());
 
         mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/workspaces/trash")
                         .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    // Nửa còn lại của luật mới: người KHÔNG có quyền vào Profile vẫn bị 403 generic (chặn dò profileId).
+    @Test
+    void getWorkspaceTrash_withNoAccessToTheProfile_returnsForbidden() throws Exception {
+        User outsider = newUser("d5_outsider_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("D5Outsider").build());
+
+        mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/workspaces/trash")
+                        .header("Authorization", bearerFor(outsider)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(1102));
     }
