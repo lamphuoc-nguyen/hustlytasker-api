@@ -20,6 +20,7 @@ import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileAccessRequestResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileResponse;
+import xyz.hustlytasker.tenant.dto.response.ProfileTrashResponse;
 import xyz.hustlytasker.tenant.dto.response.SelectProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceInvitationResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
@@ -84,6 +85,42 @@ public class ProfileController {
             cookieUtil.setAccessTokenCookie(httpResponse, response.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), httpRequest.isSecure());
         }
 
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    // ── P6 Giai đoạn C · thùng rác Profile ────────────────────────────────────────────────────────
+    //
+    // ⚠️ THỨ TỰ KHAI BÁO Ở ĐÂY KHÔNG PHẢI TÌNH CỜ: `/trash` là một segment tĩnh và phải đứng trước mọi
+    // route `/{profileId}/...`. Spring ưu tiên pattern tĩnh hơn pattern có biến nên nó vẫn đúng nếu đảo,
+    // nhưng để cạnh nhau thì người sau đọc một lần là thấy — và không ai vô tình thêm
+    // `GET /{profileId}` nuốt mất nó.
+
+    @GetMapping("/trash")
+    @Operation(summary = "C6: Thùng rác Profile — mọi Profile SOFT_DELETED mà user hiện tại là OWNER, kèm hạn khôi phục")
+    public ResponseEntity<ApiResponse<List<ProfileTrashResponse>>> getMyTrashedProfiles(
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        List<ProfileTrashResponse> response = profileService.getMyTrashedProfiles(userId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @DeleteMapping("/{profileId}")
+    @Operation(summary = "C2: Xoá mềm Profile (chỉ OWNER) — vào thùng rác 30 ngày, idempotent, KHÔNG xoá theo Workspace/Task nào")
+    public ResponseEntity<ApiResponse<Void>> deleteProfile(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        profileService.deleteProfile(userId, profileId);
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @PostMapping("/{profileId}/restore")
+    @Operation(summary = "C5: Khôi phục Profile từ thùng rác (chỉ OWNER, trong 30 ngày kể từ lúc xoá)")
+    public ResponseEntity<ApiResponse<ProfileResponse>> restoreProfile(
+            @PathVariable String profileId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        ProfileResponse response = profileService.restoreProfile(userId, profileId);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

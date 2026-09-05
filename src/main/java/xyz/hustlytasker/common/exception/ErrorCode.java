@@ -484,7 +484,57 @@ public enum ErrorCode {
     // khẩu mà trả 404 giống hệt link bịa thì chính người có mật khẩu cũng không biết phải làm gì.
     // Đây đúng là cách F08 phân biệt SHARE_PASSWORD_REQUIRED (1161) khỏi SHARE_UNAVAILABLE.
     PORTAL_PASSPHRASE_REQUIRED(1222, "Link này yêu cầu mật khẩu", HttpStatus.UNAUTHORIZED),
-    PORTAL_PASSPHRASE_INCORRECT(1223, "Mật khẩu không đúng", HttpStatus.FORBIDDEN);
+    PORTAL_PASSPHRASE_INCORRECT(1223, "Mật khẩu không đúng", HttpStatus.FORBIDDEN),
+
+    // Lỗi P6 Giai đoạn C · lane Profile (thùng rác Profile) — bắt đầu từ 1224. Nguyên tắc D4 của
+    // P6_TRASH_RESTORE_CHECKLIST: KHÔNG mint mã mới cho thứ đã có mã. Cụ thể, bốn thứ sau dùng LẠI mã cũ:
+    // "không có ProfileAccess" / "role thấp hơn OWNER" ⇒ PROFILE_ACCESS_DENIED (1102, qua
+    // ProfileAccessService.verifyAccess); "profileId không tồn tại" ⇒ cũng 1102 (chặn dò UUID, không
+    // phân biệt với "không có quyền" — B4/C2 của F02). Bốn mã dưới đây là bốn điều kiện THẬT SỰ mới.
+    //
+    // Đối xứng có chủ đích với cặp CRM_CLIENT_NOT_SOFT_DELETED (1218) /
+    // CRM_CLIENT_RESTORE_WINDOW_EXPIRED (1219) — cùng hai cổng, cùng cửa sổ 30 ngày, chỉ khác entity.
+    PROFILE_NOT_SOFT_DELETED(1224, "Profile này không nằm trong thùng rác", HttpStatus.BAD_REQUEST),
+    PROFILE_RESTORE_WINDOW_EXPIRED(1225, "Đã quá hạn khôi phục Profile", HttpStatus.BAD_REQUEST),
+
+    // C3 — guard "profile cuối cùng". SUY RA từ F02 landing-workspace, KHÔNG có trên diagram P6: xoá
+    // profile cuối cùng của một user để lại một tài khoản đăng nhập được nhưng không vào được đâu, và
+    // claim activeProfileId trong JWT đang cầm trỏ vào một profile trong thùng rác.
+    PROFILE_LAST_ACTIVE(1226, "Không thể xoá Profile cuối cùng của bạn", HttpStatus.BAD_REQUEST),
+
+    // C8 — một profile trong thùng rác KHÔNG dùng được: không tạo workspace, không select, không landing,
+    // không xin cross-team. Mã RIÊNG chứ không gộp vào PROFILE_ACCESS_DENIED (1102) vì để tới được câu
+    // này người gọi ĐÃ có ProfileAccess hợp lệ — không còn gì để giấu, và một OWNER bị 403 "không có
+    // quyền" trên chính profile mình vừa xoá thì không cách nào đoán ra là phải bấm Khôi phục. Cùng lý lẽ
+    // ngoại lệ mà PORTAL_PASSPHRASE_REQUIRED (1222) ngay trên đã viết ra.
+    PROFILE_SOFT_DELETED(1227, "Profile này đang nằm trong thùng rác", HttpStatus.BAD_REQUEST),
+
+    // Lỗi P6 Giai đoạn E · lane Review (thùng rác review) — bắt đầu từ 1228. Nguyên tắc D4 giữ nguyên:
+    // "item không tồn tại" và "item thuộc workspace khác" đều dùng LẠI REVIEW_ACCESS_DENIED (1144) —
+    // hai trường hợp đó BẮT BUỘC không phân biệt được (javadoc ReviewAccessGuard, tầng "vào theo id của
+    // tài nguyên review"); "workspace trong thùng rác" dùng lại WORKSPACE_NOT_ACTIVE; "không phải thành
+    // viên" dùng lại WORKSPACE_ACCESS_DENIED. Chỉ đúng MỘT điều kiện là mới.
+    //
+    // ⚠️ KHÔNG tái dùng NOTIFICATION_CURSOR_INVALID (1195) dù nghĩa gần như trùng: tên mã là một phần
+    // hợp đồng mà client đọc, và một endpoint review trả về mã mang chữ NOTIFICATION là thứ người tích
+    // hợp phải đoán. Cùng lý lẽ F12 đã mint 1195 thay vì gộp vào VALIDATION_ERROR.
+    REVIEW_TRASH_CURSOR_INVALID(1228, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+
+    // 1229 — vá một lỗ mà chính Giai đoạn E vừa mở ra, tìm thấy khi build Giai đoạn F (`P6-19`).
+    // Thư mục gốc của workspace là HẠ TẦNG, không phải nội dung người dùng: `ReviewFolderPathResolver
+    // .ensureRootFolder` tra nó bằng `findBySystemKey`, câu này KHÔNG lọc `deletedAt`. Bỏ root vào thùng
+    // rác ⇒ mọi upload sau đó rơi vào một folder đã xoá, và KHÔNG dựng lại được cái mới vì
+    // `ReviewFolder_systemKey_key` là UNIQUE TOÀN CỤC. Không có endpoint nào tự gỡ được.
+    REVIEW_TRASH_SYSTEM_FOLDER(1229, "Không thể xoá thư mục hệ thống của workspace", HttpStatus.BAD_REQUEST),
+
+    // 1230 — Giai đoạn F. Hai partial unique index (`review_folder_name_per_parent` V1:3630,
+    // `review_asset_name_per_folder` V1:3623) đều loại hàng đã xoá mềm ra, nên trong lúc một mục nằm
+    // trong thùng rác thì tên của nó được tái dùng — và lượt khôi phục đẩy nó TRỞ LẠI tập còn sống.
+    // Cùng hình dạng `F02-1` của `restoreWorkspace`, và xử lý theo đúng tiền lệ đó: cả lượt hỏng, báo rõ.
+    // Phương án "khôi phục một phần + trả `skipped[]`" (khuôn `P6-11`/B2c của lane Client) là một quyết
+    // định sản phẩm, chưa hỏi — xem `P6-21`.
+    REVIEW_TRASH_RESTORE_NAME_CONFLICT(1230, "Không thể khôi phục: đã có mục trùng tên ở vị trí cũ",
+            HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

@@ -17,11 +17,13 @@ import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.entity.ProfileStatus;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
@@ -46,6 +48,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private static final int RESTORE_WINDOW_DAYS = 30;
 
     private final ProfileAccessRepository profileAccessRepository;
+    /** P6 C8 — chỉ để gate status của Profile trong getLanding. */
+    private final ProfileRepository profileRepository;
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceAccessService workspaceAccessService;
@@ -62,6 +66,15 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         // Cùng nguyên tắc chống dò UUID như B4/C2: không phân biệt "profile không tồn tại" và "không có quyền".
         ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
+
+        // P6 C8 (2026-09-04) — landing của một Profile trong thùng rác. Call site này không đi qua
+        // ProfileAccessService.verifyAccess (nó cần chính đối tượng ProfileAccess để đọc role, và nhánh
+        // CLIENT rẽ trước mọi thứ khác), nên gate status kiểm tại chỗ, SAU lần kiểm quyền ở trên.
+        // Đây là đường mà client gọi ngay sau selectProfile — bỏ sót nó thì gate ở selectProfile chỉ
+        // đẩy vấn đề lùi đúng một request.
+        if (!profileRepository.existsByIdAndStatus(profileId, ProfileStatus.ACTIVE)) {
+            throw new AppException(ErrorCode.PROFILE_SOFT_DELETED);
+        }
 
         if (access.getRole() == ProfileRole.CLIENT) {
             List<Workspace> newest = workspaceRepository.findByProfileIdAndStatusOrderByCreatedAtDesc(profileId, WorkspaceStatus.ACTIVE);
@@ -109,6 +122,18 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         // Idempotent: xoá lại 1 workspace đã SOFT_DELETED không làm gì thêm (không reset lại cửa sổ 30 ngày).
         if (workspace.getStatus() == WorkspaceStatus.SOFT_DELETED) {
             return;
+        }
+
+        // P6 C11 (2026-09-05) — workspace đang SUSPENDED vì Profile của nó nằm trong thùng rác thì KHÔNG
+        // bỏ vào thùng rác được. Hai lý do, lý do thứ hai mới là lý do thật:
+        //   1. người dùng không nhìn thấy nó ở đâu cả (mọi listing lọc ACTIVE hoặc SOFT_DELETED), nên
+        //      đây là một đường không ai đi qua bằng UI;
+        //   2. nếu cho phép, hàng đó rời khỏi tập SUSPENDED và `restoreProfile` sẽ KHÔNG kéo nó lại —
+        //      tức một thao tác vô hình biến một workspace "tạm ẩn" thành "mất khi khôi phục Profile",
+        //      và nó lại rơi đúng vào tầm quét của cron hard-delete.
+        // Khôi phục Profile trước, rồi mới xoá workspace.
+        if (workspace.getStatus() == WorkspaceStatus.SUSPENDED) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
 
         LocalDateTime now = LocalDateTime.now();
