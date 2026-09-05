@@ -2,11 +2,13 @@ package xyz.hustlytasker.user.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
+import xyz.hustlytasker.user.dto.request.UpdateMyProfileRequest;
 import xyz.hustlytasker.user.dto.response.UserPublicResponse;
 import xyz.hustlytasker.user.dto.response.UserResponse;
 import xyz.hustlytasker.user.entity.User;
@@ -25,6 +27,67 @@ public class UserController {
     public ResponseEntity<ApiResponse<UserResponse>> getCurrentUser(@AuthenticationPrincipal(expression = "user") User user) {
         UserResponse responseData = UserResponse.fromEntity(user);
         return ResponseEntity.ok(ApiResponse.success(responseData));
+    }
+
+    @PatchMapping("/me")
+    @Operation(
+            summary = "Cập nhật hồ sơ cá nhân của chính mình (nickname, số điện thoại)",
+            description = """
+                    P8 · updateProfile. Chỉ sửa được hồ sơ của CHÍNH người đang đăng nhập — thân
+                    request không có trường định danh người dùng nào, nên không có tham số để trỏ
+                    sang tài khoản khác (chống IDOR, msg#4 của sequence diagram).
+
+                    Ngữ nghĩa GHI ĐÈ, không phải merge: trường gửi thiếu hoặc gửi chuỗi rỗng sẽ XOÁ
+                    giá trị đang có — giữ đúng hành vi hệ cũ. Email và username KHÔNG sửa được ở
+                    đây; đổi email phải đi luồng xác thực OTP riêng. Thông tin ngân hàng
+                    (paymentBankName / paymentAccountNum) chỉ ĐỌC được qua GET /me và được ghi cùng
+                    lượt tải ảnh QR, không phải ở endpoint này.""")
+    public ResponseEntity<ApiResponse<UserResponse>> updateCurrentUser(
+            @AuthenticationPrincipal(expression = "user") User user,
+            @Valid @RequestBody UpdateMyProfileRequest request) {
+        // `user.getId()` lấy từ SecurityContext (JwtAuthenticationFilter đã load từ DB và đã kiểm
+        // khoá tài khoản + sessionVersion). KHÔNG có userId nào đến từ thân request — D3.
+        User updated = userService.updateMyProfile(user.getId(), request);
+        return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
+    }
+
+    @PostMapping(value = "/me/avatar", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(
+            summary = "F1: Đổi ảnh đại diện của chính mình (multipart)",
+            description = """
+                    Ảnh được xoay theo EXIF, cắt vuông canh giữa về 512x512 và chuyển sang webp ở
+                    phía server, rồi đẩy lên kho ảnh công khai. Trả về hồ sơ đã cập nhật.
+
+                    Tối đa 10MB. Định dạng nhận: JPG/PNG/WebP/HEIC/AVIF. Ảnh có số điểm ảnh quá lớn
+                    bị từ chối trước khi giải nén (chống bom giải nén).""")
+    public ResponseEntity<ApiResponse<UserResponse>> updateAvatar(
+            @AuthenticationPrincipal(expression = "user") User user,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file
+    ) {
+        User updated = userService.updateAvatar(user.getId(), file);
+        return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
+    }
+
+    @PostMapping(value = "/me/payment-qr", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(
+            summary = "F1: Đổi ảnh QR nhận tiền + tên ngân hàng + số tài khoản (multipart, ghi CÙNG lượt)",
+            description = """
+                    Ba giá trị này đi chung MỘT lượt ghi có chủ đích: hệ cũ chỉ có đúng một đường ghi
+                    cho cả ba, và người dùng nhập chúng trong cùng một form. Tách ra sẽ tạo được
+                    trạng thái mà ảnh QR và số tài khoản hiển thị không khớp nhau — trên đúng màn
+                    hình để người khác chuyển tiền vào.
+
+                    Ảnh QR dùng tham số RIÊNG so với avatar: tối đa 4MB, thu vừa 800x800 (không phóng
+                    to, không cắt) và nén lossless — một mã QR bị cắt hoặc mất nét là mã không quét
+                    được.""")
+    public ResponseEntity<ApiResponse<UserResponse>> updatePaymentQr(
+            @AuthenticationPrincipal(expression = "user") User user,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file,
+            @RequestParam(value = "bankName", required = false) String bankName,
+            @RequestParam(value = "accountNum", required = false) String accountNum
+    ) {
+        User updated = userService.updatePaymentQr(user.getId(), file, bankName, accountNum);
+        return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
     }
 
     @GetMapping("/{username}")
