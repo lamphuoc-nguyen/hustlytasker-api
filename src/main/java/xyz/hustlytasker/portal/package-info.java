@@ -88,12 +88,25 @@
                 "tenant::audit",
                 "user::entity",
                 "user::repository",
+                // P8 Giai đoạn B (2026-09-05) — cạnh MỚI, cùng khuôn `tenant::audit` ngay trên và
+                // cùng lý do: hai dòng ngay trước đã tạo cạnh `portal -> user` từ F11, nên
+                // `user -> portal::audit` sẽ ĐÓNG VÒNG. `user` khai port `UserAuditPort`, `portal`
+                // implement (`portal.audit.UserAuditPortAdapter`). Cạnh này cùng chiều với hai
+                // dòng trên, không vòng nào bị đóng.
+                "user::audit",
                 "notification::entity",
                 "notification::repository",
                 "review::entity",
                 "review::repository",
                 "review::storage",
                 "auth::service",
+                // P8 Giai đoạn C (2026-09-05) — cạnh MỚI, port audit thứ BA (sau `tenant::audit` và
+                // `user::audit` ở trên). Cùng lý do: dòng ngay trên đã tạo cạnh `portal -> auth`, nên
+                // `auth -> portal::audit` sẽ ĐÓNG VÒNG. `auth` khai `AuthAuditPort`, `portal`
+                // implement (`portal.audit.AuthAuditPortAdapter`).
+                // ⚠️ Ba dòng `*::audit` trong danh sách này giống hệt nhau về mục đích — nếu cần cái
+                // thứ TƯ, hãy nâng interface lên `common` thay vì chép tiếp. Xem javadoc AuthAuditPort.
+                "auth::audit",
                 "common::entity",
                 "common::exception",
                 "common::dto-response",
