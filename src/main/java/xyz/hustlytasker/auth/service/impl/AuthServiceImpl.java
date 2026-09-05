@@ -15,6 +15,8 @@ import xyz.hustlytasker.auth.service.AuthMetrics;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.auth.audit.AuthAuditPort;
+import xyz.hustlytasker.auth.dto.request.ChangePasswordRequest;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.user.dto.response.UserResponse;
@@ -51,6 +53,7 @@ public class AuthServiceImpl implements AuthService {
     private final RateLimitService rateLimitService;
     private final EmailService emailService;
     private final AuthMetrics authMetrics;
+    private final AuthAuditPort authAuditPort;
 
     // F01-11: bỏ danh sách trắng ký tự ở lớp cuối ([A-Za-z\d@$!%*?&]{8,}) — nó khoá charset
     // của CẢ password, không chỉ yêu cầu "có ít nhất 1 ký tự đặc biệt". Hệ quả: một passphrase
@@ -495,6 +498,118 @@ public class AuthServiceImpl implements AuthService {
         emailService.sendPasswordChangedNotification(user.getEmail());
 
         AUDIT_LOG.info("event=PASSWORD_RESET userId={} ip=unknown", user.getId()); // Without HttpServletRequest, IP is unknown here unless passed from controller
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <h2>Thu tu cac buoc KHONG tuy tien</h2>
+     * Thu hoi session phai xay ra <b>TRUOC</b> khi tao session moi cho chinh nguoi goi. Dao lai thi
+     * {@code revokeAllByUserId} se thu hoi luon cai vua tao, va nguoi vua doi mat khau bi da ra ngay
+     * luot goi ke tiep — mot loi ma moi test "doi mat khau tra ve 200" deu xanh, chi lo o request
+     * SAU do. Do la ly do {@code C10} bat buoc test tich hop di hai luot request that.
+     *
+     * <h2>Vi sao phai thu hoi session, khong chi bump {@code sessionVersion}</h2>
+     * He cu chi bump {@code sessionVersion} ({@code profile-actions.ts:587-594}) vi no khong co bang
+     * session — cookie JWT la tat ca. Repo nay thi CO: {@code Session} luu refresh token. Bump
+     * {@code sessionVersion} giet moi <i>access</i> token dang song, nhung mot thiet bi khac con giu
+     * <i>refresh</i> token hop le chi can goi {@code /refresh} la nhan access token moi mang
+     * {@code sessionVersion} MOI — va di tiep nhu chua co gi xay ra. Nghia la neu thieu dong thu hoi,
+     * loi hua "doi mat khau thi da cac thiet bi khac" sai mot cach im lang: dung o tang JWT va sai o
+     * tang refresh. {@code resetPassword} ngay tren da thu hoi vi cung ly do (D8: mot khuon, khong
+     * phai hai co che).
+     *
+     * <h2>C8 — KHONG co nhanh impersonation, va co y khong dung san cho cam</h2>
+     * ⚠️ Sequence msg#17 ve mot nhanh chan doi mat khau khi dang o phien impersonation
+     * ({@code profile-actions.ts:549-554}, "AUDIT R14"): principal cua phien la NAN NHAN bi dong vai,
+     * nen ham nay se doi mat khau cua HO — chiem tai khoan im lang, va hieu luc con song lau hon TTL
+     * cua phien impersonation. {@code P5 · Impersonation} hien <b>0 file</b> nen guard khong co gi de
+     * hoi, va chu du an chot (a) 2026-09-04: build phan con lai, ghi no nhanh nay thanh
+     * {@code OPEN_ITEMS} <b>H22</b>, kich hoat = <i>ngay P5 viet dong code dau tien</i>.
+     *
+     * <p>Co y <b>KHONG</b> dung san mot {@code isImpersonating()} tra {@code false} cung: mot guard
+     * luon xanh la guard khong test duoc, va no con te hon viec khong co gi — nguoi doc sau se thay
+     * lop bao ve "da co" roi khong kiem lai. Dung hinh dang {@code P7-15}.
+     *
+     * <h2>Khong gui email "mat khau da doi"</h2>
+     * {@code resetPassword} co goi {@code sendPasswordChangedNotification}; ham nay KHONG, va do la
+     * theo he cu ({@code profile-actions.ts:535-610} khong gui thu). Ly do hop ly: luong reset la
+     * luong cong khai nen la thu do la canh bao cho chu tai khoan rang ai do vua dung email cua ho;
+     * o day nguoi doi da dang nhap va dang nhin man hinh. Them thu = doi hanh vi nguoi dung (§1.1),
+     * nen neu muon thi phai la quyet dinh tuong minh, khong phai "cho dong bo".
+     */
+    @Override
+    @Transactional
+    public AuthResponse changePassword(String callerUserId, ChangePasswordRequest request,
+                                       ClientType clientType, String ipAddress, String userAgent) {
+        // C7 / D11 — tran dem theo nguoi goi, tang cho MOI luot ke ca luot sai mat khau hien tai.
+        if (!rateLimitService.isPasswordChangeAllowed(callerUserId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+
+        User user = userService.findById(callerUserId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        // C2 / D9 — tai khoan Google chua tung co mat khau: khong co "mat khau hien tai" de so.
+        // Thong diep nguyen van he cu, xem ErrorCode.PASSWORD_NOT_SET_GOOGLE_ACCOUNT.
+        if (user.getPassword() == null) {
+            throw new AppException(ErrorCode.PASSWORD_NOT_SET_GOOGLE_ACCOUNT);
+        }
+
+        // C3 — kiem mat khau hien tai TRUOC khi cham chinh sach mat khau moi, cung thu tu he cu.
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
+            AUDIT_LOG.info("event=PASSWORD_CHANGE_FAILED userId={} ip={} reason=current_password_mismatch",
+                    callerUserId, ipAddress);
+            throw new AppException(ErrorCode.PASSWORD_CURRENT_INCORRECT);
+        }
+
+        // C4 — TAI DUNG validator cua F01-11, khong viet ban thu hai.
+        validatePasswordPolicy(request.getNewPassword());
+
+        // Cung guard resetPassword da co: mat khau moi khong duoc trung mat khau dang dung. O day
+        // guard nay CHAC CHAN chay duoc (khac resetPassword, noi `password` co the null) vi nhanh
+        // null da bi chan o tren.
+        if (passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
+            throw new AppException(ErrorCode.PASSWORD_ALREADY_USED);
+        }
+
+        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        // C6 — dau vet con lai trong du lieu sau thao tac. He cu KHONG dat cot nay (no chi ghi
+        // password + sessionVersion); day la SUY RA, cung khuon resetPassword. No cung chinh la ve
+        // (a) cua luat P7 F1 — thu cho phep dong audit ben duoi duoc BOC thay vi de tran.
+        user.setLastPasswordChangedAt(LocalDateTime.now());
+        // C5 — giet moi access token dang song cua tai khoan nay.
+        user.setSessionVersion(user.getSessionVersion() + 1);
+        userService.save(user);
+
+        // C5 — va giet moi refresh token, neu khong thiet bi khac chi can /refresh la quay lai.
+        // PHAI dung truoc createSessionAndGenerateTokens — xem javadoc tren.
+        sessionRepository.revokeAllByUserId(user.getId(), LocalDateTime.now());
+
+        recordPasswordChangedAudit(callerUserId);
+        AUDIT_LOG.info("event=PASSWORD_CHANGED userId={} ip={}", callerUserId, ipAddress);
+
+        // msg#24 — cap lai credential cho chinh nguoi vua doi, de ho khong bi da ra.
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent);
+    }
+
+    /**
+     * C9 / D10 — dong {@code AuditLog} cho {@code auth.password_changed}.
+     *
+     * <p><b>BOC try/catch — luat P7 F1 ve (a).</b> Hang {@code User} con nguyen sau thao tac va
+     * {@code lastPasswordChangedAt} vua duoc dat chinh la vet, nen mat mot dong audit khong lam mat
+     * dau. Ve (b) thoa (caller {@code @Transactional}) — nhung luat doi CA HAI moi duoc de tran.
+     *
+     * <p>⚠️ Ca hai truc tenant {@code null} — xem javadoc {@link AuthAuditPort}. Va luu y dong
+     * {@code AUDIT_LOG} SLF4J ngay canh call site KHONG phai ban sao thua: no la vet du phong khi
+     * INSERT hong, cung cach {@code workspace.hard_deleted} cua cron da lam.
+     */
+    private void recordPasswordChangedAudit(String userId) {
+        try {
+            authAuditPort.record(null, null, userId, "auth.password_changed", "User", userId);
+        } catch (RuntimeException e) {
+            log.warn("auth.password_changed audit_write_failed userId={}", userId, e);
+        }
     }
 
     @Override

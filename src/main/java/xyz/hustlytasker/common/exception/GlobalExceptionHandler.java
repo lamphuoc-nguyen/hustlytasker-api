@@ -31,6 +31,31 @@ public class GlobalExceptionHandler {
                         .build());
     }
 
+    /**
+     * P8 F1b — file vượt {@code spring.servlet.multipart.max-file-size}.
+     *
+     * <p>⚠️ Exception này được ném từ <b>NGOÀI</b> controller: Spring/Tomcat phát hiện lúc parse
+     * multipart, trước khi method nào của ứng dụng chạy. Không bắt ở đây thì nó rơi vào
+     * {@code handleUncaught} bên dưới và người dùng nhận <b>500</b> cho một thao tác hoàn toàn bình
+     * thường (chọn nhầm ảnh to). Đây đúng là cái bẫy mà mục F1b của checklist đã cảnh báo trước.
+     *
+     * <p>Trả cùng mã {@code IMAGE_INVALID_OR_TOO_LARGE} (1242) với cổng kiểm dung lượng bên trong
+     * {@code MediaService}: với người dùng thì "ảnh quá lớn" là một chuyện, dù nó bị chặn ở tầng
+     * nào — hai mã khác nhau cho cùng một nguyên nhân chỉ làm client phải xử lý hai nhánh.
+     */
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMaxUploadSizeExceeded(
+            org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+        ErrorCode errorCode = ErrorCode.IMAGE_INVALID_OR_TOO_LARGE;
+        log.warn("Upload vượt giới hạn multipart: {}", ex.getMessage());
+        return ResponseEntity
+                .status(errorCode.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(errorCode.getCode())
+                        .message(errorCode.getMessage())
+                        .build());
+    }
+
     // 2. Xử lý lỗi Validate Data (khi dùng @Valid ở DTO)
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationExceptions(MethodArgumentNotValidException ex) {

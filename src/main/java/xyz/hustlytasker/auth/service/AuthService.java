@@ -26,4 +26,24 @@ public interface AuthService {
     VerifyOtpResponse verifyOtp(VerifyOtpRequest request);
 
     void resetPassword(ResetPasswordRequest request);
+
+    /**
+     * P8 Giai đoạn C — người đang đăng nhập tự đổi mật khẩu của CHÍNH mình.
+     *
+     * <p>⚠️ Phân biệt với {@link #resetPassword}: cái kia là luồng CÔNG KHAI (quên mật khẩu → OTP qua
+     * email → exchange token), người gọi chưa đăng nhập và chứng minh quyền sở hữu bằng email. Cái
+     * này đòi người gọi đã đăng nhập và chứng minh bằng <b>mật khẩu hiện tại</b>. Hai luồng dùng chung
+     * phần lõi (đặt hash mới, bump {@code sessionVersion}, thu hồi session) nhưng khác nhau ở đầu vào
+     * lẫn ở kết cục: {@code resetPassword} để người dùng đăng nhập lại, còn hàm này <b>cấp lại
+     * credential ngay</b> để chính người vừa đổi không bị đá ra.
+     *
+     * @param callerUserId từ {@code SecurityContext}, KHÔNG từ thân request (D3 / msg#4 — xem javadoc
+     *                     {@code ChangePasswordRequest} cho hai lỗ mà hệ cũ đã trả giá ở đúng chỗ này).
+     * @param clientType   quyết định session mới thuộc loại nào; caller web truyền {@code WEB}.
+     * @return {@code AuthResponse} chứa access + refresh token MỚI. Bắt buộc phải trả, không được
+     *         {@code void}: lượt đổi mật khẩu vừa bump {@code sessionVersion} nên access token mà
+     *         người gọi vừa dùng để gọi API này <b>đã chết ngay khi hàm trả về</b>.
+     */
+    AuthResponse changePassword(String callerUserId, ChangePasswordRequest request,
+                                ClientType clientType, String ipAddress, String userAgent);
 }

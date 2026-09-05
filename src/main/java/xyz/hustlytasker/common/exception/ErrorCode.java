@@ -534,7 +534,72 @@ public enum ErrorCode {
     // Phương án "khôi phục một phần + trả `skipped[]`" (khuôn `P6-11`/B2c của lane Client) là một quyết
     // định sản phẩm, chưa hỏi — xem `P6-21`.
     REVIEW_TRASH_RESTORE_NAME_CONFLICT(1230, "Không thể khôi phục: đã có mục trùng tên ở vị trí cũ",
-            HttpStatus.BAD_REQUEST);
+            HttpStatus.BAD_REQUEST),
+
+    // Lỗi P8 Giai đoạn C · changePassword — bắt đầu từ 1231. ⚠️ Checklist P8 mục C3 ghi "bắt đầu 1224",
+    // rồi lượt Giai đoạn B sửa thành "1230" — CẢ HAI đều đã hết hạn lúc đọc tới: P6 Giai đoạn C/E lấy
+    // 1224-1229 và Giai đoạn F lấy 1230 ngay dòng trên. Đây là lần thứ hai một con số "mã trống tiếp
+    // theo" viết trong tài liệu bị tiêu mất trước khi ai đó dùng nó ⇒ luật: ĐỌC file này, đừng đọc
+    // checklist.
+    //
+    // Cả hai mã dưới đều mang thông điệp NGUYÊN VĂN của hệ cũ (D9 — "đây là chữ người dùng đọc").
+    // Không diễn đạt lại, kể cả khi câu nghe dài.
+
+    // Cố ý TÁCH khỏi INVALID_CREDENTIALS (1003, "Email/tên đăng nhập hoặc mật khẩu không chính xác"):
+    // 1003 là câu của màn hình đăng nhập và mơ hồ CÓ CHỦ ĐÍCH (chống oracle dò email tồn tại). Ở đây
+    // người gọi đã đăng nhập rồi — danh tính không còn là bí mật cần bảo vệ — nên câu mơ hồ chỉ làm
+    // người dùng đoán xem mình gõ sai ô nào. Hệ cũ cũng tách (`profile-actions.ts:573`).
+    PASSWORD_CURRENT_INCORRECT(1231, "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST),
+
+    // Tài khoản Google chưa từng có mật khẩu ⇒ không có "mật khẩu hiện tại" để so. Thông điệp phải
+    // CHỈ ĐƯỜNG, không chỉ từ chối: người dùng không tự biết rằng luồng "Quên mật khẩu" là cách đặt
+    // mật khẩu LẦN ĐẦU cho tài khoản OAuth. Nguyên văn `profile-actions.ts:567`.
+    PASSWORD_NOT_SET_GOOGLE_ACCOUNT(1232,
+            "Tài khoản này đăng nhập bằng Google. Dùng \"Quên mật khẩu\" để đặt mật khẩu lần đầu.",
+            HttpStatus.BAD_REQUEST),
+
+    // Loi P8 Giai doan D - updateProfileSettings - 1233. Nguyen van he cu
+    // (`profile-actions.ts:386`). Mot PATCH khong mang truong nao la LOI chu khong phai no-op im
+    // lang: client gui than rong gan nhu luon la bug phia client (quen serialize form), va tra 200
+    // se lam no trong nhu da luu thanh cong.
+    PROFILE_SETTINGS_NO_CHANGES(1233, "Không có thay đổi nào.", HttpStatus.BAD_REQUEST),
+
+    // 1234/1235 — hai thông điệp nguyên văn hệ cũ (`profile-actions.ts:363-364`). KHÔNG dùng
+    // bean validation (@NotBlank/@Size) cho hai luật này: `UpdateProfileSettingsRequest` phải phân
+    // biệt "vắng mặt" với "null tường minh" nên nó không thể mang @NotBlank — một trường vắng mặt
+    // sẽ bị @NotBlank chặn oan. Luật vì thế nằm trong service, sau khi biết trường có được gửi hay
+    // không, và cần mã lỗi riêng để giữ đúng chữ người dùng đọc.
+    PROFILE_NAME_REQUIRED(1234, "Tên Profile không được để trống.", HttpStatus.BAD_REQUEST),
+    PROFILE_NAME_TOO_LONG(1235, "Tên Profile không được quá 50 ký tự.", HttpStatus.BAD_REQUEST),
+
+    // Loi P8 Giai doan E - tag library - 1236..1240. Kiem ErrorCode.java truoc khi mint tiep.
+    //
+    // ⚠️ Thong diep cua 5 ma nay la TIENG ANH, va do la nguyen van he cu
+    // (`tag-actions.ts:70,71,84,109,163`). He cu khong nhat quan ngon ngu: cac luong Profile/mat khau
+    // viet tieng Viet, rieng tag-actions viet tieng Anh. §1.1 noi giu chu nguoi dung doc, khong dien
+    // dat lai - nen giu nguyen ca su khong nhat quan do. Doi sang tieng Viet la mot quyet dinh SAN
+    // PHAM (dong bo ngon ngu toan he), phai lam mot luot cho tat ca, khong lam len trong mot giai doan.
+    //
+    // ⚠️ Diagram msg#32 gop hai dieu kien thanh MOT nhanh alt: "Da dat gioi han 15 tags hoac Tag da
+    // ton tai". He cu tra ve HAI thong diep RIENG (`tag-actions.ts:75` va `:83`). Giu hai ma rieng:
+    // gop lai se bat nguoi dung doan xem ho vuong cai nao. Xem `P8-16`.
+    TAG_LIMIT_REACHED(1236, "Đã đạt giới hạn 15 tags", HttpStatus.BAD_REQUEST),
+    TAG_ALREADY_EXISTS(1237, "Tag đã tồn tại", HttpStatus.BAD_REQUEST),
+    TAG_NAME_EMPTY(1238, "Tag name cannot be empty", HttpStatus.BAD_REQUEST),
+    TAG_NAME_TOO_LONG(1239, "Tag name too long (max 30 chars)", HttpStatus.BAD_REQUEST),
+    TAG_NOT_FOUND(1240, "Tag not found", HttpStatus.NOT_FOUND),
+    TAG_NOT_OWNED(1241, "Invalid tag IDs: some tags do not belong to you", HttpStatus.FORBIDDEN),
+
+    // Loi P8 Giai doan F - upload anh - 1242/1243. Thong diep nguyen van msg#6 va msg#8 cua
+    // sequence diagram, cung la thong diep he cu tra ve.
+    //
+    // ⚠️ MOT ma cho CA HAI dieu kien "sai dinh dang" va "qua dung luong" - do la diagram noi
+    // (msg#6 gop chung mot nhanh alt) VA he cu noi (`upload-actions.ts` tra cung mot cau cho ca
+    // hai). Khac han cap TAG_LIMIT_REACHED/TAG_ALREADY_EXISTS o Giai doan E, noi diagram gop nhung
+    // he cu TACH - o do lay theo he cu, o day he cu cung gop. Nguon su that la HE CU, khong phai
+    // mot quy tac chung ve "nen gop hay nen tach".
+    IMAGE_INVALID_OR_TOO_LARGE(1242, "Định dạng không hỗ trợ hoặc quá 10MB", HttpStatus.BAD_REQUEST),
+    IMAGE_PROCESSING_FAILED(1243, "Không xử lý được ảnh", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
