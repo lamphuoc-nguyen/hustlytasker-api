@@ -7,6 +7,8 @@ import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.crm.entity.Project;
 
+import java.util.List;
+
 /**
  * F15 Giai đoạn B — {@code createProject} (D3: zero sequence coverage) chưa được build, nên repository
  * này cố ý chưa có method tuỳ biến nào ngoài {@link JpaRepository}'s sẵn có — thêm method trước khi có một
@@ -37,4 +39,23 @@ public interface ProjectRepository extends JpaRepository<Project, Integer> {
             "được resolve qua clientRepository.findByIdAndProfileId (profile là ranh giới đúng) trước khi " +
             "gọi tới đây, cùng lý do WorkspaceMemberRepository's profileId-scoped queries.")
     java.util.List<Project> findByClientId(Integer clientId);
+
+    /**
+     * P4 {@code E1} ({@code analytics}) — tên dự án cho một nhúm id, hiển thị trên màn "Hồ sơ vi
+     * phạm". Projection chứ không {@link Project}: caller ở module khác chỉ cần đúng hai cột, và
+     * {@code crm::repository} mở ra là để phục vụ đúng lượt đọc này chứ không phải để giao entity.
+     */
+    @CrossWorkspaceQuery("Tập id đến từ Task.projectId của những task ĐÃ lọc theo workspaceId của "
+            + "người gọi, nên trục tenant đã được kẹp một tầng trên. Không tự lọc Project.workspaceId "
+            + "ở đây là CÓ CHỦ ĐÍCH: cột đó nullable với ON DELETE SET NULL (xem javadoc Project), nên "
+            + "một dự án từng thuộc workspace đã bị xoá sẽ có workspaceId null và biến mất khỏi màn "
+            + "hình — hệ cũ vẫn hiện tên nó, và mất một cái tên trên UI không đổi lại được gì về an "
+            + "toàn khi id vốn đã do phía server chọn ra.")
+    List<IdNameProjection> findByIdIn(java.util.Collection<Integer> ids);
+
+    interface IdNameProjection {
+        Integer getId();
+
+        String getName();
+    }
 }

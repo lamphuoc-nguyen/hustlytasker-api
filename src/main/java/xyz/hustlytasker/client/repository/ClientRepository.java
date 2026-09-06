@@ -95,4 +95,21 @@ public interface ClientRepository extends JpaRepository<Client, Integer> {
     @Transactional
     @Query("UPDATE Client c SET c.depositBalance = c.depositBalance + :amount WHERE c.id = :clientId")
     void incrementDepositBalance(@Param("clientId") Integer clientId, @Param("amount") BigDecimal amount);
+
+    /**
+     * P4 {@code E1} ({@code analytics}) — tên khách hàng cho một nhúm id, dùng hiển thị trên màn "Hồ
+     * sơ vi phạm". Projection chứ không {@code Client}: caller ở module khác chỉ cần đúng hai cột.
+     *
+     * <p><b>Không lọc tenant, và điều đó an toàn ở ĐÂY vì lý do cụ thể</b>: tập id truyền vào được
+     * lấy ra từ {@code Task.clientId} của những task đã được lọc theo {@code workspaceId} của người
+     * gọi, nên không có id nào lọt vào từ phía client. Một caller tương lai lấy id từ thân request
+     * <b>không được</b> dùng method này — dùng {@link #findByIdAndProfileId}.
+     */
+    List<IdNameProjection> findByIdIn(java.util.Collection<Integer> ids);
+
+    interface IdNameProjection {
+        Integer getId();
+
+        String getName();
+    }
 }

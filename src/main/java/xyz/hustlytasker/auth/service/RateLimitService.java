@@ -97,6 +97,15 @@ public class RateLimitService {
     // isPortalGateAllowed (per-IP) đã có sẵn — chưa được gọi ở ClientShareLinkAuthServiceImpl (Giai đoạn C
     // của F15 nối dây), nhưng method cần tồn tại trước để không chặn việc đó.
     private static final int PORTAL_SHARE_TOKEN_LIMIT_PER_MINUTE = 2000;
+    // P4 B6 — xem javadoc isPresenceHeartbeatAllowed cho lý lẽ của con số 30 (nhịp thật là 2/phút
+    // MỖI TAB, nên trần phải chừa chỗ cho nhiều tab mà vẫn chặn được vòng lặp hỏng).
+    private static final int PRESENCE_HEARTBEAT_LIMIT_PER_MINUTE = 30;
+    // P4 Giai đoạn C6 — cooldown làm mới bảng vàng, con số lấy nguyên văn từ hệ cũ
+    // (RefreshLeaderboardButton: 30 giây phía client). Xem javadoc isLeaderboardRefreshAllowed.
+    private static final int LEADERBOARD_REFRESH_COOLDOWN_SECONDS = 30;
+    // P4 F4 — trần của POST /api/v1/analytics/events, đếm theo SỐ SỰ KIỆN chứ không theo số request.
+    // Xem javadoc isEventTrackingAllowed cho lý lẽ của con số 600.
+    private static final int EVENT_TRACKING_LIMIT_PER_MINUTE = 600;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -594,6 +603,76 @@ public class RateLimitService {
     public boolean isPortalShareTokenAllowed(String tokenHash) {
         return checkRateLimit("ratelimit:portal:share-token:" + tokenHash,
                 PORTAL_SHARE_TOKEN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    /**
+     * P4 {@code B6}/{@code D6} (Giai đoạn B) — SUY RA, diagram không vẽ trần nào.
+     *
+     * <p>Đây là endpoint <b>người dùng thật gọi 30 giây một lần</b> và mỗi lượt là một upsert. Không
+     * có trần thì một client hỏng (một vòng lặp mất kiểm soát, một tab treo retry) đủ sức làm ngập DB
+     * trên VPS 2 GB, và guard duy nhất trước nó chỉ là "đã đăng nhập".
+     *
+     * <p><b>30/phút/user</b>, không phải 2: nhịp thật là 2/phút <i>mỗi tab</i>, và người dùng mở
+     * nhiều tab là chuyện bình thường. 30 cho ~15 tab chạy song song mà vẫn chặn đứng một vòng lặp
+     * (thứ tạo ra hàng trăm lượt/phút). Key theo {@code userId} — trần thuộc về người, không phải IP:
+     * cả một văn phòng ngồi sau một IP là bình thường.
+     *
+     * <p>⚠️ <b>{@code checkRateLimit} fail CLOSED.</b> Redis chết ⇒ heartbeat trả 429 ⇒ bảng "đang
+     * online" trống dần rồi rỗng. Với các control chống brute-force thì fail-closed là đúng; ở đây
+     * hậu quả là <b>mất một tính năng hiển thị</b> chứ không phải mở một lỗ. Giữ nguyên hành vi chung
+     * của lớp này thay vì thêm một nhánh fail-open riêng — nhưng ghi ra ({@code P4-16}) để lần sau
+     * ai thấy "bảng online trống" thì biết nhìn Redis trước, đừng nhìn presence.
+     */
+    public boolean isPresenceHeartbeatAllowed(String userId) {
+        return checkRateLimit("ratelimit:presence:heartbeat:" + userId,
+                PRESENCE_HEARTBEAT_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    /**
+     * P4 Giai đoạn {@code C6} (chốt 2026-09-05, {@code P4-10}) — cooldown 30 giây của nút "Làm mới"
+     * bảng vàng, KEY THEO {@code workspaceId}, không theo {@code userId}.
+     *
+     * <p>Key theo workspace, không theo người gọi, là có chủ đích: tài nguyên đang được bảo vệ là
+     * <b>chi phí tính lại</b> của một workspace (hai truy vấn tổng hợp trên {@code Task} +
+     * {@code ErrorLog}), không phải hành vi của một cá nhân. Key theo {@code userId} sẽ cho phép hai
+     * admin khác nhau của CÙNG workspace mỗi người bấm một lần trong 30 giây và vẫn buộc tính lại hai
+     * lần — đúng chi phí mà cooldown này tồn tại để chặn. Cùng trục khoá với cache đọc ở {@code C4}
+     * ({@code leaderboard:{workspaceId}}).
+     *
+     * <p>Trả về {@code false} khi đang trong cửa sổ cooldown — caller ném
+     * {@link xyz.hustlytasker.common.exception.ErrorCode#LEADERBOARD_REFRESH_COOLDOWN}, KHÔNG PHẢI
+     * {@code TOO_MANY_REQUESTS}, để client phân biệt được "đang chờ 30 giây" (toast bình thường, đúng
+     * hành vi hệ cũ) với "bị chặn vì lạm dụng".
+     */
+    /**
+     * P4 Giai đoạn {@code F4} — trần của {@code POST /api/v1/analytics/events}, <b>đếm theo số sự
+     * kiện</b> chứ không theo số request.
+     *
+     * <p>Đây là khác biệt hình dạng duy nhất so với mọi method khác trong lớp này, và nó bắt buộc:
+     * endpoint nhận một <b>lô</b> tối đa 50 sự kiện ({@code Q-P4-3} = (a)), nên một trần
+     * "60 request/phút" thật ra cho phép <b>3000 hàng/phút/người</b>. Đếm theo request ở đây là đo
+     * sai thứ — thứ cần bảo vệ là số dòng ghi vào {@code "Event"}, không phải số lần gõ cửa. Dùng
+     * biến thể {@code delta} của {@code checkRateLimit}: một lô 50 tiêu 50 lượt.
+     *
+     * <p><b>600/phút/người</b> = 10 sự kiện/giây liên tục. Rộng gấp nhiều lần nhịp đo thật (hệ cũ
+     * gom 5 sự kiện hoặc 1 giây một lần), nhưng chặn đứng một vòng lặp mất kiểm soát — thứ tạo ra
+     * hàng chục nghìn dòng/phút. Key theo {@code userId}: endpoint đòi đăng nhập, nên định danh chắc
+     * chắn hơn IP (một văn phòng NAT chung IP không làm phiền nhau).
+     *
+     * <p>⚠️ <b>Fail CLOSED</b> như cả lớp này ({@code P4-16}). Redis chết ⇒ mất dữ liệu đo lường,
+     * không mở lỗ nào. Với một phễu analytics thì đó là đánh đổi đúng — và là lý do {@code D5} chấp
+     * nhận mất sự kiện nhưng cấm mất <b>im lặng</b>: caller ném 429 thật, client giữ lô và gửi lại được.
+     *
+     * @param eventCount số sự kiện trong lô; caller đã kẹp {@code 1..50} bằng {@code @Size} trên DTO
+     */
+    public boolean isEventTrackingAllowed(String userId, int eventCount) {
+        return checkRateLimit("ratelimit:analytics:events:" + userId,
+                eventCount, EVENT_TRACKING_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    public boolean isLeaderboardRefreshAllowed(String workspaceId) {
+        return checkRateLimit("ratelimit:leaderboard:refresh:" + workspaceId,
+                1, Duration.ofSeconds(LEADERBOARD_REFRESH_COOLDOWN_SECONDS));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

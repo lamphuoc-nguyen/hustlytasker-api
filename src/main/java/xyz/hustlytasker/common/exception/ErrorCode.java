@@ -599,7 +599,80 @@ public enum ErrorCode {
     // he cu TACH - o do lay theo he cu, o day he cu cung gop. Nguon su that la HE CU, khong phai
     // mot quy tac chung ve "nen gop hay nen tach".
     IMAGE_INVALID_OR_TOO_LARGE(1242, "Định dạng không hỗ trợ hoặc quá 10MB", HttpStatus.BAD_REQUEST),
-    IMAGE_PROCESSING_FAILED(1243, "Không xử lý được ảnh", HttpStatus.BAD_REQUEST);
+    IMAGE_PROCESSING_FAILED(1243, "Không xử lý được ảnh", HttpStatus.BAD_REQUEST),
+
+    // Loi P4 Giai doan B - hien dien nguoi dung - 1244.
+    //
+    // He cu KHONG co ma loi nao cho viec nay: union type cua `pingHeartbeat` khai bon gia tri
+    // ('ONLINE'|'AWAY'|'BUSY'|'OFFLINE') va TypeScript chan gia tri la ngay luc bien dich, nen server
+    // khong bao gio phai tu choi mot chuoi la. Bo mot HTTP API vao cho do lam bien mat lop chan day:
+    // client bay gio gui duoc bat ky chuoi nao.
+    //
+    // Chon TU CHOI thay vi ghi im lang, va do la mot khac biet co y so voi he cu (`D3`/`P4-5`):
+    // BUSY/OFFLINE la hai dead state - khong UI nao gui chung, chinh state diagram tu thu the. Ghi
+    // nhan mot trang thai khong man hinh nao hien thi la tao du lieu khong ai doc duoc va khong ai
+    // giai thich duoc ve sau.
+    PRESENCE_STATUS_INVALID(1244, "Trạng thái hiện diện không hợp lệ (chỉ nhận ONLINE hoặc AWAY)",
+            HttpStatus.BAD_REQUEST),
+
+    // P4 Giai doan C6 (chot 2026-09-05) - lam moi bang vang dang trong 30 giay cooldown.
+    //
+    // Ma RIENG, khong dung chung TOO_MANY_REQUESTS: he cu dat cooldown 30s o PHIA CLIENT
+    // (RefreshLeaderboardButton), hien toast binh thuong khi con dang cho, khac han voi "bi chan vi
+    // lam dung". Ban port dat tran nay o SERVER (client cu khong bo qua duoc, cURL cung khong), nhung
+    // giu nguyen HANH VI NGUOI DUNG THAY (toast "dang cho 30s") bang cach cho client phan biet duoc
+    // hai tinh huong qua ma loi khac nhau, thay vi ca hai deu ra 429 TOO_MANY_REQUESTS giong nhau.
+    LEADERBOARD_REFRESH_COOLDOWN(1245, "Bảng xếp hạng vừa được làm mới, vui lòng chờ 30 giây",
+            HttpStatus.TOO_MANY_REQUESTS),
+
+    // P4 Giai doan D6 (2026-09-06) - go mot dong so ghi loi khong ton tai, HOAC thuoc workspace khac.
+    //
+    // MOT ma cho CA HAI tinh huong, co chu dich: `deleteByIdAndWorkspaceId` tra ve 0 hang ma khong noi
+    // vi sao, va endpoint cung khong duoc noi. Phan biet "id nay khong ton tai" voi "id nay ton tai
+    // nhung cua tenant khac" la dung mot ma loi de xac nhan su ton tai cua du lieu tenant khac - dung
+    // hinh dang WORKSPACE_ACCESS_DENIED (1103) da chan tu F02.
+    //
+    // He cu tra `{ success: false, error: e.message }` - tuc nem nguyen van thong diep cua Prisma ra
+    // client (`Record to delete does not exist`). Do la mot khac biet CO Y: mot thong diep ORB tho
+    // vua lo cau truc DB vua khong dich duoc sang tieng Viet cho nguoi dung.
+    ERROR_LOG_NOT_FOUND(1246, "Không tìm thấy dòng sổ ghi lỗi này", HttpStatus.NOT_FOUND),
+
+    // P4 Giai doan G3 (2026-09-06) - `trackingSessionId` gui len DA THUOC VE mot nguoi khac.
+    //
+    // Day la lo hong duy nhat ma viec tach bang KHONG tu dong dong lai (`P4-27`): khoa chinh cua
+    // "AnalyticsSession" do CLIENT cap (cookie `tracking_session_id` cua he cu), va he cu `upsert`
+    // theo khoa do MA KHONG kiem ai dang so huu hang. Bat mot id cua nguoi khac thi ghi de duoc
+    // endTime/ipAddress cua ho - va tu Giai doan F tro di, con GAN duoc su kien vao phien cua ho.
+    //
+    // 403 chu khong phai 404: khac han hinh dang IDOR-generic cua F02 (`WORKSPACE_ACCESS_DENIED`),
+    // vi o day su ton tai cua id KHONG phai bi mat - chinh nguoi goi vua gui id do len, va mot ke
+    // muon do id se phai doan trung mot UUIDv4. Tra 404 se buoc client hop le phai doan xem
+    // "phien cua minh bi mat hay minh dang dam vao phien nguoi khac".
+    ANALYTICS_SESSION_OWNER_MISMATCH(1247, "Phiên phân tích này thuộc về người dùng khác",
+            HttpStatus.FORBIDDEN),
+
+    // P4 Giai doan F1 (2026-09-06) - lo su kien tro vao mot phien phan tich KHONG ton tai.
+    //
+    // `Event.sessionId` la FK NOT NULL, nen neu khong kiem o day thi Postgres se nem loi rang buoc
+    // khoa ngoai va client nhan mot 500 khong doc duoc. 404 chu khong phai 400: id nay tro vao mot
+    // tai nguyen, va tai nguyen do khong co.
+    //
+    // Endpoint nay CO Y khong tu tao phien khi thieu: duong ghi vao "AnalyticsSession" phai la MOT
+    // (nhip tim, G3), vi moi duong ghi la mot cho phai kiem quyen so huu - va cho thu hai se bi quen.
+    // Client gap ma nay thi gui mot nhip tim truoc roi gui lai lo.
+    ANALYTICS_SESSION_NOT_FOUND(1248, "Phiên phân tích không tồn tại hoặc đã kết thúc",
+            HttpStatus.NOT_FOUND),
+
+    // P4 Giai doan F3 (2026-09-06) - `metadata` cua mot su kien vuot tran 4 KB sau khi tuan tu hoa.
+    //
+    // Cot la jsonb khong gioi han VA du lieu do client khai tu do: khong co tran thi mot request hop
+    // le ghi duoc vai megabyte moi su kien, 50 su kien mot lo. He cu khong co tran nao vi duong ghi
+    // cua no da bi xoa truoc khi ai kip nghi toi (`P4-28`).
+    //
+    // Ma RIENG thay vi BAD_REQUEST chung: client can phan biet "payload cua toi qua to" (cat bot
+    // metadata roi gui lai duoc) voi "than request sai dinh dang" (khong gui lai duoc).
+    EVENT_METADATA_TOO_LARGE(1249, "Dữ liệu kèm theo của sự kiện vượt quá giới hạn cho phép",
+            HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
