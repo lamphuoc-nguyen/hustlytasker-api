@@ -432,6 +432,40 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).INVOICED}")
     int reverseInvoicedTasksForInvoice(@Param("invoiceId") String invoiceId, @Param("workspaceId") String workspaceId);
 
+    /**
+     * P4 {@code E1} — số task {@code Hoàn tất}/{@code Revision} của MỘT người trong MỘT workspace,
+     * đúng {@code task.count({ assigneeId, status: { in } })} của {@code getUserPerformanceScore}.
+     *
+     * <p>Tập trạng thái do caller truyền vào ({@code TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES}),
+     * cùng kỷ luật {@link #sumValueByAssigneeIdForStatuses}: câu query không mã hoá ý nghĩa "hoàn
+     * tất", vì ba màn hình dùng ba hằng số riêng dù giá trị hôm nay trùng nhau ({@code P4-12}).
+     */
+    long countByWorkspaceIdAndAssigneeIdAndStatusIn(String workspaceId, String assigneeId,
+                                                     Collection<String> statuses);
+
+    /**
+     * P4 {@code E1} — tiêu đề + khoá khách hàng/dự án của một nhúm task, cho màn "Hồ sơ vi phạm"
+     * ({@code getStaffErrorLogsDetail} nhóm các dòng lỗi theo task rồi hiện tên task, tên khách và
+     * tên dự án).
+     *
+     * <p>Trả PROJECTION chứ không {@link Task}: caller ({@code analytics}) chỉ cần bốn cột và không
+     * được phép cầm cả entity của module khác. {@code clientId}/{@code projectId} là KHOÁ THÔ — tên
+     * hiển thị do caller tự resolve qua {@code client::repository}/{@code crm::repository}, vì cả
+     * hai bảng đó thuộc module khác và {@code task} không đọc được {@code Project} (khai cạnh
+     * {@code task -> crm} sẽ đóng vòng: {@code crm} đã phụ thuộc {@code task::repository}).
+     */
+    List<TaskRefProjection> findByWorkspaceIdAndIdIn(String workspaceId, Collection<String> ids);
+
+    interface TaskRefProjection {
+        String getId();
+
+        String getTitle();
+
+        Integer getClientId();
+
+        Integer getProjectId();
+    }
+
     interface AssigneeRevenueProjection {
         String getAssigneeId();
 

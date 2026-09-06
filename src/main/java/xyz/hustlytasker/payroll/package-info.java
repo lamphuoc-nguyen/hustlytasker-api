@@ -24,6 +24,14 @@
 //
 // Không entity nào của `payroll` giữ `@ManyToOne` sang module khác — khoá thô String, đúng tiền lệ
 // `Task.workspaceId` của F05 R1.
+//
+// P4 Giai đoạn C thêm cạnh `payroll -> analytics::errorlog`: `analytics` (bảng vàng leaderboard) cần
+// đọc `ErrorLog` — bảng `payroll` sở hữu — CHỈ để mở rộng tập userId (`C2b`), không để tính điểm. Thay
+// vì `analytics` map lại `ErrorLog` (hai nguồn sự thật) hoặc phụ thuộc thẳng `payroll::entity`
+// (`analytics` package-info đã cấm), `analytics` khai interface `LeaderboardErrorLogQuery` và
+// `payroll` cung cấp bean implement (`payroll.leaderboard.LeaderboardErrorLogQueryAdapter`) — CHIỀU
+// NGƯỢC của `task::rank`/`MonthlyRankQuery` (ở đó `payroll` là bên phụ thuộc; ở đây `payroll` là bên
+// implement). Không có cạnh `analytics -> payroll`, nên không đóng vòng.
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 "task::entity",
@@ -41,6 +49,8 @@
                 "user::entity",
                 "user::repository",
                 "portal::audit",
+                // P4 Giai đoạn C — LeaderboardErrorLogQueryAdapter implements the analytics-declared port.
+                "analytics::errorlog",
                 "auth::service",
                 "common::entity",
                 "common::exception",
