@@ -83,6 +83,7 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
     // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
     private final MonthlyRankQuery monthlyRankQuery;
+    private final xyz.hustlytasker.availability.service.AvailabilityCheckerService availabilityCheckerService;
     private final TaskRawFootageRepository taskRawFootageRepository;
     private final TaskAdminNotifier taskAdminNotifier;
     // Bean Spring auto-config (Jackson 3, `tools.jackson.databind.ObjectMapper`) — KHÔNG PHẢI
@@ -109,10 +110,14 @@ public class TaskServiceImpl implements TaskService {
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_CLIENT_INVALID));
         }
 
-        // Validate assignee if present
         if (request.getAssigneeId() != null) {
             workspaceMemberRepository.findByUserIdAndWorkspaceId(request.getAssigneeId(), workspaceId)
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
+            
+            LocalDateTime taskDate = request.getDeadline() != null ? request.getDeadline() : LocalDateTime.now();
+            if (!availabilityCheckerService.isAvailable(workspaceId, request.getAssigneeId(), taskDate)) {
+                throw new IllegalArgumentException("Assignee is not available at this time (BUSY or BLOCKED).");
+            }
         }
 
         // Build entity
@@ -407,6 +412,11 @@ public class TaskServiceImpl implements TaskService {
             throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
         }
 
+        LocalDateTime taskDate = task.getDeadline() != null ? task.getDeadline() : LocalDateTime.now();
+        if (!availabilityCheckerService.isAvailable(task.getWorkspaceId(), assigneeId, taskDate)) {
+            throw new IllegalArgumentException("Assignee is not available at this time (BUSY or BLOCKED).");
+        }
+
         String oldAssigneeId = task.getAssigneeId();
         // A4: so với version CLIENT gửi lên, không phải version vừa đọc vài dòng trên trong cùng
         // transaction — cái sau thì điều kiện CAS gần như không bao giờ sai và lost update lọt hết.
@@ -545,6 +555,10 @@ public class TaskServiceImpl implements TaskService {
         if (row.getAssigneeId() != null) {
             if (workspaceMemberRepository.findByUserIdAndWorkspaceId(row.getAssigneeId(), workspaceId).isEmpty()) {
                 return "Người được giao không thuộc Workspace này";
+            }
+            LocalDateTime taskDate = row.getDeadline() != null ? row.getDeadline() : LocalDateTime.now();
+            if (!availabilityCheckerService.isAvailable(workspaceId, row.getAssigneeId(), taskDate)) {
+                return "Assignee is not available at this time (BUSY or BLOCKED)";
             }
         }
         return null;
