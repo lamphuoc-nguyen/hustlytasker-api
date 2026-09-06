@@ -322,4 +322,80 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
             "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id)")
     long countPurgeCandidatesHeldByHeadGuard(@Param("cutoff") LocalDateTime cutoff);
+
+    // ── P6 Giai đoạn E · deleteItems ──────────────────────────────────────────────────────────────
+
+    /**
+     * E1 — mọi version CÒN SỐNG của một mẻ asset đang bị xoá.
+     *
+     * <p>Version không bao giờ là thứ người dùng chọn trong {@code items[]} (xem
+     * {@code ReviewTrashItemType}), nhưng nó VẪN phải được đóng dấu: cả ba nhãn cạnh
+     * "{@code deletedAt + deleteBatchId}" của class diagram, và — quan trọng hơn — sweep của F16 quét
+     * THEO VERSION (D9.3), nên một version không mang {@code deletedAt} sẽ không bao giờ được dọn kể cả
+     * khi {@code OPEN_ITEMS} H16 được bật.
+     */
+    List<ReviewVersion> findByWorkspaceIdAndAssetIdInAndDeletedAtIsNull(
+            String workspaceId, Collection<String> assetIds);
+
+    /** E1 — đóng dấu thùng rác cho một mẻ version. Cùng hợp đồng hai bảng kia, kể cả điều kiện
+     * {@code workspaceId} mà {@code WorkspaceScopedRepositoryTest} đòi. */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.deletedAt = :now, v.deletedById = :userId, v.deleteBatchId = :batchId
+             WHERE v.id IN :ids AND v.deletedAt IS NULL
+               AND v.workspaceId = :workspaceId
+            """)
+    int softDeleteBatch(@Param("workspaceId") String workspaceId,
+                        @Param("ids") Collection<String> ids,
+                        @Param("now") LocalDateTime now,
+                        @Param("userId") String userId,
+                        @Param("batchId") String batchId);
+
+    // ── P6 Giai đoạn F · restoreItems ─────────────────────────────────────────────────────────────
+
+    /**
+     * F1 — mọi hàng version đang trong thùng rác thuộc các mẻ đã cho.
+     *
+     * <p>Đây là câu biến "người dùng chọn vài mục" thành "khôi phục cả mẻ" (msg#20). Lọc
+     * {@code workspaceId} ngay trong query, cùng lý do mọi câu khác của lane này.
+     */
+    List<ReviewVersion> findByWorkspaceIdAndDeleteBatchIdInAndDeletedAtIsNotNull(
+            String workspaceId, Collection<String> deleteBatchIds);
+
+    /**
+     * F1 — hàng trong thùng rác KHÔNG có {@code deleteBatchId}.
+     *
+     * <p>⚠️ Không phải phòng xa: {@code deleteBatchId} nullable từ baseline, và dữ liệu do hệ Next.js cũ
+     * để lại có thể không mang nó. Khôi phục "theo mẻ" với mẻ {@code null} sẽ kéo TOÀN BỘ hàng null của
+     * workspace — nên những hàng đó phải đi đường riêng, theo đúng id người dùng chọn.
+     */
+    List<ReviewVersion> findByWorkspaceIdAndIdInAndDeletedAtIsNotNull(
+            String workspaceId, Collection<String> ids);
+
+    /**
+     * F1 — gỡ dấu thùng rác cho một mẻ version. Đối xứng {@link #softDeleteBatch}.
+     *
+     * <p>Xoá sạch cả ba cột chứ không chỉ {@code deletedAt}: giữ lại {@code deleteBatchId} của một hàng
+     * đã sống lại nghĩa là lượt xoá SAU nó (mẻ khác) sẽ không phân biệt được, và lượt khôi phục kế tiếp
+     * kéo nhầm. {@code deletedById} cũng vậy — nó trả lời "ai bỏ vào thùng rác", câu hỏi không còn nghĩa
+     * khi hàng đã ra khỏi đó.
+     *
+     * <p>⚠️ {@code orphanedFromPurge} <b>KHÔNG</b> bị xoá ở đây: nó ghi lại rằng mục này đã từng mất chỗ
+     * cũ, và đó là sự thật vẫn đúng sau khi khôi phục — F16 D9.1 đặt cột này ra chính vì "ai đó phải biết
+     * ở đâu". Đường ghi nó là {@link #reHomeToRoot}.
+     *
+     * <p>{@code deletedAt IS NOT NULL} trong WHERE: cùng khuôn phòng-đua của {@link #softDeleteBatch},
+     * lần này theo chiều ngược. Hai request khôi phục chồng nhau thì chỉ một cái đếm được.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.deletedAt = null, v.deletedById = null, v.deleteBatchId = null
+             WHERE v.id IN :ids AND v.deletedAt IS NOT NULL
+               AND v.workspaceId = :workspaceId
+            """)
+    int restoreBatch(@Param("workspaceId") String workspaceId, @Param("ids") Collection<String> ids);
 }

@@ -66,7 +66,7 @@ public class BillingProfileServiceImpl implements BillingProfileService {
                 .profileId(profileId)
                 .build();
         BillingProfile saved = billingProfileRepository.save(profile);
-        recordAuditBestEffort(callerUserId, "finance.billing_profile_created", saved.getId());
+        recordAuditBestEffort(callerUserId, profileId, "finance.billing_profile_created", saved.getId());
         return toResponse(saved);
     }
 
@@ -86,7 +86,7 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         profile.setCurrency(request.getCurrency());
         profile.setIsDefault(request.getIsDefault());
         BillingProfile saved = billingProfileRepository.save(profile);
-        recordAuditBestEffort(callerUserId, "finance.billing_profile_updated", saved.getId());
+        recordAuditBestEffort(callerUserId, profileId, "finance.billing_profile_updated", saved.getId());
         return toResponse(saved);
     }
 
@@ -98,7 +98,7 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         // Invoice.billingSnapshot đã đông cứng lúc phát hành (A6) — xoá BillingProfile không đụng hoá đơn
         // nào đã tạo, không có FK nào tham chiếu ngược từ Invoice sang bảng này.
         billingProfileRepository.delete(profile);
-        recordAuditBestEffort(callerUserId, "finance.billing_profile_deleted", billingProfileId);
+        recordAuditBestEffort(callerUserId, profileId, "finance.billing_profile_deleted", billingProfileId);
     }
 
     private BillingProfile loadScopedOrThrow(String billingProfileId, String profileId) {
@@ -109,9 +109,18 @@ public class BillingProfileServiceImpl implements BillingProfileService {
     // Giai đoạn D — workspaceId=null (bảng này Profile-scoped, không có cột đó), cùng khuôn
     // BonusConfigServiceImpl.updateBonusConfig (F13). Best-effort: một lỗi ghi audit không được kéo theo
     // rollback write chính đã commit.
-    private void recordAuditBestEffort(String callerUserId, String action, String targetId) {
+    //
+    // P7 F1 — helper này phục vụ cả created/updated/deleted, và cả ba đều BỌC, nhưng KHÔNG cùng lý do
+    // (luật ở javadoc AuditLogService): created/updated bọc vì vế (a) — hàng BillingProfile ở lại và tự
+    // kể. deleted thì vế (a) SAI (xoá cứng, mất vết) và chỉ được bọc vì vế (b): không method nào trong
+    // class này có @Transactional, nên delete() đã commit trước khi tới đây và ném cũng không rollback
+    // được gì. ⚠️ Đây là chỗ thứ hai trong ba chỗ luật không bảo vệ được, và khác workspace.hard_deleted
+    // ở chỗ không có vết dự phòng nào cả.
+    private void recordAuditBestEffort(String callerUserId, String profileId, String action, String targetId) {
         try {
-            auditLogService.record(null, callerUserId, action, "BillingProfile", targetId);
+            // P7 D11 — workspaceId vẫn null (bảng Profile-scoped), nhưng profileId giờ nói được dòng
+            // audit này thuộc về ai. Trước V14 nó vô hình với mọi đường đọc.
+            auditLogService.record(null, profileId, callerUserId, action, "BillingProfile", targetId);
         } catch (RuntimeException e) {
             log.warn("finance.billing_profile.audit_write_failed action={} targetId={}", action, targetId, e);
         }

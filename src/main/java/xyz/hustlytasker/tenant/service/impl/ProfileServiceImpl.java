@@ -13,13 +13,19 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.dto.request.CreateProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
+import xyz.hustlytasker.media.service.ImageVariant;
+import xyz.hustlytasker.media.service.MediaService;
+import xyz.hustlytasker.tenant.dto.request.UpdateProfileSettingsRequest;
+import xyz.hustlytasker.tenant.dto.response.ProfileSettingsResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileResponse;
+import xyz.hustlytasker.tenant.dto.response.ProfileTrashResponse;
 import xyz.hustlytasker.tenant.dto.response.SelectProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.entity.ProfileStatus;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -29,12 +35,15 @@ import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
+import xyz.hustlytasker.tenant.audit.TenantAuditPort;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
 import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -54,8 +63,33 @@ public class ProfileServiceImpl implements ProfileService {
     private final JwtUtil jwtUtil;
     private final RateLimitService rateLimitService;
     private final ProfileAccessService profileAccessService;
+    private final MediaService mediaService;
     private final UserRepository userRepository;
     private final WorkspaceLimitGuard workspaceLimitGuard;
+
+    /**
+     * P6 C7 — cổng ghi AuditLog của {@code tenant}. Port, không phải {@code portal::audit} trực tiếp:
+     * xem javadoc {@link TenantAuditPort} (một cạnh {@code tenant -> portal} đóng vòng phụ thuộc và
+     * {@code ModulithTest} từ chối thẳng).
+     */
+    private final TenantAuditPort tenantAuditPort;
+
+    /**
+     * P6 D5 / OPEN_ITEMS N11 — bean {@code Clock} của F05 A9, dùng cho <b>cả hai nửa</b> của cửa sổ 30
+     * ngày: {@link #deleteProfile} <b>ghi</b> {@code hardDeleteAfter}, {@link #restoreProfile}
+     * <b>đọc</b> nó để quyết định. Viết đúng ngay từ đầu ở đây là để không lặp lại {@code P6-9}, nơi
+     * nửa GHI dùng {@code LocalDateTime.now()} trần suốt một vòng và làm ba test biên phải
+     * {@code setHardDeleteAfter} thẳng trên entity mới chạy được.
+     */
+    private final Clock clock;
+
+    /**
+     * C2/C5 — cửa sổ khôi phục 30 ngày, nguyên văn state diagram P6
+     * ({@code SOFT_DELETED (hardDeleteAfter = now+30d)}). Cùng con số
+     * {@code WorkspaceServiceImpl.RESTORE_WINDOW_DAYS} và {@code ClientServiceImpl.RESTORE_WINDOW_DAYS};
+     * ba hằng số riêng vì ba module không được import hằng của nhau, không phải vì ba chính sách.
+     */
+    private static final int RESTORE_WINDOW_DAYS = 30;
 
     @Override
     @Transactional
@@ -90,8 +124,13 @@ public class ProfileServiceImpl implements ProfileService {
         java.util.Map<String, ProfileRole> roleByProfileId = accesses.stream()
                 .collect(java.util.stream.Collectors.toMap(ProfileAccess::getProfileId, ProfileAccess::getRole));
 
+        // P6 C8 — lọc SOFT_DELETED ra khỏi bộ chuyển Profile. Đây là đường mà mọi client dựng danh sách
+        // "profile của tôi"; bỏ sót nó thì một profile trong thùng rác vẫn chọn được, tức toàn bộ gate
+        // của verifyAccess chỉ là một cái 403 bất ngờ sau khi người dùng đã bấm. Thùng rác có đường
+        // RIÊNG (getMyTrashedProfiles), không trộn vào đây.
         List<String> profileIds = List.copyOf(roleByProfileId.keySet());
         return profileRepository.findAllById(profileIds).stream()
+                .filter(profile -> profile.getStatus() == ProfileStatus.ACTIVE)
                 .map(profile -> ProfileResponse.fromEntity(profile, roleByProfileId.get(profile.getId())))
                 .toList();
     }
@@ -103,6 +142,10 @@ public class ProfileServiceImpl implements ProfileService {
         if (!hasAccess) {
             throw new AppException(ErrorCode.PROFILE_NOT_FOUND);
         }
+        // P6 C8 — call site không đi qua ProfileAccessService.verifyAccess (nó dùng mã PROFILE_NOT_FOUND
+        // riêng để chặn dò UUID), nên gate status phải kiểm tại chỗ. Sau lần kiểm quyền ở trên, cùng lý
+        // lẽ thứ tự đã ghi trong ProfileAccessServiceImpl.
+        ensureProfileActive(profileId);
 
         return workspaceRepository.findByProfileIdAndStatus(profileId, WorkspaceStatus.ACTIVE).stream()
                 .map(WorkspaceResponse::fromEntity)
@@ -116,6 +159,10 @@ public class ProfileServiceImpl implements ProfileService {
         if (!hasAccess) {
             throw new AppException(ErrorCode.PROFILE_ACCESS_DENIED);
         }
+        // P6 C8 — chỗ QUAN TRỌNG NHẤT của mục này: nếu thiếu, người dùng cầm được một access token có
+        // claim activeProfileId trỏ vào một profile trong thùng rác, và mọi endpoint downstream nào tin
+        // claim đó mà không tự kiểm sẽ làm việc trên một tenant đã bị xoá.
+        ensureProfileActive(profileId);
 
         // Chỉ re-sign access token ngắn hạn với claim activeProfileId mới — không đụng tới
         // session/refresh token hiện có (giữ nguyên thiết bị đang đăng nhập).
@@ -177,12 +224,361 @@ public class ProfileServiceImpl implements ProfileService {
 
     @Override
     public List<WorkspaceResponse> getWorkspaceTrash(String userId, String profileId) {
-        // D5: chỉ OWNER của Profile thấy được trash.
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        // P6 H9 (2026-09-05, chủ dự án chốt `Q7`/`P6-22`) — ĐỔI TRỤC: thùng rác Workspace nay theo quyền
+        // sở hữu WORKSPACE, không theo ProfileRole.OWNER nữa (luật D5 cũ của F02).
+        //
+        // Vì sao: `deleteWorkspace` và `restoreWorkspace` đòi WorkspaceRole.OWNER, còn đường LIỆT KÊ này
+        // lại đòi ProfileRole.OWNER — hai vai không bao nhau (ProfileAccess và WorkspaceMember là hai
+        // bảng riêng). Hệ quả cũ: người xoá được thì không nhìn thấy, người nhìn thấy thì không khôi phục
+        // được. Nay cả ba đường cùng một trục.
+        //
+        // Guard ở đây hạ xuống CLIENT (mức thấp nhất) và chỉ còn hai việc: chặn dò profileId, và nhận gate
+        // ACTIVE của C8. Việc lọc thật nằm trong query — caller chỉ thấy workspace mình là OWNER.
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.CLIENT);
 
-        return workspaceRepository.findByProfileIdAndStatus(profileId, WorkspaceStatus.SOFT_DELETED).stream()
+        return workspaceMemberRepository.findTrashedWorkspacesOwnedBy(
+                        userId, profileId, WorkspaceRole.OWNER, WorkspaceStatus.SOFT_DELETED).stream()
                 .map(WorkspaceResponse::fromEntity)
                 .toList();
+    }
+
+    // ── P6 Giai đoạn C · lane Profile (Q-P6-1 = (a): soft-delete + restore + trash-list, KHÔNG cron) ──
+
+    @Override
+    @Transactional
+    public void deleteProfile(String userId, String profileId) {
+        // C2 — "chỉ OWNER", nguyên văn state diagram P6. verifyAccessAllowingTrashed chứ không
+        // verifyAccess: cổng ACTIVE của C8 sẽ biến lần xoá thứ hai thành lỗi 1227, phá hợp đồng
+        // idempotent bên dưới.
+        profileAccessService.verifyAccessAllowingTrashed(userId, profileId, ProfileRole.OWNER);
+
+        Profile profile = profileRepository.findById(profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
+
+        // Idempotent — cùng khuôn WorkspaceServiceImpl.deleteWorkspace: KHÔNG reset cửa sổ 30 ngày.
+        if (profile.getStatus() == ProfileStatus.SOFT_DELETED) {
+            return;
+        }
+
+        // C3 ⚠️ — guard "profile cuối cùng". SUY RA, không có trên diagram P6; ghi rõ vì người sau đối
+        // chiếu diagram sẽ không tìm thấy nó và tưởng là thừa.
+        //
+        // Vì sao bắt buộc: F02 dựng landing-workspace trên giả định "user luôn có ít nhất một Profile
+        // vào được". Xoá cái cuối cùng để lại một tài khoản đăng nhập được nhưng GET /profiles/me trả
+        // mảng rỗng, không selectProfile được, không tạo Profile mới từ trong luồng nào cả — và claim
+        // activeProfileId trong access token đang cầm trỏ vào một profile vừa vào thùng rác. Không có
+        // đường tự thoát, đúng hình dạng bế tắc mà P6-11 vừa trả giá ở lane Client.
+        //
+        // ⚠️ Guard này CHỈ bảo vệ CALLER. Một OWNER xoá profile mà thành viên khác chỉ có mỗi profile
+        // đó vẫn đẩy được người ta vào đúng trạng thái trên — xem finding P6-13.
+        if (profileRepository.countByStatusAccessibleBy(ProfileStatus.ACTIVE, userId) <= 1) {
+            throw new AppException(ErrorCode.PROFILE_LAST_ACTIVE);
+        }
+
+        // C4 ⚠️ — state diagram còn vẽ một `isSessionLive gate` cho deleteProfileAction. Đó là khái niệm
+        // của P5 · Impersonation (hiện 0 file trong repo này). CỐ Ý KHÔNG PORT: bịa một guard "gần
+        // giống" ở đây là phát minh một khái niệm schema không có chỗ chứa (§1.1). Xem §6 checklist.
+
+        // D5 — now(clock), KHÔNG now() trần: now.plusDays(30) là đầu vào DUY NHẤT của phép quyết định
+        // trong restoreProfile, nên hai nửa của cùng một cổng phải đọc cùng một đồng hồ (P6-9).
+        LocalDateTime now = LocalDateTime.now(clock);
+        profile.setStatus(ProfileStatus.SOFT_DELETED);
+        profile.setDeletedAt(now);
+        profile.setHardDeleteAfter(now.plusDays(RESTORE_WINDOW_DAYS));
+        // saveAndFlush, KHÔNG save: câu cascade ngay dưới là @Modifying(clearAutomatically) — nó
+        // em.clear() sau khi chạy, và một Profile còn dirty lúc đó sẽ bị gỡ khỏi context cùng lệnh
+        // UPDATE đang treo. Xem P6-23; repository cũng đã có flushAutomatically, đây là lớp thứ hai
+        // và nó nói ra sự phụ thuộc ngay tại chỗ người đọc code nhìn thấy.
+        profileRepository.saveAndFlush(profile);
+
+        // C11 (2026-09-05, chủ dự án chốt `Q4`/`P6-13`) — Workspace của Profile này chuyển
+        // ACTIVE -> SUSPENDED để thôi hiển thị ở mọi nơi. Xem javadoc `cascadeStatusForProfile` cho lý do
+        // KHÔNG dùng SOFT_DELETED, và `suspendedWorkspaces` cho ranh giới "ẩn" khác "xoá".
+        int suspended = workspaceRepository.cascadeStatusForProfile(
+                profileId, WorkspaceStatus.ACTIVE, WorkspaceStatus.SUSPENDED);
+
+        log.info("Profile soft-deleted: id={}, by userId={}, workspacesSuspended={}",
+                profileId, userId, suspended);
+        AUDIT_LOG.info("event=PROFILE_SOFT_DELETE userId={} profileId={} workspacesSuspended={}",
+                userId, profileId, suspended);
+        recordProfileAudit(profileId, userId, "profile.soft_deleted");
+    }
+
+    @Override
+    @Transactional
+    public ProfileResponse restoreProfile(String userId, String profileId) {
+        // C5 — OWNER, và phải đi cửa allowingTrashed: profile đang SOFT_DELETED theo đúng định nghĩa.
+        profileAccessService.verifyAccessAllowingTrashed(userId, profileId, ProfileRole.OWNER);
+
+        Profile profile = profileRepository.findById(profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
+
+        if (profile.getStatus() != ProfileStatus.SOFT_DELETED) {
+            throw new AppException(ErrorCode.PROFILE_NOT_SOFT_DELETED);
+        }
+        // Cổng 30 ngày. Đối xứng CRM_CLIENT_RESTORE_WINDOW_EXPIRED / WORKSPACE_RESTORE_WINDOW_EXPIRED.
+        if (profile.getHardDeleteAfter() != null
+                && profile.getHardDeleteAfter().isBefore(LocalDateTime.now(clock))) {
+            throw new AppException(ErrorCode.PROFILE_RESTORE_WINDOW_EXPIRED);
+        }
+
+        // Không có guard trùng tên nào ở cấp Profile — bảng `Profile` không có unique index trên `name`
+        // và không endpoint nào từ chối hai Profile trùng tên, kể cả createProfile. Thêm một guard ở
+        // đây sẽ là SIẾT một thứ người dùng đang làm được (§1.1), không phải dọn dẹp. Đây cũng là lý do
+        // restoreProfile không cần khoá advisory như restoreClient: không có bất biến nào để bảo vệ.
+        profile.setStatus(ProfileStatus.ACTIVE);
+        profile.setDeletedAt(null);
+        profile.setHardDeleteAfter(null);
+        profileRepository.saveAndFlush(profile);   // cùng lý do như deleteProfile — xem P6-23
+
+        // C11 — nghịch đảo CHÍNH XÁC của lượt xoá: chỉ SUSPENDED mới được kéo lên. Workspace mà người
+        // dùng tự tay bỏ vào thùng rác đang ở SOFT_DELETED và PHẢI ở lại đó — khôi phục Profile không
+        // phải là "hoàn tác mọi thứ từng xảy ra trong Profile này".
+        int resumed = workspaceRepository.cascadeStatusForProfile(
+                profileId, WorkspaceStatus.SUSPENDED, WorkspaceStatus.ACTIVE);
+
+        log.info("Profile restored: id={}, by userId={}, workspacesResumed={}", profileId, userId, resumed);
+        AUDIT_LOG.info("event=PROFILE_RESTORE userId={} profileId={} workspacesResumed={}",
+                userId, profileId, resumed);
+        recordProfileAudit(profileId, userId, "profile.restored");
+
+        ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId).orElse(null);
+        return ProfileResponse.fromEntity(profile, access == null ? null : access.getRole());
+    }
+
+    @Override
+    public List<ProfileTrashResponse> getMyTrashedProfiles(String userId) {
+        // C6 — không có profileId để verifyAccess; điều kiện "caller là OWNER" nằm ngay trong query,
+        // cùng lý lẽ ProfileAccessRepository.findByProfileIdAndRoleIn (F09 D1).
+        return profileRepository
+                .findByStatusOwnedBy(ProfileStatus.SOFT_DELETED, userId, ProfileRole.OWNER).stream()
+                .map(ProfileTrashResponse::fromEntity)
+                .toList();
+    }
+
+    /**
+     * C7 — một dòng {@code AuditLog} cho hành động cấp Profile.
+     *
+     * <p><b>{@code workspaceId = null}, {@code profileId = chính nó}</b> — đây đúng là trục tenant thứ
+     * hai mà {@code V14} (P7 Q-P7-6) vừa mở ra: soft-delete/restore một Profile không gắn với bất kỳ
+     * workspace nào, nên trước {@code V14} dòng audit này sẽ không thuộc về ai cả.
+     *
+     * <p><b>BỌC try/catch — luật P7 F1 vế (a).</b> Xem javadoc {@code AuditLogService}: hàng
+     * {@code Profile} vẫn nằm nguyên đó sau thao tác và {@code deletedAt}/{@code status} tự kể lại
+     * chuyện đã xảy ra, nên mất một dòng audit không làm mất vết. Vế (b) thì thoả (cả hai caller đều
+     * {@code @Transactional}) — nhưng luật đòi CẢ HAI mới được để trần, và mặc định là bọc.
+     *
+     * <p>Khối này chỉ có tác dụng vì {@code AuditLogServiceImpl.record} là {@code REQUIRES_NEW}
+     * ({@code P7-15}); gỡ annotation đó ra thì dòng này lặng lẽ mất tác dụng mà không test nào đỏ.
+     */
+    private void recordProfileAudit(String profileId, String actorUserId, String action) {
+        try {
+            tenantAuditPort.record(null, profileId, actorUserId, action, "Profile", profileId);
+        } catch (RuntimeException e) {
+            log.warn("tenant.profile.audit_write_failed action={} profileId={}", action, profileId, e);
+        }
+    }
+
+    // ─────────────────────────────────────────────────── P8 Giai đoạn D · Profile settings
+
+    /** Khoá DUY NHẤT mà diagram P8 đặt vào jsonb {@code Profile.settings} (nhãn `savePortalAccent`). */
+    private static final String PORTAL_ACCENT_KEY = "portalAccent";
+
+    /** `#RGB` hoặc `#RRGGBB` — nguyên văn regex hệ cũ ({@code profile-actions.ts:376}). */
+    private static final java.util.regex.Pattern PORTAL_ACCENT_PATTERN =
+            java.util.regex.Pattern.compile("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$");
+
+    /** Trần độ dài tên Profile ở đường SỬA — xem javadoc {@link #updateProfileSettings}. */
+    private static final int PROFILE_NAME_MAX_LENGTH = 50;
+
+    @Override
+    public ProfileSettingsResponse getProfileSettings(String userId, String profileId) {
+        // D1 — bất kỳ vai nào (CLIENT là ordinal thấp nhất), cùng guard getProfileMembers dùng và
+        // cùng điều hệ cũ đòi: chỉ cần CÓ ProfileAccess.
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.CLIENT);
+
+        Profile profile = profileRepository.findById(profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
+
+        ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
+                .orElse(null);
+
+        return ProfileSettingsResponse.fromEntity(
+                profile, readPortalAccent(profile), access == null ? null : access.getRole());
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <h2>D3 — MERGE theo khoá, và vì sao nó không phải là sự thận trọng thừa</h2>
+     * Mục D4 của checklist bắt kiểm kê {@code Profile.settings} trong Neon TRƯỚC lần ghi đầu tiên, vì
+     * <i>"hôm nay không code nào đọc nó, nên không ai biết trong đó đang có gì"</i>. Đã chạy
+     * 2026-09-05, và câu trả lời làm mục D3 chuyển từ <b>thận trọng</b> sang <b>bắt buộc</b>:
+     *
+     * <pre>
+     *   52 Profile, đúng 1 hàng có settings khác NULL
+     *   khoá đang tồn tại: theme (string), language (string)
+     *   khoá portalAccent: KHÔNG hàng nào có
+     * </pre>
+     *
+     * {@code theme} và {@code language} <b>không thuộc P8</b>, không diagram nào vẽ, và không dòng
+     * Java nào đọc. Nếu lượt ghi này thay cả map (điều mà một
+     * {@code profile.setSettings(Map.of("portalAccent", x))} làm rất tự nhiên), thì lần đầu tiên chủ
+     * profile đó đặt màu portal, hai khoá kia <b>biến mất vĩnh viễn</b> — không lỗi, không log, và
+     * không ai biết để khôi phục vì không ai biết chúng từng tồn tại.
+     *
+     * <p>Nên: copy map cũ, chỉ đụng đúng khoá {@code portalAccent}, ghi lại. Mọi khoá lạ đi qua
+     * nguyên vẹn. Đây cũng là lý do {@code ProfileSettingsResponse} KHÔNG trả nguyên map ra ngoài —
+     * giữ nguyên thứ ta không sở hữu thì được, biến nó thành hợp đồng công khai thì không.
+     *
+     * <h2>Màu sai định dạng thì XOÁ khoá, không báo lỗi</h2>
+     * ⚠️ Nghe như một lỗi nhưng là hành vi hệ cũ nguyên văn ({@code profile-actions.ts:376-378}):
+     * regex khớp ⇒ ghi; không khớp ⇒ {@code delete base.portalAccent}. Tức gửi chuỗi rỗng hay rác
+     * đều là cách "bỏ màu tuỳ chỉnh, quay về mặc định" — và đó chính là cách nút Reset của giao diện
+     * cũ hoạt động. Đổi thành ném lỗi sẽ làm nút đó hỏng, tức SIẾT hành vi (§1.1).
+     *
+     * <h2>Trần tên 50 ký tự — và một lệch đã có sẵn trong repo</h2>
+     * Hệ cũ chặn tên rỗng và tên quá 50 ({@code profile-actions.ts:362-365}). ⚠️ Nhưng
+     * {@code CreateProfileRequest} của F02 cho tới <b>100</b> — tức repo Java hiện cho TẠO một tên
+     * dài hơn mức chính nó cho phép SỬA. Giữ 50 ở đây (trung thành hệ cũ + diagram) và ghi finding
+     * {@code P8-11}: chỗ cần siết là đường TẠO, không phải nới đường sửa. Xem finding đó cho cái bẫy
+     * mà lệch này tạo ra.
+     */
+    @Override
+    @Transactional
+    public ProfileSettingsResponse updateProfileSettings(String userId, String profileId,
+                                                         UpdateProfileSettingsRequest request) {
+        // D2 — state diagram nguyên văn "chỉ OWNER".
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+
+        if (request.isEmptyPatch()) {
+            throw new AppException(ErrorCode.PROFILE_SETTINGS_NO_CHANGES);
+        }
+
+        Profile profile = profileRepository.findById(profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
+
+        if (request.isNameProvided()) {
+            String trimmed = request.getName() == null ? "" : request.getName().trim();
+            if (trimmed.isEmpty()) {
+                throw new AppException(ErrorCode.PROFILE_NAME_REQUIRED);
+            }
+            if (trimmed.length() > PROFILE_NAME_MAX_LENGTH) {
+                throw new AppException(ErrorCode.PROFILE_NAME_TOO_LONG);
+            }
+            profile.setName(trimmed);
+        }
+        // `?? null` của hệ cũ: có mặt nhưng null ⇒ xoá. Vắng mặt ⇒ không vào nhánh này chút nào.
+        if (request.isBannerUrlProvided()) {
+            profile.setBannerUrl(request.getBannerUrl());
+        }
+        if (request.isLogoUrlProvided()) {
+            profile.setLogoUrl(request.getLogoUrl());
+        }
+        if (request.isPortalAccentProvided()) {
+            profile.setSettings(mergePortalAccent(profile.getSettings(), request.getPortalAccent()));
+        }
+
+        profileRepository.save(profile);
+
+        // D5 — tên action lấy NGUYÊN VĂN hệ cũ (`profile.updated`), không phải
+        // `profile.settings_updated` mà checklist ghi. Lý do: P6 đã đặt tiền lệ khớp hệ cũ từng chữ
+        // cho hai action anh em (`profile.soft_deleted`, `profile.restored`), và chuỗi này là DỮ
+        // LIỆU mà bộ lọc audit của P7 hiển thị cho người dùng — dữ liệu Neon cũ đã mang tên cũ, đặt
+        // tên khác sẽ tách một hành động thành hai mục trong bộ lọc. Xem `P8-12`.
+        recordProfileAudit(profileId, userId, "profile.updated");
+
+        ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
+                .orElse(null);
+        return ProfileSettingsResponse.fromEntity(
+                profile, readPortalAccent(profile), access == null ? null : access.getRole());
+    }
+
+    @Override
+    @Transactional
+    public ProfileSettingsResponse updateProfileBanner(String userId, String profileId,
+                                                       org.springframework.web.multipart.MultipartFile file) {
+        return storeProfileImage(userId, profileId, file, ImageVariant.PROFILE_BANNER);
+    }
+
+    @Override
+    @Transactional
+    public ProfileSettingsResponse updateProfileLogo(String userId, String profileId,
+                                                     org.springframework.web.multipart.MultipartFile file) {
+        return storeProfileImage(userId, profileId, file, ImageVariant.PROFILE_LOGO);
+    }
+
+    /**
+     * F2 — banner và logo dùng CHUNG guard và chung đường ghi, chỉ khác {@link ImageVariant}.
+     *
+     * <p>Gộp có chủ đích: hai hàm gần giống nhau là chỗ một lượt sửa guard về sau chỉ được áp cho
+     * một nửa — đúng lớp lỗi "một rule một path" mà §2.5 đã trả giá 6/12 finding.
+     */
+    private ProfileSettingsResponse storeProfileImage(String userId, String profileId,
+                                                      org.springframework.web.multipart.MultipartFile file,
+                                                      ImageVariant variant) {
+        // Cùng guard OWNER với updateProfileSettings — ảnh nhận diện của Profile là thứ mọi khách
+        // hàng nhìn thấy, nên nó thuộc cùng nhóm quyền với việc đổi tên Profile.
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+
+        Profile profile = profileRepository.findById(profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
+
+        String url = mediaService.storeImage(variant, profileId, file);
+        if (variant == ImageVariant.PROFILE_BANNER) {
+            profile.setBannerUrl(url);
+        } else {
+            profile.setLogoUrl(url);
+        }
+        profileRepository.save(profile);
+
+        // Cùng action `profile.updated` với updateProfileSettings — với người đọc nhật ký thì đổi
+        // logo và đổi tên đều là "sửa Profile", và hệ cũ cũng chỉ có một tên cho cả hai (`P8-12`).
+        recordProfileAudit(profileId, userId, "profile.updated");
+
+        ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
+                .orElse(null);
+        return ProfileSettingsResponse.fromEntity(
+                profile, readPortalAccent(profile), access == null ? null : access.getRole());
+    }
+
+    /** Đọc khoá {@code portalAccent} một cách chịu được mọi hình dạng dữ liệu cũ. */
+    private String readPortalAccent(Profile profile) {
+        Map<String, Object> settings = profile.getSettings();
+        if (settings == null) {
+            return null;
+        }
+        Object value = settings.get(PORTAL_ACCENT_KEY);
+        return value instanceof String ? (String) value : null;
+    }
+
+    /**
+     * Trả về một map MỚI = map cũ + khoá {@code portalAccent} đã đặt hoặc đã xoá.
+     *
+     * <p>⚠️ Dựng map mới thay vì sửa tại chỗ là có chủ đích: Hibernate phát hiện thay đổi trên field
+     * {@code @JdbcTypeCode(SqlTypes.JSON)} bằng cách so sánh tham chiếu/giá trị đã chụp lúc load, và
+     * mutate tại chỗ một {@code Map} là kiểu thay đổi dễ bị bỏ sót nhất khi flush. Map mới thì không
+     * có chỗ cho câu hỏi đó.
+     */
+    private Map<String, Object> mergePortalAccent(Map<String, Object> current, String rawAccent) {
+        Map<String, Object> merged = current == null
+                ? new java.util.LinkedHashMap<>()
+                : new java.util.LinkedHashMap<>(current);
+
+        String trimmed = rawAccent == null ? "" : rawAccent.trim();
+        if (PORTAL_ACCENT_PATTERN.matcher(trimmed).matches()) {
+            merged.put(PORTAL_ACCENT_KEY, trimmed);
+        } else {
+            merged.remove(PORTAL_ACCENT_KEY);
+        }
+        return merged;
+    }
+
+    /** C8 — gate dùng chung cho hai call site KHÔNG đi qua {@code ProfileAccessService.verifyAccess}. */
+    private void ensureProfileActive(String profileId) {
+        if (!profileRepository.existsByIdAndStatus(profileId, ProfileStatus.ACTIVE)) {
+            throw new AppException(ErrorCode.PROFILE_SOFT_DELETED);
+        }
     }
 
     @Override

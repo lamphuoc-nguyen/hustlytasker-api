@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
+import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -96,4 +97,29 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
 
         String getEmail();
     }
+
+    /**
+     * P6 `H9` (2026-09-05, chủ dự án chốt {@code Q7}/{@code P6-22}) — thùng rác Workspace nay theo
+     * <b>quyền sở hữu workspace</b>, không theo {@code ProfileRole.OWNER} nữa.
+     *
+     * <p>Trả về đúng những workspace mà caller <b>khôi phục được</b>: {@code restoreWorkspace} đòi
+     * {@code WorkspaceRole.OWNER}, nên danh sách và nút bấm cuối cùng nói cùng một thứ. Trước lượt này
+     * hai đường đi lệch nhau và đó chính là {@code P6-22}.
+     *
+     * <p>Lọc role <b>trong query</b>, không kéo cả roster về rồi lọc ở Java — cùng lý lẽ
+     * {@code findByProfileIdAndRoleIn} của F09 D1.
+     */
+    @CrossWorkspaceQuery("Scoped theo profileId (tenancy rộng hơn workspace, F02) — liệt kê thùng rác " +
+            "Workspace của MỘT profile, nên phạm vi đúng là profile chứ không phải một workspaceId.")
+    @Query("""
+            select w from Workspace w
+            join WorkspaceMember m on m.workspaceId = w.id
+            where m.userId = :userId and m.role = :role
+              and w.profileId = :profileId and w.status = :status
+            order by w.deletedAt desc
+            """)
+    List<Workspace> findTrashedWorkspacesOwnedBy(@Param("userId") String userId,
+                                                 @Param("profileId") String profileId,
+                                                 @Param("role") WorkspaceRole role,
+                                                 @Param("status") WorkspaceStatus status);
 }

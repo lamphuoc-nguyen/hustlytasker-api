@@ -31,6 +31,31 @@ public class GlobalExceptionHandler {
                         .build());
     }
 
+    /**
+     * P8 F1b — file vượt {@code spring.servlet.multipart.max-file-size}.
+     *
+     * <p>⚠️ Exception này được ném từ <b>NGOÀI</b> controller: Spring/Tomcat phát hiện lúc parse
+     * multipart, trước khi method nào của ứng dụng chạy. Không bắt ở đây thì nó rơi vào
+     * {@code handleUncaught} bên dưới và người dùng nhận <b>500</b> cho một thao tác hoàn toàn bình
+     * thường (chọn nhầm ảnh to). Đây đúng là cái bẫy mà mục F1b của checklist đã cảnh báo trước.
+     *
+     * <p>Trả cùng mã {@code IMAGE_INVALID_OR_TOO_LARGE} (1242) với cổng kiểm dung lượng bên trong
+     * {@code MediaService}: với người dùng thì "ảnh quá lớn" là một chuyện, dù nó bị chặn ở tầng
+     * nào — hai mã khác nhau cho cùng một nguyên nhân chỉ làm client phải xử lý hai nhánh.
+     */
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMaxUploadSizeExceeded(
+            org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+        ErrorCode errorCode = ErrorCode.IMAGE_INVALID_OR_TOO_LARGE;
+        log.warn("Upload vượt giới hạn multipart: {}", ex.getMessage());
+        return ResponseEntity
+                .status(errorCode.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(errorCode.getCode())
+                        .message(errorCode.getMessage())
+                        .build());
+    }
+
     // 2. Xử lý lỗi Validate Data (khi dùng @Valid ở DTO)
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationExceptions(MethodArgumentNotValidException ex) {
@@ -69,6 +94,39 @@ public class GlobalExceptionHandler {
                         .code(ErrorCode.BAD_REQUEST.getCode())
                         .message("Dữ liệu vi phạm ràng buộc, vui lòng kiểm tra lại.")
                         .traceId(traceId)
+                        .build());
+    }
+
+    /**
+     * 3b. Tham số sai KIỂU trong URL (query param hoặc path variable) — {@code ?from=hôm-qua},
+     * {@code /clients/abc}, một enum viết sai chính tả.
+     *
+     * <p><b>Trước handler này, mọi trường hợp đó trả 500</b> qua backstop {@code Exception} bên dưới:
+     * Spring ném {@code MethodArgumentTypeMismatchException} khi bind thất bại, và không handler nào
+     * nhận nó. Người gõ sai một tham số nhận về "Đã có lỗi xảy ra, vui lòng liên hệ quản trị viên" kèm
+     * traceId, còn log server ghi một dòng ERROR cho một thứ hoàn toàn không phải lỗi của server.
+     *
+     * <p><b>Phạm vi ảnh hưởng RỘNG HƠN chỗ tìm ra nó (P7-13).</b> Lỗi này có từ trước P7 và chạm mọi
+     * endpoint có tham số không phải String: {@code @PathVariable Integer clientId}
+     * ({@code ClientController}, {@code ClientShareLinkAdminController}), {@code @RequestParam Integer
+     * clientId} ({@code FinanceInvoiceController}, {@code FinancePaymentController}), ... P7 chỉ là chỗ
+     * ĐẦU TIÊN của repo bind một tham số ngày, nên là chỗ đầu tiên có test chạm vào nhánh này.
+     *
+     * <p>Log ở mức {@code warn} chứ không {@code error}, và KHÔNG kèm traceId: đây là lỗi đầu vào của
+     * client, không phải sự cố cần ai đó đi tra. Thông báo nêu TÊN tham số chứ không nêu GIÁ TRỊ — giá
+     * trị là dữ liệu người dùng gửi lên và không nên quay lại trong response hay log.
+     */
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex,
+            HttpServletRequest req) {
+        log.warn("Tham số sai kiểu tại {} — tham số '{}'", req.getRequestURI(), ex.getName());
+
+        return ResponseEntity
+                .status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(ErrorCode.BAD_REQUEST.getCode())
+                        .message("Tham số '" + ex.getName() + "' không đúng định dạng.")
                         .build());
     }
 

@@ -19,7 +19,7 @@ import java.util.List;
  * đó (D1). Method ở đây chỉ còn lại đúng một câu {@code INSERT}.
  *
  * <p>F15 Giai đoạn G (2026-09-02, checklist Giai đoạn F D8-D10) thêm ba method ghi nữa cho D3 backlog:
- * {@link #softDeleteSubtree}/{@link #restoreClient}/{@link #hardDeleteClient}. Cùng ranh giới như
+ * {@link #softDeleteSubtree}/{@link #restoreSubtree}/{@link #hardDeleteClient}. Cùng ranh giới như
  * {@code createClient} — {@code crm} tự đọc {@code client::repository} để walk cây/kiểm tra guard, method ở
  * đây chỉ còn lại câu ghi. {@code updateClient}/{@code mergeClientIntoParent}/{@code unmergeClient} vẫn CHƯA
  * có chữ ký (cố ý bỏ qua lượt này, checklist Giai đoạn F).
@@ -45,11 +45,28 @@ public interface ClientAdminService {
     void softDeleteSubtree(List<Integer> clientIds, LocalDateTime deletedAt, LocalDateTime hardDeleteAfter);
 
     /**
-     * D9 — {@code restoreClient}: một hàng duy nhất, {@code status} → {@code "ACTIVE"},
-     * {@code deletedAt}/{@code hardDeleteAfter} → {@code null}, {@code updatedAt} → now. Không cascade
-     * xuống con (D9 — cố ý, xem checklist).
+     * P6 Giai đoạn B (2026-09-04) — {@code restoreClient}: nghịch đảo của {@link #softDeleteSubtree}.
+     * {@code status} → {@code "ACTIVE"}, {@code deletedAt}/{@code hardDeleteAfter} → {@code null},
+     * {@code updatedAt} → now, cho TOÀN BỘ {@code clientIds} (đã được {@code crm} walk xong cả subtree,
+     * gồm cả id gốc).
+     *
+     * <h2>⚠️ Đây là thay đổi HÀNH VI, không phải refactor</h2>
+     * Bản trước là {@code restoreClient(Integer)} — <b>một hàng duy nhất, cố ý không cascade</b> (F15 D9).
+     * Quyết định đó dựa trên diagram F15, thứ <b>không vẽ chữ "cascade" cho restore</b>. Diagram
+     * <b>P6 · Trash &amp; restore</b> thì vẽ: sequence msg#5 {@code collectClientSubtreeIds(id,
+     * SOFT_DELETED)} rồi msg#8 {@code updateMany status=ACTIVE, deletedAt=null, hardDeleteAfter=null}.
+     * Hai diagram chứa cùng một nửa đặc tả và mâu thuẫn nhau (finding {@code P6-4}, cùng hình dạng
+     * {@code P7-7}); chủ dự án chốt 2026-09-04 ({@code Q-P6-2}) đi theo P6.
+     *
+     * <p><b>Chữ ký cũ bị THAY, không phải bị bổ sung.</b> Để lại {@code restoreClient(Integer)} bên cạnh
+     * sẽ tạo một cửa thứ hai khôi phục được một hàng mà không đi qua guard trùng tên toàn subtree của
+     * {@code crm} — đúng lớp lỗi "một rule enforced trên một path, để hở path kia" mà vòng review
+     * F02+F03 đã trả giá 6/12 finding.
+     *
+     * <p>Không guard nào ở đây (cùng ranh giới "cổng ghi thuần" như ba method còn lại): thu thập subtree,
+     * khoá advisory, kiểm parent còn sống và kiểm trùng tên đều là việc của {@code crm} TRƯỚC khi gọi.
      */
-    void restoreClient(Integer clientId);
+    void restoreSubtree(List<Integer> clientIds);
 
     /**
      * D10 — {@code permanentlyDeleteClient}: {@code DELETE} thật. Guard "còn con ACTIVE" (D6) là việc của

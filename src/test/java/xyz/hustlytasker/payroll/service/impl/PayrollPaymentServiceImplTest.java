@@ -121,7 +121,27 @@ class PayrollPaymentServiceImplTest {
                 request(BigDecimal.valueOf(100), BigDecimal.valueOf(20), new BigDecimal("120.00")));
 
         assertEquals(Payroll.STATUS_PAID, response.getStatus());
-        verify(auditLogService).record(WORKSPACE_ID, ADMIN_ID, "payroll.payment_confirmed", "Payroll", "payroll-1");
+        verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.payment_confirmed", "Payroll", "payroll-1");
+    }
+
+    // P7 F1 — payment_confirmed is recoverable (revert() undoes it), so its audit write is best-effort:
+    // a failure here must not roll back the Payroll row that already saved.
+    @Test
+    void confirm_auditWriteThrows_stillSaves() {
+        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
+                .thenReturn(Optional.empty());
+        when(payrollRepository.save(any(Payroll.class))).thenAnswer(inv -> {
+            Payroll p = inv.getArgument(0);
+            if (p.getId() == null) p.setId("payroll-1");
+            return p;
+        });
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        PayrollResponse response = assertDoesNotThrow(() -> service.confirm(ADMIN_ID, WORKSPACE_ID,
+                request(BigDecimal.valueOf(100), BigDecimal.valueOf(20), new BigDecimal("120.00"))));
+
+        assertEquals(Payroll.STATUS_PAID, response.getStatus());
     }
 
     // msg#44 — revert also blocked while the cycle is locked ("chống gian lận inflate bonus").
@@ -157,7 +177,29 @@ class PayrollPaymentServiceImplTest {
         service.revert(ADMIN_ID, WORKSPACE_ID, EDITOR_ID);
 
         verify(payrollRepository).delete(payroll);
-        verify(auditLogService).record(WORKSPACE_ID, ADMIN_ID, "payroll.payment_reverted", "Payroll", "payroll-1");
+        verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.payment_reverted", "Payroll", "payroll-1");
+    }
+
+    // P7 F1 — revert() ném khi audit hỏng, và confirm() ngay dưới thì KHÔNG. Hai test này phải đọc
+    // cùng nhau: chúng ghim rằng ranh giới đi qua GIỮA hai method của cùng một service, không phải giữa
+    // hai module. Luật ở javadoc AuditLogService: revert xoá cứng hàng Payroll (vắng mặt = UNPAID, mất
+    // vết) và nằm trong @Transactional ⇒ cả hai vế đúng ⇒ để ném. Đổi từ best-effort ngày 2026-09-03.
+    @Test
+    void revert_auditWriteThrows_propagatesSoTheDeleteRollsBack() {
+        Payroll payroll = Payroll.builder().id("payroll-1").userId(EDITOR_ID).workspaceId(WORKSPACE_ID)
+                .month(8).year(2026).baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
+                .status(Payroll.STATUS_PAID).build();
+        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
+                .thenReturn(Optional.of(payroll));
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        assertThrows(RuntimeException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID, EDITOR_ID));
+
+        // Lệnh delete VẪN chạy — nó bị rollback bởi transaction, không bởi luồng điều khiển. Đó chính là
+        // lý do vế (b) của luật đòi @Transactional: không có nó, dòng verify này là toàn bộ sự thật và
+        // hàng đã biến mất vĩnh viễn.
+        verify(payrollRepository).delete(payroll);
     }
 
     // msg#43 "Trust msg#43" — revert's signature takes no month/year; the cycle always comes from the

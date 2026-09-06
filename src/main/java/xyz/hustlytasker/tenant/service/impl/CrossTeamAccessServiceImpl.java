@@ -13,6 +13,7 @@ import xyz.hustlytasker.tenant.entity.AccessRequestStatus;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileAccessRequest;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.entity.ProfileStatus;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRequestRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
@@ -47,7 +48,13 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
         // F03-6: trả CROSS_TEAM_ACCESS_DENIED (không phải PROFILE_NOT_FOUND) khi Profile không tồn
         // tại — nếu không, bất kỳ user senior nào cũng dò được profileId nào có thật, lệch chuẩn
         // IDOR-generic mà chính E2/E3 cố ý theo (xem ghi chú của CROSS_TEAM_ACCESS_DENIED).
-        if (!profileRepository.existsById(targetProfileId)) {
+        //
+        // P6 C8 (2026-09-04): + status=ACTIVE. Không xin được quyền vào một Profile đang nằm trong
+        // thùng rác. ⚠️ Ở ĐÂY KHÔNG dùng mã riêng PROFILE_SOFT_DELETED (1227) như bốn call site kia —
+        // caller theo định nghĩa CHƯA có ProfileAccess vào profile này, nên một mã riêng sẽ dựng lại
+        // đúng oracle dò profileId mà F03-6 vừa gỡ đi. "Trong thùng rác" và "không tồn tại" phải
+        // không phân biệt được từ ngoài.
+        if (!profileRepository.existsByIdAndStatus(targetProfileId, ProfileStatus.ACTIVE)) {
             throw new AppException(ErrorCode.CROSS_TEAM_ACCESS_DENIED);
         }
 

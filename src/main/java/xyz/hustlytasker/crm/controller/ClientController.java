@@ -15,6 +15,7 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
+import xyz.hustlytasker.crm.dto.response.RestoreClientResponse;
 import xyz.hustlytasker.crm.service.ClientService;
 
 import java.util.List;
@@ -88,8 +89,8 @@ public class ClientController {
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/restore")
-    @Operation(summary = "D9: khôi phục một hàng (không cascade con)")
-    public ResponseEntity<ApiResponse<Void>> restoreClient(
+    @Operation(summary = "P6 B: khôi phục client và toàn bộ subtree đang trong thùng rác (nghịch đảo của xoá mềm)")
+    public ResponseEntity<ApiResponse<RestoreClientResponse>> restoreClient(
             @PathVariable String workspaceId,
             @PathVariable Integer clientId,
             @AuthenticationPrincipal(expression = "id") String userId
@@ -97,8 +98,7 @@ public class ClientController {
         if (!rateLimitService.isCrmClientRestoreAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
-        clientService.restoreClient(userId, workspaceId, clientId);
-        return ResponseEntity.ok(ApiResponse.success(null));
+        return ResponseEntity.ok(ApiResponse.success(clientService.restoreClient(userId, workspaceId, clientId)));
     }
 
     @DeleteMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/permanent")

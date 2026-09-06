@@ -1,6 +1,7 @@
 package xyz.hustlytasker.review.repository;
 
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -138,4 +139,122 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
     @Modifying(clearAutomatically = true)
     @Query("UPDATE ReviewAsset a SET a.orphanedFromPurge = true WHERE a.id = :id")
     int markOrphanedFromPurge(@Param("id") String id);
+
+    // ── P6 Giai đoạn E · deleteItems + listTrash ──────────────────────────────────────────────────
+
+    /** E1 — asset CÒN SỐNG nằm trong một mẻ folder đang bị xoá. Lọc workspace ngay trong query. */
+    List<ReviewAsset> findByWorkspaceIdAndFolderIdInAndDeletedAtIsNull(
+            String workspaceId, Collection<String> folderIds);
+
+    /** E1 — nạp đúng các asset người dùng chọn, đã lọc theo workspace (chặn IDOR ngay trong query). */
+    List<ReviewAsset> findByWorkspaceIdAndIdIn(String workspaceId, Collection<String> ids);
+
+    /**
+     * E3 — trang đầu của {@code listTrash} phía asset. Xem javadoc cặp tương ứng ở
+     * {@code ReviewFolderRepository} cho lý do dùng {@code Limit} chứ không {@code Pageable}.
+     */
+    @Query("""
+            SELECT a FROM ReviewAsset a
+            WHERE a.workspaceId = :workspaceId AND a.deletedAt IS NOT NULL
+            ORDER BY a.deletedAt DESC, a.id DESC
+            """)
+    List<ReviewAsset> findTrashFirstPage(@Param("workspaceId") String workspaceId, Limit limit);
+
+    /** E3 — trang sau, keyset theo con trỏ. */
+    @Query("""
+            SELECT a FROM ReviewAsset a
+            WHERE a.workspaceId = :workspaceId AND a.deletedAt IS NOT NULL
+              AND (a.deletedAt < :cursorDeletedAt
+                   OR (a.deletedAt = :cursorDeletedAt AND a.id < :cursorId))
+            ORDER BY a.deletedAt DESC, a.id DESC
+            """)
+    List<ReviewAsset> findTrashAfter(@Param("workspaceId") String workspaceId,
+                                     @Param("cursorDeletedAt") LocalDateTime cursorDeletedAt,
+                                     @Param("cursorId") String cursorId,
+                                     Limit limit);
+
+    /**
+     * E1 — đóng dấu thùng rác cho một mẻ asset. Cùng hợp đồng {@code ReviewFolderRepository
+     * .softDeleteBatch}, kể cả điều kiện {@code workspaceId} mà {@code WorkspaceScopedRepositoryTest}
+     * đòi và điều kiện {@code deletedAt IS NULL} giữ mẻ cũ khỏi bị ghi đè — xem javadoc ở đó.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.deletedAt = :now, a.deletedById = :userId, a.deleteBatchId = :batchId,
+                   a.rowVersion = a.rowVersion + 1
+             WHERE a.id IN :ids AND a.deletedAt IS NULL
+               AND a.workspaceId = :workspaceId
+            """)
+    int softDeleteBatch(@Param("workspaceId") String workspaceId,
+                        @Param("ids") Collection<String> ids,
+                        @Param("now") LocalDateTime now,
+                        @Param("userId") String userId,
+                        @Param("batchId") String batchId);
+
+    // ── P6 Giai đoạn F · restoreItems ─────────────────────────────────────────────────────────────
+
+    /**
+     * F1 — mọi hàng asset đang trong thùng rác thuộc các mẻ đã cho.
+     *
+     * <p>Đây là câu biến "người dùng chọn vài mục" thành "khôi phục cả mẻ" (msg#20). Lọc
+     * {@code workspaceId} ngay trong query, cùng lý do mọi câu khác của lane này.
+     */
+    List<ReviewAsset> findByWorkspaceIdAndDeleteBatchIdInAndDeletedAtIsNotNull(
+            String workspaceId, Collection<String> deleteBatchIds);
+
+    /**
+     * F1 — hàng trong thùng rác KHÔNG có {@code deleteBatchId}.
+     *
+     * <p>⚠️ Không phải phòng xa: {@code deleteBatchId} nullable từ baseline, và dữ liệu do hệ Next.js cũ
+     * để lại có thể không mang nó. Khôi phục "theo mẻ" với mẻ {@code null} sẽ kéo TOÀN BỘ hàng null của
+     * workspace — nên những hàng đó phải đi đường riêng, theo đúng id người dùng chọn.
+     */
+    List<ReviewAsset> findByWorkspaceIdAndIdInAndDeletedAtIsNotNull(
+            String workspaceId, Collection<String> ids);
+
+    /**
+     * F1 — gỡ dấu thùng rác cho một mẻ asset. Đối xứng {@link #softDeleteBatch}.
+     *
+     * <p>Xoá sạch cả ba cột chứ không chỉ {@code deletedAt}: giữ lại {@code deleteBatchId} của một hàng
+     * đã sống lại nghĩa là lượt xoá SAU nó (mẻ khác) sẽ không phân biệt được, và lượt khôi phục kế tiếp
+     * kéo nhầm. {@code deletedById} cũng vậy — nó trả lời "ai bỏ vào thùng rác", câu hỏi không còn nghĩa
+     * khi hàng đã ra khỏi đó.
+     *
+     * <p>⚠️ {@code orphanedFromPurge} <b>KHÔNG</b> bị xoá ở đây: nó ghi lại rằng mục này đã từng mất chỗ
+     * cũ, và đó là sự thật vẫn đúng sau khi khôi phục — F16 D9.1 đặt cột này ra chính vì "ai đó phải biết
+     * ở đâu". Đường ghi nó là {@link #reHomeToRoot}.
+     *
+     * <p>{@code deletedAt IS NOT NULL} trong WHERE: cùng khuôn phòng-đua của {@link #softDeleteBatch},
+     * lần này theo chiều ngược. Hai request khôi phục chồng nhau thì chỉ một cái đếm được.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.deletedAt = null, a.deletedById = null, a.deleteBatchId = null,
+                   a.rowVersion = a.rowVersion + 1
+             WHERE a.id IN :ids AND a.deletedAt IS NOT NULL
+               AND a.workspaceId = :workspaceId
+            """)
+    int restoreBatch(@Param("workspaceId") String workspaceId, @Param("ids") Collection<String> ids);
+
+    /**
+     * F2 — đưa một asset về thư mục gốc vì folder cũ của nó vẫn còn trong thùng rác.
+     *
+     * <p>Asset không có {@code path} riêng (nó đọc theo folder), nên ở đây chỉ hai cột — khác
+     * {@code ReviewFolder.reHomeToRoot} bốn cột. {@code ReviewVersion} thì <b>không có đường này chút
+     * nào</b>: nó không mang {@code orphanedFromPurge} ({@code P6-8}) và luôn đi theo asset của nó.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.folderId = :folderId, a.orphanedFromPurge = true, a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id AND a.workspaceId = :workspaceId
+            """)
+    int reHomeToRoot(@Param("workspaceId") String workspaceId,
+                     @Param("id") String id,
+                     @Param("folderId") String folderId);
 }

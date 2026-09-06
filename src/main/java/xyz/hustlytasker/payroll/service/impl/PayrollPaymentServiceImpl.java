@@ -1,6 +1,7 @@
 package xyz.hustlytasker.payroll.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
@@ -21,6 +22,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 
 /** Cluster 3 (msg#30-40, confirm) + Cluster 4 (msg#41-47, revert). */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PayrollPaymentServiceImpl implements PayrollPaymentService {
@@ -70,7 +72,15 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
 
         // msg#39 — renamed away from the diagram's "payroll.locked" (D3 sub-finding: this doesn't touch
         // PayrollLock at all).
-        auditLogService.record(workspaceId, callerUserId, "payroll.payment_confirmed", "Payroll", payroll.getId());
+        // P7 F1 — best-effort: audit hỏng KHÔNG được kéo theo rollback nghiệp vụ. Khối try/catch này chỉ
+        // có tác dụng vì record() là REQUIRES_NEW (P7-15) — trước đó INSERT chạy lúc flush, sau khi catch
+        // đã đóng. Bỏ REQUIRES_NEW đi thì dòng này lặng lẽ mất tác dụng mà không test nào đỏ.
+        try {
+            auditLogService.record(workspaceId, workspace.getProfileId(), callerUserId,
+            "payroll.payment_confirmed", "Payroll", payroll.getId());
+        } catch (RuntimeException e) {
+            log.warn("payroll.payment.audit_write_failed action=confirmed", e);
+        }
 
         // msg#40
         return PayrollResponse.fromEntity(payroll);
@@ -99,7 +109,14 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
         payrollRepository.delete(payroll);
 
         // msg#46 audit — renamed away from the diagram's "payroll.unlocked" (same D3 sub-finding as confirm).
-        auditLogService.record(workspaceId, callerUserId, "payroll.payment_reverted", "Payroll", payrollId);
+        // P7 F1 — TRẦN, không bọc. Luật ở javadoc AuditLogService, cả hai vế đúng ở đây:
+        // (a) msg#46 xoá CỨNG hàng Payroll và "vắng mặt = UNPAID" (state diagram §4), nên nếu dòng audit
+        //     mất thì không còn gì trong dữ liệu phân biệt "chưa từng trả" với "đã trả rồi huỷ" — khác
+        //     confirm() ngay trên, nơi hàng Payroll ở lại với status PAID + paidAt và tự kể chuyện.
+        // (b) method này CÓ @Transactional, nên ném thật sự rollback được lệnh delete vừa chạy.
+        // Đổi từ best-effort sang trần ngày 2026-09-03 khi luật được viết ra; xem HISTORY §13.16.
+        auditLogService.record(workspaceId, workspace.getProfileId(), callerUserId,
+                "payroll.payment_reverted", "Payroll", payrollId);
     }
 
     private void requireCycleNotLocked(PayrollCycleResolver.Cycle cycle, String workspaceId) {
