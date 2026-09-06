@@ -96,14 +96,14 @@ class BillingProfileServiceImplTest {
         // Giai đoạn D finding — a money-adjacent config change (feeds every future invoice's PAYMENT
         // INFORMATION block) must leave an audit trail, same reasoning as BonusConfigServiceImpl (F13).
         // workspaceId=null since BillingProfile is Profile-scoped, no workspaceId column.
-        verify(auditLogService).record(isNull(), eq(ADMIN_ID), eq("finance.billing_profile_created"),
+        verify(auditLogService).record(isNull(), eq(PROFILE_ID), eq(ADMIN_ID), eq("finance.billing_profile_created"),
                 eq("BillingProfile"), eq("bp-1"));
     }
 
     @Test
     void createBillingProfile_auditWriteThrows_stillReturnsSuccessResponse() {
         doThrow(new RuntimeException("audit down")).when(auditLogService)
-                .record(any(), anyString(), anyString(), anyString(), anyString());
+                .record(any(), anyString(), anyString(), anyString(), anyString(), anyString());
 
         BillingProfileResponse response = assertDoesNotThrow(
                 () -> service.createBillingProfile(ADMIN_ID, WORKSPACE_ID, request()));
@@ -132,7 +132,7 @@ class BillingProfileServiceImplTest {
         assertEquals("ABC Co", response.getBeneficiaryName());
         assertEquals("Vietcombank", response.getBankName());
         assertTrue(response.getIsDefault());
-        verify(auditLogService).record(isNull(), eq(ADMIN_ID), eq("finance.billing_profile_updated"),
+        verify(auditLogService).record(isNull(), eq(PROFILE_ID), eq(ADMIN_ID), eq("finance.billing_profile_updated"),
                 eq("BillingProfile"), eq("bp-1"));
     }
 
@@ -152,7 +152,7 @@ class BillingProfileServiceImplTest {
         service.deleteBillingProfile(ADMIN_ID, WORKSPACE_ID, "bp-1");
 
         verify(billingProfileRepository).delete(existing);
-        verify(auditLogService).record(isNull(), eq(ADMIN_ID), eq("finance.billing_profile_deleted"),
+        verify(auditLogService).record(isNull(), eq(PROFILE_ID), eq(ADMIN_ID), eq("finance.billing_profile_deleted"),
                 eq("BillingProfile"), eq("bp-1"));
     }
 }

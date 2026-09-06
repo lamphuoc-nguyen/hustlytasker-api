@@ -19,7 +19,8 @@ public class TenantAuditPortAdapter implements TenantAuditPort {
     private final AuditLogService auditLogService;
 
     @Override
-    public void record(String workspaceId, String actorUserId, String action, String targetType, String targetId) {
-        auditLogService.record(workspaceId, actorUserId, action, targetType, targetId);
+    public void record(String workspaceId, String profileId, String actorUserId,
+                       String action, String targetType, String targetId) {
+        auditLogService.record(workspaceId, profileId, actorUserId, action, targetType, targetId);
     }
 }

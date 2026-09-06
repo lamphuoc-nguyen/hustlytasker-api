@@ -98,6 +98,25 @@ public final class TaskStatusCatalog {
     // của payroll trông như trùng nhau, dù ý nghĩa hoàn toàn khác. Không đổi tuỳ tiện — đổi CÙNG D2.
     public static final Set<String> SALARY_COMPLETED = Set.of(COMPLETED);
 
+    // P4 Giai đoạn C2 — hợp đồng RIÊNG với bảng vàng leaderboard, KHÔNG dùng chung SALARY_COMPLETED.
+    // `P4-12` (rà soát 2026-09-05): leaderboard và `calculateMonthlyBonus` (F13) chỉ chung BỘ SO SÁNH
+    // (doanh thu ↓ → số task ↓ → tên ↑), KHÔNG chung TẬP TRẠNG THÁI — bảng vàng hệ cũ tính doanh thu
+    // trên CẢ HAI status {@code COMPLETED} và {@code REVISION}, còn bảng thưởng chỉ tính
+    // {@code COMPLETED}. Mượn {@code SALARY_COMPLETED} ở đây sẽ âm thầm làm rơi mất doanh thu của mọi
+    // task đang ở {@code REVISION} khỏi bảng vàng.
+    public static final Set<String> LEADERBOARD_REVENUE_STATUSES = Set.of(COMPLETED, REVISION);
+
+    // P4 Giai đoạn D3/D5 — hợp đồng RIÊNG với cụm màn hình phân tích (`getAnalyticsData` và, ở Giai
+    // đoạn E, `getUserPerformanceScore`). Giá trị hôm nay TRÙNG KHÍT LEADERBOARD_REVENUE_STATUSES một
+    // dòng trên, và đó KHÔNG phải lý do để gộp: hệ cũ viết `['Hoàn tất', 'Revision']` ở BA chỗ rời
+    // nhau (Leaderboard.tsx, getAnalyticsData, getUserPerformanceScore) — ba hợp đồng độc lập tình cờ
+    // đồng ý với nhau, không phải một hằng số dùng chung. Đây đúng hình dạng cặp SALARY_COMPLETED /
+    // LEADERBOARD_REVENUE_STATUSES: gộp lại thì ngày ai đó đổi tập trạng thái tính doanh thu của bảng
+    // vàng, bảng phân tích sẽ đổi theo mà không một dòng nào nói ra, và đó chính là `P4-12` lặp lại.
+    //
+    // ⚠️ Ở ĐÂY tập này đếm SỐ TASK (`_count.id`), không cộng tiền — cùng tập trạng thái, khác phép đo.
+    public static final Set<String> ANALYTICS_COMPLETED_STATUSES = Set.of(COMPLETED, REVISION);
+
     // D2's "mười trạng thái tái dựng": VALID (15) trừ 3 trạng thái kết thúc (COMPLETED/CANCELLED/
     // CANCELLED_LEGACY), trừ WAITING_FOR_ASSIGN (chưa có assignee, không ai để nợ lương), trừ
     // ASSIGNED_LEGACY (chính tả chết, statusForAssignee không bao giờ trả về) — còn lại đúng 10 trạng

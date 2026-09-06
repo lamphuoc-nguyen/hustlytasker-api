@@ -65,6 +65,25 @@ class TaskStatusCatalogTest {
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.SALARY_COMPLETED));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.SALARY_PENDING));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.OVERDUE_ELIGIBLE));
+        assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES));
+        assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES));
+    }
+
+    // P4 C2 (`P4-12`) + P4 D5: bảng vàng và cụm màn hình phân tích tính trên HAI status
+    // (`Hoàn tất` + `Revision`), còn bảng thưởng F13 chỉ tính `Hoàn tất`. Mượn SALARY_COMPLETED cho
+    // một trong hai tập kia sẽ âm thầm làm rơi doanh thu/số task của mọi task đang ở Revision.
+    //
+    // Hai tập của P4 hôm nay BẰNG NHAU, và test này ghim đúng điều đó — không phải để ép chúng
+    // mãi mãi bằng nhau, mà để ngày ai đó tách một trong hai thì buộc phải đọc lại chú thích ở
+    // TaskStatusCatalog trước khi sửa dòng này, thay vì phát hiện ra qua một con số lệch trên UI.
+    @Test
+    void leaderboardAndAnalyticsCountRevisionButSalaryDoesNot() {
+        assertEquals(java.util.Set.of(TaskStatusCatalog.COMPLETED, TaskStatusCatalog.REVISION),
+                TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES);
+        assertEquals(TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES,
+                TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES);
+        assertFalse(TaskStatusCatalog.SALARY_COMPLETED.contains(TaskStatusCatalog.REVISION),
+                "Bảng thưởng KHÔNG tính Revision — đó là khác biệt P4-12 tồn tại để bảo vệ");
     }
 
     // F13 D2 (2026-08-30): SALARY_COMPLETED và SALARY_PENDING phải là hai tập KHÔNG GIAO NHAU — trước

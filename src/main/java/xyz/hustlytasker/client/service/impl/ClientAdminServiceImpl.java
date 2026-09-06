@@ -56,13 +56,22 @@ public class ClientAdminServiceImpl implements ClientAdminService {
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
-    public void restoreClient(Integer clientId) {
-        Client client = clientRepository.findById(clientId).orElseThrow();
-        client.setStatus("ACTIVE");
-        client.setDeletedAt(null);
-        client.setHardDeleteAfter(null);
-        client.setUpdatedAt(LocalDateTime.now());
-        clientRepository.save(client);
+    public void restoreSubtree(List<Integer> clientIds) {
+        if (clientIds.isEmpty()) {
+            return;
+        }
+        // Đối xứng với softDeleteSubtree ngay trên: một mốc `now` dùng chung cho cả lô, không phải
+        // LocalDateTime.now() gọi lại trong vòng lặp — mọi hàng của cùng một lượt khôi phục phải mang
+        // cùng một `updatedAt`, đúng như mọi hàng của cùng một lượt xoá mang cùng `deletedAt`.
+        LocalDateTime now = LocalDateTime.now();
+        List<Client> rows = clientRepository.findAllById(clientIds);
+        for (Client c : rows) {
+            c.setStatus("ACTIVE");
+            c.setDeletedAt(null);
+            c.setHardDeleteAfter(null);
+            c.setUpdatedAt(now);
+        }
+        clientRepository.saveAll(rows);
     }
 
     @Override

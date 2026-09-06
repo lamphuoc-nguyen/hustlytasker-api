@@ -484,7 +484,195 @@ public enum ErrorCode {
     // khẩu mà trả 404 giống hệt link bịa thì chính người có mật khẩu cũng không biết phải làm gì.
     // Đây đúng là cách F08 phân biệt SHARE_PASSWORD_REQUIRED (1161) khỏi SHARE_UNAVAILABLE.
     PORTAL_PASSPHRASE_REQUIRED(1222, "Link này yêu cầu mật khẩu", HttpStatus.UNAUTHORIZED),
-    PORTAL_PASSPHRASE_INCORRECT(1223, "Mật khẩu không đúng", HttpStatus.FORBIDDEN);
+    PORTAL_PASSPHRASE_INCORRECT(1223, "Mật khẩu không đúng", HttpStatus.FORBIDDEN),
+
+    // Lỗi P6 Giai đoạn C · lane Profile (thùng rác Profile) — bắt đầu từ 1224. Nguyên tắc D4 của
+    // P6_TRASH_RESTORE_CHECKLIST: KHÔNG mint mã mới cho thứ đã có mã. Cụ thể, bốn thứ sau dùng LẠI mã cũ:
+    // "không có ProfileAccess" / "role thấp hơn OWNER" ⇒ PROFILE_ACCESS_DENIED (1102, qua
+    // ProfileAccessService.verifyAccess); "profileId không tồn tại" ⇒ cũng 1102 (chặn dò UUID, không
+    // phân biệt với "không có quyền" — B4/C2 của F02). Bốn mã dưới đây là bốn điều kiện THẬT SỰ mới.
+    //
+    // Đối xứng có chủ đích với cặp CRM_CLIENT_NOT_SOFT_DELETED (1218) /
+    // CRM_CLIENT_RESTORE_WINDOW_EXPIRED (1219) — cùng hai cổng, cùng cửa sổ 30 ngày, chỉ khác entity.
+    PROFILE_NOT_SOFT_DELETED(1224, "Profile này không nằm trong thùng rác", HttpStatus.BAD_REQUEST),
+    PROFILE_RESTORE_WINDOW_EXPIRED(1225, "Đã quá hạn khôi phục Profile", HttpStatus.BAD_REQUEST),
+
+    // C3 — guard "profile cuối cùng". SUY RA từ F02 landing-workspace, KHÔNG có trên diagram P6: xoá
+    // profile cuối cùng của một user để lại một tài khoản đăng nhập được nhưng không vào được đâu, và
+    // claim activeProfileId trong JWT đang cầm trỏ vào một profile trong thùng rác.
+    PROFILE_LAST_ACTIVE(1226, "Không thể xoá Profile cuối cùng của bạn", HttpStatus.BAD_REQUEST),
+
+    // C8 — một profile trong thùng rác KHÔNG dùng được: không tạo workspace, không select, không landing,
+    // không xin cross-team. Mã RIÊNG chứ không gộp vào PROFILE_ACCESS_DENIED (1102) vì để tới được câu
+    // này người gọi ĐÃ có ProfileAccess hợp lệ — không còn gì để giấu, và một OWNER bị 403 "không có
+    // quyền" trên chính profile mình vừa xoá thì không cách nào đoán ra là phải bấm Khôi phục. Cùng lý lẽ
+    // ngoại lệ mà PORTAL_PASSPHRASE_REQUIRED (1222) ngay trên đã viết ra.
+    PROFILE_SOFT_DELETED(1227, "Profile này đang nằm trong thùng rác", HttpStatus.BAD_REQUEST),
+
+    // Lỗi P6 Giai đoạn E · lane Review (thùng rác review) — bắt đầu từ 1228. Nguyên tắc D4 giữ nguyên:
+    // "item không tồn tại" và "item thuộc workspace khác" đều dùng LẠI REVIEW_ACCESS_DENIED (1144) —
+    // hai trường hợp đó BẮT BUỘC không phân biệt được (javadoc ReviewAccessGuard, tầng "vào theo id của
+    // tài nguyên review"); "workspace trong thùng rác" dùng lại WORKSPACE_NOT_ACTIVE; "không phải thành
+    // viên" dùng lại WORKSPACE_ACCESS_DENIED. Chỉ đúng MỘT điều kiện là mới.
+    //
+    // ⚠️ KHÔNG tái dùng NOTIFICATION_CURSOR_INVALID (1195) dù nghĩa gần như trùng: tên mã là một phần
+    // hợp đồng mà client đọc, và một endpoint review trả về mã mang chữ NOTIFICATION là thứ người tích
+    // hợp phải đoán. Cùng lý lẽ F12 đã mint 1195 thay vì gộp vào VALIDATION_ERROR.
+    REVIEW_TRASH_CURSOR_INVALID(1228, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+
+    // 1229 — vá một lỗ mà chính Giai đoạn E vừa mở ra, tìm thấy khi build Giai đoạn F (`P6-19`).
+    // Thư mục gốc của workspace là HẠ TẦNG, không phải nội dung người dùng: `ReviewFolderPathResolver
+    // .ensureRootFolder` tra nó bằng `findBySystemKey`, câu này KHÔNG lọc `deletedAt`. Bỏ root vào thùng
+    // rác ⇒ mọi upload sau đó rơi vào một folder đã xoá, và KHÔNG dựng lại được cái mới vì
+    // `ReviewFolder_systemKey_key` là UNIQUE TOÀN CỤC. Không có endpoint nào tự gỡ được.
+    REVIEW_TRASH_SYSTEM_FOLDER(1229, "Không thể xoá thư mục hệ thống của workspace", HttpStatus.BAD_REQUEST),
+
+    // 1230 — Giai đoạn F. Hai partial unique index (`review_folder_name_per_parent` V1:3630,
+    // `review_asset_name_per_folder` V1:3623) đều loại hàng đã xoá mềm ra, nên trong lúc một mục nằm
+    // trong thùng rác thì tên của nó được tái dùng — và lượt khôi phục đẩy nó TRỞ LẠI tập còn sống.
+    // Cùng hình dạng `F02-1` của `restoreWorkspace`, và xử lý theo đúng tiền lệ đó: cả lượt hỏng, báo rõ.
+    // Phương án "khôi phục một phần + trả `skipped[]`" (khuôn `P6-11`/B2c của lane Client) là một quyết
+    // định sản phẩm, chưa hỏi — xem `P6-21`.
+    REVIEW_TRASH_RESTORE_NAME_CONFLICT(1230, "Không thể khôi phục: đã có mục trùng tên ở vị trí cũ",
+            HttpStatus.BAD_REQUEST),
+
+    // Lỗi P8 Giai đoạn C · changePassword — bắt đầu từ 1231. ⚠️ Checklist P8 mục C3 ghi "bắt đầu 1224",
+    // rồi lượt Giai đoạn B sửa thành "1230" — CẢ HAI đều đã hết hạn lúc đọc tới: P6 Giai đoạn C/E lấy
+    // 1224-1229 và Giai đoạn F lấy 1230 ngay dòng trên. Đây là lần thứ hai một con số "mã trống tiếp
+    // theo" viết trong tài liệu bị tiêu mất trước khi ai đó dùng nó ⇒ luật: ĐỌC file này, đừng đọc
+    // checklist.
+    //
+    // Cả hai mã dưới đều mang thông điệp NGUYÊN VĂN của hệ cũ (D9 — "đây là chữ người dùng đọc").
+    // Không diễn đạt lại, kể cả khi câu nghe dài.
+
+    // Cố ý TÁCH khỏi INVALID_CREDENTIALS (1003, "Email/tên đăng nhập hoặc mật khẩu không chính xác"):
+    // 1003 là câu của màn hình đăng nhập và mơ hồ CÓ CHỦ ĐÍCH (chống oracle dò email tồn tại). Ở đây
+    // người gọi đã đăng nhập rồi — danh tính không còn là bí mật cần bảo vệ — nên câu mơ hồ chỉ làm
+    // người dùng đoán xem mình gõ sai ô nào. Hệ cũ cũng tách (`profile-actions.ts:573`).
+    PASSWORD_CURRENT_INCORRECT(1231, "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST),
+
+    // Tài khoản Google chưa từng có mật khẩu ⇒ không có "mật khẩu hiện tại" để so. Thông điệp phải
+    // CHỈ ĐƯỜNG, không chỉ từ chối: người dùng không tự biết rằng luồng "Quên mật khẩu" là cách đặt
+    // mật khẩu LẦN ĐẦU cho tài khoản OAuth. Nguyên văn `profile-actions.ts:567`.
+    PASSWORD_NOT_SET_GOOGLE_ACCOUNT(1232,
+            "Tài khoản này đăng nhập bằng Google. Dùng \"Quên mật khẩu\" để đặt mật khẩu lần đầu.",
+            HttpStatus.BAD_REQUEST),
+
+    // Loi P8 Giai doan D - updateProfileSettings - 1233. Nguyen van he cu
+    // (`profile-actions.ts:386`). Mot PATCH khong mang truong nao la LOI chu khong phai no-op im
+    // lang: client gui than rong gan nhu luon la bug phia client (quen serialize form), va tra 200
+    // se lam no trong nhu da luu thanh cong.
+    PROFILE_SETTINGS_NO_CHANGES(1233, "Không có thay đổi nào.", HttpStatus.BAD_REQUEST),
+
+    // 1234/1235 — hai thông điệp nguyên văn hệ cũ (`profile-actions.ts:363-364`). KHÔNG dùng
+    // bean validation (@NotBlank/@Size) cho hai luật này: `UpdateProfileSettingsRequest` phải phân
+    // biệt "vắng mặt" với "null tường minh" nên nó không thể mang @NotBlank — một trường vắng mặt
+    // sẽ bị @NotBlank chặn oan. Luật vì thế nằm trong service, sau khi biết trường có được gửi hay
+    // không, và cần mã lỗi riêng để giữ đúng chữ người dùng đọc.
+    PROFILE_NAME_REQUIRED(1234, "Tên Profile không được để trống.", HttpStatus.BAD_REQUEST),
+    PROFILE_NAME_TOO_LONG(1235, "Tên Profile không được quá 50 ký tự.", HttpStatus.BAD_REQUEST),
+
+    // Loi P8 Giai doan E - tag library - 1236..1240. Kiem ErrorCode.java truoc khi mint tiep.
+    //
+    // ⚠️ Thong diep cua 5 ma nay la TIENG ANH, va do la nguyen van he cu
+    // (`tag-actions.ts:70,71,84,109,163`). He cu khong nhat quan ngon ngu: cac luong Profile/mat khau
+    // viet tieng Viet, rieng tag-actions viet tieng Anh. §1.1 noi giu chu nguoi dung doc, khong dien
+    // dat lai - nen giu nguyen ca su khong nhat quan do. Doi sang tieng Viet la mot quyet dinh SAN
+    // PHAM (dong bo ngon ngu toan he), phai lam mot luot cho tat ca, khong lam len trong mot giai doan.
+    //
+    // ⚠️ Diagram msg#32 gop hai dieu kien thanh MOT nhanh alt: "Da dat gioi han 15 tags hoac Tag da
+    // ton tai". He cu tra ve HAI thong diep RIENG (`tag-actions.ts:75` va `:83`). Giu hai ma rieng:
+    // gop lai se bat nguoi dung doan xem ho vuong cai nao. Xem `P8-16`.
+    TAG_LIMIT_REACHED(1236, "Đã đạt giới hạn 15 tags", HttpStatus.BAD_REQUEST),
+    TAG_ALREADY_EXISTS(1237, "Tag đã tồn tại", HttpStatus.BAD_REQUEST),
+    TAG_NAME_EMPTY(1238, "Tag name cannot be empty", HttpStatus.BAD_REQUEST),
+    TAG_NAME_TOO_LONG(1239, "Tag name too long (max 30 chars)", HttpStatus.BAD_REQUEST),
+    TAG_NOT_FOUND(1240, "Tag not found", HttpStatus.NOT_FOUND),
+    TAG_NOT_OWNED(1241, "Invalid tag IDs: some tags do not belong to you", HttpStatus.FORBIDDEN),
+
+    // Loi P8 Giai doan F - upload anh - 1242/1243. Thong diep nguyen van msg#6 va msg#8 cua
+    // sequence diagram, cung la thong diep he cu tra ve.
+    //
+    // ⚠️ MOT ma cho CA HAI dieu kien "sai dinh dang" va "qua dung luong" - do la diagram noi
+    // (msg#6 gop chung mot nhanh alt) VA he cu noi (`upload-actions.ts` tra cung mot cau cho ca
+    // hai). Khac han cap TAG_LIMIT_REACHED/TAG_ALREADY_EXISTS o Giai doan E, noi diagram gop nhung
+    // he cu TACH - o do lay theo he cu, o day he cu cung gop. Nguon su that la HE CU, khong phai
+    // mot quy tac chung ve "nen gop hay nen tach".
+    IMAGE_INVALID_OR_TOO_LARGE(1242, "Định dạng không hỗ trợ hoặc quá 10MB", HttpStatus.BAD_REQUEST),
+    IMAGE_PROCESSING_FAILED(1243, "Không xử lý được ảnh", HttpStatus.BAD_REQUEST),
+
+    // Loi P4 Giai doan B - hien dien nguoi dung - 1244.
+    //
+    // He cu KHONG co ma loi nao cho viec nay: union type cua `pingHeartbeat` khai bon gia tri
+    // ('ONLINE'|'AWAY'|'BUSY'|'OFFLINE') va TypeScript chan gia tri la ngay luc bien dich, nen server
+    // khong bao gio phai tu choi mot chuoi la. Bo mot HTTP API vao cho do lam bien mat lop chan day:
+    // client bay gio gui duoc bat ky chuoi nao.
+    //
+    // Chon TU CHOI thay vi ghi im lang, va do la mot khac biet co y so voi he cu (`D3`/`P4-5`):
+    // BUSY/OFFLINE la hai dead state - khong UI nao gui chung, chinh state diagram tu thu the. Ghi
+    // nhan mot trang thai khong man hinh nao hien thi la tao du lieu khong ai doc duoc va khong ai
+    // giai thich duoc ve sau.
+    PRESENCE_STATUS_INVALID(1244, "Trạng thái hiện diện không hợp lệ (chỉ nhận ONLINE hoặc AWAY)",
+            HttpStatus.BAD_REQUEST),
+
+    // P4 Giai doan C6 (chot 2026-09-05) - lam moi bang vang dang trong 30 giay cooldown.
+    //
+    // Ma RIENG, khong dung chung TOO_MANY_REQUESTS: he cu dat cooldown 30s o PHIA CLIENT
+    // (RefreshLeaderboardButton), hien toast binh thuong khi con dang cho, khac han voi "bi chan vi
+    // lam dung". Ban port dat tran nay o SERVER (client cu khong bo qua duoc, cURL cung khong), nhung
+    // giu nguyen HANH VI NGUOI DUNG THAY (toast "dang cho 30s") bang cach cho client phan biet duoc
+    // hai tinh huong qua ma loi khac nhau, thay vi ca hai deu ra 429 TOO_MANY_REQUESTS giong nhau.
+    LEADERBOARD_REFRESH_COOLDOWN(1245, "Bảng xếp hạng vừa được làm mới, vui lòng chờ 30 giây",
+            HttpStatus.TOO_MANY_REQUESTS),
+
+    // P4 Giai doan D6 (2026-09-06) - go mot dong so ghi loi khong ton tai, HOAC thuoc workspace khac.
+    //
+    // MOT ma cho CA HAI tinh huong, co chu dich: `deleteByIdAndWorkspaceId` tra ve 0 hang ma khong noi
+    // vi sao, va endpoint cung khong duoc noi. Phan biet "id nay khong ton tai" voi "id nay ton tai
+    // nhung cua tenant khac" la dung mot ma loi de xac nhan su ton tai cua du lieu tenant khac - dung
+    // hinh dang WORKSPACE_ACCESS_DENIED (1103) da chan tu F02.
+    //
+    // He cu tra `{ success: false, error: e.message }` - tuc nem nguyen van thong diep cua Prisma ra
+    // client (`Record to delete does not exist`). Do la mot khac biet CO Y: mot thong diep ORB tho
+    // vua lo cau truc DB vua khong dich duoc sang tieng Viet cho nguoi dung.
+    ERROR_LOG_NOT_FOUND(1246, "Không tìm thấy dòng sổ ghi lỗi này", HttpStatus.NOT_FOUND),
+
+    // P4 Giai doan G3 (2026-09-06) - `trackingSessionId` gui len DA THUOC VE mot nguoi khac.
+    //
+    // Day la lo hong duy nhat ma viec tach bang KHONG tu dong dong lai (`P4-27`): khoa chinh cua
+    // "AnalyticsSession" do CLIENT cap (cookie `tracking_session_id` cua he cu), va he cu `upsert`
+    // theo khoa do MA KHONG kiem ai dang so huu hang. Bat mot id cua nguoi khac thi ghi de duoc
+    // endTime/ipAddress cua ho - va tu Giai doan F tro di, con GAN duoc su kien vao phien cua ho.
+    //
+    // 403 chu khong phai 404: khac han hinh dang IDOR-generic cua F02 (`WORKSPACE_ACCESS_DENIED`),
+    // vi o day su ton tai cua id KHONG phai bi mat - chinh nguoi goi vua gui id do len, va mot ke
+    // muon do id se phai doan trung mot UUIDv4. Tra 404 se buoc client hop le phai doan xem
+    // "phien cua minh bi mat hay minh dang dam vao phien nguoi khac".
+    ANALYTICS_SESSION_OWNER_MISMATCH(1247, "Phiên phân tích này thuộc về người dùng khác",
+            HttpStatus.FORBIDDEN),
+
+    // P4 Giai doan F1 (2026-09-06) - lo su kien tro vao mot phien phan tich KHONG ton tai.
+    //
+    // `Event.sessionId` la FK NOT NULL, nen neu khong kiem o day thi Postgres se nem loi rang buoc
+    // khoa ngoai va client nhan mot 500 khong doc duoc. 404 chu khong phai 400: id nay tro vao mot
+    // tai nguyen, va tai nguyen do khong co.
+    //
+    // Endpoint nay CO Y khong tu tao phien khi thieu: duong ghi vao "AnalyticsSession" phai la MOT
+    // (nhip tim, G3), vi moi duong ghi la mot cho phai kiem quyen so huu - va cho thu hai se bi quen.
+    // Client gap ma nay thi gui mot nhip tim truoc roi gui lai lo.
+    ANALYTICS_SESSION_NOT_FOUND(1248, "Phiên phân tích không tồn tại hoặc đã kết thúc",
+            HttpStatus.NOT_FOUND),
+
+    // P4 Giai doan F3 (2026-09-06) - `metadata` cua mot su kien vuot tran 4 KB sau khi tuan tu hoa.
+    //
+    // Cot la jsonb khong gioi han VA du lieu do client khai tu do: khong co tran thi mot request hop
+    // le ghi duoc vai megabyte moi su kien, 50 su kien mot lo. He cu khong co tran nao vi duong ghi
+    // cua no da bi xoa truoc khi ai kip nghi toi (`P4-28`).
+    //
+    // Ma RIENG thay vi BAD_REQUEST chung: client can phan biet "payload cua toi qua to" (cat bot
+    // metadata roi gui lai duoc) voi "than request sai dinh dang" (khong gui lai duoc).
+    EVENT_METADATA_TOO_LARGE(1249, "Dữ liệu kèm theo của sự kiện vượt quá giới hạn cho phép",
+            HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

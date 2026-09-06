@@ -4,6 +4,7 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
+import xyz.hustlytasker.crm.dto.response.RestoreClientResponse;
 
 import java.util.List;
 
@@ -38,11 +39,20 @@ public interface ClientService {
     void deleteClient(String callerUserId, String workspaceId, Integer clientId);
 
     /**
-     * D9 — khôi phục MỘT hàng (không cascade con). Guard: phải SOFT_DELETED, còn trong cửa sổ
-     * {@code hardDeleteAfter}, parent (nếu có) còn ACTIVE, không trùng tên cùng cấp (excludeId = chính nó) —
-     * tái dùng khoá advisory D5.
+     * P6 Giai đoạn B (2026-09-04, {@code Q-P6-2}) — khôi phục <b>toàn bộ subtree SOFT_DELETED</b>, nghịch
+     * đảo của {@link #deleteClient}. Trước đó là "MỘT hàng, không cascade con" (F15 D9); đổi vì diagram
+     * <b>P6</b> vẽ {@code collectClientSubtreeIds(id, SOFT_DELETED)} + {@code updateMany} (msg#5, #8) trong
+     * khi diagram F15 không vẽ chữ cascade nào cho restore — hai diagram mâu thuẫn, chủ dự án chốt theo P6
+     * (finding {@code P6-4}).
+     *
+     * <p><b>Guard:</b> node gốc phải SOFT_DELETED và còn trong cửa sổ {@code hardDeleteAfter} (cửa sổ chỉ
+     * xét node GỐC — đó là hàng người dùng bấm, và {@code Client} không có cron xoá cứng nào nên hạn này
+     * là chính sách chứ không phải hạn chót thật); parent của gốc (nếu có) còn ACTIVE; và <b>từng node</b>
+     * trong subtree không trùng tên cùng cấp — cả với client ACTIVE đang sống lẫn với node khác trong
+     * chính subtree đó. Khoá advisory D5 lấy cho mọi cặp (tên, parentId) sắp thành ACTIVE, theo thứ tự cố
+     * định.
      */
-    void restoreClient(String callerUserId, String workspaceId, Integer clientId);
+    RestoreClientResponse restoreClient(String callerUserId, String workspaceId, Integer clientId);
 
     /**
      * D10 — {@code DELETE} thật. Guard trước: phải SOFT_DELETED, không còn con status khác MERGED (D6). Guard
