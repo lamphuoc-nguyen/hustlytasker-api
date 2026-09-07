@@ -540,8 +540,27 @@ public class AuthServiceImpl implements AuthService {
      */
     @Override
     @Transactional
-    public AuthResponse changePassword(String callerUserId, ChangePasswordRequest request,
+    public AuthResponse changePassword(String callerUserId, String impersonatorId,
+                                       ChangePasswordRequest request,
                                        ClientType clientType, String ipAddress, String userAgent) {
+        // OPEN_ITEMS H22 (P8-7) / sequence P8 msg#17 — dong no ghi tu 2026-09-04, dieu kien kich
+        // hoat la "ngay P5 viet dong code dau tien" (2026-09-06). Nhanh nay dung TRUOC ca rate
+        // limit: mot thao tac bi cam thi khong duoc tieu quota cua nan nhan.
+        //
+        // Vi sao nhanh nay dang gia: changePassword bump sessionVersion (C5) va thu hoi MOI refresh
+        // token, nen neu khong chan, mot admin dang dong vai se da nan nhan ra khoi moi thiet bi
+        // bang mot hanh dong ho khong he thuc hien. Mat khau hien tai van la rao chan doc lap - no
+        // KHONG thay the guard nay, vi mot admin biet mat khau cu (vi du vua reset ho) van di qua.
+        //
+        // `impersonatorId` den tu CLAIM TRONG JWT (controller doc CustomUserDetails), khong phai
+        // than request. CO Y khong doc SecurityContextHolder trong service: mot guard chi hoat dong
+        // khi co filter chay la guard khong unit-test duoc, dung hinh dang P7-15 da ghi.
+        if (impersonatorId != null) {
+            AUDIT_LOG.warn("event=IMPERSONATE_ACTION_BLOCKED action=changePassword "
+                    + "impersonatorId={} targetUserId={} ip={}", impersonatorId, callerUserId, ipAddress);
+            throw new AppException(ErrorCode.IMPERSONATE_ACTION_BLOCKED);
+        }
+
         // C7 / D11 — tran dem theo nguoi goi, tang cho MOI luot ke ca luot sai mat khau hien tai.
         if (!rateLimitService.isPasswordChangeAllowed(callerUserId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
@@ -713,8 +732,36 @@ public class AuthServiceImpl implements AuthService {
             throw new AppException(ErrorCode.BAD_REQUEST);
         }
 
+        // ⚠️ GUARD NGƯỜI GỌI ĐỨNG TRƯỚC MỌI LƯỢT ĐỌC TARGET — thứ tự này là bảo mật, không phải
+        // sở thích. Đảo lại thì người KHÔNG phải admin vẫn phân biệt được "id có thật" (403) với
+        // "id không có thật" (404), tức endpoint thành một máy dò sự tồn tại của tài khoản.
+        //
+        // Chốt 2026-09-07 qua AskUserQuestion: CHỈ `UserRole.ADMIN`. Guard đặt ở service chứ không
+        // phải `@PreAuthorize` trên controller vì hai lý do: (1) toàn repo chưa có một
+        // `@PreAuthorize` nào — phân quyền luôn nằm ở service (`verifyAccess`, `AnalyticsCallerGuard`),
+        // và (2) guard ở controller thì mọi caller nội bộ về sau đi vòng qua được.
+        // ⚠️ `hasRole('SUPER_ADMIN')` mà TODO cũ gợi ý KHÔNG dùng được: không có role đó
+        // (`UserRole` = ADMIN · USER · AGENCY_ADMIN · LOCKED · CLIENT).
+        User impersonator = userService.findById(impersonatorId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+        if (impersonator.getRole() != UserRole.ADMIN) {
+            AUDIT_LOG.warn("event=IMPERSONATE_DENIED impersonatorId={} targetUserId={} reason=not_admin",
+                    impersonatorId, targetUserId);
+            throw new AppException(ErrorCode.IMPERSONATE_NOT_ALLOWED);
+        }
+
         User targetUser = userService.findById(targetUserId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        // Ô "Xác thực trạng thái" của checklist P5 Giai đoạn B. Hai vế, vì khoá có HAI dạng độc lập
+        // trong hệ này: role `LOCKED` (khoá thủ công, vĩnh viễn) và `lockedUntil` (khoá tạm do sai
+        // mật khẩu nhiều lần — cùng vị ngữ `CustomUserDetails.isAccountNonLocked` đang dùng).
+        // Thiếu vế nào thì admin cấp được token cho một tài khoản mà chính chủ đang không vào được.
+        boolean temporarilyLocked = targetUser.getLockedUntil() != null
+                && LocalDateTime.now().isBefore(targetUser.getLockedUntil());
+        if (targetUser.getRole() == UserRole.LOCKED || temporarilyLocked) {
+            throw new AppException(ErrorCode.IMPERSONATE_TARGET_INVALID);
+        }
 
         // Generate tokens with impersonatorId claim
         String accessToken = jwtUtil.generateAccessToken(
@@ -739,13 +786,19 @@ public class AuthServiceImpl implements AuthService {
                 .build();
         sessionRepository.save(session);
 
+        // ⚠️ THỨ TỰ THAM SỐ: (workspaceId, profileId, actorUserId, action, targetType, targetId).
+        // Lượt P5 đầu tiên truyền `action` vào ô ĐẦU TIÊN, tức ghi `workspaceId = "IMPERSONATE_START"`
+        // và `action = <uuid của admin>`. Cột `workspaceId` có FK sang `Workspace(id)`, nên mỗi lượt
+        // đóng vai THÀNH CÔNG đều chết bằng vi phạm khoá ngoại ⇒ 400. Nói cách khác endpoint này
+        // CHƯA TỪNG chạy được trên database thật, và unit test không thấy vì nó `verify(...)` đúng
+        // cái thứ tự sai đó. Chỉ một test có DB mới bắt được — xem `ImpersonationIntegrationTest`.
         authAuditPort.record(
+            null,               // workspaceId — đóng vai là thao tác cấp hệ thống, không thuộc workspace nào
+            null,               // profileId
+            impersonatorId,     // actorUserId — admin mới là người THỰC HIỆN, không phải người bị đóng vai
             "IMPERSONATE_START",
-            null, // workspaceId
-            null, // profileId
-            impersonatorId, // Admin is doing this
-            "USER", // targetType
-            targetUserId // targetId
+            "USER",             // targetType
+            targetUserId        // targetId
         );
 
         return AuthResponse.builder()
@@ -780,13 +833,14 @@ public class AuthServiceImpl implements AuthService {
                 .build();
         sessionRepository.save(session);
 
+        // Cùng lỗi thứ tự như `IMPERSONATE_START` phía trên — xem giải thích ở đó.
         authAuditPort.record(
+            null,               // workspaceId
+            null,               // profileId
+            impersonatorId,     // actorUserId
             "IMPERSONATE_END",
-            null,
-            null,
-            impersonatorId,
-            "USER",
-            impersonatorId
+            "USER",             // targetType
+            impersonatorId      // targetId — quay về chính admin
         );
 
         return AuthResponse.builder()
