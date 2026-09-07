@@ -58,6 +58,8 @@ class AuthServiceTest {
     private EmailService emailService;
     @Mock
     private AuthMetrics authMetrics;
+    @Mock
+    private xyz.hustlytasker.auth.audit.AuthAuditPort authAuditPort;
 
     @InjectMocks
     private AuthServiceImpl authService;
@@ -517,5 +519,42 @@ class AuthServiceTest {
                 .clientType(ClientType.WEB)
                 .expiresAt(LocalDateTime.now().plusDays(7))
                 .build();
+    }
+
+    @Test
+    void impersonate_ShouldGenerateTokensWithImpersonatorId() {
+        String adminId = "admin-1";
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateAccessToken(eq(testUser.getId()), eq(testUser.getRole().name()), any(), isNull(), eq(adminId)))
+                .thenReturn("imp-access-token");
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
+        when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
+
+        AuthResponse response = authService.impersonate(testUser.getId(), adminId);
+
+        assertNotNull(response);
+        assertEquals("imp-access-token", response.getAccessToken());
+        assertEquals("imp-refresh-token", response.getRefreshToken());
+        verify(sessionRepository).save(any(Session.class));
+        verify(authAuditPort).record("IMPERSONATE_START", null, null, adminId, "USER", testUser.getId());
+    }
+
+    @Test
+    void revertImpersonation_ShouldGenerateTokensForAdmin() {
+        String adminId = "admin-1";
+        User adminUser = User.builder().id(adminId).role(UserRole.ADMIN).sessionVersion(1).build();
+        when(userService.findById(adminId)).thenReturn(Optional.of(adminUser));
+        when(jwtUtil.generateAccessToken(eq(adminId), eq("ADMIN"), eq(1), isNull(), isNull()))
+                .thenReturn("admin-access-token");
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("admin-refresh-token");
+        when(jwtUtil.hashToken("admin-refresh-token")).thenReturn("admin-refresh-hash");
+
+        AuthResponse response = authService.revertImpersonation(adminId);
+
+        assertNotNull(response);
+        assertEquals("admin-access-token", response.getAccessToken());
+        assertEquals("admin-refresh-token", response.getRefreshToken());
+        verify(sessionRepository).save(any(Session.class));
+        verify(authAuditPort).record("IMPERSONATE_END", null, null, adminId, "USER", adminId);
     }
 }

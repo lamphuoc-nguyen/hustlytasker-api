@@ -705,4 +705,94 @@ public class AuthServiceImpl implements AuthService {
         int num = 100000 + random.nextInt(900000);
         return String.valueOf(num);
     }
+
+    @Override
+    @Transactional(noRollbackFor = AppException.class)
+    public AuthResponse impersonate(String targetUserId, String impersonatorId) {
+        if (targetUserId == null || targetUserId.equals(impersonatorId)) {
+            throw new AppException(ErrorCode.BAD_REQUEST);
+        }
+
+        User targetUser = userService.findById(targetUserId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        // Generate tokens with impersonatorId claim
+        String accessToken = jwtUtil.generateAccessToken(
+                targetUser.getId(),
+                targetUser.getRole().name(),
+                targetUser.getSessionVersion(),
+                null,
+                impersonatorId
+        );
+
+        String refreshToken = jwtUtil.generateRandomRefreshToken();
+        // Here we could choose to save a session or just return tokens
+        // For simplicity and to avoid cluttering session history with impersonations, we might just return the token.
+        // But to allow refresh, we need a session. Let's create an ephemeral session or regular session.
+        Session session = Session.builder()
+                .userId(targetUser.getId())
+                .refreshTokenHash(jwtUtil.hashToken(refreshToken))
+                .ipAddress("127.0.0.1")
+                .userAgent("Impersonation")
+                .clientType(ClientType.WEB)
+                .expiresAt(LocalDateTime.now().plusSeconds(604800))
+                .build();
+        sessionRepository.save(session);
+
+        authAuditPort.record(
+            "IMPERSONATE_START",
+            null, // workspaceId
+            null, // profileId
+            impersonatorId, // Admin is doing this
+            "USER", // targetType
+            targetUserId // targetId
+        );
+
+        return AuthResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(refreshToken)
+                .user(UserResponse.fromEntity(targetUser))
+                .build();
+    }
+
+    @Override
+    public AuthResponse revertImpersonation(String impersonatorId) {
+        User adminUser = userService.findById(impersonatorId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        String accessToken = jwtUtil.generateAccessToken(
+                adminUser.getId(),
+                adminUser.getRole().name(),
+                adminUser.getSessionVersion(),
+                null,
+                null
+        );
+
+        String refreshToken = jwtUtil.generateRandomRefreshToken();
+
+        Session session = Session.builder()
+                .userId(adminUser.getId())
+                .refreshTokenHash(jwtUtil.hashToken(refreshToken))
+                .ipAddress("127.0.0.1")
+                .userAgent("Revert Impersonation")
+                .clientType(ClientType.WEB)
+                .expiresAt(LocalDateTime.now().plusSeconds(604800))
+                .build();
+        sessionRepository.save(session);
+
+        authAuditPort.record(
+            "IMPERSONATE_END",
+            null,
+            null,
+            impersonatorId,
+            "USER",
+            impersonatorId
+        );
+
+        return AuthResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(refreshToken)
+                .user(UserResponse.fromEntity(adminUser))
+                .build();
+    }
 }

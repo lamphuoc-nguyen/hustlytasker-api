@@ -168,4 +168,49 @@ public class WebAuthController {
         }
         return scheme + "://" + serverName + ":" + serverPort;
     }
+
+    @PostMapping("/impersonate")
+    public ResponseEntity<ApiResponse<Void>> impersonate(
+            @Valid @RequestBody ImpersonateRequest request,
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            HttpServletRequest httpRequest,
+            HttpServletResponse response
+    ) {
+        // TODO: add @PreAuthorize("hasRole('SUPER_ADMIN')") or something similar
+        AuthResponse authResponse = authService.impersonate(request.getTargetUserId(), userDetails.getId());
+        
+        boolean isSecure = httpRequest.isSecure();
+        cookieUtil.setAccessTokenCookie(response, authResponse.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), isSecure);
+        cookieUtil.setRefreshTokenCookie(response, authResponse.getRefreshToken(), jwtUtil.getRefreshTokenExpirationMs(), isSecure);
+        
+        return ResponseEntity.ok(ApiResponse.<Void>builder()
+                .code(200)
+                .message("Impersonation started")
+                .build());
+    }
+
+    @PostMapping("/impersonate/revert")
+    public ResponseEntity<ApiResponse<Void>> revertImpersonation(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            HttpServletRequest httpRequest,
+            HttpServletResponse response
+    ) {
+        String impersonatorId = userDetails.getImpersonatorId();
+        if (impersonatorId == null) {
+            return ResponseEntity.badRequest().body(ApiResponse.<Void>builder()
+                    .code(400)
+                    .message("Not currently impersonating anyone")
+                    .build());
+        }
+        AuthResponse authResponse = authService.revertImpersonation(impersonatorId);
+        
+        boolean isSecure = httpRequest.isSecure();
+        cookieUtil.setAccessTokenCookie(response, authResponse.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), isSecure);
+        cookieUtil.setRefreshTokenCookie(response, authResponse.getRefreshToken(), jwtUtil.getRefreshTokenExpirationMs(), isSecure);
+        
+        return ResponseEntity.ok(ApiResponse.<Void>builder()
+                .code(200)
+                .message("Impersonation reverted")
+                .build());
+    }
 }

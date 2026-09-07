@@ -27,6 +27,10 @@ public interface AuthService {
 
     void resetPassword(ResetPasswordRequest request);
 
+    AuthResponse impersonate(String targetUserId, String impersonatorId);
+
+    AuthResponse revertImpersonation(String impersonatorId);
+
     /**
      * P8 Giai đoạn C — người đang đăng nhập tự đổi mật khẩu của CHÍNH mình.
      *

@@ -6,6 +6,7 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
@@ -44,8 +45,22 @@ public class ScheduleException implements WorkspaceScopedEntity {
     @Column
     private String reason;
 
-    @Column(name = "\"updatedById\"", nullable = false)
+    // Cột có thật trong `V1__baseline.sql:1371` (NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'), lượt P1 đầu
+    // tiên bỏ sót. Ánh xạ nó ở đây vì D4 (mọi so sánh quá khứ/tương lai phải theo timezone của user)
+    // không có chỗ để đứng nếu cột này vô hình với tầng Java. Giá trị mặc định lặp lại default của DB
+    // để hàng do JPA chèn giống hệt hàng do SQL chèn.
+    @Column(nullable = false)
+    private String timezone = "Asia/Ho_Chi_Minh";
+
+    // Baseline cho phép NULL (`"updatedById" text`), không như migration trùng lặp đã tuyên bố.
+    @Column(name = "\"updatedById\"")
     private String updatedById;
+
+    // Cùng lý do như `ScheduleRule.version`: cột có sẵn trong baseline, và hai bảng chị em phải có
+    // cùng ngữ nghĩa khoá lạc quan — một bảng có, một bảng không là cái bẫy im lặng.
+    @Version
+    @Column(nullable = false)
+    private Integer version = 0;
 
     @Column(name = "\"createdAt\"", nullable = false, updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
@@ -73,6 +88,10 @@ public class ScheduleException implements WorkspaceScopedEntity {
     public void setType(ScheduleExceptionType type) { this.type = type; }
     public String getReason() { return reason; }
     public void setReason(String reason) { this.reason = reason; }
+    public String getTimezone() { return timezone; }
+    public void setTimezone(String timezone) { this.timezone = timezone; }
+    public Integer getVersion() { return version; }
+    public void setVersion(Integer version) { this.version = version; }
     public String getUpdatedById() { return updatedById; }
     public void setUpdatedById(String updatedById) { this.updatedById = updatedById; }
     public LocalDateTime getCreatedAt() { return createdAt; }

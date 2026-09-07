@@ -29,8 +29,13 @@ public class DailyAvailability implements WorkspaceScopedEntity {
     @Column(nullable = false)
     private LocalDateTime date;
 
+    // ⚠️ Tên cột là `schedule`, KHÔNG phải `schedule24slot`. Bảng này có DDL từ `V1__baseline.sql:674`
+    // và cột ở đó tên là `schedule` (jsonb, không trích dẫn ⇒ chữ thường). `schedule24slot` là tên
+    // của KHÁI NIỆM trong diagram P1 và là khoá JSON của API — nên field/getter/DTO giữ tên đó, chỉ
+    // riêng ánh xạ cột phải theo sự thật dưới đĩa. Lượt P1 đầu tiên đã đặt `name = "schedule24slot"`
+    // và tự tạo cột đó trong một migration trùng lặp; xem package-info.
     @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "\"schedule24slot\"", nullable = false)
+    @Column(name = "schedule", nullable = false)
     private Map<String, String> schedule24slot;
 
     @Column(name = "\"createdAt\"", nullable = false, updatable = false)
