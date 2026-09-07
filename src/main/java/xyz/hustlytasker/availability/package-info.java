@@ -31,6 +31,9 @@
 @org.springframework.modulith.ApplicationModule(
     allowedDependencies = {
         "common::entity",
+        // Thêm 2026-09-07 cùng lượt vá IDOR: hai lệnh xoá nay ném
+        // `AppException(ErrorCode.SCHEDULE_*_NOT_FOUND)` thay vì xoá trần.
+        "common::exception",
         "tenant::entity",
         "tenant::service",
         "auth::security",

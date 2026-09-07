@@ -696,7 +696,16 @@ public enum ErrorCode {
     // sessionVersion + thu hoi moi refresh token, nen mot admin dang dong vai se da nan nhan ra
     // khoi MOI thiet bi bang mot hanh dong ho khong thuc hien.
     IMPERSONATE_ACTION_BLOCKED(1252, "Không thể thực hiện thao tác này trong phiên đóng vai",
-            HttpStatus.FORBIDDEN);
+            HttpStatus.FORBIDDEN),
+
+    // Loi P1 - Availability - 1253/1254.
+    //
+    // ⚠️ HAI MA NAY CO Y KHONG PHAN BIET "khong ton tai" voi "cua nguoi khac" - khuon 404-generic
+    // da dung khap F02-F04 (`loadTaskForCaller`) va o 1103. Neu tach ra, mot thanh vien se do duoc
+    // dong nao TON TAI trong workspace bang cach thu tung id: 404 la khong co, 403 la co nhung
+    // khong phai cua minh. Chinh vi the tang service dem SO DONG da xoa thay vi doc row ra roi so.
+    SCHEDULE_RULE_NOT_FOUND(1253, "Không tìm thấy lịch định kỳ này", HttpStatus.NOT_FOUND),
+    SCHEDULE_EXCEPTION_NOT_FOUND(1254, "Không tìm thấy ngoại lệ lịch này", HttpStatus.NOT_FOUND);
 
     private final int code;
     private final String message;

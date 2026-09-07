@@ -14,6 +14,8 @@ import xyz.hustlytasker.availability.repository.DailyAvailabilityRepository;
 import xyz.hustlytasker.availability.repository.ScheduleExceptionRepository;
 import xyz.hustlytasker.availability.repository.ScheduleRuleRepository;
 import xyz.hustlytasker.availability.service.AvailabilityService;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
@@ -137,18 +139,42 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
         }
     }
 
+    /**
+     * ⚠️ {@code verifyAccess(..., MEMBER)} một mình là KHÔNG ĐỦ ở đây, và lượt P1 đầu tiên dừng
+     * đúng ở chỗ đó: nó gọi {@code deleteById(ruleId)} trần kèm chú thích
+     * {@code // Should ideally check ownership}. Hai lỗ, không phải một:
+     * <ul>
+     *   <li><b>Xuyên workspace</b> — kẻ gọi truyền {@code workspaceId} của chính mình (qua được
+     *       {@code verifyAccess}) nhưng {@code ruleId} của workspace khác; {@code deleteById}
+     *       không nhìn workspace nào cả.</li>
+     *   <li><b>Trong CÙNG workspace</b> — thành viên xoá lịch của đồng nghiệp. Đây là vế mà
+     *       {@code verifyAccess} <b>về bản chất</b> không thể thấy: nó trả lời "anh có ở trong
+     *       workspace này không", không phải "dòng này có phải của anh không".</li>
+     * </ul>
+     * Cả hai đóng bằng cùng một cách: điều kiện xoá mang đủ ba cột, và tầng này đọc SỐ DÒNG trả về.
+     *
+     * <p>Không có đường nào cho ADMIN xoá lịch của người khác — cố ý, đúng Giai đoạn C của
+     * checklist ("không ai sửa được lịch của người khác"). Cụm ADMIN hiện chỉ có quyền ĐỌC
+     * ({@code getAdminAvailabilityWeek}). Mở quyền ghi cho ADMIN là một QUYẾT ĐỊNH mới, không phải
+     * một tiện ích thêm vào.
+     */
     @Override
     @Transactional
     public void deleteScheduleRule(String workspaceId, String userId, String ruleId) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
-        scheduleRuleRepository.deleteById(ruleId); // Should ideally check ownership
+        if (scheduleRuleRepository.deleteByIdAndWorkspaceIdAndUserId(ruleId, workspaceId, userId) == 0) {
+            throw new AppException(ErrorCode.SCHEDULE_RULE_NOT_FOUND);
+        }
     }
 
+    /** Cùng hai lỗ và cùng cách đóng như {@link #deleteScheduleRule} — xem javadoc ở đó. */
     @Override
     @Transactional
     public void deleteScheduleException(String workspaceId, String userId, String exceptionId) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
-        scheduleExceptionRepository.deleteById(exceptionId); // Should ideally check ownership
+        if (scheduleExceptionRepository.deleteByIdAndWorkspaceIdAndUserId(exceptionId, workspaceId, userId) == 0) {
+            throw new AppException(ErrorCode.SCHEDULE_EXCEPTION_NOT_FOUND);
+        }
     }
 
     @Override
