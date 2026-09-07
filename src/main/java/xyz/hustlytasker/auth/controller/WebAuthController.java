@@ -176,7 +176,9 @@ public class WebAuthController {
             HttpServletRequest httpRequest,
             HttpServletResponse response
     ) {
-        // TODO: add @PreAuthorize("hasRole('SUPER_ADMIN')") or something similar
+        // Guard phân quyền (chỉ `UserRole.ADMIN`) nằm trong `AuthServiceImpl.impersonate`, KHÔNG ở
+        // đây — toàn repo chưa có một `@PreAuthorize` nào, phân quyền luôn ở service. `SecurityConfig`
+        // thêm một vòng `.authenticated()` cho hai đường dẫn này vì `/api/auth/**` vốn là permitAll.
         AuthResponse authResponse = authService.impersonate(request.getTargetUserId(), userDetails.getId());
         
         boolean isSecure = httpRequest.isSecure();

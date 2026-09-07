@@ -7,6 +7,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import xyz.hustlytasker.auth.dto.request.ChangePasswordRequest;
 import xyz.hustlytasker.auth.dto.request.ForgotPasswordRequest;
 import xyz.hustlytasker.auth.dto.request.LoginRequest;
 import xyz.hustlytasker.auth.dto.request.ResetPasswordRequest;
@@ -521,28 +522,144 @@ class AuthServiceTest {
                 .build();
     }
 
+    // ===================== P5 · Impersonation =====================
+    // Chốt 2026-09-07 qua AskUserQuestion: CHỈ `UserRole.ADMIN` được đóng vai.
+    // Trước lượt này endpoint KHÔNG có guard nào — bất kỳ người dùng đã đăng nhập nào cũng lấy được
+    // token của bất kỳ tài khoản nào, kể cả OWNER/ADMIN. Ô "Guard Quyền" và "Test Phân quyền" của
+    // `P5_IMPERSONATION_CHECKLIST.md` đã đánh `[x]` trong khi cả hai đều không tồn tại.
+
+    private static final String ADMIN_ID = "admin-1";
+
+    private User adminCaller() {
+        return User.builder().id(ADMIN_ID).role(UserRole.ADMIN).sessionVersion(1).build();
+    }
+
     @Test
     void impersonate_ShouldGenerateTokensWithImpersonatorId() {
-        String adminId = "admin-1";
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
         when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
-        when(jwtUtil.generateAccessToken(eq(testUser.getId()), eq(testUser.getRole().name()), any(), isNull(), eq(adminId)))
+        when(jwtUtil.generateAccessToken(eq(testUser.getId()), eq(testUser.getRole().name()), any(), isNull(), eq(ADMIN_ID)))
                 .thenReturn("imp-access-token");
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
         when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
 
-        AuthResponse response = authService.impersonate(testUser.getId(), adminId);
+        AuthResponse response = authService.impersonate(testUser.getId(), ADMIN_ID);
 
         assertNotNull(response);
         assertEquals("imp-access-token", response.getAccessToken());
         assertEquals("imp-refresh-token", response.getRefreshToken());
         verify(sessionRepository).save(any(Session.class));
-        verify(authAuditPort).record("IMPERSONATE_START", null, null, adminId, "USER", testUser.getId());
+        verify(authAuditPort).record(null, null, ADMIN_ID, "IMPERSONATE_START", "USER", testUser.getId());
+    }
+
+    @Test
+    void impersonate_rejectsCallerWhoIsNotSystemAdmin() {
+        User plainMember = User.builder().id("member-1").role(UserRole.USER).sessionVersion(1).build();
+        when(userService.findById("member-1")).thenReturn(Optional.of(plainMember));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.impersonate(testUser.getId(), "member-1"));
+
+        assertEquals(ErrorCode.IMPERSONATE_NOT_ALLOWED, exception.getErrorCode());
+        verify(sessionRepository, never()).save(any(Session.class));
+        verify(authAuditPort, never()).record(any(), any(), any(), eq("IMPERSONATE_START"), any(), any());
+    }
+
+    @Test
+    void impersonate_rejectsAgencyAdmin_becauseOnlySystemAdminWasChosen() {
+        // AGENCY_ADMIN là phương án (b) đã bị loại lúc chốt. Test này ghim lựa chọn đó lại: nếu ai
+        // đó nới guard sang AGENCY_ADMIN mà không đổi quyết định, dòng này đỏ và bắt họ nói ra.
+        User agencyAdmin = User.builder().id("agency-1").role(UserRole.AGENCY_ADMIN).sessionVersion(1).build();
+        when(userService.findById("agency-1")).thenReturn(Optional.of(agencyAdmin));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.impersonate(testUser.getId(), "agency-1"));
+
+        assertEquals(ErrorCode.IMPERSONATE_NOT_ALLOWED, exception.getErrorCode());
+    }
+
+    @Test
+    void impersonate_deniesNonAdminWithoutEverLookingUpTheTarget() {
+        // Mệnh đề THỨ TỰ, không phải mệnh đề kết quả: guard người gọi phải chạy TRƯỚC lượt đọc
+        // target. Đảo hai khối lại thì người không có quyền vẫn phân biệt được "id có thật" (403)
+        // với "id không có thật" (404) ⇒ endpoint thành máy dò sự tồn tại của tài khoản.
+        User plainMember = User.builder().id("member-1").role(UserRole.USER).sessionVersion(1).build();
+        when(userService.findById("member-1")).thenReturn(Optional.of(plainMember));
+
+        assertThrows(AppException.class, () ->
+                authService.impersonate("some-victim-id", "member-1"));
+
+        verify(userService, never()).findById("some-victim-id");
+    }
+
+    @Test
+    void impersonate_rejectsTargetLockedByRole() {
+        User lockedTarget = User.builder().id("locked-1").role(UserRole.LOCKED).sessionVersion(1).build();
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById("locked-1")).thenReturn(Optional.of(lockedTarget));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.impersonate("locked-1", ADMIN_ID));
+
+        assertEquals(ErrorCode.IMPERSONATE_TARGET_INVALID, exception.getErrorCode());
+        verify(sessionRepository, never()).save(any(Session.class));
+    }
+
+    @Test
+    void impersonate_rejectsTargetInsideTheLockoutWindow() {
+        // Vế khoá THỨ HAI, độc lập với role: `lockedUntil` do sai mật khẩu nhiều lần. Thiếu vế này
+        // thì admin cấp được token cho một tài khoản mà chính chủ đang không đăng nhập được.
+        testUser.setLockedUntil(LocalDateTime.now().plusMinutes(10));
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.impersonate(testUser.getId(), ADMIN_ID));
+
+        assertEquals(ErrorCode.IMPERSONATE_TARGET_INVALID, exception.getErrorCode());
+    }
+
+    @Test
+    void impersonate_allowsTargetWhoseLockoutWindowHasExpired() {
+        // Mặt còn lại của test trên — `lockedUntil` trong QUÁ KHỨ không còn là khoá. Không có dòng
+        // này thì một guard viết nhầm thành `!= null` vẫn xanh.
+        testUser.setLockedUntil(LocalDateTime.now().minusMinutes(1));
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateAccessToken(any(), any(), any(), isNull(), eq(ADMIN_ID))).thenReturn("imp-access-token");
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
+        when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
+
+        AuthResponse response = authService.impersonate(testUser.getId(), ADMIN_ID);
+
+        assertEquals("imp-access-token", response.getAccessToken());
+    }
+
+    @Test
+    void changePassword_isBlockedDuringAnImpersonationSession() {
+        // OPEN_ITEMS H22 (P8-7) / sequence P8 msg#17. `changePassword` bump `sessionVersion` và thu
+        // hồi mọi refresh token, nên nếu không chặn, một admin đang đóng vai đá được nạn nhân khỏi
+        // MỌI thiết bị bằng một hành động họ không thực hiện.
+        ChangePasswordRequest request = ChangePasswordRequest.builder()
+                .currentPassword("raw_password")
+                .newPassword("Str0ng!NewPass")
+                .build();
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.changePassword(testUser.getId(), ADMIN_ID, request,
+                        ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        assertEquals(ErrorCode.IMPERSONATE_ACTION_BLOCKED, exception.getErrorCode());
+        // Guard đứng TRƯỚC rate limit: một thao tác bị cấm không được tiêu quota của nạn nhân.
+        verify(rateLimitService, never()).isPasswordChangeAllowed(any());
+        verify(userService, never()).save(any(User.class));
+        verify(sessionRepository, never()).revokeAllByUserId(any(), any());
     }
 
     @Test
     void revertImpersonation_ShouldGenerateTokensForAdmin() {
-        String adminId = "admin-1";
-        User adminUser = User.builder().id(adminId).role(UserRole.ADMIN).sessionVersion(1).build();
+        String adminId = ADMIN_ID;
+        User adminUser = adminCaller();
         when(userService.findById(adminId)).thenReturn(Optional.of(adminUser));
         when(jwtUtil.generateAccessToken(eq(adminId), eq("ADMIN"), eq(1), isNull(), isNull()))
                 .thenReturn("admin-access-token");
@@ -555,6 +672,6 @@ class AuthServiceTest {
         assertEquals("admin-access-token", response.getAccessToken());
         assertEquals("admin-refresh-token", response.getRefreshToken());
         verify(sessionRepository).save(any(Session.class));
-        verify(authAuditPort).record("IMPERSONATE_END", null, null, adminId, "USER", adminId);
+        verify(authAuditPort).record(null, null, adminId, "IMPERSONATE_END", "USER", adminId);
     }
 }

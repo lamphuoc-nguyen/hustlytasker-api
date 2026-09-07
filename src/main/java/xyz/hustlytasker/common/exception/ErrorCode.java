@@ -672,7 +672,31 @@ public enum ErrorCode {
     // Ma RIENG thay vi BAD_REQUEST chung: client can phan biet "payload cua toi qua to" (cat bot
     // metadata roi gui lai duoc) voi "than request sai dinh dang" (khong gui lai duoc).
     EVENT_METADATA_TOO_LARGE(1249, "Dữ liệu kèm theo của sự kiện vượt quá giới hạn cho phép",
-            HttpStatus.BAD_REQUEST);
+            HttpStatus.BAD_REQUEST),
+
+    // Loi P5 - Impersonation - 1250/1251/1252. Chot 2026-09-07 qua AskUserQuestion: chi
+    // UserRole.ADMIN duoc dong vai.
+    //
+    // Ma RIENG thay vi FORBIDDEN(403) chung, va o day viec "noi ro ly do" la AN TOAN chu khong phai
+    // ro ri: nguoi goi da biet role cua chinh minh, cau tra loi khong them thong tin nao ve HE
+    // THONG. Nguoc lai voi khuon 1103 (WORKSPACE_ACCESS_DENIED) - o do ma generic la co y, vi phan
+    // biet "khong ton tai" voi "cua tenant khac" moi la thu ro ri.
+    IMPERSONATE_NOT_ALLOWED(1250, "Chỉ quản trị viên hệ thống mới được đóng vai người dùng khác",
+            HttpStatus.FORBIDDEN),
+
+    // Target ton tai nhung KHONG o trang thai dong vai duoc (role LOCKED, hoac dang trong cua so
+    // lockedUntil). Tach khoi USER_NOT_FOUND co chu dich: admin can phan biet "go id sai" voi "dung
+    // nguoi nhung tai khoan dang bi khoa".
+    IMPERSONATE_TARGET_INVALID(1251, "Tài khoản này đang bị khóa, không thể đóng vai",
+            HttpStatus.BAD_REQUEST),
+
+    // OPEN_ITEMS H22 (P8-7) - sequence P8 msg#17 ve nhanh "Khong the doi mat khau khi dang
+    // impersonation". Mon no nay duoc ghi tu 2026-09-04 voi dieu kien kich hoat la "NGAY P5 viet
+    // dong code dau tien", va do la 2026-09-06. Vi sao nhanh nay ton tai: changePassword bump
+    // sessionVersion + thu hoi moi refresh token, nen mot admin dang dong vai se da nan nhan ra
+    // khoi MOI thiet bi bang mot hanh dong ho khong thuc hien.
+    IMPERSONATE_ACTION_BLOCKED(1252, "Không thể thực hiện thao tác này trong phiên đóng vai",
+            HttpStatus.FORBIDDEN);
 
     private final int code;
     private final String message;
