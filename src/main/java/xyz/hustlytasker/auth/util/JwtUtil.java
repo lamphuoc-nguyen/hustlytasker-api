@@ -51,6 +51,10 @@ public class JwtUtil {
 
     // activeProfileId là claim tuỳ chọn (F02) — null nếu user chưa chọn Profile.
     public String generateAccessToken(String userId, String role, Integer sessionVersion, String activeProfileId) {
+        return generateAccessToken(userId, role, sessionVersion, activeProfileId, null);
+    }
+
+    public String generateAccessToken(String userId, String role, Integer sessionVersion, String activeProfileId, String impersonatorId) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + accessTokenExpirationMs);
 
@@ -63,6 +67,9 @@ public class JwtUtil {
 
         if (activeProfileId != null) {
             builder.claim("activeProfileId", activeProfileId);
+        }
+        if (impersonatorId != null) {
+            builder.claim("impersonatorId", impersonatorId);
         }
 
         return builder.signWith(secretKey).compact();
@@ -95,6 +102,10 @@ public class JwtUtil {
 
     public String extractActiveProfileId(String token) {
         return extractClaims(token).get("activeProfileId", String.class);
+    }
+
+    public String extractImpersonatorId(String token) {
+        return extractClaims(token).get("impersonatorId", String.class);
     }
 
     public boolean validateAccessToken(String token) {

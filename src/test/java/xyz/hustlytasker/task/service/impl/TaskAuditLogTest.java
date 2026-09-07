@@ -14,6 +14,7 @@ import org.mockito.quality.Strictness;
 import org.slf4j.LoggerFactory;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.availability.service.AvailabilityCheckerService;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.notification.service.NotificationEmailGate;
@@ -75,6 +76,9 @@ class TaskAuditLogTest {
     @Mock private WorkspaceAccessService workspaceAccessService;
     @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
+    // P1 thêm cạnh `task -> availability` (TaskServiceImpl:118/416/560). Thiếu mock này thì
+    // @InjectMocks để field null và `assignTask` ném NPE — không phải một mệnh đề của test này.
+    @Mock private AvailabilityCheckerService availabilityCheckerService;
 
     @InjectMocks
     private TaskServiceImpl taskService;
@@ -91,6 +95,9 @@ class TaskAuditLogTest {
         when(workspaceMemberRepository.findByUserIdAndWorkspaceId(ADMIN_ID, WORKSPACE_ID)).thenReturn(Optional.of(
                 WorkspaceMember.builder().userId(ADMIN_ID).workspaceId(WORKSPACE_ID).role(WorkspaceRole.ADMIN).build()));
         when(taskTransitionGuard.canTransition(any(), any())).thenReturn(true);
+        // Mặc định của mock là `false`, mà `false` ở đây nghĩa là "người nhận đang bận" ⇒ assignTask
+        // ném trước khi ghi được dòng audit. Test này đo AUDIT, không đo lịch rảnh/bận.
+        when(availabilityCheckerService.isAvailable(anyString(), anyString(), any())).thenReturn(true);
         when(taskRepository.save(any())).thenAnswer(invocation -> {
             Task t = invocation.getArgument(0);
             t.setId(TASK_ID);

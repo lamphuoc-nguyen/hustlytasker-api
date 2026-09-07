@@ -56,6 +56,20 @@ public class AuditLogServiceImpl implements AuditLogService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(String workspaceId, String profileId, String actorUserId,
                        String action, String targetType, String targetId) {
+        
+        String afterDataJson = null;
+        try {
+            org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof xyz.hustlytasker.auth.security.CustomUserDetails userDetails) {
+                String impId = userDetails.getImpersonatorId();
+                if (impId != null) {
+                    afterDataJson = "{\"impersonatorId\":\"" + impId + "\"}";
+                }
+            }
+        } catch (Exception e) {
+            // Ignore if security context is not available
+        }
+
         auditLogRepository.save(AuditLog.builder()
                 .workspaceId(workspaceId)
                 // P7 D11 — trục tenant thứ hai. Nullable có chủ ý; xem javadoc AuditLogService.
@@ -64,6 +78,7 @@ public class AuditLogServiceImpl implements AuditLogService {
                 .action(action)
                 .targetType(targetType)
                 .targetId(targetId)
+                .afterData(afterDataJson)
                 .createdAt(LocalDateTime.now(clock))
                 .build());
     }

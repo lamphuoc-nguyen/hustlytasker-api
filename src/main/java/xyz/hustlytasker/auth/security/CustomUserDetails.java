@@ -20,6 +20,10 @@ public class CustomUserDetails implements UserDetails {
     @lombok.Setter
     private String activeProfileId;
 
+    // P5 - ID của người admin đang "đóng vai" user này. Nếu null tức là user tự đăng nhập.
+    @lombok.Setter
+    private String impersonatorId;
+
     public CustomUserDetails(User user) {
         this.user = user;
     }

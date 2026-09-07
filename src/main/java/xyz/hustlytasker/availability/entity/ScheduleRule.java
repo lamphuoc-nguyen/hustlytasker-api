@@ -39,7 +39,9 @@ public class ScheduleRule implements WorkspaceScopedEntity {
     @Column(name = "\"isActive\"", nullable = false)
     private Boolean isActive = true;
 
-    @Column(name = "\"updatedById\"", nullable = false)
+    // Baseline cho phép NULL (`V1__baseline.sql:1393` — `"updatedById" text`), không như migration
+    // trùng lặp đã tuyên bố.
+    @Column(name = "\"updatedById\"")
     private String updatedById;
 
     @Version
