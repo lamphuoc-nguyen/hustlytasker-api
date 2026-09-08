@@ -12,6 +12,8 @@ import xyz.hustlytasker.client.service.ClientAdminService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
+import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
+import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -32,12 +34,16 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * F15 Giai đoạn C — implementation duy nhất của {@link ClientService}. Xem javadoc interface + checklist
@@ -55,6 +61,12 @@ public class ClientServiceImpl implements ClientService {
     // D9 — cùng cửa sổ 30 ngày WorkspaceServiceImpl.RESTORE_WINDOW_DAYS dùng, không có con số riêng nào
     // trong diagram F15 cho việc này.
     private static final long RESTORE_WINDOW_DAYS = 30;
+
+    // Drag-and-drop reorder — sortOrder trước, id (thứ tự tạo) làm tiebreak. Mọi hàng cũ mặc định
+    // sortOrder=0 (V16 migration), nên với dữ liệu chưa từng kéo-thả lần nào, comparator này rơi về đúng
+    // thứ tự id hiện tại — không có gì đổi cho tới khi có người thật sự dùng tính năng này.
+    private static final Comparator<Client> ROOT_ORDER =
+            Comparator.comparing(Client::getSortOrder).thenComparing(Client::getId);
 
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceAccessService workspaceAccessService;
@@ -105,7 +117,7 @@ public class ClientServiceImpl implements ClientService {
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
 
         List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS);
-        return roots.stream().map(this::toResponseWithSubsidiaries).toList();
+        return roots.stream().sorted(ROOT_ORDER).map(this::toResponseWithSubsidiaries).toList();
     }
 
     @Override
@@ -401,6 +413,213 @@ public class ClientServiceImpl implements ClientService {
                 .subsidiaries(subsidiaries)
                 .projects(projects)
                 .build();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse moveClient(String callerUserId, String workspaceId, Integer clientId,
+                                      MoveClientRequest request) {
+        // Cùng thứ tự IDOR đã lập cho mọi method khác của module này.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+
+        Integer newParentId = request.getParentId();
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+        if (newParentId != null && newParentId.equals(clientId)) {
+            throw new AppException(ErrorCode.CRM_CLIENT_INVALID_MOVE_TARGET);
+        }
+
+        // D5 shape — khoá TRƯỚC khi đọc/kiểm điều kiện nào của đích, giữ tới hết transaction. Khác
+        // createClient (tên đến từ request body): ở đây không có tên mới, nên tên HIỆN TẠI của client
+        // đang di chuyển đóng vai trò đó trong khoá. `newParentId` null (thăng cấp lên gốc) vẫn tạo một
+        // khoá hợp lệ — String concat với null cho ra chuỗi "null", vẫn là một khoá xác định.
+        String normalizedName = normalize(target.getName());
+        projectRepository.acquireAdvisoryLock(
+                ADVISORY_LOCK_PREFIX + profileId + ":" + normalizedName + ":" + newParentId);
+
+        // `newParentId == null` — "biến thành client gốc" (thăng cấp), không có đích nào để kiểm: không
+        // parent nào cần còn ACTIVE, và một client gốc không thể tự tạo cháu cho chính nó nên bất biến
+        // cây-1-cấp không bị đe doạ theo hướng này.
+        if (newParentId != null) {
+            Client newParent = clientRepository.findByIdAndProfileId(newParentId, profileId)
+                    .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+            if (!ACTIVE_STATUS.equals(newParent.getStatus())) {
+                throw new AppException(ErrorCode.CRM_CLIENT_PARENT_NOT_ACTIVE);
+            }
+            // Đích phải là client GỐC — thả vào dưới một sub-client sẽ tạo ra cháu, sâu hơn một cấp mà
+            // getClients/findPortalScope giả định ở khắp nơi khác.
+            if (newParent.getParentId() != null) {
+                throw new AppException(ErrorCode.CRM_CLIENT_INVALID_MOVE_TARGET);
+            }
+            // Client đang di chuyển phải là lá — di chuyển một client còn con sẽ kéo cả cháu theo, phá
+            // cùng bất biến đó theo chiều ngược lại. Dùng lại đúng guard D6 của permanentlyDeleteClient.
+            if (clientRepository.existsByParentIdAndStatusNot(clientId, MERGED_STATUS)) {
+                throw new AppException(ErrorCode.CRM_CLIENT_INVALID_MOVE_TARGET);
+            }
+        }
+
+        // D5 — chống trùng tên cùng cấp tại ĐÍCH (kể cả đích là "cấp gốc", parentId null), loại chính
+        // client đang di chuyển ra khỏi phép so (nó hiện đang đứng ở cấp CŨ nên không thể tự đụng chính
+        // mình, nhưng excludeIds giữ code đúng nếu parentId cũ === parentId mới, tức "kéo thả vào đúng
+        // chỗ cũ" hoặc "thăng cấp một client đã sẵn là gốc").
+        if (isDuplicateName(profileId, normalizedName, newParentId, Set.of(clientId))) {
+            throw new AppException(ErrorCode.CRM_CLIENT_DUPLICATE_NAME);
+        }
+
+        clientAdminService.moveClient(clientId, newParentId);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_moved", "Client",
+                    String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=moved", e);
+        }
+
+        Client moved = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toResponse(moved, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public List<ClientResponse> reorderClients(String callerUserId, String workspaceId, List<Integer> orderedIds) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+
+        List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS);
+
+        // orderedIds phải khớp CHÍNH XÁC tập id gốc hiện tại — không thiếu (một client mất sortOrder,
+        // rơi tự do lần đọc sau), không thừa (một id lạ/đã xoá lặng lẽ bị bỏ qua). LinkedHashSet giữ thứ
+        // tự để so sánh kích cỡ đơn giản hoá thành so sánh tập hợp.
+        Set<Integer> currentRootIds = roots.stream().map(Client::getId).collect(Collectors.toSet());
+        Set<Integer> requestedIds = new LinkedHashSet<>(orderedIds);
+        if (requestedIds.size() != orderedIds.size() || !requestedIds.equals(currentRootIds)) {
+            throw new AppException(ErrorCode.CRM_CLIENT_REORDER_MISMATCH);
+        }
+
+        Map<Integer, Integer> sortOrderByClientId = new HashMap<>();
+        for (int i = 0; i < orderedIds.size(); i++) {
+            sortOrderByClientId.put(orderedIds.get(i), i);
+        }
+        clientAdminService.updateSortOrders(sortOrderByClientId);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.clients_reordered", "Client", null);
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=reordered", e);
+        }
+
+        return getClients(callerUserId, workspaceId);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse swapWithParent(String callerUserId, String workspaceId, Integer clientId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+
+        Client child = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(child.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+        Integer parentId = child.getParentId();
+        // Đã là gốc — không có gì để đổi chỗ cùng.
+        if (parentId == null) {
+            throw new AppException(ErrorCode.CRM_CLIENT_INVALID_MOVE_TARGET);
+        }
+        Client parent = clientRepository.findByIdAndProfileId(parentId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(parent.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_PARENT_NOT_ACTIVE);
+        }
+
+        // `child` phải là con DUY NHẤT của `parent` — nếu không, những anh em còn lại của nó sẽ thành
+        // cháu của `child` ngay khi `parent` chuyển xuống làm con, sâu hơn một cấp mà getClients/
+        // findPortalScope giả định ở khắp nơi khác. Cùng bất biến depth-1 mà moveClient đã lập.
+        List<Client> siblings = clientRepository
+                .findByProfileIdAndParentIdAndStatus(profileId, parentId, ACTIVE_STATUS);
+        boolean isOnlyChild = siblings.size() == 1 && siblings.get(0).getId().equals(clientId);
+        if (!isOnlyChild) {
+            throw new AppException(ErrorCode.CRM_CLIENT_INVALID_MOVE_TARGET);
+        }
+
+        // D5 shape — khoá cả hai khoá TRƯỚC khi kiểm trùng tên, theo thứ tự cố định (sorted) để tránh
+        // deadlock với một lượt swap/move/create khác đang khoá chồng lấn.
+        String childKey = ADVISORY_LOCK_PREFIX + profileId + ":" + normalize(child.getName()) + ":null";
+        String parentKey = ADVISORY_LOCK_PREFIX + profileId + ":" + normalize(parent.getName()) + ":" + clientId;
+        Stream.of(childKey, parentKey).sorted().forEach(projectRepository::acquireAdvisoryLock);
+
+        // child lên gốc: không được trùng tên với một root ACTIVE khác. parent xuống làm con của child:
+        // không được trùng tên với một sibling khác dưới child — luôn qua (child vừa được chứng minh
+        // isOnlyChild, tức CHƯA có con nào của riêng nó), giữ lại cho đúng khuôn defensive chung.
+        if (isDuplicateName(profileId, normalize(child.getName()), null, Set.of(clientId))) {
+            throw new AppException(ErrorCode.CRM_CLIENT_DUPLICATE_NAME);
+        }
+        if (isDuplicateName(profileId, normalize(parent.getName()), clientId, Set.of(parentId))) {
+            throw new AppException(ErrorCode.CRM_CLIENT_DUPLICATE_NAME);
+        }
+
+        clientAdminService.moveClient(clientId, null);
+        clientAdminService.moveClient(parentId, clientId);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.clients_swapped", "Client",
+                    String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=swapped", e);
+        }
+
+        Client promoted = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toResponseWithSubsidiaries(promoted);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse renameClient(String callerUserId, String workspaceId, Integer clientId,
+                                        RenameClientRequest request) {
+        // Cùng thứ tự IDOR đã lập cho mọi method khác của module này.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+
+        String newName = request.getName().trim();
+        String normalizedName = normalize(newName);
+
+        // D5 shape — khoá TRƯỚC khi kiểm trùng tên, giữ tới hết transaction. parentId không đổi ở đây
+        // (khác createClient/moveClient, nơi khoá gắn với cấp ĐÍCH) — khoá theo cấp HIỆN TẠI của client.
+        projectRepository.acquireAdvisoryLock(
+                ADVISORY_LOCK_PREFIX + profileId + ":" + normalizedName + ":" + target.getParentId());
+
+        // Chống trùng tên cùng cấp, loại chính client đang đổi tên ra khỏi phép so (đổi tên thành đúng
+        // tên hiện tại của chính nó — vd double-click rồi Enter không sửa gì — vẫn phải qua được).
+        if (isDuplicateName(profileId, normalizedName, target.getParentId(), Set.of(clientId))) {
+            throw new AppException(ErrorCode.CRM_CLIENT_DUPLICATE_NAME);
+        }
+
+        clientAdminService.renameClient(clientId, newName);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_renamed", "Client",
+                    String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=renamed", e);
+        }
+
+        Client renamed = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toResponse(renamed, null);
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
