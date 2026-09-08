@@ -57,13 +57,20 @@ app:
       # <origin>/login/oauth2/code/google.
       client-id: ${GOOGLE_CLIENT_ID:}
       client-secret: ${GOOGLE_CLIENT_SECRET:}
+    dropbox:
+      # P2 lượt 3 (2026-09-08) — luồng "kết nối Dropbox" đọc thư mục, khác luồng đăng nhập (repo
+      # không có Dropbox login). Để trống = provider dropbox trả 1258 lúc DÙNG (không phải lúc boot
+      # — kết nối Dropbox là tính năng tuỳ chọn, cùng khuôn Google). Redirect URI đăng ký trong
+      # Dropbox App Console: {APP_BASE_URL}/api/v1/integrations/dropbox/callback.
+      client-id: ${DROPBOX_APP_KEY:}
+      client-secret: ${DROPBOX_APP_SECRET:}
   # --- P2 · Integrations scan (Google Drive / Dropbox / Frame.io) ---
   integration:
     # true  -> FakeCloudScanner (cây file tiền định, không gọi API bên thứ ba nào)
-    # false -> CloudScannerImpl; client HTTP thật cho Google Drive đã có (P2 lượt 2, pilot).
-    #          Dropbox/Frame.io vẫn trả 501 · 1258. KHÔNG fail lúc boot — khác R2StorageImpl của
-    #          F06 có chủ đích: quét thư mục là tính năng phụ, không phải hạ tầng cốt lõi, nên
-    #          nó chưa xong thì không được kéo cả app xuống theo.
+    # false -> CloudScannerImpl; client HTTP thật cho Google Drive (P2 lượt 2) và Dropbox (P2 lượt
+    #          3) đã có. Frame.io vẫn trả 501 · 1258 (token tĩnh, chưa cài — xem checklist). KHÔNG
+    #          fail lúc boot — khác R2StorageImpl của F06 có chủ đích: quét thư mục là tính năng
+    #          phụ, không phải hạ tầng cốt lõi, nên nó chưa xong thì không được kéo cả app xuống theo.
     mock: ${INTEGRATION_MOCK:false}
     # Trần số file MỖI LƯỢT quét — chốt với chủ dự án 2026-09-08 (PROMPT_P_REMAINING.md MỤC 3).
     # Vượt trần ⇒ từ chối rõ ràng (1262), KHÔNG âm thầm cắt bớt danh sách file.
@@ -77,6 +84,14 @@ app:
       auth-base-url: ${GOOGLE_OAUTH_AUTH_BASE_URL:https://accounts.google.com}
       token-base-url: ${GOOGLE_OAUTH_TOKEN_BASE_URL:https://oauth2.googleapis.com}
       api-base-url: ${GOOGLE_OAUTH_API_BASE_URL:https://www.googleapis.com}
+    dropbox:
+      # BA host khác nhau (không phải một như Google) — chốt qua nguồn chính thức Dropbox
+      # (dropbox.tech/developers/using-oauth-2-0-with-offline-access), 2026-09-08:
+      # www.dropbox.com cho màn hình đồng ý, api.dropbox.com cho đổi/làm mới token,
+      # api.dropboxapi.com cho mọi lệnh gọi API nội dung (quét, email, revoke).
+      auth-base-url: ${DROPBOX_OAUTH_AUTH_BASE_URL:https://www.dropbox.com}
+      token-base-url: ${DROPBOX_OAUTH_TOKEN_BASE_URL:https://api.dropbox.com}
+      api-base-url: ${DROPBOX_OAUTH_API_BASE_URL:https://api.dropboxapi.com}
   security:
     encryption:
       # Khoá AES-256 (32 ký tự UTF-8) mã hoá accessToken/refreshToken của IntegrationToken.

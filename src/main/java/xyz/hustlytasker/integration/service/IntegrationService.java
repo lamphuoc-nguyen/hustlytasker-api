@@ -12,7 +12,10 @@ public interface IntegrationService {
     void deleteIntegration(String workspaceId, String userId, String provider);
     void revokeIntegrationToken(String workspaceId, String userId, String provider);
 
-    /** Chỉ {@code provider = "google"} được hỗ trợ ở lượt này — xem `PROMPT_P_REMAINING.md` MỤC 3. */
+    /**
+     * {@code provider = "google"} hoặc {@code "dropbox"} — Frame.io không đi qua cổng này (token
+     * tĩnh, không phải OAuth authorization-code). Provider khác ⇒ 1257.
+     */
     ConnectResponse beginConnect(String workspaceId, String userId, String provider);
 
     /**
@@ -20,6 +23,9 @@ public interface IntegrationService {
      * {@code workspaceId}, không có path variable nào để đọc.
      */
     OAuthCallbackResult handleGoogleCallback(String code, String state, String errorParam, String authenticatedUserId);
+
+    /** Bản Dropbox của {@link #handleGoogleCallback} — đường TĨNH riêng, cùng lý do (redirect_uri cố định). */
+    OAuthCallbackResult handleDropboxCallback(String code, String state, String errorParam, String authenticatedUserId);
 
     /**
      * Đọc access token đã giải mã cho {@code (workspaceId, userId, provider)}, làm mới TRƯỚC nếu
