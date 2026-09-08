@@ -34,6 +34,9 @@
         // Thêm 2026-09-07 cùng lượt vá IDOR: hai lệnh xoá nay ném
         // `AppException(ErrorCode.SCHEDULE_*_NOT_FOUND)` thay vì xoá trần.
         "common::exception",
+        // Thêm 2026-09-08 (MỤC 4): controller nay bọc mọi response bằng `ApiResponse<T>`, đúng khuôn
+        // phần còn lại của repo — trước đây trả DTO trần.
+        "common::dto-response",
         "tenant::entity",
         // Thêm 2026-09-08: `profileId` của ba bảng P1 phải suy từ `Workspace.profileId`, nên tầng
         // service cần nạp `Workspace`. Cùng khuôn `task`/`analytics` đã khai cạnh này.

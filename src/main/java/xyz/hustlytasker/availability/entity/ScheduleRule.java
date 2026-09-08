@@ -48,6 +48,13 @@ public class ScheduleRule implements WorkspaceScopedEntity {
     @Column(nullable = false)
     private Integer version = 0;
 
+    // P1 MỤC 4 — field initializer này CHỈ là lưới đỡ (đồng hồ hệ thống trần), không phải nguồn sự
+    // thật: Hibernate luôn đưa cột này vào câu INSERT với giá trị hiện có trong field, kể cả khi field
+    // là null — tức bỏ initializer sẽ ném NULL tường minh và ĐÈ mất `DEFAULT CURRENT_TIMESTAMP` của
+    // baseline, vỡ NOT NULL cho bất kỳ chỗ nào seed thẳng qua repository mà quên set (có test
+    // Testcontainers làm vậy — `AvailabilityIdorIntegrationTest.seedRule`). Đường ghi thật
+    // (`AvailabilityServiceImpl`) set tường minh bằng `LocalDateTime.now(clock)` lúc tạo mới, đè
+    // initializer này — cùng khuôn `updatedAt` đã dùng từ trước.
     @Column(name = "\"createdAt\"", nullable = false, updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
