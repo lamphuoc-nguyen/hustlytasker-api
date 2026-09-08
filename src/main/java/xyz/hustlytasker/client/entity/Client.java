@@ -126,6 +126,16 @@ public class Client {
     @Column(name = "\"updatedAt\"", nullable = false)
     private LocalDateTime updatedAt;
 
+    /**
+     * F15 drag-and-drop (V16 migration) — display order among siblings (same {@code parentId}), lower
+     * first. {@code integer DEFAULT 0 NOT NULL}. Only root clients (parentId null) expose a reorder
+     * endpoint today ({@code ClientService#reorderClients}); the column is on every row (not just roots)
+     * so a future sub-client reorder doesn't need its own migration.
+     */
+    @Builder.Default
+    @Column(name = "\"sortOrder\"", nullable = false)
+    private Integer sortOrder = 0;
+
     // CỐ Ý CHƯA MAP: aiScore, frictionIndex, workspaceId, createdAt — không diagram nào của F15 đọc chúng
     // (checklist §0/§1 "Answerable"). `workspaceId` đặc biệt: `Client` ở lại Profile-scoped, không phải
     // Workspace-scoped (đúng `BillingProfile`/`PricingRule` của F14), nên cột này không có lý do để map dù

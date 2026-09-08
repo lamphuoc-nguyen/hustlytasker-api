@@ -10,6 +10,7 @@ import xyz.hustlytasker.client.service.ClientAdminService;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * F15 D1 — implementation duy nhất của {@link ClientAdminService}. Xem javadoc interface: guard/lock/
@@ -83,5 +84,44 @@ public class ClientAdminServiceImpl implements ClientAdminService {
         // saveAndFlush cho race tương tự.
         clientRepository.deleteById(clientId);
         clientRepository.flush();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void moveClient(Integer clientId, Integer newParentId) {
+        // crm.ClientService đã kiểm client tồn tại ngay trước khi gọi — orElseThrow() ở đây chỉ là hàng
+        // rào phòng thủ, không phải guard nghiệp vụ (đúng ranh giới "cổng ghi thuần").
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setParentId(newParentId);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void renameClient(Integer clientId, String newName) {
+        // crm.ClientService đã kiểm client tồn tại ngay trước khi gọi — orElseThrow() ở đây chỉ là hàng
+        // rào phòng thủ, không phải guard nghiệp vụ (đúng ranh giới "cổng ghi thuần").
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setName(newName);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void updateSortOrders(Map<Integer, Integer> sortOrderByClientId) {
+        if (sortOrderByClientId.isEmpty()) {
+            return;
+        }
+        // Một mốc `now` dùng chung cho cả lô — cùng lý do softDeleteSubtree/restoreSubtree tính now() một
+        // lần: mọi hàng của cùng một lượt sắp xếp lại phải mang cùng một updatedAt.
+        LocalDateTime now = LocalDateTime.now();
+        List<Client> rows = clientRepository.findAllById(sortOrderByClientId.keySet());
+        for (Client c : rows) {
+            c.setSortOrder(sortOrderByClientId.get(c.getId()));
+            c.setUpdatedAt(now);
+        }
+        clientRepository.saveAll(rows);
     }
 }

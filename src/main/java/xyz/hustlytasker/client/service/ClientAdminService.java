@@ -4,6 +4,7 @@ import xyz.hustlytasker.client.entity.Client;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * F15 D1 (2026-09-01) — cổng ghi INSERT đầu tiên vào bảng {@code Client} (khác {@link ClientBillingService},
@@ -76,4 +77,29 @@ public interface ClientAdminService {
      * mới `crm -> finance` chỉ để pre-check sự tồn tại của Invoice).
      */
     void hardDeleteClient(Integer clientId);
+
+    /**
+     * Drag-and-drop "move to a new client" — reparents one client, {@code updatedAt} stamped as
+     * {@code LocalDateTime.now()} (pure stamp, no decision reads it — same boundary as
+     * {@link #restoreSubtree}, unlike {@link #softDeleteSubtree}'s caller-supplied timestamps). Cùng ranh
+     * giới "cổng ghi thuần" như bốn method còn lại: khoá advisory, kiểm client/parent đích còn ACTIVE, kiểm
+     * bất biến cây-1-cấp, và chống trùng tên ở đích đều là việc của {@code crm.ClientService} TRƯỚC khi gọi.
+     */
+    void moveClient(Integer clientId, Integer newParentId);
+
+    /**
+     * Drag-and-drop reorder — ghi lại {@code sortOrder} mới cho một lô client cùng lúc (khoá tương ứng
+     * trong map), cùng một {@code updatedAt = now()} cho cả lô. {@code crm.ClientService} đã kiểm
+     * {@code sortOrderByClientId.keySet()} khớp đúng tập client gốc ACTIVE của caller trước khi gọi —
+     * method này chỉ còn lại câu ghi.
+     */
+    void updateSortOrders(Map<Integer, Integer> sortOrderByClientId);
+
+    /**
+     * Client rename — ghi {@code name} mới cho một client, {@code updatedAt} stamped as
+     * {@code LocalDateTime.now()} (pure stamp, same boundary as {@link #moveClient}). Cùng ranh giới
+     * "cổng ghi thuần" như năm method còn lại: khoá advisory và chống trùng tên cùng cấp đều là việc
+     * của {@code crm.ClientService} TRƯỚC khi gọi.
+     */
+    void renameClient(Integer clientId, String newName);
 }

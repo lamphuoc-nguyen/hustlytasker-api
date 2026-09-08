@@ -12,6 +12,9 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
+import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
+import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
+import xyz.hustlytasker.crm.dto.request.ReorderClientsRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -113,5 +116,61 @@ public class ClientController {
         }
         clientService.permanentlyDeleteClient(userId, workspaceId, clientId);
         return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/move")
+    @Operation(summary = "Drag-and-drop: chuyển một client (gốc hoặc sub-client) sang làm con của một client gốc khác")
+    public ResponseEntity<ApiResponse<ClientResponse>> moveClient(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody MoveClientRequest request
+    ) {
+        if (!rateLimitService.isCrmClientMoveAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(clientService.moveClient(userId, workspaceId, clientId, request)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/reorder")
+    @Operation(summary = "Drag-and-drop: sắp lại thứ tự hiển thị của các client gốc")
+    public ResponseEntity<ApiResponse<List<ClientResponse>>> reorderClients(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody ReorderClientsRequest request
+    ) {
+        if (!rateLimitService.isCrmClientReorderAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.reorderClients(userId, workspaceId, request.getOrderedIds())));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}")
+    @Operation(summary = "Đổi tên một client — chỉ đổi name, xem javadoc ClientService#renameClient")
+    public ResponseEntity<ApiResponse<ClientResponse>> renameClient(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody RenameClientRequest request
+    ) {
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.renameClient(userId, workspaceId, clientId, request)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/swap-with-parent")
+    @Operation(summary = "Drag-and-drop: đổi chỗ một sub-client với chính client cha của nó (chỉ khi cha không còn con nào khác)")
+    public ResponseEntity<ApiResponse<ClientResponse>> swapWithParent(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmClientMoveAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(clientService.swapWithParent(userId, workspaceId, clientId)));
     }
 }
