@@ -115,6 +115,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
                 newDa.setUserId(userId);
                 newDa.setProfileId(profileId);
                 newDa.setDate(request.date());
+                newDa.setCreatedAt(LocalDateTime.now(clock));
                 return newDa;
             });
 
@@ -150,6 +151,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
                     fresh.setUserId(userId);
                     fresh.setProfileId(profileIdOf(workspaceId));
                     fresh.setDayOfWeek(request.dayOfWeek());
+                    fresh.setCreatedAt(LocalDateTime.now(clock));
                     return fresh;
                 });
 
@@ -181,6 +183,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
             ex.setType(req.type());
             ex.setReason(req.reason());
             ex.setUpdatedById(userId);
+            ex.setCreatedAt(LocalDateTime.now(clock));
             ex.setUpdatedAt(LocalDateTime.now(clock));
             scheduleExceptionRepository.save(ex);
         }

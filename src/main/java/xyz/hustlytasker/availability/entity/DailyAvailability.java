@@ -38,6 +38,13 @@ public class DailyAvailability implements WorkspaceScopedEntity {
     @Column(name = "schedule", nullable = false)
     private Map<String, String> schedule24slot;
 
+    // P1 MỤC 4 — field initializer này CHỈ là lưới đỡ (đồng hồ hệ thống trần), không phải nguồn sự
+    // thật: Hibernate luôn đưa cột này vào câu INSERT với giá trị hiện có trong field, kể cả khi field
+    // là null — tức bỏ initializer sẽ ném NULL tường minh và ĐÈ mất `DEFAULT CURRENT_TIMESTAMP` của
+    // `V1__baseline.sql:681`, vỡ NOT NULL cho bất kỳ chỗ nào seed thẳng qua repository mà quên set
+    // (có ít nhất một test Testcontainers làm vậy). Đường ghi thật (`AvailabilityServiceImpl`) set
+    // tường minh bằng `LocalDateTime.now(clock)` lúc tạo mới, đè initializer này — cùng khuôn
+    // `updatedAt` đã dùng từ trước.
     @Column(name = "\"createdAt\"", nullable = false, updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 

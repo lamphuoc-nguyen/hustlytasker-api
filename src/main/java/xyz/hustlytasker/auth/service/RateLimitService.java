@@ -111,6 +111,14 @@ public class RateLimitService {
     // ta lẫn provider — khác hẳn heartbeat (30/phút) vốn chỉ ghi một dòng.
     private static final int CLOUD_SCAN_LIMIT_PER_MINUTE = 10;
     private static final int INTEGRATION_CONNECT_LIMIT_PER_MINUTE = 5;
+    // P1 MỤC 4 (PROMPT_P_REMAINING.md, chốt 2026-09-08) — Giai đoạn D của checklist P1 vẫn `[ ]` thật,
+    // không diagram nào vẽ con số. Một bucket DÙNG CHUNG cho cả 5 endpoint ghi của module
+    // (saveMyDailyAvailability, upsertScheduleRule, deleteScheduleRule, createBatchScheduleExceptions,
+    // deleteScheduleException) — cùng khuôn isFinanceBillingProfileWriteAllowed/isTaskCommentActionAllowed:
+    // các thao tác này rẻ như nhau (một upsert/delete đơn dòng, hoặc một lô đã bị chặn trần riêng ở
+    // @Size(max=50) trên DTO), không có lý do sản phẩm để tách trần theo từng endpoint. Key theo
+    // userId — đây là lịch của CHÍNH người gọi, không phải hành động admin lên tài nguyên người khác.
+    private static final int AVAILABILITY_WRITE_LIMIT_PER_HOUR = 60;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -706,6 +714,11 @@ public class RateLimitService {
     public boolean isIntegrationConnectAllowed(String userId) {
         return checkRateLimit("ratelimit:integration:connect:" + userId,
                 INTEGRATION_CONNECT_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    public boolean isAvailabilityWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:availability:write:" + userId,
+                AVAILABILITY_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

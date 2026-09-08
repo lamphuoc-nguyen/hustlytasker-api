@@ -176,10 +176,10 @@ class AvailabilityWriteIntegrationTest {
         mockMvc.perform(post(base(ws) + "/exceptions/batch")
                         .with(csrf()).header("Authorization", bearerFor(member))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("[{\"date\":\"2026-09-10T00:00:00\",\"startTime\":\"09:00\",\"endTime\":\"12:00\","
+                        .content("{\"exceptions\":[{\"date\":\"2026-09-10T00:00:00\",\"startTime\":\"09:00\",\"endTime\":\"12:00\","
                                 + "\"type\":\"BLOCK\",\"reason\":\"khám bệnh\"},"
                                 + "{\"date\":\"2026-09-11T00:00:00\",\"startTime\":\"13:00\",\"endTime\":\"18:00\","
-                                + "\"type\":\"ADD\",\"reason\":\"làm bù\"}]"))
+                                + "\"type\":\"ADD\",\"reason\":\"làm bù\"}]}"))
                 .andExpect(status().isOk());
 
         var rows = scheduleExceptionRepository.findByWorkspaceIdAndUserIdAndDateBetween(
