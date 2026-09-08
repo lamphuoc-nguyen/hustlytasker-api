@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.integration.dto.request.ScanFolderRequest;
+import xyz.hustlytasker.integration.dto.response.ScanFolderResponse;
 import xyz.hustlytasker.integration.service.ScanFolderService;
 
 @RestController
@@ -21,12 +22,11 @@ public class ScanFolderController {
     private final ScanFolderService scanFolderService;
 
     @PostMapping
-    public ResponseEntity<Void> scanFolder(
+    public ResponseEntity<ScanFolderResponse> scanFolder(
             @PathVariable String workspaceId,
             @Valid @RequestBody ScanFolderRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails
     ) {
-        scanFolderService.scanFolder(workspaceId, userDetails.getId(), request);
-        return ResponseEntity.ok().build();
+        return ResponseEntity.ok(scanFolderService.scanFolder(workspaceId, userDetails.getId(), request));
     }
 }

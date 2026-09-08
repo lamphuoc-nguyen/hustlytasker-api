@@ -32,6 +32,17 @@ app:
   # Credential R2/Mux hiện đang trống (A8 — user sẽ cấp). Cho tới lúc đó, prod phải chạy
   # REVIEW_MOCK=true, nếu không app fail lúc boot kèm tên biến còn trống. Không có trạng thái
   # "chạy tiếp mà im lặng" — xem R2StorageImpl/MuxServiceImpl.
+  # P2: chưa có client HTTP thật cho Google Drive/Dropbox/Frame.io, nên prod để `false` và mọi lượt
+  # quét trả 501 · 1258 nói rõ "chưa cấu hình". CỐ Ý không đặt `true` ở prod: một adapter giả chạy
+  # trên môi trường thật sẽ tạo task từ dữ liệu bịa, và đó tệ hơn hẳn một lỗi 501 trung thực.
+  integration:
+    mock: ${INTEGRATION_MOCK:false}
+  security:
+    encryption:
+      # KHÔNG có default, giống app.jwt.secret: thiếu TOKEN_ENCRYPTION_KEY thì app prod fail ngay
+      # lúc boot kèm tên biến, chứ không mã hoá token bằng một khoá đoán được.
+      key: ${TOKEN_ENCRYPTION_KEY}
+
   review:
     mock: ${REVIEW_MOCK:false}
     # F08 B8 (xác nhận 2026-08-26): domain THẬT là hustlytasker.xyz, không phải

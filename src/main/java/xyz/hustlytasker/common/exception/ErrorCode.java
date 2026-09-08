@@ -715,7 +715,24 @@ public enum ErrorCode {
     // ra 500". Ca hai nay la ma that de client xu ly duoc.
     SCHEDULE_PAST_DATE_IMMUTABLE(1255, "Không thể sửa lịch của ngày đã qua", HttpStatus.BAD_REQUEST),
     TASK_ASSIGNEE_UNAVAILABLE(1256, "Người được giao đang bận hoặc đã chặn khung giờ này",
-            HttpStatus.BAD_REQUEST);
+            HttpStatus.BAD_REQUEST),
+
+    // Loi P2 - Integrations scan - 1257/1258.
+    //
+    // 1257: `parseCloudLink` khong nhan ra provider. Ban cu tra ve chuoi "unknown" roi CU THE TIEP -
+    // di tim token cua provider ten "unknown", quet no, va tra 200. Mot link go sai chinh ta khong
+    // duoc phep trong nhu mot lan quet thanh cong rong.
+    INTEGRATION_PROVIDER_UNSUPPORTED(1257,
+            "Link không thuộc nhà cung cấp nào được hỗ trợ (Google Drive, Dropbox, Frame.io)",
+            HttpStatus.BAD_REQUEST),
+
+    // 1258: `app.integration.mock=false` nhung chua co client HTTP that cho ba provider.
+    // **501 NOT_IMPLEMENTED chu khong phai 500**: day la mot tinh nang chua xay, khong phai mot su
+    // co. Ban cu tra **200 kem 0 task** - bao thanh cong cho mot viec chua he xay ra, va do la thu
+    // nguy hiem hon ca mot loi that: khong ai di dieu tra mot lan chay "thanh cong".
+    INTEGRATION_SCAN_NOT_IMPLEMENTED(1258,
+            "Chức năng quét thư mục đám mây chưa được cấu hình trên máy chủ này",
+            HttpStatus.NOT_IMPLEMENTED);
 
     private final int code;
     private final String message;
