@@ -13,9 +13,12 @@ import xyz.hustlytasker.auth.dto.response.VerifyOtpResponse;
 import xyz.hustlytasker.auth.entity.ClientType;
 import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.auth.service.AuthService;
+import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -25,6 +28,7 @@ public class WebAuthController {
     private final AuthService authService;
     private final CookieUtil cookieUtil;
     private final JwtUtil jwtUtil;
+    private final RateLimitService rateLimitService;
 
     @PostMapping("/signup")
     public ResponseEntity<ApiResponse<String>> signup(@Valid @RequestBody SignupRequest request, HttpServletRequest httpRequest) {
@@ -167,5 +171,62 @@ public class WebAuthController {
             return scheme + "://" + serverName;
         }
         return scheme + "://" + serverName + ":" + serverPort;
+    }
+
+    @PostMapping("/impersonate")
+    public ResponseEntity<ApiResponse<Void>> impersonate(
+            @Valid @RequestBody ImpersonateRequest request,
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            HttpServletRequest httpRequest,
+            HttpServletResponse response
+    ) {
+        // P5 MỤC 5 — trần TRƯỚC cả guard phân quyền (đọc theo NGƯỜI GỌI, chưa biết có phải ADMIN hay
+        // không): nếu không, một USER thường spam endpoint này vẫn tiêu quota kiểm ADMIN vô hạn lần.
+        if (!rateLimitService.isImpersonateAllowed(userDetails.getId())) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        // Guard phân quyền (chỉ `UserRole.ADMIN`) nằm trong `AuthServiceImpl.impersonate`, KHÔNG ở
+        // đây — toàn repo chưa có một `@PreAuthorize` nào, phân quyền luôn ở service. `SecurityConfig`
+        // thêm một vòng `.authenticated()` cho hai đường dẫn này vì `/api/auth/**` vốn là permitAll.
+        String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(httpRequest);
+        AuthResponse authResponse = authService.impersonate(request.getTargetUserId(), userDetails.getId(), ipAddress);
+
+        boolean isSecure = httpRequest.isSecure();
+        cookieUtil.setAccessTokenCookie(response, authResponse.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), isSecure);
+        cookieUtil.setRefreshTokenCookie(response, authResponse.getRefreshToken(), jwtUtil.getRefreshTokenExpirationMs(), isSecure);
+        
+        return ResponseEntity.ok(ApiResponse.<Void>builder()
+                .code(200)
+                .message("Impersonation started")
+                .build());
+    }
+
+    @PostMapping("/impersonate/revert")
+    public ResponseEntity<ApiResponse<Void>> revertImpersonation(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            HttpServletRequest httpRequest,
+            HttpServletResponse response
+    ) {
+        String impersonatorId = userDetails.getImpersonatorId();
+        if (impersonatorId == null) {
+            return ResponseEntity.badRequest().body(ApiResponse.<Void>builder()
+                    .code(400)
+                    .message("Not currently impersonating anyone")
+                    .build());
+        }
+        // Refresh token của CHÍNH phiên đóng vai đang thoát ra — service dùng nó để thu hồi đúng
+        // session đó, cùng khuôn `logout()` ngay phía trên. KHÔNG đọc SecurityContext trong service.
+        String impersonationRefreshToken = cookieUtil.getCookieValue(httpRequest, CookieUtil.REFRESH_TOKEN_COOKIE).orElse(null);
+        String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(httpRequest);
+        AuthResponse authResponse = authService.revertImpersonation(impersonatorId, impersonationRefreshToken, ipAddress);
+
+        boolean isSecure = httpRequest.isSecure();
+        cookieUtil.setAccessTokenCookie(response, authResponse.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), isSecure);
+        cookieUtil.setRefreshTokenCookie(response, authResponse.getRefreshToken(), jwtUtil.getRefreshTokenExpirationMs(), isSecure);
+        
+        return ResponseEntity.ok(ApiResponse.<Void>builder()
+                .code(200)
+                .message("Impersonation reverted")
+                .build());
     }
 }

@@ -100,9 +100,19 @@ class PortalGateIntegrationTest {
 
     // ---- fixtures ------------------------------------------------------------------------------
 
-    /** Mỗi test một IP riêng: limiter của cổng key theo IP và cả file dùng chung một Redis (F08-13). */
+    // Đếm tăng dần, KHÔNG random: limiter của cổng key theo IP và cả file dùng chung một Redis
+    // (F08-13). Bản cũ random trong 250 giá trị (`203.0.113.1-250`) — nhưng
+    // `exceedingThePerTokenRateLimitReturnsTheSameUniformErrorRatherThanADistinctCode` tự nhận nó
+    // gọi tới 2010 lần "mỗi lần một IP khác nhau", nên theo nguyên lý chuồng bồ câu CHẮC CHẮN có IP
+    // bị rút lại nhiều lần trong đúng một test đó và chạm trần 60/phút/IP — làm nhiễm Redis dùng
+    // chung, khiến một test KHÁC vô tình random trúng đúng IP đã bị khoá và ăn "Link không khả dụng"
+    // dù không liên quan gì đến rate limit (lỗi CI 2026-09-08:
+    // `aBrandBelongingToAnotherProfileNeverEntersTheScope`). Đếm tăng dần loại bỏ khả năng trùng.
+    private static final java.util.concurrent.atomic.AtomicInteger IP_COUNTER = new java.util.concurrent.atomic.AtomicInteger();
+
     private static String isolatedIp() {
-        return "203.0.113." + (1 + new java.util.Random().nextInt(250));
+        int n = IP_COUNTER.getAndIncrement();
+        return "10." + ((n >> 16) & 0xFF) + "." + ((n >> 8) & 0xFF) + "." + (n & 0xFF);
     }
 
     private Profile newProfile() {

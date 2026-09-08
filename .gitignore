@@ -80,3 +80,4 @@ diagram-explorer.html
 # (và nếu cần sạch cả lịch sử thì phải viết lại commit — xem tiền lệ ở khối *.md bên trên).
 # File chưa từng được commit — như scripts/mutation/ — thì dòng dưới chặn được ngay.
 scripts/
+.svg

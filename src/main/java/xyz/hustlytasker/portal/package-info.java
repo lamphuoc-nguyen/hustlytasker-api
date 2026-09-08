@@ -107,6 +107,14 @@
                 // ⚠️ Ba dòng `*::audit` trong danh sách này giống hệt nhau về mục đích — nếu cần cái
                 // thứ TƯ, hãy nâng interface lên `common` thay vì chép tiếp. Xem javadoc AuthAuditPort.
                 "auth::audit",
+                // P5 (2026-09-06) — `AuditLogServiceImpl` đọc `CustomUserDetails.getImpersonatorId()`
+                // từ `SecurityContextHolder` để chú thích dòng audit khi thao tác diễn ra trong phiên
+                // đóng vai. Cạnh một chiều, không vòng: `auth` không import gì của `portal` (nó đi
+                // qua `AuthAuditPort` ở dòng trên). Lượt P5 wire cạnh này mà không khai ở đây.
+                // ⚠️ Cạnh này là một QUYẾT ĐỊNH chưa được rà: nó buộc tầng audit phải biết kiểu cụ
+                // thể của Spring Security. Khuôn `*::audit` phía trên (port do bên kia khai) là lối
+                // thoát có sẵn nếu muốn cắt phụ thuộc đó — chưa làm, vì P5 chưa qua vòng rà soát nào.
+                "auth::security",
                 "common::entity",
                 "common::exception",
                 "common::dto-response",

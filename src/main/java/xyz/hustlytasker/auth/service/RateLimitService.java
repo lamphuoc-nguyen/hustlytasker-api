@@ -106,6 +106,27 @@ public class RateLimitService {
     // P4 F4 — trần của POST /api/v1/analytics/events, đếm theo SỐ SỰ KIỆN chứ không theo số request.
     // Xem javadoc isEventTrackingAllowed cho lý lẽ của con số 600.
     private static final int EVENT_TRACKING_LIMIT_PER_MINUTE = 600;
+    // P2 Giai đoạn C — "limitDb 10 per 60s" lấy nguyên văn từ diagram. Con số nhỏ là ĐÚNG ở đây:
+    // mỗi lượt quét gọi API bên thứ ba đệ quy rồi tạo một lô task, tức nó tiêu tài nguyên của cả
+    // ta lẫn provider — khác hẳn heartbeat (30/phút) vốn chỉ ghi một dòng.
+    private static final int CLOUD_SCAN_LIMIT_PER_MINUTE = 10;
+    private static final int INTEGRATION_CONNECT_LIMIT_PER_MINUTE = 5;
+    // P1 MỤC 4 (PROMPT_P_REMAINING.md, chốt 2026-09-08) — Giai đoạn D của checklist P1 vẫn `[ ]` thật,
+    // không diagram nào vẽ con số. Một bucket DÙNG CHUNG cho cả 5 endpoint ghi của module
+    // (saveMyDailyAvailability, upsertScheduleRule, deleteScheduleRule, createBatchScheduleExceptions,
+    // deleteScheduleException) — cùng khuôn isFinanceBillingProfileWriteAllowed/isTaskCommentActionAllowed:
+    // các thao tác này rẻ như nhau (một upsert/delete đơn dòng, hoặc một lô đã bị chặn trần riêng ở
+    // @Size(max=50) trên DTO), không có lý do sản phẩm để tách trần theo từng endpoint. Key theo
+    // userId — đây là lịch của CHÍNH người gọi, không phải hành động admin lên tài nguyên người khác.
+    private static final int AVAILABILITY_WRITE_LIMIT_PER_HOUR = 60;
+    // P5 MỤC 5 (PROMPT_P_REMAINING.md, chốt 2026-09-08) — Giai đoạn D của checklist P5 chưa từng có
+    // trần trên /impersonate; RateLimitService đã sẵn khuôn. Key theo NGƯỜI GỌI (impersonatorId, đọc
+    // trước cả guard ADMIN trong AuthServiceImpl.impersonate) — cùng lý lẽ isLoginIpAllowed/
+    // isPasswordChangeAllowed: trần phải chặn được TRƯỚC KHI biết caller có quyền hay không, nếu
+    // không một USER thường spam endpoint này vẫn tiêu được hạn mức của chính nó vô hạn. 20/giờ —
+    // cùng tầm với các hành động admin có tác dụng phụ thật khác (isCrmClientCreateAllowed,
+    // isPayrollBonusCalculateAllowed): đóng vai là thao tác hiếm, không ai cần làm quá vài lần/giờ.
+    private static final int IMPERSONATE_LIMIT_PER_HOUR = 20;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -673,6 +694,44 @@ public class RateLimitService {
     public boolean isLeaderboardRefreshAllowed(String workspaceId) {
         return checkRateLimit("ratelimit:leaderboard:refresh:" + workspaceId,
                 1, Duration.ofSeconds(LEADERBOARD_REFRESH_COOLDOWN_SECONDS));
+    }
+
+    /**
+     * P2 Giai đoạn C — {@code POST .../integrations/scan}, <b>10 lượt / 60 giây / user</b>.
+     *
+     * <p>Khoá theo {@code userId} chứ không theo workspace: token tích hợp là của <b>cá nhân</b>
+     * (bảng {@code IntegrationToken} unique theo {@code (userId, workspaceId, provider)}), nên hạn
+     * mức phía provider mà lượt quét tiêu đến cũng là hạn mức của cá nhân đó. Khác {@code C6} của
+     * P4, nơi thứ được bảo vệ là chi phí tính lại của cả workspace nên khoá theo workspace.
+     *
+     * <p>⚠️ Trước lượt vá 2026-09-08, {@code ScanFolderServiceImpl.checkRateLimit} là một method
+     * <b>thân rỗng</b> kèm chú thích {@code // Implement limit logic}, trong khi ô tương ứng của
+     * checklist đã đánh {@code [x]}.
+     */
+    public boolean isCloudScanAllowed(String userId) {
+        return checkRateLimit("ratelimit:integration:scan:" + userId,
+                CLOUD_SCAN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    /**
+     * P2 lượt 2 — {@code POST .../integrations/{provider}/connect}, <b>5 lượt / 60 giây / user</b>.
+     * Trần thấp hơn {@code isCloudScanAllowed} có chủ đích: mỗi lượt gọi dựng một URL xác thực và
+     * ký một {@code state} mới — rẻ hơn một lượt quét thật, nhưng không có lý do hợp lệ nào để một
+     * người dùng bấm "kết nối" nhiều lần một phút.
+     */
+    public boolean isIntegrationConnectAllowed(String userId) {
+        return checkRateLimit("ratelimit:integration:connect:" + userId,
+                INTEGRATION_CONNECT_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    public boolean isAvailabilityWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:availability:write:" + userId,
+                AVAILABILITY_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isImpersonateAllowed(String callerUserId) {
+        return checkRateLimit("ratelimit:auth:impersonate:" + callerUserId,
+                IMPERSONATE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {
