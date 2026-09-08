@@ -224,28 +224,92 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
         }
     }
 
+    /**
+     * ⚠️ Luật ở đây do chủ dự án chốt 2026-09-08 (xem {@code PROMPT_P_REMAINING.md} MỤC 1), không
+     * phải suy diễn từ code cũ:
+     * <ul>
+     *   <li>{@code BLOCK}/{@code ADD} chỉ ăn đúng khung giờ {@code startTime}-{@code endTime} của
+     *       nó, không phải cả ngày — và nó THẮNG {@code ScheduleRule} cho đúng khung giờ đó.</li>
+     *   <li>{@code ScheduleRule} là giờ làm việc: có rule đang {@code isActive} cho đúng thứ trong
+     *       tuần và giờ hỏi nằm trong {@code [startTime, endTime]} thì mới rảnh; ĐÃ CÓ rule cho
+     *       ngày đó nhưng nằm ngoài khung giờ, hoặc rule đang tắt, thì bận cả ngày đó. Nhưng nếu
+     *       người dùng CHƯA cấu hình rule nào ({@code rules} rỗng) thì coi như rảnh, để không khoá
+     *       đường giao việc trước khi ai đó chạm vào màn hình lịch.</li>
+     *   <li>Ô {@code BUSY} thủ công trong {@code DailyAvailability} luôn thắng cuối cùng (chỉ có
+     *       chiều thu hẹp — biến rảnh thành bận — không có chiều ngược lại).</li>
+     *   <li>{@code timezone} của từng rule/exception được tôn trọng: quy đổi thời điểm hỏi
+     *       ({@code time}, đọc theo múi giờ của bean {@code Clock}) sang múi giờ RIÊNG của từng
+     *       dòng trước khi so ngày-trong-tuần và giờ, vì hai dòng có thể ở hai múi giờ khác nhau.</li>
+     * </ul>
+     */
     @Override
     @Transactional(readOnly = true)
     public boolean isAvailable(String workspaceId, String userId, LocalDateTime time) {
-        // Find if there are BLOCK exceptions
+        java.time.Instant queriedInstant = time.atZone(clock.getZone()).toInstant();
+
+        // Nới rộng ±1 ngày vì quy đổi múi giờ có thể đẩy "ngày" của một dòng sang hôm trước/sau so
+        // với ngày của `time` trong múi giờ của Clock.
         List<ScheduleException> exceptions = scheduleExceptionRepository.findByWorkspaceIdAndUserIdAndDateBetween(
-            workspaceId, userId, time.toLocalDate().atStartOfDay(), time.toLocalDate().atTime(23, 59, 59));
-        
+            workspaceId, userId,
+            time.toLocalDate().minusDays(1).atStartOfDay(),
+            time.toLocalDate().plusDays(1).atTime(23, 59, 59));
+
+        Boolean exceptionVerdict = null;
         for (ScheduleException ex : exceptions) {
+            java.time.ZonedDateTime inExceptionZone = queriedInstant.atZone(java.time.ZoneId.of(ex.getTimezone()));
+            if (!inExceptionZone.toLocalDate().equals(ex.getDate().toLocalDate())) {
+                continue;
+            }
+            if (!isWithinWindow(inExceptionZone.toLocalTime(), ex.getStartTime(), ex.getEndTime())) {
+                continue;
+            }
             if (ex.getType() == xyz.hustlytasker.availability.entity.ScheduleExceptionType.BLOCK) {
-                // Simplified: if there's any block on that day, or we can check exact time
-                return false; 
+                // BLOCK thắng ADD nếu cả hai vô tình chồng khung giờ — dè dặt về phía không giao việc.
+                exceptionVerdict = Boolean.FALSE;
+                break;
+            }
+            exceptionVerdict = Boolean.TRUE;
+        }
+
+        boolean available = exceptionVerdict != null ? exceptionVerdict : matchesActiveRuleWindow(workspaceId, userId, queriedInstant);
+
+        if (available) {
+            boolean busyInDailySlot = dailyAvailabilityRepository
+                .findByWorkspaceIdAndUserIdAndDate(workspaceId, userId, time.toLocalDate().atStartOfDay())
+                .map(da -> "BUSY".equals(da.getSchedule24slot().getOrDefault(String.valueOf(time.getHour()), "EMPTY")))
+                .orElse(false);
+            if (busyInDailySlot) {
+                available = false;
             }
         }
 
-        // Check DailyAvailability
-        return dailyAvailabilityRepository.findByWorkspaceIdAndUserIdAndDate(workspaceId, userId, time.toLocalDate().atStartOfDay())
-            .map(da -> {
-                String hourKey = String.valueOf(time.getHour());
-                String status = da.getSchedule24slot().getOrDefault(hourKey, "EMPTY");
-                return !"BUSY".equals(status);
-            })
-            .orElse(true);
+        return available;
+    }
+
+    private boolean matchesActiveRuleWindow(String workspaceId, String userId, java.time.Instant queriedInstant) {
+        List<ScheduleRule> rules = scheduleRuleRepository.findByWorkspaceIdAndUserId(workspaceId, userId);
+        if (rules.isEmpty()) {
+            return true;
+        }
+        for (ScheduleRule rule : rules) {
+            if (!Boolean.TRUE.equals(rule.getIsActive())) {
+                continue;
+            }
+            java.time.ZonedDateTime inRuleZone = queriedInstant.atZone(java.time.ZoneId.of(rule.getTimezone()));
+            if (inRuleZone.getDayOfWeek().getValue() != rule.getDayOfWeek()) {
+                continue;
+            }
+            if (isWithinWindow(inRuleZone.toLocalTime(), rule.getStartTime(), rule.getEndTime())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isWithinWindow(java.time.LocalTime time, String startTime, String endTime) {
+        java.time.LocalTime start = java.time.LocalTime.parse(startTime);
+        java.time.LocalTime end = java.time.LocalTime.parse(endTime);
+        return !time.isBefore(start) && time.isBefore(end);
     }
 
     private ScheduleRuleResponse mapRule(ScheduleRule rule) {

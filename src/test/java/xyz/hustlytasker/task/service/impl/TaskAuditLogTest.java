@@ -36,6 +36,9 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.user.repository.UserRepository;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
@@ -79,6 +82,10 @@ class TaskAuditLogTest {
     // P1 thêm cạnh `task -> availability` (TaskServiceImpl:118/416/560). Thiếu mock này thì
     // @InjectMocks để field null và `assignTask` ném NPE — không phải một mệnh đề của test này.
     @Mock private AvailabilityCheckerService availabilityCheckerService;
+    // TaskServiceImpl:117/417/564 nay dùng Clock cho task không deadline (PROMPT_P_REMAINING.md MỤC 1)
+    // thay vì LocalDateTime.now() trần — thiếu mock này thì @InjectMocks để field null và ba đường
+    // gọi createTask/assignTask/createTaskBatch NPE ngay ở nhánh không-deadline.
+    @Mock private Clock clock;
 
     @InjectMocks
     private TaskServiceImpl taskService;
@@ -98,6 +105,8 @@ class TaskAuditLogTest {
         // Mặc định của mock là `false`, mà `false` ở đây nghĩa là "người nhận đang bận" ⇒ assignTask
         // ném trước khi ghi được dòng audit. Test này đo AUDIT, không đo lịch rảnh/bận.
         when(availabilityCheckerService.isAvailable(anyString(), anyString(), any())).thenReturn(true);
+        when(clock.instant()).thenReturn(Instant.now());
+        when(clock.getZone()).thenReturn(ZoneId.systemDefault());
         when(taskRepository.save(any())).thenAnswer(invocation -> {
             Task t = invocation.getArgument(0);
             t.setId(TASK_ID);
