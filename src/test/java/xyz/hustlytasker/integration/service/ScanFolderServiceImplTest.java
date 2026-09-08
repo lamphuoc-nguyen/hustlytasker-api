@@ -13,9 +13,8 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.integration.dto.request.ScanFolderRequest;
 import xyz.hustlytasker.integration.dto.response.ScanFolderResponse;
-import xyz.hustlytasker.integration.entity.IntegrationToken;
-import xyz.hustlytasker.integration.repository.IntegrationTokenRepository;
 import xyz.hustlytasker.integration.scan.CloudScanner;
+import xyz.hustlytasker.integration.service.IntegrationService;
 import xyz.hustlytasker.integration.service.impl.ScanFolderServiceImpl;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
@@ -49,8 +48,7 @@ public class ScanFolderServiceImplTest {
     private static final String USER = "user-123";
 
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private IntegrationTokenRepository tokenRepository;
-    @Mock private TokenEncryptionService tokenEncryptionService;
+    @Mock private IntegrationService integrationService;
     @Mock private RateLimitService rateLimitService;
     @Mock private CloudScanner cloudScanner;
     @Mock private TaskService taskService;
@@ -70,12 +68,8 @@ public class ScanFolderServiceImplTest {
 
     @Test
     void scanFolder_withGoogleDriveLink_decryptsTheCallersOwnTokenAndQueuesOneTaskPerFile() {
-        IntegrationToken token = new IntegrationToken();
-        token.setProvider("google");
-        token.setAccessToken("enc-access-token");
-        when(tokenRepository.findByWorkspaceIdAndUserIdAndProvider(WS, USER, "google"))
-                .thenReturn(Optional.of(token));
-        when(tokenEncryptionService.decryptToken("enc-access-token")).thenReturn("plain-token");
+        when(integrationService.getValidAccessToken(WS, USER, "google"))
+                .thenReturn(Optional.of("plain-token"));
         when(cloudScanner.scan(eq("google"), anyString(), eq("plain-token"))).thenReturn(List.of(
                 new CloudScanner.ScannedFile("a.mp4", "/a.mp4", "video/mp4", 1L),
                 new CloudScanner.ScannedFile("b.mp4", "/b.mp4", "video/mp4", 2L)));
@@ -93,7 +87,7 @@ public class ScanFolderServiceImplTest {
     /** Không có token ⇒ vẫn quét, coi như link công khai. Scanner nhận {@code null}. */
     @Test
     void scanFolder_withoutAnyStoredToken_stillScansAsAPublicLink() {
-        when(tokenRepository.findByWorkspaceIdAndUserIdAndProvider(WS, USER, "dropbox"))
+        when(integrationService.getValidAccessToken(WS, USER, "dropbox"))
                 .thenReturn(Optional.empty());
         when(cloudScanner.scan(eq("dropbox"), anyString(), eq(null))).thenReturn(List.of(
                 new CloudScanner.ScannedFile("c.mp4", "/c.mp4", "video/mp4", 3L)));
@@ -128,7 +122,7 @@ public class ScanFolderServiceImplTest {
                 scanFolderService.scanFolder(WS, USER, request("https://drive.google.com/drive/folders/abc")));
 
         assertEquals(ErrorCode.TOO_MANY_REQUESTS, exception.getErrorCode());
-        verify(tokenRepository, never()).findByWorkspaceIdAndUserIdAndProvider(anyString(), anyString(), anyString());
+        verify(integrationService, never()).getValidAccessToken(anyString(), anyString(), anyString());
         verify(cloudScanner, never()).scan(anyString(), anyString(), any());
     }
 
@@ -138,7 +132,7 @@ public class ScanFolderServiceImplTest {
      */
     @Test
     void scanFolder_whenTheFolderIsEmpty_doesNotCallTaskBatchAtAll() {
-        when(tokenRepository.findByWorkspaceIdAndUserIdAndProvider(WS, USER, "frameio"))
+        when(integrationService.getValidAccessToken(WS, USER, "frameio"))
                 .thenReturn(Optional.empty());
         when(cloudScanner.scan(eq("frameio"), anyString(), any())).thenReturn(List.of());
 

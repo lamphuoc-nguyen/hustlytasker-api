@@ -110,6 +110,7 @@ public class RateLimitService {
     // mỗi lượt quét gọi API bên thứ ba đệ quy rồi tạo một lô task, tức nó tiêu tài nguyên của cả
     // ta lẫn provider — khác hẳn heartbeat (30/phút) vốn chỉ ghi một dòng.
     private static final int CLOUD_SCAN_LIMIT_PER_MINUTE = 10;
+    private static final int INTEGRATION_CONNECT_LIMIT_PER_MINUTE = 5;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -694,6 +695,17 @@ public class RateLimitService {
     public boolean isCloudScanAllowed(String userId) {
         return checkRateLimit("ratelimit:integration:scan:" + userId,
                 CLOUD_SCAN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    /**
+     * P2 lượt 2 — {@code POST .../integrations/{provider}/connect}, <b>5 lượt / 60 giây / user</b>.
+     * Trần thấp hơn {@code isCloudScanAllowed} có chủ đích: mỗi lượt gọi dựng một URL xác thực và
+     * ký một {@code state} mới — rẻ hơn một lượt quét thật, nhưng không có lý do hợp lệ nào để một
+     * người dùng bấm "kết nối" nhiều lần một phút.
+     */
+    public boolean isIntegrationConnectAllowed(String userId) {
+        return checkRateLimit("ratelimit:integration:connect:" + userId,
+                INTEGRATION_CONNECT_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

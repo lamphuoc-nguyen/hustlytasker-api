@@ -732,7 +732,37 @@ public enum ErrorCode {
     // nguy hiem hon ca mot loi that: khong ai di dieu tra mot lan chay "thanh cong".
     INTEGRATION_SCAN_NOT_IMPLEMENTED(1258,
             "Chức năng quét thư mục đám mây chưa được cấu hình trên máy chủ này",
-            HttpStatus.NOT_IMPLEMENTED);
+            HttpStatus.NOT_IMPLEMENTED),
+
+    // Loi P2 (2) - Google Drive OAuth connect/callback that - 1259/1263.
+    //
+    // 1259: chu ky/han cua `state` sai. Callback la duong TINH (redirect_uri khong mang path
+    // variable), nen workspaceId phai di qua state da ky thay vi path - chu ky sai o day nghia la
+    // state bi gia mao hoac da het han (song 10 phut).
+    INTEGRATION_OAUTH_STATE_INVALID(1259,
+            "Phiên kết nối đã hết hạn hoặc không hợp lệ, vui lòng thử lại", HttpStatus.BAD_REQUEST),
+
+    // 1260: doi `code` lay token that bai o phia Google (code da dung, het han, redirect_uri
+    // khong khop voi cai da dang ky trong Google Cloud Console).
+    INTEGRATION_OAUTH_EXCHANGE_FAILED(1260,
+            "Không thể hoàn tất kết nối với nhà cung cấp, vui lòng thử lại", HttpStatus.BAD_GATEWAY),
+
+    // 1261: khac 1257 (link khong thuoc provider nao) - o day PROVIDER da nhan ra duoc tu link
+    // (vd chua "drive.google.com"), nhung khong trich duoc ID thu muc/file tu no bang regex chat.
+    INTEGRATION_LINK_FORMAT_INVALID(1261,
+            "Không đọc được thư mục/tệp từ liên kết này, kiểm tra lại định dạng link",
+            HttpStatus.BAD_REQUEST),
+
+    // 1262: vuot tran 200 file/luot quet (chot voi chu du an 2026-09-08). Tu choi ro rang, KHONG
+    // am tham cat bot danh sach - xem CloudScannerImpl.
+    INTEGRATION_SCAN_TOO_MANY_FILES(1262,
+            "Thư mục có quá nhiều tệp (trên 200), vui lòng chọn một thư mục con nhỏ hơn",
+            HttpStatus.BAD_REQUEST),
+
+    // 1263: token het han (expiresAt qua khu hoac Google tra 401) va KHONG co refreshToken de lam
+    // moi - token cu tu truoc khi co access_type=offline, hoac da bi revoke phia Google.
+    INTEGRATION_TOKEN_EXPIRED_NO_REFRESH(1263,
+            "Kết nối đã hết hạn, vui lòng kết nối lại", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
