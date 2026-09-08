@@ -61,6 +61,8 @@ class AuthServiceTest {
     private AuthMetrics authMetrics;
     @Mock
     private xyz.hustlytasker.auth.audit.AuthAuditPort authAuditPort;
+    @Mock
+    private java.time.Clock clock;
 
     @InjectMocks
     private AuthServiceImpl authService;
@@ -69,6 +71,14 @@ class AuthServiceTest {
 
     @BeforeEach
     void setUp() {
+        // lenient: chỉ impersonate/revertImpersonation chạm Clock (P5 MỤC 4 — xem AuthServiceImpl);
+        // phần lớn test khác không gọi tới nên strict stub sẽ đánh dấu "unnecessary" nếu không nới.
+        // Hành vi = Clock.systemDefaultZone() thật (đúng bean ClockConfig cấp ở production), để không
+        // phải sửa lại các mốc thời gian tương đối (LocalDateTime.now().plusMinutes(...)) mà các test
+        // khoá tài khoản bên dưới đã viết sẵn.
+        org.mockito.Mockito.lenient().when(clock.instant()).thenAnswer(inv -> java.time.Instant.now());
+        org.mockito.Mockito.lenient().when(clock.getZone()).thenReturn(java.time.ZoneId.systemDefault());
+
         testUser = User.builder()
                 .id("user-uuid-1")
                 .username("testuser")
@@ -543,7 +553,7 @@ class AuthServiceTest {
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
         when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
 
-        AuthResponse response = authService.impersonate(testUser.getId(), ADMIN_ID);
+        AuthResponse response = authService.impersonate(testUser.getId(), ADMIN_ID, "127.0.0.1");
 
         assertNotNull(response);
         assertEquals("imp-access-token", response.getAccessToken());
@@ -558,7 +568,7 @@ class AuthServiceTest {
         when(userService.findById("member-1")).thenReturn(Optional.of(plainMember));
 
         AppException exception = assertThrows(AppException.class, () ->
-                authService.impersonate(testUser.getId(), "member-1"));
+                authService.impersonate(testUser.getId(), "member-1", "127.0.0.1"));
 
         assertEquals(ErrorCode.IMPERSONATE_NOT_ALLOWED, exception.getErrorCode());
         verify(sessionRepository, never()).save(any(Session.class));
@@ -573,7 +583,7 @@ class AuthServiceTest {
         when(userService.findById("agency-1")).thenReturn(Optional.of(agencyAdmin));
 
         AppException exception = assertThrows(AppException.class, () ->
-                authService.impersonate(testUser.getId(), "agency-1"));
+                authService.impersonate(testUser.getId(), "agency-1", "127.0.0.1"));
 
         assertEquals(ErrorCode.IMPERSONATE_NOT_ALLOWED, exception.getErrorCode());
     }
@@ -587,7 +597,7 @@ class AuthServiceTest {
         when(userService.findById("member-1")).thenReturn(Optional.of(plainMember));
 
         assertThrows(AppException.class, () ->
-                authService.impersonate("some-victim-id", "member-1"));
+                authService.impersonate("some-victim-id", "member-1", "127.0.0.1"));
 
         verify(userService, never()).findById("some-victim-id");
     }
@@ -599,7 +609,7 @@ class AuthServiceTest {
         when(userService.findById("locked-1")).thenReturn(Optional.of(lockedTarget));
 
         AppException exception = assertThrows(AppException.class, () ->
-                authService.impersonate("locked-1", ADMIN_ID));
+                authService.impersonate("locked-1", ADMIN_ID, "127.0.0.1"));
 
         assertEquals(ErrorCode.IMPERSONATE_TARGET_INVALID, exception.getErrorCode());
         verify(sessionRepository, never()).save(any(Session.class));
@@ -614,7 +624,7 @@ class AuthServiceTest {
         when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
 
         AppException exception = assertThrows(AppException.class, () ->
-                authService.impersonate(testUser.getId(), ADMIN_ID));
+                authService.impersonate(testUser.getId(), ADMIN_ID, "127.0.0.1"));
 
         assertEquals(ErrorCode.IMPERSONATE_TARGET_INVALID, exception.getErrorCode());
     }
@@ -630,9 +640,61 @@ class AuthServiceTest {
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
         when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
 
-        AuthResponse response = authService.impersonate(testUser.getId(), ADMIN_ID);
+        AuthResponse response = authService.impersonate(testUser.getId(), ADMIN_ID, "127.0.0.1");
 
         assertEquals("imp-access-token", response.getAccessToken());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // P5 MỤC 5 (2026-09-08) — revertImpersonation nay thu hồi phiên đóng vai
+    // ---------------------------------------------------------------------------------
+
+    /**
+     * ⚠️ Trước lượt vá này {@code revertImpersonation} không nhận refresh token của phiên đang thoát
+     * ra và không thu hồi gì cả — session của NẠN NHÂN (tạo lúc {@code impersonate}) sống đủ 7 ngày
+     * sau khi admin đã "thoát vai". Test này ghim đúng hệ quả: session khớp hash phải được revoke,
+     * và session của một người KHÁC (đồng tên trùng hash không xảy ra, nhưng đây là mệnh đề "đúng
+     * session, không phải bất kỳ session nào của user") không bị đụng vào.
+     */
+    @Test
+    void revertImpersonation_revokesTheImpersonationSessionIdentifiedByItsRefreshToken() {
+        Session impersonationSession = activeSession("imp-session-1", "imp-hash");
+        impersonationSession.setUserId(testUser.getId());
+
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(jwtUtil.hashToken("imp-raw-refresh")).thenReturn("imp-hash");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull("imp-hash"))
+                .thenReturn(Optional.of(impersonationSession));
+        when(jwtUtil.generateAccessToken(eq(ADMIN_ID), any(), any(), isNull(), isNull()))
+                .thenReturn("admin-access-token");
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("admin-refresh-token");
+        when(jwtUtil.hashToken("admin-refresh-token")).thenReturn("admin-refresh-hash");
+
+        AuthResponse response = authService.revertImpersonation(ADMIN_ID, "imp-raw-refresh", "127.0.0.1");
+
+        assertEquals("admin-access-token", response.getAccessToken());
+        assertNotNull(impersonationSession.getRevokedAt());
+        verify(sessionRepository).save(impersonationSession);
+        // Session MỚI của admin cũng phải được lưu — hai save() riêng biệt, không lẫn vào nhau.
+        verify(sessionRepository, times(2)).save(any(Session.class));
+        verify(authAuditPort).record(null, null, ADMIN_ID, "IMPERSONATE_END", "USER", ADMIN_ID);
+    }
+
+    /** Không có cookie refresh token (gọi tay/test thiếu nó) ⇒ không có gì để thu hồi, KHÔNG chặn admin thoát vai. */
+    @Test
+    void revertImpersonation_withoutARefreshTokenCookie_skipsRevocationButStillIssuesAdminTokens() {
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(jwtUtil.generateAccessToken(eq(ADMIN_ID), any(), any(), isNull(), isNull()))
+                .thenReturn("admin-access-token");
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("admin-refresh-token");
+        when(jwtUtil.hashToken("admin-refresh-token")).thenReturn("admin-refresh-hash");
+
+        AuthResponse response = authService.revertImpersonation(ADMIN_ID, null, "127.0.0.1");
+
+        assertEquals("admin-access-token", response.getAccessToken());
+        verify(sessionRepository, never()).findByRefreshTokenHashAndRevokedAtIsNull(any());
+        // Đúng một save() — session MỚI của admin, không có session cũ nào để revoke.
+        verify(sessionRepository, times(1)).save(any(Session.class));
     }
 
     @Test
@@ -666,7 +728,7 @@ class AuthServiceTest {
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("admin-refresh-token");
         when(jwtUtil.hashToken("admin-refresh-token")).thenReturn("admin-refresh-hash");
 
-        AuthResponse response = authService.revertImpersonation(adminId);
+        AuthResponse response = authService.revertImpersonation(adminId, null, "127.0.0.1");
 
         assertNotNull(response);
         assertEquals("admin-access-token", response.getAccessToken());

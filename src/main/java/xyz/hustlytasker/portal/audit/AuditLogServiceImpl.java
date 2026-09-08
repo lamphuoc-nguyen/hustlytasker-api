@@ -1,14 +1,19 @@
 package xyz.hustlytasker.portal.audit;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.Map;
 
 /**
  * P7 F1 (2026-09-03) — xem {@link #record} về {@code REQUIRES_NEW} và đánh đổi của nó.
@@ -20,6 +25,12 @@ public class AuditLogServiceImpl implements AuditLogService {
     private final AuditLogRepository auditLogRepository;
     // F05 A9: Clock injectable, không LocalDateTime.now() trần (đúng bài học OPEN_ITEMS N11).
     private final Clock clock;
+    // P5 MỤC 5 (2026-09-08) — thay nối chuỗi JSON tay (`"{\"impersonatorId\":\"" + impId + "\"}"`)
+    // bằng ObjectMapper thật, cùng khuôn AuditDataRedactor/TaskServiceImpl trong chính module này.
+    // Nối tay không escape được: một impersonatorId (hay trường nào thêm vào sau) chứa `"` hoặc `\`
+    // sinh ra jsonb hỏng, và JdbcTypeCode(SqlTypes.JSON) ném lỗi lúc INSERT — biến một dòng audit
+    // best-effort thành một exception giữa transaction REQUIRES_NEW của chính nó.
+    private final ObjectMapper objectMapper;
 
     /**
      * <h2>P7 F1 — vì sao {@code REQUIRES_NEW}, và nó đánh đổi cái gì</h2>
@@ -56,14 +67,14 @@ public class AuditLogServiceImpl implements AuditLogService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(String workspaceId, String profileId, String actorUserId,
                        String action, String targetType, String targetId) {
-        
+
         String afterDataJson = null;
         try {
-            org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-            if (auth != null && auth.getPrincipal() instanceof xyz.hustlytasker.auth.security.CustomUserDetails userDetails) {
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof CustomUserDetails userDetails) {
                 String impId = userDetails.getImpersonatorId();
                 if (impId != null) {
-                    afterDataJson = "{\"impersonatorId\":\"" + impId + "\"}";
+                    afterDataJson = objectMapper.writeValueAsString(Map.of("impersonatorId", impId));
                 }
             }
         } catch (Exception e) {
