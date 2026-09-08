@@ -21,6 +21,9 @@ app:
     refresh-token-expiration-ms: ${JWT_REFRESH_EXPIRATION:604800000}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS}
+  # Bắt buộc, không default — dùng để dựng `redirect_uri` TĨNH của luồng connect Google Drive
+  # (P2 lượt 2). Đúng giá trị `hustlytasker.xyz` mà Caddy đã route /api/* về service này.
+  base-url: ${APP_BASE_URL}
   oauth2:
     redirect-uri: ${OAUTH2_REDIRECT_URI}
   # --- F06 · Review upload (R2 + Mux) ---

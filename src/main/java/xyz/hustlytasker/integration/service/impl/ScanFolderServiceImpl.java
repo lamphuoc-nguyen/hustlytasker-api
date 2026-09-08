@@ -8,11 +8,9 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.integration.dto.request.ScanFolderRequest;
 import xyz.hustlytasker.integration.dto.response.ScanFolderResponse;
-import xyz.hustlytasker.integration.entity.IntegrationToken;
-import xyz.hustlytasker.integration.repository.IntegrationTokenRepository;
 import xyz.hustlytasker.integration.scan.CloudScanner;
+import xyz.hustlytasker.integration.service.IntegrationService;
 import xyz.hustlytasker.integration.service.ScanFolderService;
-import xyz.hustlytasker.integration.service.TokenEncryptionService;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
@@ -37,11 +35,16 @@ import java.util.Optional;
  * Kết quả tổng: endpoint báo thành công cho một việc chưa hề xảy ra. Đó là dạng hỏng khó phát hiện
  * nhất — không ai đi điều tra một lượt chạy "thành công".
  *
- * <h2>Lượt vá này làm gì, và KHÔNG làm gì</h2>
+ * <h2>Lượt vá 2026-09-08 làm gì, và KHÔNG làm gì</h2>
  * Đường đi <b>link → cây file → lô task</b> nay chạy thật và test được end-to-end qua
  * {@link CloudScanner} (khuôn {@code R2Storage} của F06). Client HTTP thật cho Google Drive /
  * Dropbox / Frame.io <b>vẫn chưa có</b> — nhưng nay đó là một điều <b>nói ra được</b>
  * ({@code 1258}, HTTP 501) thay vì một sự im lặng trông giống thành công.
+ *
+ * <h2>Lượt 2026-09-08 (2) — pilot Google Drive thật</h2>
+ * {@code provider = "google"} nay gọi thật Drive API v3 qua {@code CloudScannerImpl}, lấy access
+ * token (tự làm mới nếu hết hạn) qua {@link IntegrationService#getValidAccessToken}. Dropbox/Frame.io
+ * vẫn ném {@code 1258} như cũ — pilot xong Google trước, xem `PROMPT_P_REMAINING.md` MỤC 3.
  */
 @Slf4j
 @Service
@@ -49,8 +52,7 @@ import java.util.Optional;
 public class ScanFolderServiceImpl implements ScanFolderService {
 
     private final WorkspaceAccessService workspaceAccessService;
-    private final IntegrationTokenRepository tokenRepository;
-    private final TokenEncryptionService tokenEncryptionService;
+    private final IntegrationService integrationService;
     private final RateLimitService rateLimitService;
     private final CloudScanner cloudScanner;
     private final TaskService taskService;
@@ -73,12 +75,9 @@ public class ScanFolderServiceImpl implements ScanFolderService {
 
         // Token là của CÁ NHÂN người gọi trong workspace này — truy vấn mang cả ba cột, nên không
         // có đường nào lấy được token của người khác kể cả khi cùng workspace (ô "Bảo mật" của
-        // Giai đoạn D). Không có token ⇒ vẫn quét được, coi như link công khai.
-        String accessToken = tokenRepository
-                .findByWorkspaceIdAndUserIdAndProvider(workspaceId, userId, provider)
-                .map(IntegrationToken::getAccessToken)
-                .map(tokenEncryptionService::decryptToken)
-                .orElse(null);
+        // Giai đoạn D). Không có token ⇒ vẫn quét được (đúng với các provider có link công khai);
+        // `getValidAccessToken` tự làm mới nếu token đã hết hạn còn refreshToken (P2 lượt 2).
+        String accessToken = integrationService.getValidAccessToken(workspaceId, userId, provider).orElse(null);
 
         List<CloudScanner.ScannedFile> files = cloudScanner.scan(provider, request.getCloudLink(), accessToken);
 

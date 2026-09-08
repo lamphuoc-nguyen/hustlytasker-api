@@ -42,6 +42,11 @@ app:
     refresh-token-expiration-ms: ${JWT_REFRESH_EXPIRATION:604800000} # 7 days
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+  # `APP_BASE_URL` đã có trong `env.example` từ trước (chuẩn bị cho Caddy proxy /api/* của CHÍNH
+  # domain `hustlytasker.xyz` về service này) nhưng chưa từng được bind vào đâu — dùng ở đây để
+  # dựng `redirect_uri` TĨNH của luồng connect Google Drive (P2 lượt 2). Không đọc từ request để
+  # tránh bị lệch scheme/host sau reverse proxy.
+  base-url: ${APP_BASE_URL:http://localhost:8080}
   oauth2:
     redirect-uri: ${OAUTH2_REDIRECT_URI:http://localhost:3000/auth/oauth2/callback}
     google:
@@ -55,11 +60,23 @@ app:
   # --- P2 · Integrations scan (Google Drive / Dropbox / Frame.io) ---
   integration:
     # true  -> FakeCloudScanner (cây file tiền định, không gọi API bên thứ ba nào)
-    # false -> CloudScannerImpl; client HTTP thật CHƯA ĐƯỢC VIẾT nên mọi lượt quét trả
-    #          501 · 1258 kèm thông điệp nói rõ. KHÔNG fail lúc boot — khác R2StorageImpl của
+    # false -> CloudScannerImpl; client HTTP thật cho Google Drive đã có (P2 lượt 2, pilot).
+    #          Dropbox/Frame.io vẫn trả 501 · 1258. KHÔNG fail lúc boot — khác R2StorageImpl của
     #          F06 có chủ đích: quét thư mục là tính năng phụ, không phải hạ tầng cốt lõi, nên
     #          nó chưa xong thì không được kéo cả app xuống theo.
     mock: ${INTEGRATION_MOCK:false}
+    # Trần số file MỖI LƯỢT quét — chốt với chủ dự án 2026-09-08 (PROMPT_P_REMAINING.md MỤC 3).
+    # Vượt trần ⇒ từ chối rõ ràng (1262), KHÔNG âm thầm cắt bớt danh sách file.
+    max-files-per-scan: ${INTEGRATION_MAX_FILES_PER_SCAN:200}
+    google:
+      # Base URL của BA endpoint Google — hardcode giá trị thật làm default, đúng khuôn
+      # `MuxServiceImpl.MUX_API_BASE_URL`. Có thể override qua property CHỈ để test trỏ vào một
+      # mock server cục bộ (`com.sun.net.httpserver.HttpServer`) — KHÔNG BAO GIỜ nhận giá trị này
+      # từ input người dùng (`cloudLink`); đó chính là ranh giới chống SSRF đã chốt: server luôn
+      # gọi một base URL do CHÍNH NÓ cấu hình, `cloudLink` chỉ dùng để trích ID bằng regex.
+      auth-base-url: ${GOOGLE_OAUTH_AUTH_BASE_URL:https://accounts.google.com}
+      token-base-url: ${GOOGLE_OAUTH_TOKEN_BASE_URL:https://oauth2.googleapis.com}
+      api-base-url: ${GOOGLE_OAUTH_API_BASE_URL:https://www.googleapis.com}
   security:
     encryption:
       # Khoá AES-256 (32 ký tự UTF-8) mã hoá accessToken/refreshToken của IntegrationToken.
