@@ -18,6 +18,9 @@
         "tenant::entity",
         "tenant::service",
         "auth::security",
+        // Thêm 2026-09-08 cùng lượt vá Giai đoạn C: `RateLimitService.isCloudScanAllowed` (trần
+        // 10 lượt/60s). Cùng cạnh mà `task` và `analytics` đã khai cho chính lớp đó.
+        "auth::service",
         "task::dto-request",
         "task::service"
     }

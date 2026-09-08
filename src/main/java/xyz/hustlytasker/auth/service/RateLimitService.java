@@ -106,6 +106,10 @@ public class RateLimitService {
     // P4 F4 — trần của POST /api/v1/analytics/events, đếm theo SỐ SỰ KIỆN chứ không theo số request.
     // Xem javadoc isEventTrackingAllowed cho lý lẽ của con số 600.
     private static final int EVENT_TRACKING_LIMIT_PER_MINUTE = 600;
+    // P2 Giai đoạn C — "limitDb 10 per 60s" lấy nguyên văn từ diagram. Con số nhỏ là ĐÚNG ở đây:
+    // mỗi lượt quét gọi API bên thứ ba đệ quy rồi tạo một lô task, tức nó tiêu tài nguyên của cả
+    // ta lẫn provider — khác hẳn heartbeat (30/phút) vốn chỉ ghi một dòng.
+    private static final int CLOUD_SCAN_LIMIT_PER_MINUTE = 10;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -673,6 +677,23 @@ public class RateLimitService {
     public boolean isLeaderboardRefreshAllowed(String workspaceId) {
         return checkRateLimit("ratelimit:leaderboard:refresh:" + workspaceId,
                 1, Duration.ofSeconds(LEADERBOARD_REFRESH_COOLDOWN_SECONDS));
+    }
+
+    /**
+     * P2 Giai đoạn C — {@code POST .../integrations/scan}, <b>10 lượt / 60 giây / user</b>.
+     *
+     * <p>Khoá theo {@code userId} chứ không theo workspace: token tích hợp là của <b>cá nhân</b>
+     * (bảng {@code IntegrationToken} unique theo {@code (userId, workspaceId, provider)}), nên hạn
+     * mức phía provider mà lượt quét tiêu đến cũng là hạn mức của cá nhân đó. Khác {@code C6} của
+     * P4, nơi thứ được bảo vệ là chi phí tính lại của cả workspace nên khoá theo workspace.
+     *
+     * <p>⚠️ Trước lượt vá 2026-09-08, {@code ScanFolderServiceImpl.checkRateLimit} là một method
+     * <b>thân rỗng</b> kèm chú thích {@code // Implement limit logic}, trong khi ô tương ứng của
+     * checklist đã đánh {@code [x]}.
+     */
+    public boolean isCloudScanAllowed(String userId) {
+        return checkRateLimit("ratelimit:integration:scan:" + userId,
+                CLOUD_SCAN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

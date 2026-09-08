@@ -52,6 +52,23 @@ app:
       # <origin>/login/oauth2/code/google.
       client-id: ${GOOGLE_CLIENT_ID:}
       client-secret: ${GOOGLE_CLIENT_SECRET:}
+  # --- P2 · Integrations scan (Google Drive / Dropbox / Frame.io) ---
+  integration:
+    # true  -> FakeCloudScanner (cây file tiền định, không gọi API bên thứ ba nào)
+    # false -> CloudScannerImpl; client HTTP thật CHƯA ĐƯỢC VIẾT nên mọi lượt quét trả
+    #          501 · 1258 kèm thông điệp nói rõ. KHÔNG fail lúc boot — khác R2StorageImpl của
+    #          F06 có chủ đích: quét thư mục là tính năng phụ, không phải hạ tầng cốt lõi, nên
+    #          nó chưa xong thì không được kéo cả app xuống theo.
+    mock: ${INTEGRATION_MOCK:false}
+  security:
+    encryption:
+      # Khoá AES-256 (32 ký tự UTF-8) mã hoá accessToken/refreshToken của IntegrationToken.
+      # KHÔNG CÓ MẶC ĐỊNH — trước 2026-09-08 giá trị mặc định nằm ngay trong
+      # TokenEncryptionService ("12345678..."), tức mọi OAuth token đều mã hoá bằng một khoá
+      # ai đọc repo cũng biết, và khoá này chưa từng có mặt ở đây lẫn trong env.example.
+      # Trống -> TokenEncryptionService ném lúc dựng bean, kèm tên biến.
+      key: ${TOKEN_ENCRYPTION_KEY:}
+
   # --- F06 · Review upload (R2 + Mux) ---
   # CẢNH BÁO INDENT: khối này là con của `app:` ở trên (2 space), KHÔNG phải top-level. Đặt sai
   # indent thì Spring bind âm thầm vào không đâu và mọi giá trị về null mà không có lỗi nào —
