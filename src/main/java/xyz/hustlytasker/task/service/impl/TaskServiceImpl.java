@@ -83,6 +83,7 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
     // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
     private final MonthlyRankQuery monthlyRankQuery;
+    private final xyz.hustlytasker.availability.service.AvailabilityCheckerService availabilityCheckerService;
     private final TaskRawFootageRepository taskRawFootageRepository;
     private final TaskAdminNotifier taskAdminNotifier;
     // Bean Spring auto-config (Jackson 3, `tools.jackson.databind.ObjectMapper`) — KHÔNG PHẢI
@@ -90,6 +91,9 @@ public class TaskServiceImpl implements TaskService {
     // jjwt-jackson kéo theo cho JWT signing). Xem PROJECT_STATE.md §1 F01-7 cho bối cảnh đầy đủ.
     private final ObjectMapper objectMapper;
     private final xyz.hustlytasker.task.util.TaskTransitionGuard taskTransitionGuard;
+    // PROMPT_P_REMAINING.md MỤC 1: task không có deadline lấy "bây giờ" qua Clock, không phải
+    // LocalDateTime.now() trần — cùng luật Clock mà ClockConfig áp cho toàn dự án.
+    private final java.time.Clock clock;
     @Override
     @Transactional
     public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
@@ -109,10 +113,16 @@ public class TaskServiceImpl implements TaskService {
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_CLIENT_INVALID));
         }
 
-        // Validate assignee if present
         if (request.getAssigneeId() != null) {
             workspaceMemberRepository.findByUserIdAndWorkspaceId(request.getAssigneeId(), workspaceId)
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
+            
+            LocalDateTime taskDate = request.getDeadline() != null ? request.getDeadline() : LocalDateTime.now(clock);
+            if (!availabilityCheckerService.isAvailable(workspaceId, request.getAssigneeId(), taskDate)) {
+                // Xem giải thích ở nhánh cùng loại trong `assignTask` — `IllegalArgumentException`
+                // ở đây từng biến một lời từ chối nghiệp vụ thành 500.
+                throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
+            }
         }
 
         // Build entity
@@ -407,6 +417,14 @@ public class TaskServiceImpl implements TaskService {
             throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
         }
 
+        LocalDateTime taskDate = task.getDeadline() != null ? task.getDeadline() : LocalDateTime.now(clock);
+        if (!availabilityCheckerService.isAvailable(task.getWorkspaceId(), assigneeId, taskDate)) {
+            // P1 Giai đoạn E. Trước đây `IllegalArgumentException` ⇒ không handler ⇒ **500**: một
+            // lời từ chối nghiệp vụ bình thường ("người này đang bận") hiện ra với client như sự cố
+            // máy chủ. Cùng khuôn hai guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE / _RANK_BLOCKED).
+            throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
+        }
+
         String oldAssigneeId = task.getAssigneeId();
         // A4: so với version CLIENT gửi lên, không phải version vừa đọc vài dòng trên trong cùng
         // transaction — cái sau thì điều kiện CAS gần như không bao giờ sai và lost update lọt hết.
@@ -545,6 +563,13 @@ public class TaskServiceImpl implements TaskService {
         if (row.getAssigneeId() != null) {
             if (workspaceMemberRepository.findByUserIdAndWorkspaceId(row.getAssigneeId(), workspaceId).isEmpty()) {
                 return "Người được giao không thuộc Workspace này";
+            }
+            LocalDateTime taskDate = row.getDeadline() != null ? row.getDeadline() : LocalDateTime.now(clock);
+            if (!availabilityCheckerService.isAvailable(workspaceId, row.getAssigneeId(), taskDate)) {
+                // Nhánh này TRẢ VỀ chuỗi chứ không ném — đúng, đây là đường `skipInvalid` chấm điểm
+                // từng dòng của lô. Chỉ đồng bộ lại thông điệp với `TASK_ASSIGNEE_UNAVAILABLE` và
+                // với dòng ngay trên (vốn đã là tiếng Việt).
+                return ErrorCode.TASK_ASSIGNEE_UNAVAILABLE.getMessage();
             }
         }
         return null;

@@ -21,6 +21,18 @@ app:
     # Chỉ có hiệu lực khi profile=local; application-prod.yml không có default nên
     # buộc phải set JWT_SECRET thật qua biến môi trường.
     secret: ${JWT_SECRET:G4A1LQM96HFW0dti04QyQZVCCP57uzwb6eONJgkfXfPU6lEtYjfxulEdcaF2GohfZenVWwJSDYqKGn9D+Hjn7g==}
+  # P2: cùng lý do và cùng khuôn F06 ngay dưới. Mặc định `true` để CẢ SUITE dùng FakeCloudScanner —
+  # không test nào khai @ActiveProfiles nên tất cả chạy ở profile này. Biến môi trường chỉ tồn tại
+  # cho một phiên thử tay muốn thấy nhánh 501.
+  integration:
+    mock: ${INTEGRATION_MOCK:true}
+  security:
+    encryption:
+      # Khoá dev-only, ĐÚNG 32 ký tự. KHÔNG dùng lại giá trị này ở bất kỳ môi trường nào có token
+      # thật — cùng cảnh báo với `app.jwt.secret` phía trên. application.yml và -prod không có
+      # default, nên chỉ profile local mới chạy được mà không set TOKEN_ENCRYPTION_KEY.
+      key: ${TOKEN_ENCRYPTION_KEY:local-dev-only-aes256-key-32byte}
+
   # F06: local/test chạy bằng adapter giả — không cần credential R2/Mux thật (quyết định A12).
   # Cùng lý do và cùng khuôn với `app.email.mock: true` ở trên.
   review:

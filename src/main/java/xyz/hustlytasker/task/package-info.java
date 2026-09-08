@@ -13,6 +13,19 @@
                 "notification::service",
                 "user::entity",
                 "user::repository",
+                // P1 Giai đoạn E: `assignTask`/`createTask`/`createTaskBatch` hỏi lịch rảnh/bận trước
+                // khi giao việc (TaskServiceImpl:118/416/560) qua `AvailabilityCheckerService` — một
+                // interface một-method do `availability` sở hữu. Lượt P1 đầu tiên wire cạnh này mà
+                // KHÔNG khai ở đây; `ModulithTest` chỉ nói ra được sau khi lỗi `common::config` của
+                // `availability` được sửa, vì nó chết trước ở đó.
+                //
+                // Vì sao KHÔNG đảo cổng theo khuôn `MonthlyRankQuery` (F13 D1: `task` khai interface,
+                // `payroll` implement): khuôn đó tồn tại để tránh ĐÓNG VÒNG, vì `payroll` vốn đã phụ
+                // thuộc `task`. Ở đây `availability` không import gì của `task` và không có lý do để
+                // làm thế, nên `task → availability` là cạnh một chiều, không vòng. Đảo cổng ở đây
+                // chỉ thêm một lớp gián tiếp mà không mua được gì.
+                // ⚠️ Ngày `availability` cần đọc `Task`, cạnh này thành vòng — lúc đó mới đảo cổng.
+                "availability::service",
                 "auth::service",
                 "client::repository",
                 "common::entity",

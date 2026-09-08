@@ -178,6 +178,18 @@ public class SecurityConfig {
                         .referrerPolicy(referrer -> referrer.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
                 )
                 .authorizeHttpRequests(auth -> auth
+                        // ⚠️ PHẢI ĐỨNG TRƯỚC `publicPaths` — Spring Security khớp theo THỨ TỰ, dòng
+                        // đầu tiên khớp là dòng quyết định. P5 gắn hai endpoint đóng vai vào
+                        // `WebAuthController` (@RequestMapping("/api/auth")), tức chúng rơi thẳng
+                        // vào pattern `/api/auth/**` của publicPaths và thành permitAll. Lúc đó thứ
+                        // DUY NHẤT chặn một request nặc danh là `userDetails.getId()` ném NPE ⇒ 500
+                        // — một tai nạn, không phải một guard.
+                        //
+                        // Guard phân quyền thật (chỉ UserRole.ADMIN) nằm ở AuthServiceImpl.impersonate;
+                        // hai dòng dưới đây chỉ đảm bảo request phải ĐĂNG NHẬP trước khi tới được đó,
+                        // để guard kia luôn có một người gọi có danh tính để soi.
+                        .requestMatchers("/api/auth/impersonate", "/api/auth/impersonate/revert")
+                            .authenticated()
                         .requestMatchers(publicPaths.toArray(String[]::new)).permitAll()
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll() // Basic actuator public
                         .requestMatchers("/actuator/**").hasRole("ADMIN") // Restrict sensitive actuator endpoints

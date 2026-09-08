@@ -51,6 +51,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     log.debug("Rejecting authentication for locked account {}", userId);
                 } else if (tokenSessionVersion != null && tokenSessionVersion.equals(userDetails.getSessionVersion())) {
                     userDetails.setActiveProfileId(jwtUtil.extractActiveProfileId(jwt));
+                    userDetails.setImpersonatorId(jwtUtil.extractImpersonatorId(jwt));
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                             userDetails,
                             null,

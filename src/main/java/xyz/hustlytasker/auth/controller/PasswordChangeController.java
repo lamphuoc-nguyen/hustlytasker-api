@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.auth.dto.request.ChangePasswordRequest;
 import xyz.hustlytasker.auth.dto.response.AuthResponse;
 import xyz.hustlytasker.auth.entity.ClientType;
+import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.auth.service.AuthService;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -78,17 +79,20 @@ public class PasswordChangeController {
                     Tài khoản đăng nhập bằng Google chưa từng đặt mật khẩu sẽ bị từ chối kèm hướng dẫn
                     dùng luồng "Quên mật khẩu" để đặt lần đầu.""")
     public ResponseEntity<ApiResponse<Void>> changePassword(
-            @AuthenticationPrincipal(expression = "user") User user,
+            // H22: bind cả `CustomUserDetails` thay vì chỉ `expression = "user"` — claim
+            // `impersonatorId` nằm ở lớp UserDetails, không nằm trên entity `User`.
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Valid @RequestBody ChangePasswordRequest request,
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse
     ) {
+        User user = userDetails.getUser();
         String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(httpRequest);
         String userAgent = httpRequest.getHeader("User-Agent");
 
         // `user.getId()` từ SecurityContext — KHÔNG có userId nào đến từ thân request (D3 / msg#4).
         AuthResponse authResponse = authService.changePassword(
-                user.getId(), request, ClientType.WEB, ipAddress, userAgent);
+                user.getId(), userDetails.getImpersonatorId(), request, ClientType.WEB, ipAddress, userAgent);
 
         // msg#24 "cấp lại cookie" — cùng đúng hai dòng mà /api/auth/login và /api/auth/refresh dùng.
         boolean isSecure = httpRequest.isSecure();

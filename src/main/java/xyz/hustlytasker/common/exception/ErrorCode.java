@@ -672,7 +672,97 @@ public enum ErrorCode {
     // Ma RIENG thay vi BAD_REQUEST chung: client can phan biet "payload cua toi qua to" (cat bot
     // metadata roi gui lai duoc) voi "than request sai dinh dang" (khong gui lai duoc).
     EVENT_METADATA_TOO_LARGE(1249, "Dữ liệu kèm theo của sự kiện vượt quá giới hạn cho phép",
-            HttpStatus.BAD_REQUEST);
+            HttpStatus.BAD_REQUEST),
+
+    // Loi P5 - Impersonation - 1250/1251/1252. Chot 2026-09-07 qua AskUserQuestion: chi
+    // UserRole.ADMIN duoc dong vai.
+    //
+    // Ma RIENG thay vi FORBIDDEN(403) chung, va o day viec "noi ro ly do" la AN TOAN chu khong phai
+    // ro ri: nguoi goi da biet role cua chinh minh, cau tra loi khong them thong tin nao ve HE
+    // THONG. Nguoc lai voi khuon 1103 (WORKSPACE_ACCESS_DENIED) - o do ma generic la co y, vi phan
+    // biet "khong ton tai" voi "cua tenant khac" moi la thu ro ri.
+    IMPERSONATE_NOT_ALLOWED(1250, "Chỉ quản trị viên hệ thống mới được đóng vai người dùng khác",
+            HttpStatus.FORBIDDEN),
+
+    // Target ton tai nhung KHONG o trang thai dong vai duoc (role LOCKED, hoac dang trong cua so
+    // lockedUntil). Tach khoi USER_NOT_FOUND co chu dich: admin can phan biet "go id sai" voi "dung
+    // nguoi nhung tai khoan dang bi khoa".
+    IMPERSONATE_TARGET_INVALID(1251, "Tài khoản này đang bị khóa, không thể đóng vai",
+            HttpStatus.BAD_REQUEST),
+
+    // OPEN_ITEMS H22 (P8-7) - sequence P8 msg#17 ve nhanh "Khong the doi mat khau khi dang
+    // impersonation". Mon no nay duoc ghi tu 2026-09-04 voi dieu kien kich hoat la "NGAY P5 viet
+    // dong code dau tien", va do la 2026-09-06. Vi sao nhanh nay ton tai: changePassword bump
+    // sessionVersion + thu hoi moi refresh token, nen mot admin dang dong vai se da nan nhan ra
+    // khoi MOI thiet bi bang mot hanh dong ho khong thuc hien.
+    IMPERSONATE_ACTION_BLOCKED(1252, "Không thể thực hiện thao tác này trong phiên đóng vai",
+            HttpStatus.FORBIDDEN),
+
+    // Loi P1 - Availability - 1253/1254.
+    //
+    // ⚠️ HAI MA NAY CO Y KHONG PHAN BIET "khong ton tai" voi "cua nguoi khac" - khuon 404-generic
+    // da dung khap F02-F04 (`loadTaskForCaller`) va o 1103. Neu tach ra, mot thanh vien se do duoc
+    // dong nao TON TAI trong workspace bang cach thu tung id: 404 la khong co, 403 la co nhung
+    // khong phai cua minh. Chinh vi the tang service dem SO DONG da xoa thay vi doc row ra roi so.
+    SCHEDULE_RULE_NOT_FOUND(1253, "Không tìm thấy lịch định kỳ này", HttpStatus.NOT_FOUND),
+    SCHEDULE_EXCEPTION_NOT_FOUND(1254, "Không tìm thấy ngoại lệ lịch này", HttpStatus.NOT_FOUND),
+
+    // 1255/1256 - hai nhanh TU CHOI NGHIEP VU truoc day nem IllegalArgumentException tran.
+    // `GlobalExceptionHandler` KHONG co handler cho kieu do ⇒ ca hai roi xuong
+    // @ExceptionHandler(Exception.class) ⇒ tra ve **500 INTERNAL_SERVER_ERROR** kem message
+    // "Đã có lỗi xảy ra. Vui lòng liên hệ quản trị viên." Tuc hai loi nguoi dung HOAN TOAN co the
+    // tu sua lai hien ra nhu su co may chu - va o P1 checklist Giai doan D con danh dau la "khong
+    // ra 500". Ca hai nay la ma that de client xu ly duoc.
+    SCHEDULE_PAST_DATE_IMMUTABLE(1255, "Không thể sửa lịch của ngày đã qua", HttpStatus.BAD_REQUEST),
+    TASK_ASSIGNEE_UNAVAILABLE(1256, "Người được giao đang bận hoặc đã chặn khung giờ này",
+            HttpStatus.BAD_REQUEST),
+
+    // Loi P2 - Integrations scan - 1257/1258.
+    //
+    // 1257: `parseCloudLink` khong nhan ra provider. Ban cu tra ve chuoi "unknown" roi CU THE TIEP -
+    // di tim token cua provider ten "unknown", quet no, va tra 200. Mot link go sai chinh ta khong
+    // duoc phep trong nhu mot lan quet thanh cong rong.
+    INTEGRATION_PROVIDER_UNSUPPORTED(1257,
+            "Link không thuộc nhà cung cấp nào được hỗ trợ (Google Drive, Dropbox, Frame.io)",
+            HttpStatus.BAD_REQUEST),
+
+    // 1258: `app.integration.mock=false` nhung chua co client HTTP that cho ba provider.
+    // **501 NOT_IMPLEMENTED chu khong phai 500**: day la mot tinh nang chua xay, khong phai mot su
+    // co. Ban cu tra **200 kem 0 task** - bao thanh cong cho mot viec chua he xay ra, va do la thu
+    // nguy hiem hon ca mot loi that: khong ai di dieu tra mot lan chay "thanh cong".
+    INTEGRATION_SCAN_NOT_IMPLEMENTED(1258,
+            "Chức năng quét thư mục đám mây chưa được cấu hình trên máy chủ này",
+            HttpStatus.NOT_IMPLEMENTED),
+
+    // Loi P2 (2) - Google Drive OAuth connect/callback that - 1259/1263.
+    //
+    // 1259: chu ky/han cua `state` sai. Callback la duong TINH (redirect_uri khong mang path
+    // variable), nen workspaceId phai di qua state da ky thay vi path - chu ky sai o day nghia la
+    // state bi gia mao hoac da het han (song 10 phut).
+    INTEGRATION_OAUTH_STATE_INVALID(1259,
+            "Phiên kết nối đã hết hạn hoặc không hợp lệ, vui lòng thử lại", HttpStatus.BAD_REQUEST),
+
+    // 1260: doi `code` lay token that bai o phia Google (code da dung, het han, redirect_uri
+    // khong khop voi cai da dang ky trong Google Cloud Console).
+    INTEGRATION_OAUTH_EXCHANGE_FAILED(1260,
+            "Không thể hoàn tất kết nối với nhà cung cấp, vui lòng thử lại", HttpStatus.BAD_GATEWAY),
+
+    // 1261: khac 1257 (link khong thuoc provider nao) - o day PROVIDER da nhan ra duoc tu link
+    // (vd chua "drive.google.com"), nhung khong trich duoc ID thu muc/file tu no bang regex chat.
+    INTEGRATION_LINK_FORMAT_INVALID(1261,
+            "Không đọc được thư mục/tệp từ liên kết này, kiểm tra lại định dạng link",
+            HttpStatus.BAD_REQUEST),
+
+    // 1262: vuot tran 200 file/luot quet (chot voi chu du an 2026-09-08). Tu choi ro rang, KHONG
+    // am tham cat bot danh sach - xem CloudScannerImpl.
+    INTEGRATION_SCAN_TOO_MANY_FILES(1262,
+            "Thư mục có quá nhiều tệp (trên 200), vui lòng chọn một thư mục con nhỏ hơn",
+            HttpStatus.BAD_REQUEST),
+
+    // 1263: token het han (expiresAt qua khu hoac Google tra 401) va KHONG co refreshToken de lam
+    // moi - token cu tu truoc khi co access_type=offline, hoac da bi revoke phia Google.
+    INTEGRATION_TOKEN_EXPIRED_NO_REFRESH(1263,
+            "Kết nối đã hết hạn, vui lòng kết nối lại", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
