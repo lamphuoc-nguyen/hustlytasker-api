@@ -17,16 +17,22 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.portal.entity.AuditLog;
+import xyz.hustlytasker.portal.repository.AuditLogRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -84,6 +90,7 @@ class ImpersonationIntegrationTest {
     @Autowired private JwtUtil jwtUtil;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private UserRepository userRepository;
+    @Autowired private AuditLogRepository auditLogRepository;
 
     private User newUser(String prefix, UserRole role) {
         return userRepository.save(User.builder()
@@ -271,5 +278,165 @@ class ImpersonationIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"currentPassword\":\"" + PASSWORD + "\",\"newPassword\":\"BrandNew@2026x\"}"))
                 .andExpect(status().isOk());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Lá chắn 5 — P5 MỤC 5 (2026-09-08): revert thu hồi ĐÚNG phiên đóng vai
+    // ---------------------------------------------------------------------------------
+
+    /**
+     * ⚠️ Trước lượt vá này {@code revertImpersonation} không nhận refresh token của phiên đang thoát
+     * ra và không thu hồi gì — session của NẠN NHÂN (tạo lúc {@code impersonate}) sống đủ 7 ngày sau
+     * khi admin đã "thoát vai". Đo tận nơi: refresh token cũ đó không dùng lại được sau revert.
+     */
+    @Test
+    void revertImpersonation_revokesTheImpersonationSession_soItsRefreshTokenNoLongerWorks() throws Exception {
+        User admin = newUser("revert_admin", UserRole.ADMIN);
+        User victim = newUser("revert_victim", UserRole.USER);
+
+        var impersonation = mockMvc.perform(post("/api/auth/impersonate")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(victim.getId())))
+                .andExpect(status().isOk())
+                .andReturn();
+        String impersonatedAccess = impersonation.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE).getValue();
+        String impersonatedRefresh = impersonation.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE).getValue();
+
+        mockMvc.perform(post("/api/auth/impersonate/revert")
+                        .with(csrf()).header("Authorization", "Bearer " + impersonatedAccess)
+                        .cookie(new jakarta.servlet.http.Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, impersonatedRefresh)))
+                .andExpect(status().isOk());
+
+        // Hệ quả thật, không chỉ "revert trả 200": refresh token của phiên đóng vai đã bị revoke.
+        mockMvc.perform(post("/api/auth/refresh")
+                        .with(csrf())
+                        .cookie(new jakarta.servlet.http.Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, impersonatedRefresh)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(1005));
+    }
+
+    /**
+     * Mặt đối chứng: revert chỉ thu hồi ĐÚNG phiên đóng vai, không phải MỌI phiên của nạn nhân. Một
+     * session ĐĂNG NHẬP THẬT của nạn nhân (không liên quan tới lượt đóng vai) phải sống sót.
+     */
+    @Test
+    void revertImpersonation_doesNotTouchTheVictimsOwnUnrelatedSession() throws Exception {
+        User admin = newUser("revert_scoped_admin", UserRole.ADMIN);
+        User victim = newUser("revert_scoped_victim", UserRole.USER);
+
+        var victimLogin = mockMvc.perform(post("/api/auth/login")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"emailOrUsername\":\"" + victim.getEmail() + "\",\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String victimsOwnRefresh = victimLogin.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE).getValue();
+
+        var impersonation = mockMvc.perform(post("/api/auth/impersonate")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(victim.getId())))
+                .andExpect(status().isOk())
+                .andReturn();
+        String impersonatedAccess = impersonation.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE).getValue();
+        String impersonatedRefresh = impersonation.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE).getValue();
+
+        mockMvc.perform(post("/api/auth/impersonate/revert")
+                        .with(csrf()).header("Authorization", "Bearer " + impersonatedAccess)
+                        .cookie(new jakarta.servlet.http.Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, impersonatedRefresh)))
+                .andExpect(status().isOk());
+
+        // Phiên đóng vai chết, nhưng phiên đăng nhập THẬT của nạn nhân vẫn sống nguyên.
+        mockMvc.perform(post("/api/auth/refresh")
+                        .with(csrf())
+                        .cookie(new jakarta.servlet.http.Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, victimsOwnRefresh)))
+                .andExpect(status().isOk());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Lá chắn 6 — P5 MỤC 5: trần trên /impersonate
+    // ---------------------------------------------------------------------------------
+
+    /** {@code RateLimitService.isImpersonateAllowed} — 20/giờ/admin, đọc TRƯỚC guard phân quyền. */
+    @Test
+    void impersonate_isRateLimited_afterTwentyCallsInAnHour() throws Exception {
+        User admin = newUser("imp_rl_admin", UserRole.ADMIN);
+        User victim = newUser("imp_rl_victim", UserRole.USER);
+
+        for (int i = 0; i < 20; i++) {
+            mockMvc.perform(post("/api/auth/impersonate")
+                            .with(csrf()).header("Authorization", bearerFor(admin))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body(victim.getId())))
+                    .andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/api/auth/impersonate")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(victim.getId())))
+                .andExpect(status().isTooManyRequests());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Lá chắn 7 — P5 Giai đoạn D, ô "Test Audit Log xuyên hành động" (còn mở duy nhất, đóng 2026-09-08)
+    // ---------------------------------------------------------------------------------
+
+    /**
+     * Hook đã có từ trước ({@code AuditLogServiceImpl} đọc {@code CustomUserDetails.getImpersonatorId()}
+     * và bọc vào {@code afterData}), nhưng chưa có test nào đi qua nó — hook chỉ chạy khi có
+     * {@code SecurityContext} thật, nên phải là test tích hợp qua một endpoint có ghi audit thật.
+     *
+     * <p>{@code PATCH /api/v1/users/me} ({@code UserServiceImpl.updateMyProfile} →
+     * {@code user.profile_updated}) được chọn vì nó chỉ đòi đăng nhập — không cần workspace/role nào
+     * khác — nên gọi được thẳng bằng access token của phiên đóng vai, không phải dựng thêm workspace.
+     *
+     * <p>Mệnh đề cần chứng minh: dòng {@code AuditLog} ghi {@code actorUserId = nạn nhân} (người
+     * "thực hiện" thao tác theo góc nhìn của endpoint) NHƯNG {@code afterData} mang theo
+     * {@code impersonatorId = admin} — cả hai danh tính, để không đổ oan cho nạn nhân.
+     */
+    @Test
+    void auditLog_forAnActionPerformedWhileImpersonating_recordsBothTheVictimAndTheImpersonator() throws Exception {
+        User admin = newUser("audit_imp_admin", UserRole.ADMIN);
+        User victim = newUser("audit_imp_victim", UserRole.USER);
+
+        var impersonation = mockMvc.perform(post("/api/auth/impersonate")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(victim.getId())))
+                .andExpect(status().isOk())
+                .andReturn();
+        String impersonatedAccess = impersonation.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE).getValue();
+
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .with(csrf()).header("Authorization", "Bearer " + impersonatedAccess)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"Sửa bởi admin đóng vai\"}"))
+                .andExpect(status().isOk());
+
+        List<AuditLog> rows = auditLogRepository.findAll().stream()
+                .filter(row -> "user.profile_updated".equals(row.getAction())
+                        && victim.getId().equals(row.getActorUserId()))
+                .toList();
+        assertEquals(1, rows.size(), "phải có đúng một dòng audit cho lượt sửa hồ sơ này");
+        AuditLog row = rows.get(0);
+        assertNotNull(row.getAfterData(), "afterData phải mang chú thích impersonatorId");
+        assertTrue(row.getAfterData().contains(admin.getId()),
+                "afterData phải nêu đúng admin đang đóng vai, không phải một id khác");
+
+        // Mặt đối chứng ngay trong cùng test: một dòng audit từ phiên KHÔNG đóng vai không mang chú
+        // thích này — nếu không, giả thuyết "hook luôn ghi impersonatorId bất kể có đóng vai hay
+        // không" cũng làm test trên xanh mà không chứng minh được gì.
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"Admin tự sửa hồ sơ của chính mình\"}"))
+                .andExpect(status().isOk());
+        AuditLog normalRow = auditLogRepository.findAll().stream()
+                .filter(r -> "user.profile_updated".equals(r.getAction()) && admin.getId().equals(r.getActorUserId()))
+                .findFirst().orElseThrow();
+        assertFalse(normalRow.getAfterData() != null && normalRow.getAfterData().contains("impersonatorId"),
+                "phiên KHÔNG đóng vai không được có chú thích impersonatorId");
     }
 }

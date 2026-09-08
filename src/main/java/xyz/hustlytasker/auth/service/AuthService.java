@@ -27,9 +27,14 @@ public interface AuthService {
 
     void resetPassword(ResetPasswordRequest request);
 
-    AuthResponse impersonate(String targetUserId, String impersonatorId);
+    AuthResponse impersonate(String targetUserId, String impersonatorId, String ipAddress);
 
-    AuthResponse revertImpersonation(String impersonatorId);
+    /**
+     * P5 MỤC 5 (2026-09-08) — {@code rawImpersonationRefreshToken} là refresh token cookie của phiên
+     * đóng vai ĐANG được thoát ra (caller đọc từ request, không phải từ SecurityContext), dùng để thu
+     * hồi đúng session đó trước khi cấp token mới cho admin. Xem javadoc {@code AuthServiceImpl}.
+     */
+    AuthResponse revertImpersonation(String impersonatorId, String rawImpersonationRefreshToken, String ipAddress);
 
     /**
      * P8 Giai đoạn C — người đang đăng nhập tự đổi mật khẩu của CHÍNH mình.

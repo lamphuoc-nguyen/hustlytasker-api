@@ -119,6 +119,14 @@ public class RateLimitService {
     // @Size(max=50) trên DTO), không có lý do sản phẩm để tách trần theo từng endpoint. Key theo
     // userId — đây là lịch của CHÍNH người gọi, không phải hành động admin lên tài nguyên người khác.
     private static final int AVAILABILITY_WRITE_LIMIT_PER_HOUR = 60;
+    // P5 MỤC 5 (PROMPT_P_REMAINING.md, chốt 2026-09-08) — Giai đoạn D của checklist P5 chưa từng có
+    // trần trên /impersonate; RateLimitService đã sẵn khuôn. Key theo NGƯỜI GỌI (impersonatorId, đọc
+    // trước cả guard ADMIN trong AuthServiceImpl.impersonate) — cùng lý lẽ isLoginIpAllowed/
+    // isPasswordChangeAllowed: trần phải chặn được TRƯỚC KHI biết caller có quyền hay không, nếu
+    // không một USER thường spam endpoint này vẫn tiêu được hạn mức của chính nó vô hạn. 20/giờ —
+    // cùng tầm với các hành động admin có tác dụng phụ thật khác (isCrmClientCreateAllowed,
+    // isPayrollBonusCalculateAllowed): đóng vai là thao tác hiếm, không ai cần làm quá vài lần/giờ.
+    private static final int IMPERSONATE_LIMIT_PER_HOUR = 20;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -719,6 +727,11 @@ public class RateLimitService {
     public boolean isAvailabilityWriteAllowed(String userId) {
         return checkRateLimit("ratelimit:availability:write:" + userId,
                 AVAILABILITY_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isImpersonateAllowed(String callerUserId) {
+        return checkRateLimit("ratelimit:auth:impersonate:" + callerUserId,
+                IMPERSONATE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {
