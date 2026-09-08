@@ -705,7 +705,17 @@ public enum ErrorCode {
     // dong nao TON TAI trong workspace bang cach thu tung id: 404 la khong co, 403 la co nhung
     // khong phai cua minh. Chinh vi the tang service dem SO DONG da xoa thay vi doc row ra roi so.
     SCHEDULE_RULE_NOT_FOUND(1253, "Không tìm thấy lịch định kỳ này", HttpStatus.NOT_FOUND),
-    SCHEDULE_EXCEPTION_NOT_FOUND(1254, "Không tìm thấy ngoại lệ lịch này", HttpStatus.NOT_FOUND);
+    SCHEDULE_EXCEPTION_NOT_FOUND(1254, "Không tìm thấy ngoại lệ lịch này", HttpStatus.NOT_FOUND),
+
+    // 1255/1256 - hai nhanh TU CHOI NGHIEP VU truoc day nem IllegalArgumentException tran.
+    // `GlobalExceptionHandler` KHONG co handler cho kieu do ⇒ ca hai roi xuong
+    // @ExceptionHandler(Exception.class) ⇒ tra ve **500 INTERNAL_SERVER_ERROR** kem message
+    // "Đã có lỗi xảy ra. Vui lòng liên hệ quản trị viên." Tuc hai loi nguoi dung HOAN TOAN co the
+    // tu sua lai hien ra nhu su co may chu - va o P1 checklist Giai doan D con danh dau la "khong
+    // ra 500". Ca hai nay la ma that de client xu ly duoc.
+    SCHEDULE_PAST_DATE_IMMUTABLE(1255, "Không thể sửa lịch của ngày đã qua", HttpStatus.BAD_REQUEST),
+    TASK_ASSIGNEE_UNAVAILABLE(1256, "Người được giao đang bận hoặc đã chặn khung giờ này",
+            HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

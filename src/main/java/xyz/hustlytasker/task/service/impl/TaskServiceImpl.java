@@ -116,7 +116,9 @@ public class TaskServiceImpl implements TaskService {
             
             LocalDateTime taskDate = request.getDeadline() != null ? request.getDeadline() : LocalDateTime.now();
             if (!availabilityCheckerService.isAvailable(workspaceId, request.getAssigneeId(), taskDate)) {
-                throw new IllegalArgumentException("Assignee is not available at this time (BUSY or BLOCKED).");
+                // Xem giải thích ở nhánh cùng loại trong `assignTask` — `IllegalArgumentException`
+                // ở đây từng biến một lời từ chối nghiệp vụ thành 500.
+                throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
             }
         }
 
@@ -414,7 +416,10 @@ public class TaskServiceImpl implements TaskService {
 
         LocalDateTime taskDate = task.getDeadline() != null ? task.getDeadline() : LocalDateTime.now();
         if (!availabilityCheckerService.isAvailable(task.getWorkspaceId(), assigneeId, taskDate)) {
-            throw new IllegalArgumentException("Assignee is not available at this time (BUSY or BLOCKED).");
+            // P1 Giai đoạn E. Trước đây `IllegalArgumentException` ⇒ không handler ⇒ **500**: một
+            // lời từ chối nghiệp vụ bình thường ("người này đang bận") hiện ra với client như sự cố
+            // máy chủ. Cùng khuôn hai guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE / _RANK_BLOCKED).
+            throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
         }
 
         String oldAssigneeId = task.getAssigneeId();
@@ -558,7 +563,10 @@ public class TaskServiceImpl implements TaskService {
             }
             LocalDateTime taskDate = row.getDeadline() != null ? row.getDeadline() : LocalDateTime.now();
             if (!availabilityCheckerService.isAvailable(workspaceId, row.getAssigneeId(), taskDate)) {
-                return "Assignee is not available at this time (BUSY or BLOCKED)";
+                // Nhánh này TRẢ VỀ chuỗi chứ không ném — đúng, đây là đường `skipInvalid` chấm điểm
+                // từng dòng của lô. Chỉ đồng bộ lại thông điệp với `TASK_ASSIGNEE_UNAVAILABLE` và
+                // với dòng ngay trên (vốn đã là tiếng Việt).
+                return ErrorCode.TASK_ASSIGNEE_UNAVAILABLE.getMessage();
             }
         }
         return null;

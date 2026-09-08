@@ -17,6 +17,7 @@ import xyz.hustlytasker.availability.service.AvailabilityService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.time.LocalDateTime;
@@ -31,6 +32,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     private final ScheduleExceptionRepository scheduleExceptionRepository;
     private final DailyAvailabilityRepository dailyAvailabilityRepository;
     private final WorkspaceAccessService workspaceAccessService;
+    private final WorkspaceRepository workspaceRepository;
     private final java.time.Clock clock;
 
     @Override
@@ -65,13 +67,33 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
         );
     }
 
+    /**
+     * ⚠️ {@code profileId} PHẢI lấy từ {@code Workspace.profileId}, không phải từ {@code userId}.
+     *
+     * <p>Cả ba đường ghi của P1 từng đặt {@code setProfileId(userId) // fallback}. Cột đó có FK
+     * {@code ON DELETE RESTRICT} sang {@code Profile(id)}, nên **mọi lệnh ghi đều ném vi phạm khoá
+     * ngoại trên database thật** — tức toàn bộ nửa "ghi" của P1 chưa từng chạy được. Không test nào
+     * đỏ vì lượt đầu không có test nào đi qua đường ghi.
+     *
+     * <p>Một workspace thuộc đúng một profile, nên đây là quan hệ suy được chứ không phải một tham
+     * số mới cần client gửi lên. Cùng khuôn {@code TaskServiceImpl} đã dùng cho {@code Task}
+     * (:146/:281): nạp workspace rồi đọc {@code workspace.getProfileId()}.
+     */
+    private String profileIdOf(String workspaceId) {
+        return workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
+                .getProfileId();
+    }
+
     @Override
     @Transactional
     public void saveMyDailyAvailability(String workspaceId, String userId, xyz.hustlytasker.availability.dto.request.SaveDailyAvailabilityRequest request) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
-        
+
+        // Trước đây ném `IllegalArgumentException` ⇒ không có handler ⇒ **500**. Đây là một lời từ
+        // chối nghiệp vụ bình thường, client sửa được, nên nó phải là 400 có mã.
         if (request.date().isBefore(LocalDateTime.now(clock).toLocalDate().atStartOfDay())) {
-            throw new IllegalArgumentException("Cannot modify past dates");
+            throw new AppException(ErrorCode.SCHEDULE_PAST_DATE_IMMUTABLE);
         }
 
         // Normalize schedule24slot values to allowed ones
@@ -84,38 +106,59 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
             normalized.put(entry.getKey(), val);
         }
 
+        String profileId = profileIdOf(workspaceId);
         DailyAvailability da = dailyAvailabilityRepository.findByWorkspaceIdAndUserIdAndDate(workspaceId, userId, request.date())
             .orElseGet(() -> {
                 DailyAvailability newDa = new DailyAvailability();
                 newDa.setId(java.util.UUID.randomUUID().toString());
                 newDa.setWorkspaceId(workspaceId);
                 newDa.setUserId(userId);
-                // ProfileID needs to be fetched if we really use it. Assuming it's part of member context.
-                newDa.setProfileId(userId); // fallback
+                newDa.setProfileId(profileId);
                 newDa.setDate(request.date());
                 return newDa;
             });
-        
+
         da.setSchedule24slot(normalized);
+        da.setUpdatedAt(LocalDateTime.now(clock));
         dailyAvailabilityRepository.save(da);
     }
 
+    /**
+     * ⚠️ Đây là <b>upsert</b> thật, không phải insert. Lượt P1 đầu tiên luôn
+     * {@code new ScheduleRule()} + UUID mới, nên mỗi lượt "sửa" từ UI đẻ thêm một dòng — và
+     * {@code getMyAvailabilityWeek} trả về cả đống bản sao của cùng một thứ Hai.
+     *
+     * <p>Khoá tự nhiên {@code (workspaceId, userId, dayOfWeek)} <b>không phải do tầng này nghĩ
+     * ra</b>: baseline đã có UNIQUE {@code (userId, dayOfWeek, workspaceId, profileId)}
+     * ({@code V1__baseline.sql:3238}). Tức bản cũ không chỉ sai về ngữ nghĩa mà còn <b>chạy thẳng
+     * vào một ràng buộc UNIQUE</b> ở lượt lưu thứ hai cho cùng một ngày trong tuần.
+     *
+     * <p>Ngữ nghĩa này cũng đúng với động từ HTTP mà controller đang dùng: {@code PUT .../rules}
+     * phải idempotent — gọi hai lần với cùng thân request cho ra cùng một trạng thái.
+     */
     @Override
     @Transactional
     public void upsertScheduleRule(String workspaceId, String userId, xyz.hustlytasker.availability.dto.request.UpsertScheduleRuleRequest request) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
-        // Implementation simplified for brevity
-        ScheduleRule rule = new ScheduleRule();
-        rule.setId(java.util.UUID.randomUUID().toString());
-        rule.setWorkspaceId(workspaceId);
-        rule.setUserId(userId);
-        rule.setProfileId(userId); // fallback
-        rule.setDayOfWeek(request.dayOfWeek());
+
+        ScheduleRule rule = scheduleRuleRepository
+                .findByWorkspaceIdAndUserIdAndDayOfWeek(workspaceId, userId, request.dayOfWeek())
+                .orElseGet(() -> {
+                    ScheduleRule fresh = new ScheduleRule();
+                    fresh.setId(java.util.UUID.randomUUID().toString());
+                    fresh.setWorkspaceId(workspaceId);
+                    fresh.setUserId(userId);
+                    fresh.setProfileId(profileIdOf(workspaceId));
+                    fresh.setDayOfWeek(request.dayOfWeek());
+                    return fresh;
+                });
+
         rule.setStartTime(request.startTime());
         rule.setEndTime(request.endTime());
         rule.setTimezone(request.timezone());
         rule.setIsActive(request.isActive());
         rule.setUpdatedById(userId);
+        rule.setUpdatedAt(LocalDateTime.now(clock));
         scheduleRuleRepository.save(rule);
     }
 
@@ -123,18 +166,22 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     @Transactional
     public void createBatchScheduleExceptions(String workspaceId, String userId, List<xyz.hustlytasker.availability.dto.request.BatchScheduleExceptionRequest> requests) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+
+        // Một lượt nạp cho cả lô, không phải mỗi phần tử một lượt.
+        String profileId = profileIdOf(workspaceId);
         for (var req : requests) {
             ScheduleException ex = new ScheduleException();
             ex.setId(java.util.UUID.randomUUID().toString());
             ex.setWorkspaceId(workspaceId);
             ex.setUserId(userId);
-            ex.setProfileId(userId); // fallback
+            ex.setProfileId(profileId);
             ex.setDate(req.date());
             ex.setStartTime(req.startTime());
             ex.setEndTime(req.endTime());
             ex.setType(req.type());
             ex.setReason(req.reason());
             ex.setUpdatedById(userId);
+            ex.setUpdatedAt(LocalDateTime.now(clock));
             scheduleExceptionRepository.save(ex);
         }
     }
