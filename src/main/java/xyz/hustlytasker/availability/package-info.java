@@ -35,6 +35,9 @@
         // `AppException(ErrorCode.SCHEDULE_*_NOT_FOUND)` thay vì xoá trần.
         "common::exception",
         "tenant::entity",
+        // Thêm 2026-09-08: `profileId` của ba bảng P1 phải suy từ `Workspace.profileId`, nên tầng
+        // service cần nạp `Workspace`. Cùng khuôn `task`/`analytics` đã khai cạnh này.
+        "tenant::repository",
         "tenant::service",
         "auth::security",
         "auth::service"

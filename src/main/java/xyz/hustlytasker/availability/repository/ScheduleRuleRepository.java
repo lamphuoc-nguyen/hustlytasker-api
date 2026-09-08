@@ -3,6 +3,7 @@ package xyz.hustlytasker.availability.repository;
 import org.springframework.data.jpa.repository.JpaRepository;
 import xyz.hustlytasker.availability.entity.ScheduleRule;
 import java.util.List;
+import java.util.Optional;
 
 public interface ScheduleRuleRepository extends JpaRepository<ScheduleRule, String> {
     List<ScheduleRule> findByWorkspaceIdAndUserId(String workspaceId, String userId);
@@ -30,4 +31,16 @@ public interface ScheduleRuleRepository extends JpaRepository<ScheduleRule, Stri
      * {@code AvailabilityIdorIntegrationTest}.
      */
     long deleteByIdAndWorkspaceIdAndUserId(String id, String workspaceId, String userId);
+
+    /**
+     * Khoá tự nhiên của một luật định kỳ — thứ làm cho {@code upsertScheduleRule} thật sự là
+     * <i>upsert</i> chứ không phải insert-mãi-mãi.
+     *
+     * <p>Baseline đã có sẵn UNIQUE {@code (userId, dayOfWeek, workspaceId, profileId)}
+     * ({@code V1__baseline.sql:3238}), nên đây KHÔNG phải một ràng buộc mới do tầng Java nghĩ ra —
+     * nó chỉ đọc lại thứ schema vốn đã tuyên bố. {@code profileId} không nằm trong tham số vì nó
+     * suy được từ workspace (một workspace thuộc đúng một profile), nên ba cột dưới đây đã xác định
+     * duy nhất một dòng.
+     */
+    Optional<ScheduleRule> findByWorkspaceIdAndUserIdAndDayOfWeek(String workspaceId, String userId, Integer dayOfWeek);
 }
