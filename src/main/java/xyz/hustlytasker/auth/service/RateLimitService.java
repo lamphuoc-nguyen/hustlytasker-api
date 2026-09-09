@@ -93,6 +93,13 @@ public class RateLimitService {
     private static final int CRM_CLIENT_DELETE_LIMIT_PER_HOUR = 30;
     private static final int CRM_CLIENT_RESTORE_LIMIT_PER_HOUR = 30;
     private static final int CRM_CLIENT_PERMANENT_DELETE_LIMIT_PER_HOUR = 30;
+    // Drag-and-drop (2026-09-08) — cùng trần 30/h/user, cùng lý do các stub CRM_CLIENT_* ở trên.
+    private static final int CRM_CLIENT_MOVE_LIMIT_PER_HOUR = 30;
+    // Higher than the others: one reorder call can legitimately fire per drag a user makes while
+    // organizing a long list in one sitting, not just once per "action" the way delete/restore are.
+    private static final int CRM_CLIENT_REORDER_LIMIT_PER_HOUR = 120;
+    // Client rename (2026-09-09) — cùng trần 30/h/user, cùng lý do các stub CRM_CLIENT_* ở trên.
+    private static final int CRM_CLIENT_RENAME_LIMIT_PER_HOUR = 30;
     // msg#47 — "limitDb share-token 2000 req/60s theo tokenHash". §0 checklist gap: lớp thứ HAI ngoài
     // isPortalGateAllowed (per-IP) đã có sẵn — chưa được gọi ở ClientShareLinkAuthServiceImpl (Giai đoạn C
     // của F15 nối dây), nhưng method cần tồn tại trước để không chặn việc đó.
@@ -617,6 +624,21 @@ public class RateLimitService {
     public boolean isCrmClientPermanentDeleteAllowed(String userId) {
         return checkRateLimit("ratelimit:crm:client-permanent-delete:" + userId,
                 CRM_CLIENT_PERMANENT_DELETE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isCrmClientMoveAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-move:" + userId,
+                CRM_CLIENT_MOVE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isCrmClientReorderAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-reorder:" + userId,
+                CRM_CLIENT_REORDER_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isCrmClientRenameAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-rename:" + userId,
+                CRM_CLIENT_RENAME_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     // msg#47 — KEY THEO tokenHash (không theo IP): đây là lớp giới hạn THỨ HAI, chặn một token cụ thể bị

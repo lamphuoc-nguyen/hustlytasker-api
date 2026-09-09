@@ -762,7 +762,26 @@ public enum ErrorCode {
     // 1263: token het han (expiresAt qua khu hoac Google tra 401) va KHONG co refreshToken de lam
     // moi - token cu tu truoc khi co access_type=offline, hoac da bi revoke phia Google.
     INTEGRATION_TOKEN_EXPIRED_NO_REFRESH(1263,
-            "Kết nối đã hết hạn, vui lòng kết nối lại", HttpStatus.BAD_REQUEST);
+            "Kết nối đã hết hạn, vui lòng kết nối lại", HttpStatus.BAD_REQUEST),
+
+    // F15 · CRM drag-and-drop (moveClient/reorderClients) — 1264-1266. Không dùng lại
+    // CRM_CLIENT_PARENT_NOT_ACTIVE/CRM_CLIENT_DUPLICATE_NAME/CRM_CLIENT_NOT_FOUND_IN_PROFILE (1213-1215)
+    // được vì chúng đã có ý nghĩa riêng; ba mã dưới đây là nhánh mới moveClient/reorderClients cần mà
+    // createClient không có.
+
+    // moveClient: client đang di chuyển hoặc client đích không ở trạng thái ACTIVE (đã vào thùng rác/đã
+    // gộp). Khác CRM_CLIENT_PARENT_NOT_ACTIVE (đó là kiểm PARENT trong createClient) — mã này kiểm chính
+    // client đang được thao tác.
+    CRM_CLIENT_NOT_ACTIVE(1264, "Khách hàng này không ở trạng thái hoạt động", HttpStatus.BAD_REQUEST),
+    // moveClient: đích đến làm hỏng bất biến "cây chỉ sâu một cấp" — tự làm cha của chính nó, đích đến
+    // bản thân đã là sub-client (sẽ tạo cháu), hoặc client đang di chuyển đang có con riêng (di chuyển nó
+    // sẽ kéo cả cháu theo, cũng phá bất biến đó).
+    CRM_CLIENT_INVALID_MOVE_TARGET(1265,
+            "Không thể chuyển khách hàng tới vị trí này", HttpStatus.BAD_REQUEST),
+    // reorderClients: orderedIds gửi lên không khớp (thiếu/thừa/lẫn id lạ) với đúng tập client gốc ACTIVE
+    // hiện tại của caller — chặn ở đây thay vì âm thầm bỏ qua id lạ hoặc để id thiếu mất sortOrder.
+    CRM_CLIENT_REORDER_MISMATCH(1266,
+            "Danh sách sắp xếp không khớp với danh sách khách hàng gốc hiện tại", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
