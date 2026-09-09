@@ -1,6 +1,8 @@
 package xyz.hustlytasker.crm.service;
 
 import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
+import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
+import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -14,6 +16,20 @@ import java.util.List;
  * {@code getTrashedClients}/{@code getClientDetail} — nay 7 trong 11 method có chữ ký. Bốn method còn lại
  * ({@code updateClient}/{@code mergeClientIntoParent}/{@code unmergeClient}/{@code createProject}) cố ý CHƯA
  * có chữ ký — zero diagram coverage VÀ state-changing, để lại cho một Giai đoạn có product ask rõ hơn.
+ *
+ * <p><b>Drag-and-drop (2026-09-08, product ask ngoài F15 diagram)</b> — {@link #moveClient} và
+ * {@link #reorderClients} thêm cho CRM list page: kéo-thả một sub-client sang một client gốc khác
+ * (reparent), và kéo-thả sắp lại thứ tự các client gốc. Không nằm trong bốn method "cố ý chưa có chữ ký"
+ * ở trên — {@code moveClient} không phải {@code updateClient} tổng quát (chỉ đổi đúng một trường,
+ * {@code parentId}, không đổi tên/tier/rating), và {@code reorderClients} không đổi field nào diagram F15
+ * từng nhắc tới ({@code sortOrder} là cột mới, thuần hiển thị).
+ *
+ * <p><b>Client rename (2026-09-09, product ask: sửa tên client ngay trong client detail sheet)</b> —
+ * {@link #renameClient} thêm cùng lý do {@code moveClient} đã thêm: chỉ đổi đúng một trường
+ * ({@code name}), không phải {@code updateClient} tổng quát (không đổi tier/rating/parentId/deposit).
+ * Guard trùng tên dùng lại nguyên xi phép so tên của {@code createClient}/{@code moveClient} (khoá
+ * advisory rồi NFC-normalize + lowercase, cùng cấp trong profile), chỉ khác việc so ở CÙNG một cấp
+ * ({@code parentId} của client không đổi) thay vì ở cấp đích của một cú move.
  */
 public interface ClientService {
 
@@ -71,4 +87,48 @@ public interface ClientService {
      * cố ý không nested (xem checklist Giai đoạn F D11).
      */
     ClientDetailResponse getClientDetail(String callerUserId, String workspaceId, Integer clientId);
+
+    /**
+     * Reparents {@code clientId} under {@code request.parentId()}, or — when {@code parentId} is null —
+     * promotes it to a root client itself (the CRM list's "make this the client" action on a sub-client).
+     * A non-null destination must be an ACTIVE root client (parentId null) in the same profile —
+     * reparenting under another sub-client, or reparenting/promoting a client that itself still has
+     * children, would create a tree deeper than the one level {@code getClients}/{@code findPortalScope}
+     * assume everywhere else, so both are rejected with {@code CRM_CLIENT_INVALID_MOVE_TARGET}. Same
+     * duplicate-name guard as {@link #createClient} (D5), scoped to the destination level (root-level
+     * siblings when promoting).
+     */
+    ClientResponse moveClient(String callerUserId, String workspaceId, Integer clientId, MoveClientRequest request);
+
+    /**
+     * Sets the on-screen order of the caller's root clients to exactly {@code orderedIds}. The list must
+     * contain the same set of ids as the caller's current ACTIVE root clients — no more, no fewer — or the
+     * call is rejected with {@code CRM_CLIENT_REORDER_MISMATCH} rather than silently applying a partial
+     * reorder. Returns the roots in their new order (same shape as {@link #getClients}).
+     */
+    List<ClientResponse> reorderClients(String callerUserId, String workspaceId, List<Integer> orderedIds);
+
+    /**
+     * Drag-and-drop "drop a sub-client onto its own parent" — swaps the two: {@code clientId} (currently
+     * a sub-client) becomes the root, and its former parent becomes {@code clientId}'s sub-client.
+     *
+     * <p>Only defined when the parent has <b>no other children</b> — {@code clientId} must be its ONLY
+     * sub-client. Otherwise the parent's other children would become grandchildren of the promoted client
+     * once the parent moves under it, a tree deeper than the one level {@code getClients}/
+     * {@code findPortalScope} assume everywhere else; rejected with {@code CRM_CLIENT_INVALID_MOVE_TARGET},
+     * same as {@link #moveClient}'s depth guards. Also rejected with that code if {@code clientId} is
+     * already a root (nothing to swap with). Implemented as {@link #moveClient}'s two underlying writes
+     * (promote the child, then reparent the former parent under it) inside one transaction — composing two
+     * separate HTTP calls from the caller risks leaving the tree half-swapped if the second one failed.
+     */
+    ClientResponse swapWithParent(String callerUserId, String workspaceId, Integer clientId);
+
+    /**
+     * Renames {@code clientId} in place — {@code parentId}/{@code tier}/{@code inputQuality}/
+     * {@code paymentRating}/{@code depositBalance} are untouched. Same duplicate-name guard as
+     * {@link #createClient}/{@link #moveClient} (D5), scoped to the client's CURRENT level (its
+     * {@code parentId} doesn't change here), excluding {@code clientId} itself from the comparison.
+     */
+    ClientResponse renameClient(String callerUserId, String workspaceId, Integer clientId,
+                                 RenameClientRequest request);
 }
