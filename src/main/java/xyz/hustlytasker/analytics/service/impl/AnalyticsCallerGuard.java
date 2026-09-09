@@ -1,5 +1,6 @@
 package xyz.hustlytasker.analytics.service.impl;
 
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -39,12 +40,15 @@ public class AnalyticsCallerGuard {
 
     private final UserRepository userRepository;
     private final ProfileAccessRepository profileAccessRepository;
+    private final EntitlementsService entitlementsService;
 
     /** @return {@code true} nếu người gọi là khách hàng ⇒ caller phải trả về danh sách RỖNG. */
     public boolean callerIsClient(String userId, String profileId) {
         if (userId == null) {
             return true;
         }
+        // F17 E: KPI/phân tích là tính năng Agency+ (BG7 nửa đầu) — cổng dùng chung của cả bốn cụm analytics.
+        entitlementsService.requireFeature(profileId, "ANALYTICS");
         boolean globalClient = userRepository.findById(userId)
                 .map(u -> u.getRole() == UserRole.CLIENT)
                 .orElse(true);

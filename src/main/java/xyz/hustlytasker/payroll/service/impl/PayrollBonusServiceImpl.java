@@ -1,5 +1,6 @@
 package xyz.hustlytasker.payroll.service.impl;
 
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -77,6 +78,7 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
     private final PayrollLockRepository payrollLockRepository;
     private final AuditLogService auditLogService;
     private final Clock clock;
+    private final EntitlementsService entitlementsService;
 
     @Override
     @Transactional
@@ -86,6 +88,9 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
 
         // msg#13
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // F17 E: tính lương đủ theo kỳ = PAYROLL_FULL (mọi gói trả phí; GRACE/LOCKED không được chốt lương).
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
         // msg#14-15: fast pre-check.

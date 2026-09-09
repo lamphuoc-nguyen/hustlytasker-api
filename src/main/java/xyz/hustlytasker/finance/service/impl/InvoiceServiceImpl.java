@@ -1,5 +1,7 @@
 package xyz.hustlytasker.finance.service.impl;
 
+import xyz.hustlytasker.billing.service.QuotaService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -76,6 +78,8 @@ public class InvoiceServiceImpl implements InvoiceService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final EntityManager entityManager;
+    private final EntitlementsService entitlementsService;
+    private final QuotaService quotaService;
 
     @Override
     public List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId) {
@@ -133,6 +137,10 @@ public class InvoiceServiceImpl implements InvoiceService {
         rejectIfAnyAlreadyInvoiced(request.getTaskIds());
 
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        // F17 E: khoá ghi theo gói, tính năng INVOICING, trần hoá đơn/tháng (Studio 5 — hàng tiêu thụ duy nhất, D4a).
+        entitlementsService.assertWriteAllowed(profileId);
+        entitlementsService.requireFeature(profileId, "INVOICING");
+        quotaService.assertCanIssueInvoice(profileId);
         BillingProfile billingProfile = billingProfileRepository
                 .findByIdAndProfileId(request.getBillingProfileId(), profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.FINANCE_BILLING_PROFILE_NOT_FOUND));

@@ -27,6 +27,8 @@
                 // ⚠️ Ngày `availability` cần đọc `Task`, cạnh này thành vòng — lúc đó mới đảo cổng.
                 "availability::service",
                 "auth::service",
+                // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
+                "billing::service",
                 "client::repository",
                 "common::entity",
                 "common::exception",

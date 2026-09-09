@@ -13,8 +13,8 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import xyz.hustlytasker.review.entity.WebhookEvent;
-import xyz.hustlytasker.review.repository.WebhookEventRepository;
+import xyz.hustlytasker.webhook.entity.WebhookEvent;
+import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.scheduler.ReviewUploadJanitor;
 
 import java.time.Clock;

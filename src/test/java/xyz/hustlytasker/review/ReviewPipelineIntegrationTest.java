@@ -31,7 +31,7 @@ import xyz.hustlytasker.review.media.MuxPlaybackTokenIssuer;
 import xyz.hustlytasker.review.media.MuxSignatureVerifier;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
-import xyz.hustlytasker.review.repository.WebhookEventRepository;
+import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;

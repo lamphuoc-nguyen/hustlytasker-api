@@ -1,5 +1,6 @@
 package xyz.hustlytasker.tenant.service.impl;
 
+import xyz.hustlytasker.tenant.quota.ProfileQuotaPort;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +37,7 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     private final ProfileRepository profileRepository;
     private final ProfileAccessService profileAccessService;
     private final ProfileMemberGuard profileMemberGuard;
+    private final ProfileQuotaPort profileQuotaPort;
 
     @Override
     @Transactional
@@ -197,6 +199,8 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
         if (profileAccessRepository.findByUserIdAndProfileId(userId, profileId).isPresent()) {
             return;
         }
+        // F17 E: cấp ProfileAccess chéo team = tiêu một ghế của profile ĐÍCH.
+        profileQuotaPort.assertCanAddSeat(profileId);
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(userId)
                 .profileId(profileId)

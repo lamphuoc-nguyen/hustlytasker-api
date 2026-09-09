@@ -26,5 +26,8 @@ public enum NotificationType {
     COMMENT_RESOLVED,
     // F05 A10 (V5 migration): marketplace claim/return, kept last per the file's own "append only" convention.
     TASK_CLAIMED,
-    TASK_RETURNED
+    TASK_RETURNED,
+    // F17 D9 (V18 migration): thanh toán — vượt giờ im lặng + digest (NotificationBypassConfig), không unsubscribe.
+    BILLING_TRIAL_ENDING,
+    BILLING_PAYMENT_FAILED
 }

@@ -1,0 +1,144 @@
+package xyz.hustlytasker.billing.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.billing.dto.response.UsageResponse;
+import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionMemberRepository;
+import xyz.hustlytasker.billing.service.Entitlements;
+import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.billing.service.InvoiceUsagePort;
+import xyz.hustlytasker.billing.service.PortalClientUsagePort;
+import xyz.hustlytasker.billing.service.QuotaService;
+import xyz.hustlytasker.billing.service.StorageUsagePort;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.tenant.entity.ProfileAccess;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+@Service
+@RequiredArgsConstructor
+public class QuotaServiceImpl implements QuotaService {
+
+    private static final Set<ProfileRole> SEAT_ROLES = Set.of(ProfileRole.OWNER, ProfileRole.ADMIN, ProfileRole.USER);
+
+    private final EntitlementsService entitlementsService;
+    private final PlanSubscriptionMemberRepository memberRepository;
+    private final ProfileAccessRepository profileAccessRepository;
+    private final WorkspaceRepository workspaceRepository;
+    private final StorageUsagePort storageUsagePort;
+    private final InvoiceUsagePort invoiceUsagePort;
+    private final PortalClientUsagePort portalClientUsagePort;
+    private final Clock clock;
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertCanAddSeat(String profileId) {
+        Entitlements ent = entitlementsService.getEntitlements(profileId);
+        if (!ent.enforced() || ent.seatLimit() == null) {
+            return;
+        }
+        if (seatsUsed(poolProfileIds(profileId)) + 1 > ent.seatLimit()) {
+            throw new AppException(ErrorCode.BILLING_SEAT_CAP_EXCEEDED);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertCanStore(String profileId, long incomingBytes) {
+        Entitlements ent = entitlementsService.getEntitlements(profileId);
+        if (!ent.enforced() || ent.storageLimitBytes() == null) {
+            return;
+        }
+        long used = storageUsagePort.liveBytes(workspaceIds(poolProfileIds(profileId)));
+        if (used + Math.max(0, incomingBytes) > ent.storageLimitBytes()) {
+            throw new AppException(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertCanIssueInvoice(String profileId) {
+        Entitlements ent = entitlementsService.getEntitlements(profileId);
+        if (!ent.enforced() || ent.invoicesPerMonth() == null) {
+            return;
+        }
+        if (invoicesThisMonth(poolProfileIds(profileId)) + 1 > ent.invoicesPerMonth()) {
+            throw new AppException(ErrorCode.BILLING_INVOICE_QUOTA_EXCEEDED);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertCanAddPortalClient(String profileId) {
+        Entitlements ent = entitlementsService.getEntitlements(profileId);
+        if (!ent.enforced() || ent.portalClients() == null) {
+            return;
+        }
+        if (portalClientUsagePort.countActivePortalClients(poolProfileIds(profileId)) + 1 > ent.portalClients()) {
+            throw new AppException(ErrorCode.BILLING_PORTAL_CLIENT_QUOTA_EXCEEDED);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public UsageResponse getUsage(String profileId) {
+        Entitlements ent = entitlementsService.getEntitlements(profileId);
+        List<String> pool = poolProfileIds(profileId);
+        List<String> workspaces = workspaceIds(pool);
+        return new UsageResponse(
+                seatsUsed(pool), ent.seatLimit(),
+                storageUsagePort.liveBytes(workspaces), ent.storageLimitBytes(),
+                invoicesThisMonth(pool), ent.invoicesPerMonth(),
+                portalClientUsagePort.countActivePortalClients(pool), ent.portalClients(),
+                pool.size(), ent.profilesIncluded(),
+                ent.enforced());
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------------
+
+    /** Mọi profile chung gói với {@code profileId} (gồm chính nó); không có gói ⇒ chỉ chính nó. */
+    private List<String> poolProfileIds(String profileId) {
+        return memberRepository.findByProfileId(profileId)
+                .map(m -> memberRepository.findBySubscriptionIdOrderByAddedAtAsc(m.getSubscriptionId())
+                        .stream().map(PlanSubscriptionMember::getProfileId).toList())
+                .orElse(List.of(profileId));
+    }
+
+    private List<String> workspaceIds(List<String> profileIds) {
+        return profileIds.stream()
+                .flatMap(pid -> workspaceRepository.findByProfileIdAndStatus(pid, WorkspaceStatus.ACTIVE).stream())
+                .map(Workspace::getId).toList();
+    }
+
+    /** Ghế = User duy nhất trên mọi profile trong pool, trừ role CLIENT (§2.4-A.5). */
+    private long seatsUsed(List<String> profileIds) {
+        Set<String> users = new HashSet<>();
+        for (String pid : profileIds) {
+            for (ProfileAccess pa : profileAccessRepository.findByProfileIdAndRoleIn(pid, SEAT_ROLES)) {
+                users.add(pa.getUserId());
+            }
+        }
+        return users.size();
+    }
+
+    private long invoicesThisMonth(List<String> profileIds) {
+        LocalDate first = LocalDate.now(clock).withDayOfMonth(1);
+        LocalDateTime from = first.atStartOfDay();
+        LocalDateTime to = first.plusMonths(1).atStartOfDay();
+        List<String> workspaces = workspaceIds(profileIds);
+        return workspaces.isEmpty() ? 0 : invoiceUsagePort.countIssuedBetween(workspaces, from, to);
+    }
+}

@@ -1,5 +1,9 @@
 package xyz.hustlytasker.review.service.impl;
 
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.billing.service.QuotaService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -78,6 +82,9 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final R2Storage r2Storage;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final EntitlementsService entitlementsService;
+    private final QuotaService quotaService;
+    private final WorkspaceRepository workspaceRepository;
 
     // ================================================================================ C1 / C2
 
@@ -106,6 +113,13 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         if (!rateLimitService.isReviewUploadInitiateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
+
+        // F17 E: khoá ghi theo gói + trần dung lượng (byte thập phân, file còn sống, cộng dồn qua pool; trần riêng khi TRIALING — D3.2).
+        String billingProfileId = workspaceRepository.findById(request.getWorkspaceId())
+                .map(Workspace::getProfileId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        entitlementsService.assertWriteAllowed(billingProfileId);
+        quotaService.assertCanStore(billingProfileId, request.getSizeBytes());
 
         ReviewMediaKind mediaKind = resolveMediaKind(request.getMimeType());
         int partSizeBytes = properties.getUpload().getPartSizeBytes();

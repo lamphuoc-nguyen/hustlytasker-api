@@ -1,5 +1,6 @@
 package xyz.hustlytasker.portal.repository;
 
+import java.util.Collection;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -113,4 +114,8 @@ public interface ClientShareLinkRepository extends JpaRepository<ClientShareLink
 
     /** msg#34 — liệt kê link của một client trong đúng profile, mới nhất trước cho admin dễ quét. */
     List<ClientShareLink> findByClientIdAndProfileIdOrderByCreatedAtDesc(Integer clientId, String profileId);
+
+    /** F17 E (PortalClientUsagePort): khách có ít nhất một link chưa thu hồi, distinct theo clientId. */
+    @Query("SELECT COUNT(DISTINCT l.clientId) FROM ClientShareLink l WHERE l.profileId IN :profileIds AND l.revokedAt IS NULL")
+    long countActivePortalClients(@Param("profileIds") Collection<String> profileIds);
 }

@@ -48,7 +48,9 @@ class ShareLinkAdminServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new ShareLinkAdminServiceImpl(workspaceRepository, profileAccessService,
-                clientShareLinkAdminService);
+                clientShareLinkAdminService,
+                // F17 E: gate gói/quota — mock no-op
+                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class));
         when(workspaceRepository.findById(WORKSPACE_ID)).thenReturn(Optional.of(
                 Workspace.builder().id(WORKSPACE_ID).profileId(PROFILE_ID).status(WorkspaceStatus.ACTIVE).build()));
     }

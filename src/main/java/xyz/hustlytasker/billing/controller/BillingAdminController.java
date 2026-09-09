@@ -1,0 +1,97 @@
+package xyz.hustlytasker.billing.controller;
+
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.billing.dto.request.CreateRedemptionCodeRequest;
+import xyz.hustlytasker.billing.dto.request.OverrideRequest;
+import xyz.hustlytasker.billing.dto.response.GatewayTransactionResponse;
+import xyz.hustlytasker.billing.dto.response.RedemptionCodeResponse;
+import xyz.hustlytasker.billing.dto.response.SubscriptionResponse;
+import xyz.hustlytasker.billing.service.BillingAdminService;
+import xyz.hustlytasker.common.dto.response.ApiResponse;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+
+import java.util.List;
+
+/** ADMIN hệ thống — guard {@code UserRole.ADMIN} ở service (khuôn impersonate), rate limit ghi 60/giờ. */
+@RestController
+@RequiredArgsConstructor
+@Tag(name = "Billing · Admin", description = "F17: phát/thu hồi code, override tay, đối chiếu giao dịch")
+public class BillingAdminController {
+
+    private static final String BASE = "/api/v1/admin/billing";
+
+    private final BillingAdminService adminService;
+    private final RateLimitService rateLimitService;
+
+    @PostMapping(BASE + "/codes")
+    @Operation(summary = "Q-A2-2: phát gift/trial code")
+    public ResponseEntity<ApiResponse<RedemptionCodeResponse>> createCode(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody CreateRedemptionCodeRequest request) {
+        requireWriteQuota(userId);
+        return ResponseEntity.ok(ApiResponse.success(adminService.createCode(userId, request)));
+    }
+
+    @GetMapping(BASE + "/codes")
+    public ResponseEntity<ApiResponse<List<RedemptionCodeResponse>>> listCodes(
+            @AuthenticationPrincipal(expression = "id") String userId, @RequestParam(defaultValue = "50") int limit) {
+        return ResponseEntity.ok(ApiResponse.success(adminService.listCodes(userId, limit)));
+    }
+
+    @PostMapping(BASE + "/codes/{codeId}/revoke")
+    public ResponseEntity<ApiResponse<RedemptionCodeResponse>> revokeCode(
+            @AuthenticationPrincipal(expression = "id") String userId, @PathVariable String codeId) {
+        requireWriteQuota(userId);
+        return ResponseEntity.ok(ApiResponse.success(adminService.revokeCode(userId, codeId)));
+    }
+
+    @PutMapping(BASE + "/subscriptions/{subscriptionId}/override")
+    @Operation(summary = "Q-A2-4: cấp override tay (trần thay thế, note bắt buộc)")
+    public ResponseEntity<ApiResponse<SubscriptionResponse>> grantOverride(
+            @AuthenticationPrincipal(expression = "id") String userId, @PathVariable String subscriptionId,
+            @Valid @RequestBody OverrideRequest request) {
+        requireWriteQuota(userId);
+        return ResponseEntity.ok(ApiResponse.success(adminService.grantOverride(userId, subscriptionId, request)));
+    }
+
+    @DeleteMapping(BASE + "/subscriptions/{subscriptionId}/override")
+    public ResponseEntity<ApiResponse<SubscriptionResponse>> clearOverride(
+            @AuthenticationPrincipal(expression = "id") String userId, @PathVariable String subscriptionId) {
+        requireWriteQuota(userId);
+        return ResponseEntity.ok(ApiResponse.success(adminService.clearOverride(userId, subscriptionId)));
+    }
+
+    @GetMapping(BASE + "/profiles/{profileId}/subscription")
+    public ResponseEntity<ApiResponse<SubscriptionResponse>> subscriptionOfProfile(
+            @AuthenticationPrincipal(expression = "id") String userId, @PathVariable String profileId) {
+        return ResponseEntity.ok(ApiResponse.success(adminService.getSubscriptionOfProfile(userId, profileId)));
+    }
+
+    @GetMapping(BASE + "/transactions/unmatched")
+    @Operation(summary = "Tiền đã vào mà không khớp thuê bao nào — chờ đối chiếu tay")
+    public ResponseEntity<ApiResponse<List<GatewayTransactionResponse>>> unmatched(
+            @AuthenticationPrincipal(expression = "id") String userId, @RequestParam(defaultValue = "50") int limit) {
+        return ResponseEntity.ok(ApiResponse.success(adminService.listUnmatchedTransactions(userId, limit)));
+    }
+
+    private void requireWriteQuota(String userId) {
+        if (!rateLimitService.isBillingAdminWriteAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+    }
+}

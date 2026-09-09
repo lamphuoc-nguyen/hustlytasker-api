@@ -134,6 +134,11 @@ public class RateLimitService {
     // cùng tầm với các hành động admin có tác dụng phụ thật khác (isCrmClientCreateAllowed,
     // isPayrollBonusCalculateAllowed): đóng vai là thao tác hiếm, không ai cần làm quá vài lần/giờ.
     private static final int IMPERSONATE_LIMIT_PER_HOUR = 20;
+    // F17 (2026-09-09): checkout/đổi gói 10/giờ mỗi user (mỗi lượt tạo một PENDING + gọi cổng); nhập code 5/giờ
+    // (BILLING_CODE_INVALID là một mã chung nên đây là hàng rào chống dò code); ghi của ADMIN billing 60/giờ.
+    private static final int BILLING_CHECKOUT_LIMIT_PER_HOUR = 10;
+    private static final int BILLING_REDEEM_LIMIT_PER_HOUR = 5;
+    private static final int BILLING_ADMIN_WRITE_LIMIT_PER_HOUR = 60;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -749,6 +754,21 @@ public class RateLimitService {
     public boolean isAvailabilityWriteAllowed(String userId) {
         return checkRateLimit("ratelimit:availability:write:" + userId,
                 AVAILABILITY_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isBillingCheckoutAllowed(String userId) {
+        return checkRateLimit("ratelimit:billing:checkout:" + userId,
+                BILLING_CHECKOUT_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isBillingRedeemAllowed(String userId) {
+        return checkRateLimit("ratelimit:billing:redeem:" + userId,
+                BILLING_REDEEM_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isBillingAdminWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:billing:admin:" + userId,
+                BILLING_ADMIN_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     public boolean isImpersonateAllowed(String callerUserId) {

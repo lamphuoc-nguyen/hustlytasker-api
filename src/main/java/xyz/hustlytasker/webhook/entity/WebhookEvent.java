@@ -1,4 +1,4 @@
-package xyz.hustlytasker.review.entity;
+package xyz.hustlytasker.webhook.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -46,6 +46,9 @@ public class WebhookEvent {
      * không exception, không log lạ, chỉ là không bao giờ có webhook nào được phát lại.
      */
     public static final String PROVIDER_MUX = "mux";
+
+    /** F17 (2026-09-09): provider thứ hai của sổ cái — webhook Paddle (Giai đoạn C). Cùng bảng, cùng sweep. */
+    public static final String PROVIDER_PADDLE = "paddle";
 
     // Không @GeneratedValue: id là id sự kiện của nhà cung cấp — xem javadoc class.
     @Id

@@ -77,7 +77,9 @@ class PayrollBonusServiceImplTest {
         Clock clock = Clock.fixed(Instant.parse("2026-08-30T10:00:00Z"), ZoneId.systemDefault());
         service = new PayrollBonusServiceImpl(workspaceAccessService, payrollCycleResolver, taskRepository,
                 errorLogRepository, bonusConfigRepository, monthlyRankRepository, monthlyBonusRepository,
-                payrollLockRepository, auditLogService, clock);
+                payrollLockRepository, auditLogService, clock,
+                // F17 E: gate gói — mock no-op
+                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class));
 
         workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();

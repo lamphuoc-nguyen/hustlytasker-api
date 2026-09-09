@@ -1,0 +1,27 @@
+package xyz.hustlytasker.billing.repository;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
+import xyz.hustlytasker.common.repository.CrossProfileQuery;
+
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public interface PlanSubscriptionMemberRepository extends JpaRepository<PlanSubscriptionMember, String> {
+
+    Optional<PlanSubscriptionMember> findByProfileId(String profileId);
+
+    boolean existsByProfileId(String profileId);
+
+    /** Đếm thành viên pool để kiểm trần 1/3/5 lúc gắn — {@code count}, không load list rồi {@code .size()}. */
+    long countBySubscriptionId(String subscriptionId);
+
+    @CrossProfileQuery("Liệt kê thành viên của MỘT pool theo subscriptionId — chủ gói (đã verify OWNER trên "
+            + "ownerProfileId ở service) xem các profile đang dùng chung gói của mình; subscriptionId là khoá "
+            + "của pool, tức đã hẹp hơn một profile.")
+    List<PlanSubscriptionMember> findBySubscriptionIdOrderByAddedAtAsc(String subscriptionId);
+
+    long deleteBySubscriptionIdAndProfileId(String subscriptionId, String profileId);
+}

@@ -1,5 +1,6 @@
 package xyz.hustlytasker.tenant.service.impl;
 
+import xyz.hustlytasker.tenant.quota.ProfileQuotaPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
@@ -60,6 +61,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     /** F16 D7 - cong ghi AuditLog. Port, khong phai portal::audit truc tiep: xem javadoc TenantAuditPort. */
     private final TenantAuditPort tenantAuditPort;
+    private final ProfileQuotaPort profileQuotaPort;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -433,6 +435,10 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         }
 
         Workspace workspace = loadActiveWorkspace(workspaceId);
+        // F17 E: ĐĂNG task lên chợ là tính năng gói (MARKETPLACE_PUBLISH); nhận task thì mọi gói đều được (§2.5).
+        if (open) {
+            profileQuotaPort.requireFeature(workspace.getProfileId(), "MARKETPLACE_PUBLISH");
+        }
 
         boolean oldValue = Boolean.TRUE.equals(workspace.getMarketplaceOpen());
         workspace.setMarketplaceOpen(open);

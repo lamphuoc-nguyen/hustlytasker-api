@@ -398,4 +398,8 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
                AND v.workspaceId = :workspaceId
             """)
     int restoreBatch(@Param("workspaceId") String workspaceId, @Param("ids") Collection<String> ids);
+
+    /** F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row. */
+    @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
+    long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
 }
