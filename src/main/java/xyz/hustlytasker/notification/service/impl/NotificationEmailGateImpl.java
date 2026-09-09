@@ -78,9 +78,11 @@ public class NotificationEmailGateImpl implements NotificationEmailGate {
     @Override
     @Transactional
     public boolean maybeSend(Notification notification) {
+        // F17 D9: thông báo thanh toán KHÔNG có link huỷ đăng ký — đường thoát tường minh, xem NotificationBypassConfig.
+        String unsubscribeUrl = NotificationBypassConfig.omitsUnsubscribeLink(notification.getType())
+                ? null : buildUnsubscribeUrl(notification.getUserId());
         return maybeSend(notification, email -> emailService.sendNotificationEmail(
-                email, notification.getTitle(), notification.getBody(),
-                buildUnsubscribeUrl(notification.getUserId())));
+                email, notification.getTitle(), notification.getBody(), unsubscribeUrl));
     }
 
     /**

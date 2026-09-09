@@ -81,7 +81,9 @@ class ClientServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new ClientServiceImpl(workspaceRepository, workspaceAccessService, clientRepository,
-                clientAdminService, projectRepository, auditLogService, FIXED_CLOCK);
+                clientAdminService, projectRepository, auditLogService, FIXED_CLOCK,
+                // F17 E: gate gói — mock no-op (trước enforcement-start mọi gate cho qua, test này không kiểm gói)
+                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class));
 
         when(workspaceRepository.findById(WORKSPACE_ID)).thenReturn(Optional.of(
                 Workspace.builder().id(WORKSPACE_ID).profileId(PROFILE_ID).status(WorkspaceStatus.ACTIVE).build()));

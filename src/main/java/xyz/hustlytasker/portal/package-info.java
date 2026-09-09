@@ -100,6 +100,10 @@
                 "review::repository",
                 "review::storage",
                 "auth::service",
+                // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
+                "billing::audit",
+                // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
+                "billing::service",
                 // P8 Giai đoạn C (2026-09-05) — cạnh MỚI, port audit thứ BA (sau `tenant::audit` và
                 // `user::audit` ở trên). Cùng lý do: dòng ngay trên đã tạo cạnh `portal -> auth`, nên
                 // `auth -> portal::audit` sẽ ĐÓNG VÒNG. `auth` khai `AuthAuditPort`, `portal`

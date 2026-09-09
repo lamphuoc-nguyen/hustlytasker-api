@@ -1,5 +1,7 @@
 package xyz.hustlytasker.crm.service.impl;
 
+import xyz.hustlytasker.billing.service.QuotaService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import xyz.hustlytasker.common.exception.AppException;
@@ -26,10 +28,16 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
     private final WorkspaceRepository workspaceRepository;
     private final ProfileAccessService profileAccessService;
     private final ClientShareLinkAdminService clientShareLinkAdminService;
+    private final EntitlementsService entitlementsService;
+    private final QuotaService quotaService;
 
     @Override
     public ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId) {
         String profileId = gateShareLinkAdmin(callerUserId, workspaceId);
+        // F17 E: cổng khách là tính năng gói + trần "khách portal" (Studio 10) — đếm distinct client có link chưa thu hồi.
+        entitlementsService.assertWriteAllowed(profileId);
+        entitlementsService.requireFeature(profileId, "CLIENT_PORTAL");
+        quotaService.assertCanAddPortalClient(profileId);
         ClientShareLinkAdminService.CreatedShareLink created =
                 clientShareLinkAdminService.createClientShareLink(clientId, profileId, callerUserId);
         return toResponse(created.view(), created.rawToken());
@@ -45,6 +53,8 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
     public void setClientShareLinkPassphrase(String callerUserId, String workspaceId, String linkId,
                                              String rawPassphrase) {
         String profileId = gateShareLinkAdmin(callerUserId, workspaceId);
+        // F17 E: mật khẩu link = SHARE_LINK_PROTECTION (bảng giá, mọi gói trả phí) — BG1/H7 đã build cổng, đây là gate gói.
+        entitlementsService.requireFeature(profileId, "SHARE_LINK_PROTECTION");
         clientShareLinkAdminService.setClientShareLinkPassphrase(linkId, profileId, rawPassphrase, callerUserId);
     }
 

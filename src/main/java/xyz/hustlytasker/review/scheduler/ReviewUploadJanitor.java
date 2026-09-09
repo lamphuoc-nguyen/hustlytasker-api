@@ -9,10 +9,10 @@ import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.entity.UploadSession;
-import xyz.hustlytasker.review.entity.WebhookEvent;
+import xyz.hustlytasker.webhook.entity.WebhookEvent;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.UploadSessionRepository;
-import xyz.hustlytasker.review.repository.WebhookEventRepository;
+import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.service.ReviewPipelineService;
 
 import java.time.Clock;

@@ -1,5 +1,6 @@
 package xyz.hustlytasker.finance.repository;
 
+import java.time.LocalDateTime;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -59,4 +60,10 @@ public interface InvoiceRepository extends JpaRepository<Invoice, String> {
     @Modifying(clearAutomatically = true)
     @Transactional
     void deleteByWorkspaceId(String workspaceId);
+
+    /** F17 E (InvoiceUsagePort): hoá đơn ĐÃ PHÁT HÀNH (không DRAFT) trong [from, to) — bộ đếm theo tháng dương lịch (D4a). */
+    @Query("SELECT COUNT(i) FROM Invoice i WHERE i.workspaceId IN :workspaceIds AND i.issueDate >= :from AND i.issueDate < :to "
+            + "AND i.status <> xyz.hustlytasker.finance.entity.InvoiceStatus.DRAFT")
+    long countIssuedBetween(@Param("workspaceIds") Collection<String> workspaceIds,
+                            @Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 }

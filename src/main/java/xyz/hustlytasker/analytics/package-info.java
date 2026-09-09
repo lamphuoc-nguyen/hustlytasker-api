@@ -88,6 +88,8 @@
                 // RateLimitService — trần cho heartbeat/trackEvent (P4 `D6`, SUY RA: diagram không vẽ
                 // con số nào, nhưng đây là hai endpoint client gọi 30 giây một lần).
                 "auth::service",
+                // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
+                "billing::service",
                 // AuditLogService — P4 `D6` ghi `analytics.error_log_removed`. Cổng ghi DUY NHẤT vào
                 // AuditLog; `analytics` là module thứ hai dùng nó sau `payroll` (F13 D3).
                 "portal::audit",

@@ -7,7 +7,9 @@
 // biến quy tắc sở hữu thành phỏng đoán, và ModulithTest KHÔNG bắt được (nó kiểm allowedDependencies,
 // không kiểm comment) — đó là F08-11 của vòng review 5: danh sách đứng yên ở 5 bảng của F06 suốt cả
 // F07 lẫn F08. Thêm bảng mới thì thêm vào đây trong cùng lượt.
-//   F06: ReviewFolder, ReviewAsset, ReviewVersion, UploadSession, WebhookEvent
+//   F06: ReviewFolder, ReviewAsset, ReviewVersion, UploadSession, ~~WebhookEvent~~
+//        (F17 D5, 2026-09-09: WebhookEvent + WebhookEventRepository DỜI sang module `webhook` — bảng này
+//        đã đa-provider từ F16 D8 và giờ có provider thứ hai là `paddle`; `review` chỉ còn là MỘT caller)
 //   F07: ShareLink, ShareLinkItem, ReviewComment, ReviewActivity
 //   F08: GuestSession, GuestEmailVerification, GuestSubscription, ShareLinkUnlock
 //
@@ -33,6 +35,12 @@
                 "notification::entity",
                 "notification::repository",
                 "auth::service",
+                // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
+                "billing::service",
+                // F17 D5 (2026-09-09): sổ cái webhook nay thuộc module `webhook`; `review` đọc/ghi qua hai
+                // NamedInterface này y hệt trước, chỉ đổi package import.
+                "webhook::entity",
+                "webhook::repository",
                 "common::entity",
                 "common::exception",
                 "common::dto-response",

@@ -83,7 +83,9 @@ class InvoiceServiceImplTest {
         Clock clock = Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneId.systemDefault());
         service = new InvoiceServiceImpl(workspaceAccessService, financeProfileResolver, clientRepository,
                 clientBillingService, taskRepository, invoiceRepository, invoiceItemRepository,
-                billingProfileRepository, emailService, new ObjectMapper(), clock, entityManager);
+                billingProfileRepository, emailService, new ObjectMapper(), clock, entityManager,
+                // F17 E: gate gói/quota — mock no-op
+                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class));
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> {

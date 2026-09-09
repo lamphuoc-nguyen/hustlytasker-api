@@ -1,5 +1,6 @@
 package xyz.hustlytasker.crm.service.impl;
 
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -100,6 +101,7 @@ public class ClientServiceImpl implements ClientService {
      * chỗ đặt nó là sai.
      */
     private final Clock clock;
+    private final EntitlementsService entitlementsService;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
@@ -128,6 +130,8 @@ public class ClientServiceImpl implements ClientService {
         // cùng lý do IDOR đã ghi ở getClients.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        // F17 E: khoá ghi theo gói.
+        entitlementsService.assertWriteAllowed(profileId);
 
         String normalizedName = normalize(request.getName());
         Integer parentId = request.getParentId();

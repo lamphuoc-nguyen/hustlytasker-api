@@ -1,5 +1,6 @@
 package xyz.hustlytasker.portal.service.impl;
 
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -48,6 +49,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
     private final WorkspaceAccessService workspaceAccessService;
     private final TaskService taskService;
     private final RateLimitService rateLimitService;
+    private final EntitlementsService entitlementsService;
 
     @Override
     public Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId, Pageable pageable) {
@@ -74,6 +76,9 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         }
 
         Workspace workspace = loadActiveWorkspaceForAdmin(callerUserId, workspaceId);
+        // F17 E: duyệt yêu cầu tạo Task (ghi) + CLIENT_INTAKE là tính năng Agency+.
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "CLIENT_INTAKE");
         ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
 
         // msg#34 — guard chỉ chặn "đã ACCEPTED", KHÔNG chặn "đã REJECTED": một yêu cầu bị từ chối vẫn

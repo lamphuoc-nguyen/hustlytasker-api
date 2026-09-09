@@ -1,5 +1,6 @@
 package xyz.hustlytasker.task.service.impl;
 
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -94,6 +95,7 @@ public class TaskServiceImpl implements TaskService {
     // PROMPT_P_REMAINING.md MỤC 1: task không có deadline lấy "bây giờ" qua Clock, không phải
     // LocalDateTime.now() trần — cùng luật Clock mà ClockConfig áp cho toàn dự án.
     private final java.time.Clock clock;
+    private final EntitlementsService entitlementsService;
     @Override
     @Transactional
     public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
@@ -106,6 +108,8 @@ public class TaskServiceImpl implements TaskService {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
 
         Workspace workspace = loadActiveWorkspace(workspaceId);
+        // F17 E: khoá ghi theo gói (GRACE/LOCKED) — rule×path hàng "tạo task".
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
         // Validate client if present
         if (request.getClientId() != null) {
@@ -183,6 +187,9 @@ public class TaskServiceImpl implements TaskService {
     public TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
         loadActiveWorkspace(task);
+        // F17 E: khoá ghi theo gói.
+        workspaceRepository.findById(task.getWorkspaceId())
+                .ifPresent(w -> entitlementsService.assertWriteAllowed(w.getProfileId()));
 
         // "Field null = giữ nguyên" (partial update) — casUpdateDetails không có ngữ nghĩa đó ở tầng
         // SQL (SET t.x = :x luôn ghi đè), nên merge phải làm ở đây trước khi gọi CAS. Trước bản vá này
@@ -247,6 +254,9 @@ public class TaskServiceImpl implements TaskService {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
 
         Workspace workspace = loadActiveWorkspace(workspaceId);
+        // F17 E: batch = Velox (F04 B2) — tính năng có tên trong bảng giá; và khoá ghi theo gói.
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "VELOX");
 
         List<String> taskIds = new ArrayList<>();
         List<TaskBatchResultResponse.SkippedRow> skipped = new ArrayList<>();

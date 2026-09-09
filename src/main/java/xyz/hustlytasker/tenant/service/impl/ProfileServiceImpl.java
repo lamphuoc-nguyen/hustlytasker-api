@@ -1,5 +1,6 @@
 package xyz.hustlytasker.tenant.service.impl;
 
+import xyz.hustlytasker.tenant.quota.ProfileQuotaPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
@@ -82,6 +83,7 @@ public class ProfileServiceImpl implements ProfileService {
      * {@code setHardDeleteAfter} thẳng trên entity mới chạy được.
      */
     private final Clock clock;
+    private final ProfileQuotaPort profileQuotaPort;
 
     /**
      * C2/C5 — cửa sổ khôi phục 30 ngày, nguyên văn state diagram P6
@@ -184,6 +186,8 @@ public class ProfileServiceImpl implements ProfileService {
         if (!rateLimitService.isWorkspaceCreateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
+        // F17 E: khoá ghi theo gói (workspace KHÔNG giới hạn số lượng theo gói — Q-A2-3 — chỉ khoá khi GRACE/LOCKED).
+        profileQuotaPort.assertWriteAllowed(profileId);
 
         // F02-3: trần 10 Workspace ACTIVE/Profile trước đây chỉ enforce ở rollover (E1), nên chạm
         // trần rồi chỉ cần chuyển sang endpoint này là tạo tiếp được. Rate limit ở trên giới hạn
