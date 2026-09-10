@@ -5,8 +5,6 @@ import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * F17 — khuôn {@code ReviewProperties} ({@code app.review}), prefix {@code app.billing}. Biến môi trường ở
@@ -89,19 +87,13 @@ public class BillingProperties {
         /**
          * C2: trang FE nhúng Paddle.js. Paddle trả về CHÍNH url này kèm {@code ?_ptxn=txn_…} trong
          * {@code data.checkout.url} của transaction, và đó là link ta đưa cho người dùng. Rỗng ⇒ Paddle dùng
-         * "default payment link" cấu hình trong dashboard; nếu dashboard cũng trống thì
+         * "default payment link" cấu hình trong dashboard. ⚠️ ĐO 2026-09-10: default payment link là
+         * BẮT BUỘC ở cấp tài khoản — thiếu nó thì {@code POST /transactions} ăn 400
+         * {@code transaction_default_checkout_url_not_set} bất kể biến này có giá trị hay không. Cũ ghi
          * {@code data.checkout.url} về {@code null} và {@link xyz.hustlytasker.billing.gateway.PaddlePaymentGateway}
          * ném {@code BILLING_GATEWAY_ERROR} — đó là lỗi cấu hình, không phải lỗi mạng.
          */
         private String checkoutUrl = "";
-        /**
-         * C2: id giá Paddle ({@code pri_…}) theo khoá {@code "<PlanCode>_<BillingInterval>"} —
-         * {@code STUDIO_MONTH}, {@code AGENCY_YEAR}… — cộng {@code SEAT_MONTH}/{@code SEAT_YEAR} cho ghế mua
-         * thêm (một dòng riêng, {@code quantity} = số ghế). ĐỂ Ở CẤU HÌNH chứ không phải cột bảng
-         * {@code Plan}: id giá của sandbox và của live khác nhau, nên nó thuộc về môi trường như
-         * {@code PADDLE_API_KEY}, không phải về dữ liệu thương mại.
-         */
-        private Map<String, String> priceIds = new LinkedHashMap<>();
 
         public String resolvedApiBaseUrl() {
             if (apiBaseUrl != null && !apiBaseUrl.isBlank()) {

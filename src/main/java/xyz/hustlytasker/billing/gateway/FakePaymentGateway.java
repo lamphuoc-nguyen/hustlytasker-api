@@ -11,6 +11,7 @@ import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -49,6 +50,7 @@ public class FakePaymentGateway implements PaymentGateway {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final Map<String, GatewaySubscriptionSnapshot> subscriptions = new ConcurrentHashMap<>();
+    private final Map<String, GatewayPrice> prices = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, CheckoutSpec> sessions = new ConcurrentHashMap<>();
 
     public FakePaymentGateway(BillingProperties properties, ObjectMapper objectMapper, Clock clock) {
@@ -125,6 +127,32 @@ public class FakePaymentGateway implements PaymentGateway {
     @Override
     public Optional<String> customerPortalUrl(String gatewayCustomerId) {
         return Optional.of("fake://portal/" + gatewayCustomerId);
+    }
+
+    /**
+     * Giá "cổng nói gì" trong bản giả. Mặc định suy ra từ chính id để test/local không phải seed gì:
+     * id chứa {@code _year} ⇒ chu kỳ NĂM, còn lại là THÁNG; số tiền mặc định 0 vì bản giả không có
+     * catalog thật — test nào cần số cụ thể thì {@link #putPrice} đặt vào.
+     *
+     * <p>Id rỗng ⇒ {@code empty}, cùng nghĩa với "cổng không có dòng giá này" ở bản thật.
+     */
+    @Override
+    public Optional<GatewayPrice> fetchPrice(String priceId) {
+        if (priceId == null || priceId.isBlank()) {
+            return Optional.empty();
+        }
+        GatewayPrice seeded = prices.get(priceId);
+        if (seeded != null) {
+            return Optional.of(seeded);
+        }
+        BillingInterval interval = priceId.toLowerCase().contains("_year")
+                ? BillingInterval.YEAR : BillingInterval.MONTH;
+        return Optional.of(new GatewayPrice(priceId, BigDecimal.ZERO, "USD", interval));
+    }
+
+    /** Test dựng ca cấu hình giá: đặt "cổng nói gì" về một dòng giá. */
+    public void putPrice(GatewayPrice price) {
+        prices.put(price.priceId(), price);
     }
 
     /** Test dựng ca đối soát: đặt "Paddle nói gì" về một subscription. */

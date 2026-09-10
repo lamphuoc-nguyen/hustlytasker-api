@@ -57,17 +57,9 @@ app:
       api-base-url: ${PADDLE_API_BASE_URL:}
       # Trang FE nhúng Paddle.js; Paddle trả về chính url này + "?_ptxn=txn_…" làm link checkout.
       checkout-url: ${PADDLE_CHECKOUT_URL:}
-      # C2: id giá catalog Paddle (pri_…). Sandbox và live có id KHÁC NHAU ⇒ thuộc môi trường, không phải
-      # bảng Plan. Ghế mua thêm là dòng giá riêng (quantity = số ghế).
-      price-ids:
-        STUDIO_MONTH: ${PADDLE_PRICE_STUDIO_MONTH:}
-        STUDIO_YEAR: ${PADDLE_PRICE_STUDIO_YEAR:}
-        AGENCY_MONTH: ${PADDLE_PRICE_AGENCY_MONTH:}
-        AGENCY_YEAR: ${PADDLE_PRICE_AGENCY_YEAR:}
-        SCALE_MONTH: ${PADDLE_PRICE_SCALE_MONTH:}
-        SCALE_YEAR: ${PADDLE_PRICE_SCALE_YEAR:}
-        SEAT_MONTH: ${PADDLE_PRICE_SEAT_MONTH:}
-        SEAT_YEAR: ${PADDLE_PRICE_SEAT_YEAR:}
+      # Id giá KHÔNG còn ở đây từ 2026-09-10 (V20): chúng nằm trong bảng Plan và admin đổi được lúc chạy
+      # qua PUT /api/v1/admin/billing/plans/{code}/prices. Env chỉ giữ credential. Số tiền thì hệ thống ĐỌC
+      # VỀ từ Paddle (lúc lưu id + webhook price.updated) — không có đường nào cho phép gõ tay số tiền.
     # Sweep (a) của BillingJanitor (cron #13, mỗi giờ :35): phát lại webhook thanh toán chưa xử lý, cửa sổ 1h..7d.
     webhook:
       reenqueue-min-age-hours: ${BILLING_WEBHOOK_REENQUEUE_MIN_AGE_HOURS:1}

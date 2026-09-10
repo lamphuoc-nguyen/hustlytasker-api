@@ -217,6 +217,17 @@ public class SubscriptionServiceImpl implements SubscriptionService {
             recordEvent(s, "plan_upgraded", s.getStatus(), s.getStatus(), SubscriptionEventSource.USER,
                     "to=" + target.getCode() + "/" + request.billingInterval() + "+" + request.extraSeatsOrZero(), now);
         } else {
+            // H24 (chốt 2026-09-10, sau khi ĐO): Paddle đổi items NGAY, không hoãn được. Nhưng khách đã trả tiền
+            // trọn kỳ gói cao, và D9 đã hứa "áp cuối kỳ". Nên: để `planCode` đi theo Paddle (webhook đọc theo id
+            // giá), CÒN QUYỀN thì giữ ở gói cũ tới hết kỳ đã trả — "gói cũ áp tới ngày X, sau đó chuyển sang gói
+            // mới". Cron sweep (b) cắt đúng mốc X, KHÔNG chờ webhook.
+            if (s.getCurrentPeriodEnd() != null && s.getCurrentPeriodEnd().isAfter(now)) {
+                s.setRetainedPlanCode(s.getPlanCode());
+                s.setEffectivePlanFrom(s.getCurrentPeriodEnd());
+                subscriptionRepository.save(s);
+                log.info("F17 H24: {} xuống {} — GIỮ QUYỀN gói {} tới {} (chuyển tiếp có chủ đích, không phải lệch dữ liệu)",
+                        s.getId(), target.getCode(), s.getPlanCode(), s.getCurrentPeriodEnd());
+            }
             // D9: xuống gói áp CUỐI KỲ — DB giữ gói cũ tới khi webhook báo; khách có trọn kỳ để tự thu gọn (D6).
             recordEvent(s, "plan_downgrade_scheduled", s.getStatus(), s.getStatus(), SubscriptionEventSource.USER,
                     "to=" + target.getCode() + "/" + request.billingInterval() + "+" + request.extraSeatsOrZero(), now);

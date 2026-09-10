@@ -35,6 +35,12 @@ public final class EntitlementsCalculator {
      *                            chế; gõ sai ⇒ <b>fail-open + log ERROR</b> (một lỗi chính tả không được khoá nhầm
      *                            cả hệ thống — legacy chọn đúng như vậy).
      */
+    /**
+     * ⚠️ {@code plan} là <b>GÓI HIỆU LỰC</b> do {@code EntitlementsServiceImpl} phân giải, KHÔNG nhất thiết
+     * bằng {@code sub.getPlanCode()}: sau một lượt xuống gói, quyền còn giữ ở gói cũ tới hết kỳ đã trả (H24).
+     * Vì thế {@code Entitlements.planCode} lấy từ {@code plan}, không lấy từ {@code sub} — nếu không thì bản
+     * thân Entitlements tự mâu thuẫn: báo gói STUDIO mà trần ghế lại của AGENCY.
+     */
     public static Entitlements derive(String profileId, PlanSubscription sub, Plan plan,
                                       LocalDateTime now, String enforcementStartRaw, int graceDays) {
         LocalDateTime enforcementStart = parseEnforcementStart(enforcementStartRaw);
@@ -71,7 +77,7 @@ public final class EntitlementsCalculator {
                     inTrial ? sub.getTrialEndsAt() : null,
                     inPaidPeriod ? sub.getCurrentPeriodEnd() : null,
                     hasOverrideGrant ? sub.getOverrideUntil() : null);
-            return new Entitlements(profileId, true, sub.getId(), sub.getOwnerProfileId(), sub.getPlanCode(),
+            return new Entitlements(profileId, true, sub.getId(), sub.getOwnerProfileId(), plan.getCode(),
                     EntitlementStatus.ACTIVE, inTrial, false, enforced, enforcementStart, features,
                     seatLimit, storageLimit, plan.getInvoicesPerMonth(), plan.getPortalClients(),
                     plan.getProfilesIncluded(), effectiveEnd, daysLeft(now, effectiveEnd), null);
@@ -84,7 +90,7 @@ public final class EntitlementsCalculator {
         }
         LocalDateTime graceEnd = sub.getGraceEndsAt() != null ? sub.getGraceEndsAt() : lastEnd.plusDays(graceDays);
         if (!now.isAfter(graceEnd)) {
-            return new Entitlements(profileId, true, sub.getId(), sub.getOwnerProfileId(), sub.getPlanCode(),
+            return new Entitlements(profileId, true, sub.getId(), sub.getOwnerProfileId(), plan.getCode(),
                     EntitlementStatus.GRACE, false, true, enforced, enforcementStart, features,
                     seatLimit, storageLimit, plan.getInvoicesPerMonth(), plan.getPortalClients(),
                     plan.getProfilesIncluded(), lastEnd, 0, graceEnd);

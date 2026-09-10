@@ -16,6 +16,7 @@ import org.hibernate.type.SqlTypes;
 import xyz.hustlytasker.common.entity.BaseEntity;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -79,9 +80,49 @@ public class Plan extends BaseEntity {
     @Column(name = "\"seatCap\"", nullable = false)
     private Integer seatCap;
 
-    /** Đơn giá mỗi ghế mua thêm, VNĐ/tháng (BG10 đóng 2026-09-09). Trả năm = ×12. */
+    /**
+     * Đơn giá mỗi ghế mua thêm, VNĐ/tháng (BG10 đóng 2026-09-09). Trả năm = ×12.
+     * <p><b>Không còn đường nào ra tới khách kể từ 2026-09-10</b> — chủ dự án chốt bảng giá tính bằng USD,
+     * {@code PlanResponse} chỉ trả USD. Cột giữ lại vì lùi được, xem {@code V19}. Dùng {@link #extraSeatUsd}.
+     */
     @Column(name = "\"extraSeatVnd\"", nullable = false)
     private BigDecimal extraSeatVnd;
+
+    /**
+     * Đơn giá mỗi ghế mua thêm, USD/tháng — <b>nguồn số cho 6 price ghế trong catalog Paddle</b> (Q10:
+     * giá ghế đi theo gói, Studio $6 / Agency $5 / Scale $4). Trả năm = ×12. Thêm ở {@code V19}.
+     */
+    @Column(name = "\"extraSeatUsd\"", nullable = false)
+    private BigDecimal extraSeatUsd;
+
+    /**
+     * <h2>Id giá Paddle — nguồn sự thật của SỐ TIỀN nằm ở Paddle, không nằm ở bảng này</h2>
+     *
+     * <p>Chốt 2026-09-10: admin <b>không gõ số tiền</b>, chỉ trỏ gói sang một price id; số tiền được
+     * {@code syncPrices} đọc về từ Paddle lúc lưu id, và cập nhật tiếp qua webhook {@code price.updated}.
+     * Nên bốn cột dưới đây là thứ admin đổi được lúc chạy, còn {@code monthlyUsd}/{@code annualMonthlyUsd}/
+     * {@code extraSeatUsd} là <b>bản sao</b> — ai ghi tay vào chúng là đang dựng nguồn sự thật thứ hai.
+     *
+     * <p>{@code null} = gói chưa nối với catalog ⇒ checkout gói đó ném {@code BILLING_PLAN_NOT_CONFIGURED}
+     * chứ không đi ra Paddle với một id rỗng. Trước 2026-09-10 bốn giá trị này nằm trong 12 biến môi trường
+     * {@code PADDLE_PRICE_*} — đổi giá phải deploy lại; xem {@code V20}.
+     */
+    @Column(name = "\"paddlePriceIdMonth\"", columnDefinition = "text")
+    private String paddlePriceIdMonth;
+
+    @Column(name = "\"paddlePriceIdYear\"", columnDefinition = "text")
+    private String paddlePriceIdYear;
+
+    /** Ghế phụ là DÒNG GIÁ RIÊNG và có giá theo gói (Q10) — xem {@link #paddlePriceIdMonth}. */
+    @Column(name = "\"paddleSeatPriceIdMonth\"", columnDefinition = "text")
+    private String paddleSeatPriceIdMonth;
+
+    @Column(name = "\"paddleSeatPriceIdYear\"", columnDefinition = "text")
+    private String paddleSeatPriceIdYear;
+
+    /** {@code null} = chưa từng đồng bộ ⇒ số tiền trong bảng mới là seed, chưa phải giá Paddle đang bán. */
+    @Column(name = "\"priceSyncedAt\"")
+    private LocalDateTime priceSyncedAt;
 
     @Column(name = "\"storageBytes\"", nullable = false)
     private Long storageBytes;

@@ -106,6 +106,7 @@ public class BillingJanitor {
 
     public void expireByTime(LocalDateTime now) {
         int graceDays = properties.getGraceDays();
+        cutRetainedPlans(now);
         // Hết dùng thử.
         for (PlanSubscription s : subscriptionRepository.findByStatusAndTrialEndsAtBefore(
                 SubscriptionStatus.TRIALING, now, PageRequest.of(0, BATCH))) {
@@ -143,6 +144,32 @@ public class BillingJanitor {
             } catch (RuntimeException e) {
                 log.error("F17 janitor (b): không gửi được nhắc hết thử cho {}", s.getId(), e);
             }
+        }
+    }
+
+    /**
+     * <h2>H24 — cắt quyền "gói cũ" đúng mốc, KHÔNG chờ webhook Paddle</h2>
+     *
+     * Sau một lượt xuống gói, khách giữ quyền gói cũ tới hết kỳ đã trả tiền
+     * ({@code PlanSubscription.effectivePlanFrom}). Tới mốc đó phải cắt.
+     *
+     * <p><b>Vì sao là cron chứ không phải webhook:</b> phía Paddle mọi việc đã xong ngay lúc khách bấm —
+     * items đổi, tiền bù trừ vào hoá đơn kỳ sau. Sẽ KHÔNG có sự kiện nào bắn vào mốc hết hạn quyền, vì đó là
+     * một khái niệm chỉ tồn tại bên mình. Treo nó vào webhook là treo vào một thứ không bao giờ tới.
+     *
+     * <p>Chỉ xoá hai cột; {@code planCode} không đụng tới — nó đã đúng bằng gói bên cổng từ lúc webhook về.
+     */
+    private void cutRetainedPlans(LocalDateTime now) {
+        List<PlanSubscription> due = subscriptionRepository.findByEffectivePlanFromBefore(now);
+        for (PlanSubscription s : due) {
+            log.info("F17 H24: hết hạn giữ quyền — {} thôi tính theo gói {} , từ giờ theo gói {} (mốc {})",
+                    s.getId(), s.getRetainedPlanCode(), s.getPlanCode(), s.getEffectivePlanFrom());
+            s.setRetainedPlanCode(null);
+            s.setEffectivePlanFrom(null);
+            subscriptionRepository.save(s);
+        }
+        if (!due.isEmpty()) {
+            log.info("F17 janitor (b): cắt quyền giữ lại của {} thuê bao", due.size());
         }
     }
 

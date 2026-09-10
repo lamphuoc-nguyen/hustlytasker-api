@@ -17,7 +17,10 @@ import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.billing.dto.request.CreateRedemptionCodeRequest;
 import xyz.hustlytasker.billing.dto.request.OverrideRequest;
+import xyz.hustlytasker.billing.dto.request.PlanPricesRequest;
 import xyz.hustlytasker.billing.dto.response.GatewayTransactionResponse;
+import xyz.hustlytasker.billing.dto.response.PlanAdminResponse;
+import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.billing.dto.response.RedemptionCodeResponse;
 import xyz.hustlytasker.billing.dto.response.SubscriptionResponse;
 import xyz.hustlytasker.billing.service.BillingAdminService;
@@ -91,6 +94,23 @@ public class BillingAdminController {
     public ResponseEntity<ApiResponse<List<GatewayTransactionResponse>>> unmatched(
             @AuthenticationPrincipal(expression = "id") String userId, @RequestParam(defaultValue = "50") int limit) {
         return ResponseEntity.ok(ApiResponse.success(adminService.listUnmatchedTransactions(userId, limit)));
+    }
+
+    @GetMapping(BASE + "/plans")
+    @Operation(summary = "Bảng giá góc nhìn admin: id giá đã nối, số tiền đọc về lần cuối lúc nào")
+    public ResponseEntity<ApiResponse<List<PlanAdminResponse>>> listPlans(
+            @AuthenticationPrincipal(expression = "id") String userId) {
+        return ResponseEntity.ok(ApiResponse.success(adminService.listPlans(userId)));
+    }
+
+    @PutMapping(BASE + "/plans/{planCode}/prices")
+    @Operation(summary = "Nối gói với 4 dòng giá của cổng; SỐ TIỀN hệ thống tự đọc về, admin không nhập")
+    public ResponseEntity<ApiResponse<PlanAdminResponse>> setPlanPrices(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @PathVariable PlanCode planCode,
+            @Valid @RequestBody PlanPricesRequest request) {
+        requireWriteQuota(userId);
+        return ResponseEntity.ok(ApiResponse.success(adminService.setPlanPrices(userId, planCode, request)));
     }
 
     private void requireWriteQuota(String userId) {
