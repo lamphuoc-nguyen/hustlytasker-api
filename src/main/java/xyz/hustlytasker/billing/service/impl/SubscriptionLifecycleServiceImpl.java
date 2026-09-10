@@ -1,0 +1,375 @@
+package xyz.hustlytasker.billing.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+import xyz.hustlytasker.billing.entity.GatewayTransaction;
+import xyz.hustlytasker.billing.entity.PlanCode;
+import xyz.hustlytasker.billing.entity.PlanSubscription;
+import xyz.hustlytasker.billing.entity.SubscriptionEvent;
+import xyz.hustlytasker.billing.entity.SubscriptionEventSource;
+import xyz.hustlytasker.billing.entity.SubscriptionStatus;
+import xyz.hustlytasker.billing.gateway.GatewayEvent;
+import xyz.hustlytasker.billing.gateway.PaddleEventPayload;
+import xyz.hustlytasker.billing.gateway.PaymentGateway;
+import xyz.hustlytasker.billing.repository.GatewayTransactionRepository;
+import java.util.List;
+import java.util.Map;
+import xyz.hustlytasker.billing.entity.BillingInterval;
+import xyz.hustlytasker.billing.entity.Plan;
+import xyz.hustlytasker.billing.gateway.GatewayPrice;
+import xyz.hustlytasker.billing.repository.PlanRepository;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
+import xyz.hustlytasker.billing.repository.SubscriptionEventRepository;
+import xyz.hustlytasker.billing.service.BillingNotifier;
+import xyz.hustlytasker.billing.service.SubscriptionLifecycleService;
+import xyz.hustlytasker.webhook.entity.WebhookEvent;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.Optional;
+
+/**
+ * §4 — máy trạng thái, nửa WEBHOOK. Mỗi lần đổi {@code status} ghi một {@code SubscriptionEvent}
+ * ({@code source = WEBHOOK}, mang {@code webhookEventId}); CAS bằng {@code @Version} — hai webhook cùng thuê bao
+ * chạy song song thì lượt sau va {@code OptimisticLock}, ném ra, dòng sổ ở lại chưa xử lý, sweep phát lại sau
+ * (idempotent theo cấu tạo). Nửa còn lại (nhập code, override, cron hết hạn) ở {@code SubscriptionServiceImpl} /
+ * {@code BillingAdminServiceImpl} / {@code BillingJanitor} với {@code source} tương ứng.
+ *
+ * <p>Ánh xạ trạng thái Paddle → ta: {@code trialing→TRIALING}, {@code active→ACTIVE}, {@code past_due→PAST_DUE},
+ * {@code paused→PAST_DUE} (khách không mất quyền tới hết kỳ; ghi note), {@code canceled→CANCELED}. Sự kiện không
+ * quen ⇒ ack (trả {@code true}) kèm log INFO — Paddle chỉ gửi loại đã đăng ký ở dashboard, một loại lạ là lỗi cấu
+ * hình, không phải việc để re-enqueue vô hạn.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleService {
+
+    private final PlanSubscriptionRepository subscriptionRepository;
+    private final SubscriptionEventRepository eventRepository;
+    private final GatewayTransactionRepository transactionRepository;
+    private final PaymentGateway gateway;
+    private final PlanRepository planRepository;
+    private final BillingNotifier notifier;
+    private final ObjectMapper objectMapper;
+    private final Clock clock;
+
+    @Override
+    @Transactional
+    public boolean applyGatewayEvent(GatewayEvent event, WebhookEvent ledgerRow) {
+        PaddleEventPayload p = PaddleEventPayload.parse(objectMapper, ledgerRow.getPayload());
+        if (p.isTransactionEvent()) {
+            return applyTransaction(event, p);
+        }
+        if (p.isSubscriptionEvent()) {
+            return applySubscription(event, p);
+        }
+        if (event.type() != null && event.type().startsWith("price.")) {
+            return applyPriceChange(event, p);
+        }
+        log.info("F17: bỏ qua sự kiện {} ({}) — không thuộc subscription.*/transaction.*/price.*",
+                event.type(), event.id());
+        return true;
+    }
+
+    /**
+     * Gói (và số ghế) của thuê bao lấy từ <b>{@code items[].price.id}</b>, KHÔNG lấy từ {@code custom_data}.
+     *
+     * <h2>Vì sao — một lỗi đã đo được trên sandbox thật, 2026-09-10</h2>
+     * {@code custom_data} ghi một lần lúc tạo checkout; {@code changePlan} PATCH mỗi {@code items} nên Paddle
+     * <b>không bao giờ cập nhật</b> nó. Hệ quả đã quan sát: sau khi nâng STUDIO→AGENCY, chính webhook
+     * {@code subscription.updated} của lượt nâng đó mang {@code custom_data.planCode = STUDIO} kèm
+     * {@code items} = giá AGENCY. Bản cũ đọc custom_data ⇒ <b>ghi đè ngược gói về STUDIO vài giây sau khi
+     * khách nâng gói</b> — khách trả tiền AGENCY, quota chặn theo STUDIO, và response của API vẫn trả AGENCY
+     * nên không ai thấy. 16 test stub của C2 không thể bắt: stub tự dựng custom_data nên hai bên luôn khớp.
+     *
+     * <p>Id giá nay nằm trong bảng {@code Plan} ({@code V20}) nên tra ngược được. Không tra ra gói nào ⇒
+     * GIỮ NGUYÊN gói cũ và log ERROR: thà cũ còn hơn đoán sai, và dòng log là thứ duy nhất báo rằng catalog
+     * Paddle đã trôi khỏi những gì DB biết.
+     */
+    private void applyPlanFromItems(PlanSubscription s, PaddleEventPayload p, GatewayEvent event) {
+        if (p.itemQuantities().isEmpty()) {
+            // Không có items (transaction.*, hoặc payload cũ) ⇒ lùi về custom_data. Nó CHỈ sai khi gói đã đổi
+            // sau lúc checkout; ở những sự kiện không mang items thì nó vẫn là thông tin duy nhất có.
+            applyPlanFromCustomData(s, p, event);
+            return;
+        }
+        List<Plan> plans = planRepository.findAll();
+        Plan matched = null;
+        int seats = 0;
+        for (Map.Entry<String, Integer> item : p.itemQuantities().entrySet()) {
+            String priceId = item.getKey();
+            for (Plan plan : plans) {
+                if (priceId.equals(plan.getPaddlePriceIdMonth()) || priceId.equals(plan.getPaddlePriceIdYear())) {
+                    matched = plan;
+                    s.setBillingInterval(priceId.equals(plan.getPaddlePriceIdYear())
+                            ? BillingInterval.YEAR : BillingInterval.MONTH);
+                } else if (priceId.equals(plan.getPaddleSeatPriceIdMonth())
+                        || priceId.equals(plan.getPaddleSeatPriceIdYear())) {
+                    seats = item.getValue() == null ? 0 : item.getValue();
+                }
+            }
+        }
+        if (matched == null) {
+            // Catalog Paddle đã trôi khỏi những gì bảng Plan biết (gói chưa nối id giá, hoặc price bị đổi).
+            log.error("F17: {} mang các dòng giá {} không khớp gói nào trong bảng Plan — lùi về custom_data cho {}",
+                    event.type(), p.itemQuantities().keySet(), s.getId());
+            applyPlanFromCustomData(s, p, event);
+            return;
+        }
+        if (matched.getCode() != s.getPlanCode() || seats != nz(s.getPurchasedSeats())) {
+            log.info("F17: {} đổi gói của {} theo id giá: {}+{} ghế → {}+{} ghế", event.type(), s.getId(),
+                    s.getPlanCode(), nz(s.getPurchasedSeats()), matched.getCode(), seats);
+        }
+        s.setPlanCode(matched.getCode());
+        s.setPurchasedSeats(seats);
+    }
+
+    /** Đường lùi: chỉ dùng khi sự kiện không mang {@code items} — xem cảnh báo ở {@link #applyPlanFromItems}. */
+    private void applyPlanFromCustomData(PlanSubscription s, PaddleEventPayload p, GatewayEvent event) {
+        if (p.planCode() == null) {
+            return;
+        }
+        try {
+            s.setPlanCode(PlanCode.valueOf(p.planCode()));
+        } catch (IllegalArgumentException e) {
+            log.error("F17: custom_data.planCode '{}' không hợp lệ trên {} — giữ gói cũ", p.planCode(), event.id());
+        }
+    }
+
+    private static int nz(Integer v) {
+        return v == null ? 0 : v;
+    }
+
+    // ---- price.* ---------------------------------------------------------------------------------------
+
+    /**
+     * Giá đổi bên Paddle ⇒ chép số mới về bảng {@code Plan} (chốt 2026-09-10: Paddle là nguồn sự thật của
+     * tiền, bảng này là bản sao).
+     *
+     * <p>Cố ý ĐỌC LẠI bằng {@code fetchPrice} thay vì tin số trong payload: payload là ảnh chụp lúc sự
+     * kiện bắn, còn webhook có thể tới trễ hoặc tới sai thứ tự, và một bản sao lệch lại đúng là thứ tính
+     * năng này sinh ra để tránh. Một lượt gọi mạng cho một sự kiện hiếm là cái giá rẻ.
+     *
+     * <p>Price id không thuộc gói nào ⇒ ack và bỏ qua: catalog Paddle có thể chứa dòng giá của thứ khác.
+     */
+    private boolean applyPriceChange(GatewayEvent event, PaddleEventPayload p) {
+        String priceId = p.dataId();
+        if (priceId == null) {
+            log.warn("F17: {} ({}) không có data.id — ack", event.type(), event.id());
+            return true;
+        }
+        Optional<Plan> owner = planRepository.findAll().stream()
+                .filter(pl -> priceId.equals(pl.getPaddlePriceIdMonth()) || priceId.equals(pl.getPaddlePriceIdYear())
+                        || priceId.equals(pl.getPaddleSeatPriceIdMonth())
+                        || priceId.equals(pl.getPaddleSeatPriceIdYear()))
+                .findFirst();
+        if (owner.isEmpty()) {
+            log.info("F17: price {} ({}) không thuộc gói nào — bỏ qua", priceId, event.type());
+            return true;
+        }
+        Plan plan = owner.get();
+        Optional<GatewayPrice> fresh = gateway.fetchPrice(priceId);
+        if (fresh.isEmpty()) {
+            // Giá bị archive/xoá bên Paddle. KHÔNG tự gỡ id khỏi gói: gỡ đi thì checkout gói đó chết im lặng
+            // vào lần bán tiếp theo. Để nguyên + WARN để đối soát (c) và admin còn thấy.
+            log.warn("F17: price {} của gói {} không đọc lại được — giá trong DB giữ nguyên, cần admin xem lại",
+                    priceId, plan.getCode());
+            return true;
+        }
+        GatewayPrice price = fresh.get();
+        BigDecimal old;
+        if (priceId.equals(plan.getPaddlePriceIdMonth())) {
+            old = plan.getMonthlyUsd();
+            plan.setMonthlyUsd(price.amount());
+        } else if (priceId.equals(plan.getPaddlePriceIdYear())) {
+            old = plan.getAnnualMonthlyUsd();
+            plan.setAnnualMonthlyUsd(price.amount().divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP));
+        } else if (priceId.equals(plan.getPaddleSeatPriceIdMonth())) {
+            old = plan.getExtraSeatUsd();
+            plan.setExtraSeatUsd(price.amount());
+        } else {
+            // Giá ghế theo NĂM không có ô hiển thị riêng (bảng giá hiện theo tháng) — vẫn đóng dấu đồng bộ.
+            old = null;
+        }
+        plan.setPriceSyncedAt(LocalDateTime.now(clock));
+        planRepository.save(plan);
+        log.info("F17: đồng bộ giá gói {} từ {} — price {} {} {} (trước: {})", plan.getCode(), event.type(),
+                priceId, price.amount(), price.currency(), old);
+        return true;
+    }
+
+    // ---- transaction.* ---------------------------------------------------------------------------------
+
+    private boolean applyTransaction(GatewayEvent event, PaddleEventPayload p) {
+        if (p.dataId() == null) {
+            log.warn("F17: transaction event {} không có data.id — ack, không ghi sổ tiền", event.id());
+            return true;
+        }
+        Optional<PlanSubscription> sub = resolve(p);
+        boolean completed = "transaction.completed".equals(event.type());
+        boolean failed = "transaction.payment_failed".equals(event.type());
+        if (!completed && !failed) {
+            log.info("F17: bỏ qua {} ({})", event.type(), event.id());
+            return true;
+        }
+        if (!transactionRepository.existsByProviderAndProviderTransactionId(gateway.providerName(), p.dataId())) {
+            transactionRepository.save(GatewayTransaction.builder()
+                    .provider(gateway.providerName()).providerTransactionId(p.dataId())
+                    .subscriptionId(sub.map(PlanSubscription::getId).orElse(null))
+                    .profileId(sub.map(PlanSubscription::getOwnerProfileId).orElse(null))
+                    .amount(p.amount()).currency(p.currencyCode() == null ? "VND" : p.currencyCode().toUpperCase())
+                    .status(completed ? GatewayTransaction.STATUS_COMPLETED : GatewayTransaction.STATUS_FAILED)
+                    .occurredAt(event.occurredAt())
+                    .matchedAt(sub.isPresent() ? LocalDateTime.now(clock) : null)
+                    .rawPayload(objectMapper.writeValueAsString(objectMapper.readTree(ledgerPayloadOf(p, event))))
+                    .createdAt(LocalDateTime.now(clock))
+                    .build());
+        }
+        if (sub.isEmpty()) {
+            log.warn("F17: giao dịch {} {} không khớp thuê bao nào — đã ghi sổ tiền chờ đối chiếu tay",
+                    gateway.providerName(), p.dataId());
+            return true;
+        }
+        PlanSubscription s = sub.get();
+        if (completed) {
+            attachGatewayIds(s, p);
+            if (s.getStatus() == SubscriptionStatus.PENDING || s.getStatus() == SubscriptionStatus.PAST_DUE
+                    || s.getStatus() == SubscriptionStatus.TRIALING || s.getStatus() == SubscriptionStatus.EXPIRED) {
+                if (p.periodStart() != null) {
+                    s.setCurrentPeriodStart(p.periodStart());
+                }
+                if (p.periodEnd() != null) {
+                    s.setCurrentPeriodEnd(p.periodEnd());
+                }
+                s.setGraceEndsAt(null);
+                transition(s, SubscriptionStatus.ACTIVE, event, "payment_completed", null);
+            } else {
+                subscriptionRepository.save(s);
+            }
+        } else {
+            transition(s, SubscriptionStatus.PAST_DUE, event, "payment_failed", null);
+            notifier.notifyPaymentFailed(s);
+        }
+        return true;
+    }
+
+    // ---- subscription.* --------------------------------------------------------------------------------
+
+    private boolean applySubscription(GatewayEvent event, PaddleEventPayload p) {
+        Optional<PlanSubscription> sub = resolve(p);
+        if (sub.isEmpty()) {
+            log.warn("F17: {} ({}) trỏ tới subscription {} không có trong DB — ack. Nếu đây là thuê bao thật thì "
+                    + "custom_data.subscriptionId đã không được đặt lúc checkout (C2).", event.type(), event.id(),
+                    p.gatewaySubscriptionId());
+            return true;
+        }
+        PlanSubscription s = sub.get();
+        attachGatewayIds(s, p);
+        if (p.periodStart() != null) {
+            s.setCurrentPeriodStart(p.periodStart());
+        }
+        if (p.periodEnd() != null) {
+            s.setCurrentPeriodEnd(p.periodEnd());
+        }
+        applyPlanFromItems(s, p, event);
+        String note = null;
+        SubscriptionStatus target = switch (event.type()) {
+            case "subscription.canceled" -> {
+                s.setCanceledAt(p.canceledAt() != null ? p.canceledAt() : event.occurredAt());
+                yield SubscriptionStatus.CANCELED;
+            }
+            case "subscription.past_due" -> SubscriptionStatus.PAST_DUE;
+            case "subscription.paused" -> {
+                note = "paddle:paused";
+                yield SubscriptionStatus.PAST_DUE;
+            }
+            case "subscription.trialing" -> SubscriptionStatus.TRIALING;
+            case "subscription.created", "subscription.activated", "subscription.updated", "subscription.resumed" ->
+                    mapStatus(p.status(), s.getStatus());
+            default -> {
+                log.info("F17: bỏ qua {} ({})", event.type(), event.id());
+                yield null;
+            }
+        };
+        if (target == null) {
+            subscriptionRepository.save(s);
+            return true;
+        }
+        if (p.cancelScheduled() && s.getCanceledAt() == null) {
+            s.setCanceledAt(event.occurredAt());
+            note = note == null ? "paddle:cancel_scheduled" : note + ";cancel_scheduled";
+        }
+        if (target == SubscriptionStatus.ACTIVE || target == SubscriptionStatus.TRIALING) {
+            s.setGraceEndsAt(null);
+        }
+        boolean wasPastDue = s.getStatus() == SubscriptionStatus.PAST_DUE;
+        transition(s, target, event, event.type().substring("subscription.".length()), note);
+        if (target == SubscriptionStatus.PAST_DUE && !wasPastDue) {
+            notifier.notifyPaymentFailed(s);
+        }
+        return true;
+    }
+
+    private static SubscriptionStatus mapStatus(String paddleStatus, SubscriptionStatus current) {
+        if (paddleStatus == null) {
+            return current;
+        }
+        return switch (paddleStatus) {
+            case "active" -> SubscriptionStatus.ACTIVE;
+            case "trialing" -> SubscriptionStatus.TRIALING;
+            case "past_due", "paused" -> SubscriptionStatus.PAST_DUE;
+            case "canceled" -> SubscriptionStatus.CANCELED;
+            default -> current;
+        };
+    }
+
+    private Optional<PlanSubscription> resolve(PaddleEventPayload p) {
+        if (p.ourSubscriptionId() != null) {
+            Optional<PlanSubscription> byOurs = subscriptionRepository.findById(p.ourSubscriptionId());
+            if (byOurs.isPresent()) {
+                return byOurs;
+            }
+        }
+        String gatewayId = p.gatewaySubscriptionId();
+        return gatewayId == null ? Optional.empty() : subscriptionRepository.findByPaddleSubscriptionId(gatewayId);
+    }
+
+    private static void attachGatewayIds(PlanSubscription s, PaddleEventPayload p) {
+        if (p.gatewaySubscriptionId() != null && s.getPaddleSubscriptionId() == null) {
+            s.setPaddleSubscriptionId(p.gatewaySubscriptionId());
+        }
+        if (p.customerId() != null && s.getPaddleCustomerId() == null) {
+            s.setPaddleCustomerId(p.customerId());
+        }
+    }
+
+    /** Đổi status (nếu khác) + ghi SubscriptionEvent. Luôn save để các cột phụ (period, ids) được ghi kể cả khi status giữ nguyên. */
+    private void transition(PlanSubscription s, SubscriptionStatus target, GatewayEvent event, String type, String note) {
+        SubscriptionStatus from = s.getStatus();
+        s.setStatus(target);
+        subscriptionRepository.save(s);
+        eventRepository.save(SubscriptionEvent.builder()
+                .subscriptionId(s.getId()).profileId(s.getOwnerProfileId())
+                .type(type).fromStatus(from).toStatus(target)
+                .source(SubscriptionEventSource.WEBHOOK).webhookEventId(event.id()).note(note)
+                .occurredAt(event.occurredAt() != null ? event.occurredAt() : LocalDateTime.now(clock))
+                .build());
+        if (from != target) {
+            log.info("F17: thuê bao {} {} → {} ({} {})", s.getId(), from, target, event.type(), event.id());
+        }
+    }
+
+    private static String ledgerPayloadOf(PaddleEventPayload p, GatewayEvent event) {
+        // rawPayload của GatewayTransaction là bản rút gọn có cấu trúc — body đầy đủ vẫn ở WebhookEvent.payload.
+        return "{\"eventId\":\"" + event.id() + "\",\"eventType\":\"" + event.type() + "\",\"transactionId\":\""
+                + p.dataId() + "\",\"subscriptionId\":" + (p.gatewaySubscriptionId() == null ? "null" : "\"" + p.gatewaySubscriptionId() + "\"")
+                + ",\"currency\":" + (p.currencyCode() == null ? "null" : "\"" + p.currencyCode() + "\"")
+                + ",\"totalMinorUnits\":" + (p.totalMinorUnits() == null ? "null" : "\"" + p.totalMinorUnits() + "\"") + "}";
+    }
+}

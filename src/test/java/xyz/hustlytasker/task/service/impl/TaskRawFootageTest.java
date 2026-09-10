@@ -83,6 +83,9 @@ class TaskRawFootageTest {
     @Spy
     private ObjectMapper objectMapper = new ObjectMapper();
 
+    // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+
     @InjectMocks
     private TaskServiceImpl taskService;
 

@@ -62,6 +62,9 @@ class WorkspaceInvitationNotifyTest {
      */
     @Mock private NotificationEmailGate notificationEmailGate;
 
+    // F17 F: inviteToWorkspace giờ gọi ProfileQuotaPort.assertWriteAllowed — thiếu mock này thì NPE.
+    @Mock private xyz.hustlytasker.tenant.quota.ProfileQuotaPort profileQuotaPort;
+
     @InjectMocks
     private WorkspaceInvitationServiceImpl service;
 

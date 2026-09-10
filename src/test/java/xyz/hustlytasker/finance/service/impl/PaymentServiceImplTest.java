@@ -57,13 +57,15 @@ class PaymentServiceImplTest {
     @Mock private PaymentRepository paymentRepository;
     @Mock private InvoiceRepository invoiceRepository;
     @Mock private AuditLogService auditLogService;
+    // F17 F: recordPayment/deletePayment giờ đi qua khoá ghi theo gói — mock trả null = cho qua.
+    @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
 
     private PaymentServiceImpl service;
 
     @BeforeEach
     void setUp() {
         Clock clock = Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneId.systemDefault());
-        service = new PaymentServiceImpl(workspaceAccessService, financeProfileResolver, clientRepository,
+        service = new PaymentServiceImpl(workspaceAccessService, financeProfileResolver, entitlementsService, clientRepository,
                 paymentRepository, invoiceRepository, auditLogService, clock);
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);

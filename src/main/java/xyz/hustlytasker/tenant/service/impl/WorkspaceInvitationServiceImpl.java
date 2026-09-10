@@ -1,5 +1,6 @@
 package xyz.hustlytasker.tenant.service.impl;
 
+import xyz.hustlytasker.tenant.quota.ProfileQuotaPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
@@ -66,6 +67,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
      */
     private final NotificationEmailGate notificationEmailGate;
     private final InvitationLazyExpiryWriter invitationLazyExpiryWriter;
+    private final ProfileQuotaPort profileQuotaPort;
 
     @Override
     @Transactional
@@ -87,6 +89,10 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         if (request.getRole() == WorkspaceRole.ADMIN) {
             profileAccessService.verifyAccess(callerId, workspace.getProfileId(), ProfileRole.OWNER);
         }
+
+        // F17 F: mời là đường GHI (tạo WorkspaceInvitation, gửi thư) — khoá theo gói. Ghế được TIÊU ở acceptInvitation
+        // (assertCanAddSeat), không phải ở đây — hai ô khác nhau của bảng rule × path.
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
 
         // Bước 4: rate limit caller — 40 lời mời/giờ, không giới hạn theo 1 workspace cụ thể.
         if (!rateLimitService.isInviteCallerAllowed(callerId)) {
@@ -338,6 +344,11 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         boolean callerIsClient = profileAccessRepository.findByUserIdAndProfileId(callerId, workspace.getProfileId())
                 .map(pa -> pa.getRole() == ProfileRole.CLIENT)
                 .orElse(false);
+        // F17 E: ghế được TIÊU ở đây (legacy checkSeatCap: "chỗ ghế được tiêu, không chỉ chỗ mời"). Một người đã có
+        // ProfileAccess trên profile này không tiêu thêm ghế (ghế = User duy nhất toàn pool); CLIENT không ăn ghế.
+        if (!callerIsClient && profileAccessRepository.findByUserIdAndProfileId(callerId, workspace.getProfileId()).isEmpty()) {
+            profileQuotaPort.assertCanAddSeat(workspace.getProfileId());
+        }
         if (callerIsClient) {
             throw new AppException(ErrorCode.INVITATION_TARGET_IS_CLIENT);
         }

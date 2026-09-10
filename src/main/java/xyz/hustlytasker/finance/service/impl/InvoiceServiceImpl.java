@@ -1,5 +1,7 @@
 package xyz.hustlytasker.finance.service.impl;
 
+import xyz.hustlytasker.billing.service.QuotaService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -76,6 +78,8 @@ public class InvoiceServiceImpl implements InvoiceService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final EntityManager entityManager;
+    private final EntitlementsService entitlementsService;
+    private final QuotaService quotaService;
 
     @Override
     public List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId) {
@@ -133,6 +137,10 @@ public class InvoiceServiceImpl implements InvoiceService {
         rejectIfAnyAlreadyInvoiced(request.getTaskIds());
 
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        // F17 E: khoá ghi theo gói, tính năng INVOICING, trần hoá đơn/tháng (Studio 5 — hàng tiêu thụ duy nhất, D4a).
+        entitlementsService.assertWriteAllowed(profileId);
+        entitlementsService.requireFeature(profileId, "INVOICING");
+        quotaService.assertCanIssueInvoice(profileId);
         BillingProfile billingProfile = billingProfileRepository
                 .findByIdAndProfileId(request.getBillingProfileId(), profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.FINANCE_BILLING_PROFILE_NOT_FOUND));
@@ -229,6 +237,9 @@ public class InvoiceServiceImpl implements InvoiceService {
     @Transactional
     public InvoiceResponse voidInvoice(String callerUserId, String workspaceId, String invoiceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // F17 F: void là đường GHI lên sổ tiền — khoá theo gói (ô "voidInvoice" của bảng rule × path). Đặt TRƯỚC
+        // advisory lock và entityManager.clear() để không chen vào điệu re-read có chủ ý bên dưới.
+        entitlementsService.assertWriteAllowed(financeProfileResolver.resolveProfileId(workspaceId));
 
         // Fast pre-check TRƯỚC khi khoá — cùng khuôn PayrollBonusServiceImpl.calculate's msg#14-15.
         Invoice fastCheckInvoice = loadInvoiceOrThrow(invoiceId, workspaceId);

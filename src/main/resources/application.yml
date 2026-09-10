@@ -32,6 +32,40 @@ app:
       bucket: ${MEDIA_R2_BUCKET:hustly-public}
       public-base-url: ${MEDIA_R2_PUBLIC_BASE_URL:}
 
+  # --- F17 · Subscription & payment (Giai đoạn B, 2026-09-09) ---
+  billing:
+    # true  -> FakePaymentGateway (C1). MẶC ĐỊNH true — khác app.review.mock có chủ ý: adapter Paddle thật
+    #          chỉ tồn tại sau khi tài khoản Paddle được duyệt (C2); trước đó KHÔNG môi trường nào được gọi ra
+    #          mạng, kể cả CI. Production đặt BILLING_MOCK=false cùng lúc với PADDLE_*.
+    mock: ${BILLING_MOCK:true}
+    # CÔNG TẮC TỔNG (chép từ legacy BILLING_ENFORCEMENT_START): rỗng / chưa tới mốc ⇒ mọi gate CHO QUA, chỉ
+    # trả cờ cho UI hiện banner. ISO-8601 local (2026-11-01T00:00:00). Gõ sai ⇒ fail-open + log ERROR.
+    enforcement-start: ${BILLING_ENFORCEMENT_START:}
+    # D6: hết hiệu lực ⇒ chỉ-đọc ngần này ngày rồi mới LOCKED.
+    grace-days: ${BILLING_GRACE_DAYS:30}
+    paddle:
+      environment: ${PADDLE_ENVIRONMENT:sandbox}
+      api-key: ${PADDLE_API_KEY:}
+      webhook-secret: ${PADDLE_WEBHOOK_SECRET:}
+      webhook-tolerance-seconds: ${PADDLE_WEBHOOK_TOLERANCE_SECONDS:300}
+      # D10 (1): sweep đối soát chạy trên scheduler pool = 1 (H20) và GỌI MẠNG — timeout cứng, bỏ lượt.
+      reconciliation-timeout-seconds: ${PADDLE_RECONCILIATION_TIMEOUT_SECONDS:5}
+      # C2: timeout cho lệnh gọi NẰM TRONG request người dùng (checkout/huỷ/đổi gói/portal) — bỏ lượt ở đây
+      # nghĩa là người dùng không mua được, nên dài hơn timeout đối soát.
+      api-timeout-seconds: ${PADDLE_API_TIMEOUT_SECONDS:10}
+      # Rỗng ⇒ suy ra từ environment (sandbox-api.paddle.com / api.paddle.com). Chỉ đặt khi ghi hình/test.
+      api-base-url: ${PADDLE_API_BASE_URL:}
+      # Trang FE nhúng Paddle.js; Paddle trả về chính url này + "?_ptxn=txn_…" làm link checkout.
+      checkout-url: ${PADDLE_CHECKOUT_URL:}
+      # Id giá KHÔNG còn ở đây từ 2026-09-10 (V20): chúng nằm trong bảng Plan và admin đổi được lúc chạy
+      # qua PUT /api/v1/admin/billing/plans/{code}/prices. Env chỉ giữ credential. Số tiền thì hệ thống ĐỌC
+      # VỀ từ Paddle (lúc lưu id + webhook price.updated) — không có đường nào cho phép gõ tay số tiền.
+    # Sweep (a) của BillingJanitor (cron #13, mỗi giờ :35): phát lại webhook thanh toán chưa xử lý, cửa sổ 1h..7d.
+    webhook:
+      reenqueue-min-age-hours: ${BILLING_WEBHOOK_REENQUEUE_MIN_AGE_HOURS:1}
+      reenqueue-max-age-days: ${BILLING_WEBHOOK_REENQUEUE_MAX_AGE_DAYS:7}
+      dead-letter-log-limit: ${BILLING_WEBHOOK_DEAD_LETTER_LOG_LIMIT:20}
+
   jwt:
     # KHÔNG đặt default ở đây: mọi profile phải tự cung cấp JWT_SECRET của riêng mình
     # (xem application-local.yml cho dev). Một default dùng chung, đã commit vào git,

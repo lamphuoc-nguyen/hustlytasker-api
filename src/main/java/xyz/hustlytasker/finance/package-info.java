@@ -48,6 +48,8 @@
                 "portal::invoice",
                 "portal::pdf",
                 "auth::service",
+                // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
+                "billing::service",
                 "common::entity",
                 "common::exception",
                 "common::dto-response",

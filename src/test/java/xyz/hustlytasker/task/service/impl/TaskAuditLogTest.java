@@ -87,6 +87,9 @@ class TaskAuditLogTest {
     // gọi createTask/assignTask/createTaskBatch NPE ngay ở nhánh không-deadline.
     @Mock private Clock clock;
 
+    // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+
     @InjectMocks
     private TaskServiceImpl taskService;
 

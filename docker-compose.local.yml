@@ -34,6 +34,12 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: hustlytasker-local-api
+    # F17 H22 (2026-09-10): nạp .env vào container. Trước đó file này KHÔNG có env_file, nên mọi khoá
+    # PADDLE_* / BILLING_* trong .env không tới được app — chạy sandbox sẽ im lặng dùng FakePaymentGateway.
+    # Khối `environment:` bên dưới vẫn THẮNG (Compose ưu tiên environment hơn env_file), nên cấu hình DB/
+    # Redis/JWT của local không bị .env của môi trường khác đè lên.
+    env_file:
+      - .env
     environment:
       SPRING_PROFILES_ACTIVE: local
       POSTGRES_DB: hustlytasker

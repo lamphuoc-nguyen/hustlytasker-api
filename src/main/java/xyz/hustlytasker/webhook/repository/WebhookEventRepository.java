@@ -1,4 +1,4 @@
-package xyz.hustlytasker.review.repository;
+package xyz.hustlytasker.webhook.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -6,7 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.review.entity.WebhookEvent;
+import xyz.hustlytasker.webhook.entity.WebhookEvent;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -44,8 +44,13 @@ public interface WebhookEventRepository extends JpaRepository<WebhookEvent, Stri
      * Đóng dấu đã xử lý (#49). Điều kiện {@code processedAt IS NULL} biến nó thành CAS: hai luồng
      * cùng xử lý một sự kiện thì chỉ một cái nhận được {@code 1}.
      */
+    // F17 F (2026-09-09): flushAutomatically = true là BẮT BUỘC, không phải tuỳ chọn. clearAutomatically vứt cả action
+    // queue của persistence context; không flush trước thì mọi save() chưa flush của handler (PlanSubscription
+    // ACTIVE, SubscriptionEvent, GatewayTransaction) biến mất IM LẶNG trong khi dòng sổ vẫn được đóng dấu processedAt
+    // — webhook "đã xử lý" mà thuê bao không đổi. BillingLifecycleIntegrationTest bắt được (6/18 đỏ); review
+    // đã né bằng saveAndFlush tại chỗ (ReviewPipelineServiceImpl:293), nhưng bẫy phải đóng ở đây, một lần cho mọi provider.
     @Transactional
-    @Modifying(clearAutomatically = true)
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("UPDATE WebhookEvent e SET e.processedAt = :processedAt WHERE e.id = :id AND e.processedAt IS NULL")
     int markProcessed(@Param("id") String id, @Param("processedAt") LocalDateTime processedAt);
 

@@ -45,10 +45,25 @@ public final class NotificationBypassConfig {
     private static final Map<NotificationType, Bypass> TABLE = new EnumMap<>(NotificationType.class);
 
     static {
+        // F17 D9 (2026-09-09): hai loại thanh toán vượt CẢ HAI — "thẻ của bạn bị từ chối" bị giữ tới 8h sáng hay
+        // gộp vào digest cuối ngày là đúng loại lỗi "một quy tắc áp ở đường này, hở ở đường kia".
         for (NotificationType type : Set.of(NotificationType.TASK_OVERDUE,
-                NotificationType.TASK_DEADLINE_APPROACHING)) {
+                NotificationType.TASK_DEADLINE_APPROACHING,
+                NotificationType.BILLING_TRIAL_ENDING, NotificationType.BILLING_PAYMENT_FAILED)) {
             TABLE.put(type, Bypass.BOTH);
         }
+    }
+
+    /**
+     * F17 D9 (2026-09-09): loại nào gửi email KHÔNG kèm link huỷ đăng ký. Một thư "thẻ của bạn bị từ chối" mà
+     * huỷ đăng ký được là một ca hỗ trợ, không phải một tính năng. Tách khỏi {@link Bypass} để không đổi hình
+     * dạng record mà 5 call site đang dùng.
+     */
+    private static final Set<NotificationType> NO_UNSUBSCRIBE_LINK = Set.of(
+            NotificationType.BILLING_TRIAL_ENDING, NotificationType.BILLING_PAYMENT_FAILED);
+
+    public static boolean omitsUnsubscribeLink(NotificationType type) {
+        return type != null && NO_UNSUBSCRIBE_LINK.contains(type);
     }
 
     public static Bypass of(NotificationType type) {

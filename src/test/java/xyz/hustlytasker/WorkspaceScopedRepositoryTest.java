@@ -8,9 +8,12 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
+import xyz.hustlytasker.common.entity.ProfileScopedEntity;
 import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
+import xyz.hustlytasker.common.repository.CrossProfileQuery;
 import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 
+import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
@@ -43,6 +46,14 @@ import static org.junit.jupiter.api.Assertions.fail;
  * <p><b>Cố ý KHÔNG kiểm</b> single-entity lookup ({@code Optional<T>}/{@code T}, gồm cả
  * {@code findById} kế thừa) — đó là bề mặt rủi ro khác (rò 1 row đã biết ID) và codebase này đã có
  * pattern riêng, tested (probe pattern IDOR + {@code loadTaskForCaller}), không cần cơ chế này.
+ *
+ * <h2>Trục thứ hai — {@code profileId} (F17 D13, 2026-09-09)</h2>
+ * Cùng cơ chế, cùng file, cho entity implement {@link ProfileScopedEntity} với từ khoá {@code profileId} và
+ * escape hatch {@link CrossProfileQuery}. Sinh ra vì thuê bao (F17) gắn vào {@code Profile}, không có cột
+ * {@code workspaceId}, nên nằm hoàn toàn ngoài tấm lưới trục thứ nhất. Hiện chỉ entity của module
+ * {@code billing} khai trục này; bật cho 5 entity đã ship ({@code Client}, {@code BillingProfile},
+ * {@code BonusConfig}, {@code ClientShareLink}, {@code ProfileAccess}) là task riêng ở {@code OPEN_ITEMS.md} §2 —
+ * gần như chắc chắn làm test đỏ ngay lần đầu, đó là mục đích, và nó không được chặn F17.
  */
 class WorkspaceScopedRepositoryTest {
 
@@ -53,8 +64,20 @@ class WorkspaceScopedRepositoryTest {
 
     @Test
     void everyMultiRowQueryOnAWorkspaceScopedEntityFiltersByWorkspaceIdOrIsJustified() throws ClassNotFoundException {
-        List<String> violations = new ArrayList<>();
+        assertAxisIsScoped(WorkspaceScopedEntity.class, "workspaceid", CrossWorkspaceQuery.class,
+                "workspaceId", "@CrossWorkspaceQuery", "xuyên workspace");
+    }
 
+    @Test
+    void everyMultiRowQueryOnAProfileScopedEntityFiltersByProfileIdOrIsJustified() throws ClassNotFoundException {
+        assertAxisIsScoped(ProfileScopedEntity.class, "profileid", CrossProfileQuery.class,
+                "profileId", "@CrossProfileQuery", "xuyên profile");
+    }
+
+    private static void assertAxisIsScoped(Class<?> markerInterface, String keywordLowerCase,
+                                           Class<? extends Annotation> escapeHatch, String columnLabel,
+                                           String escapeHatchLabel, String leakLabel) throws ClassNotFoundException {
+        List<String> violations = new ArrayList<>();
         // isCandidateComponent mặc định loại BỎ interface (chỉ nhận concrete class) — mọi repository
         // Spring Data ở đây đều là interface, nên phải override để nó không âm thầm quét-rỗng-rồi-xanh.
         ClassPathScanningCandidateComponentProvider scanner = new ClassPathScanningCandidateComponentProvider(false) {
@@ -64,48 +87,42 @@ class WorkspaceScopedRepositoryTest {
             }
         };
         scanner.addIncludeFilter(new AnnotationTypeFilter(Repository.class));
-
         for (var candidate : scanner.findCandidateComponents("xyz.hustlytasker")) {
             Class<?> repositoryInterface = Class.forName(candidate.getBeanClassName());
             if (!JpaRepository.class.isAssignableFrom(repositoryInterface)) {
                 continue;
             }
-
             Class<?> entityType = resolveEntityType(repositoryInterface);
-            if (entityType == null || !WorkspaceScopedEntity.class.isAssignableFrom(entityType)) {
+            if (entityType == null || !markerInterface.isAssignableFrom(entityType)) {
                 continue;
             }
-
             for (Method method : repositoryInterface.getDeclaredMethods()) {
-                if (method.isAnnotationPresent(CrossWorkspaceQuery.class)) {
+                if (method.isAnnotationPresent(escapeHatch)) {
                     continue;
                 }
-
                 Query queryAnnotation = method.getAnnotation(Query.class);
                 String queryText = queryAnnotation != null ? queryAnnotation.value() : "";
                 boolean isModifying = method.isAnnotationPresent(Modifying.class);
                 boolean returnsMultipleRows = Iterable.class.isAssignableFrom(method.getReturnType())
                         || Stream.class.isAssignableFrom(method.getReturnType());
                 boolean isIdScopedSingleRowWrite = isModifying && ID_SCOPED_MODIFYING.matcher(queryText).find();
-
                 boolean mustBeScoped = returnsMultipleRows || (isModifying && !isIdScopedSingleRowWrite);
                 if (!mustBeScoped) {
                     continue;
                 }
-
-                boolean scopedByName = method.getName().toLowerCase().contains("workspaceid");
-                boolean scopedByQuery = queryText.toLowerCase().contains("workspaceid");
+                boolean scopedByName = method.getName().toLowerCase().contains(keywordLowerCase);
+                boolean scopedByQuery = queryText.toLowerCase().contains(keywordLowerCase);
                 if (!scopedByName && !scopedByQuery) {
                     violations.add(repositoryInterface.getSimpleName() + "." + method.getName()
                             + "() — trả về nhiều dòng của " + entityType.getSimpleName()
-                            + " mà không lọc workspaceId, và không có @CrossWorkspaceQuery giải thích lý do");
+                            + " mà không lọc " + columnLabel + ", và không có " + escapeHatchLabel
+                            + " giải thích lý do");
                 }
             }
         }
-
         if (!violations.isEmpty()) {
-            fail("Query có thể rò dữ liệu xuyên workspace (thêm điều kiện workspaceId, hoặc đánh dấu "
-                    + "@CrossWorkspaceQuery(\"lý do\") nếu cố ý):\n  - "
+            fail("Query có thể rò dữ liệu " + leakLabel + " (thêm điều kiện " + columnLabel + ", hoặc đánh dấu "
+                    + escapeHatchLabel + "(\"lý do\") nếu cố ý):\n  - "
                     + String.join("\n  - ", violations));
         }
     }

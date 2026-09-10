@@ -280,10 +280,24 @@ class PortalInvoicePdfIntegrationTest {
 
         org.junit.jupiter.api.Assertions.assertEquals("%PDF-",
                 new String(pdf, 0, 5, java.nio.charset.StandardCharsets.US_ASCII));
-        // Tờ đầy đủ (có dòng + khối ngân hàng) phải NẶNG HƠN hẳn tờ rỗng — nếu renderer lặng lẽ bỏ qua
-        // items hoặc billing thì kích thước tụt về mức tờ rỗng và test này đỏ.
-        org.junit.jupiter.api.Assertions.assertTrue(pdf.length > 1500,
-                "PDF đầy đủ chỉ " + pdf.length + " byte — nhiều khả năng thiếu dòng hoặc khối ngân hàng");
+        // Đọc lại CHỮ trên tờ PDF và đối chiếu từng khối — nếu renderer lặng lẽ bỏ qua items hoặc
+        // billing thì khối tương ứng biến mất và test này đỏ.
+        //
+        // ⚠️ Bản đầu (2026-08-28) đo bằng kích thước byte (`> 1500`) và đỏ trên CI 2026-09-09 dù PDF
+        // đúng: tờ đầy đủ chỉ nặng ~1506 byte (tờ rỗng ~1264), và stream nội dung nén Flate lệch vài
+        // byte theo ngày phát hành / timestamp — hôm đó ra đúng 1500. Kích thước không phải bằng
+        // chứng về bố cục; chữ mới là.
+        String text = new com.lowagie.text.pdf.parser.PdfTextExtractor(
+                new com.lowagie.text.pdf.PdfReader(pdf)).getTextFromPage(1);
+        for (String expected : new String[]{
+                "INVOICE", "INV-2026-273", "BILL TO",
+                "DESCRIPTION", "Production services [Ronda]", "$45.00",
+                "Subtotal", "Total Due",
+                "PAYMENT INFORMATION", "DOAN VAN NHAT HUY", "Vietcombank", "1062074096", "BFTVVNVX",
+                "289 Ton Duc Thang, Hoi An"}) {
+            org.junit.jupiter.api.Assertions.assertTrue(text.contains(expected),
+                    "PDF đầy đủ thiếu \"" + expected + "\" — chữ đọc được: " + text.replace('\n', '|'));
+        }
     }
 
     // ---- msg#50/#54: audit share_link.invoice_downloaded ------------------------------------------

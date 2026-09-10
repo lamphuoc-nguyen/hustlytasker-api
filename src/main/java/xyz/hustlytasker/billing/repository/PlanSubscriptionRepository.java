@@ -1,0 +1,59 @@
+package xyz.hustlytasker.billing.repository;
+
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+import xyz.hustlytasker.billing.entity.PlanSubscription;
+import xyz.hustlytasker.billing.entity.SubscriptionStatus;
+import xyz.hustlytasker.common.repository.CrossProfileQuery;
+
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Trục tenant là {@code profileId} (D13): mọi query nhiều dòng ở đây hoặc lọc theo profile, hoặc mang
+ * {@link CrossProfileQuery} vì nó là sweep toàn hệ thống — đúng hai loại, không có loại thứ ba.
+ */
+@Repository
+public interface PlanSubscriptionRepository extends JpaRepository<PlanSubscription, String> {
+
+    /** H24: các thuê bao đã tới mốc thôi giữ quyền gói cũ — cron (b) dọn, không chờ webhook. */
+    @CrossProfileQuery("Cron (b) của BillingJanitor quét TOÀN HỆ THỐNG theo mốc effectivePlanFrom để cắt quyền "
+            + "gói cũ sau một lượt xuống gói (H24) — không có profile nào để lọc theo, và cũng không được lọc: "
+            + "bỏ sót một thuê bao nghĩa là khách đó giữ quyền gói cao vĩnh viễn mà không trả tiền.")
+    List<PlanSubscription> findByEffectivePlanFromBefore(LocalDateTime now);
+
+
+    Optional<PlanSubscription> findByOwnerProfileId(String ownerProfileId);
+
+    Optional<PlanSubscription> findByPaddleSubscriptionId(String paddleSubscriptionId);
+
+    /**
+     * Gói mà một profile ĐANG DÙNG — đi qua pool (Q-A2-3), nên profile sở hữu lẫn profile thành viên đều ra
+     * cùng một câu. Đây là câu mà mọi gate ở Giai đoạn E gọi; {@code findByOwnerProfileId} chỉ dành cho luồng
+     * quản trị gói (checkout, huỷ, gắn thành viên) — thao tác chỉ chủ gói mới được làm.
+     */
+    @Query("SELECT s FROM PlanSubscription s, PlanSubscriptionMember m "
+            + "WHERE m.subscriptionId = s.id AND m.profileId = :profileId")
+    Optional<PlanSubscription> findByMemberProfileId(@Param("profileId") String profileId);
+
+    // ---- Sweep / cron (Giai đoạn D) — toàn hệ thống, có chủ ý ------------------------------------
+
+    @CrossProfileQuery("Cron hết hạn dùng thử quét TOÀN HỆ THỐNG theo (status, trialEndsAt) — không có "
+            + "profile nào là chủ của một lượt quét; kết quả chỉ được dùng để chuyển trạng thái, không trả ra API.")
+    List<PlanSubscription> findByStatusAndTrialEndsAtBefore(SubscriptionStatus status, LocalDateTime before,
+                                                             Pageable pageable);
+
+    @CrossProfileQuery("Cron hết kỳ / hết GRACE quét TOÀN HỆ THỐNG theo (status, currentPeriodEnd) — cùng lý do "
+            + "với findByStatusAndTrialEndsAtBefore.")
+    List<PlanSubscription> findByStatusInAndCurrentPeriodEndBefore(Collection<SubscriptionStatus> statuses,
+                                                                    LocalDateTime before, Pageable pageable);
+
+    @CrossProfileQuery("Sweep đối soát D8 so MỌI thuê bao có id bên Paddle với Paddle — toàn hệ thống, chỉ ghi "
+            + "WARN, không trả ra API và không tự sửa.")
+    List<PlanSubscription> findByPaddleSubscriptionIdIsNotNull(Pageable pageable);
+}
