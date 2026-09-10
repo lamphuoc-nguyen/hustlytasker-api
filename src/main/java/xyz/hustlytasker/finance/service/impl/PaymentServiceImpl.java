@@ -40,6 +40,8 @@ public class PaymentServiceImpl implements PaymentService {
 
     private final WorkspaceAccessService workspaceAccessService;
     private final FinanceProfileResolver financeProfileResolver;
+    // F17 F: ghi/xoá Payment là đường ghi lên sổ tiền — bảng rule × path hàng "ghi Payment".
+    private final xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     private final ClientRepository clientRepository;
     private final PaymentRepository paymentRepository;
     private final InvoiceRepository invoiceRepository;
@@ -57,6 +59,8 @@ public class PaymentServiceImpl implements PaymentService {
         }
 
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        // F17 F: khoá ghi theo gói.
+        entitlementsService.assertWriteAllowed(profileId);
         Client client = clientRepository.findByIdAndStatusAndProfileId(request.getClientId(), "ACTIVE", profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.FINANCE_CLIENT_NOT_FOUND));
 
@@ -104,6 +108,9 @@ public class PaymentServiceImpl implements PaymentService {
     @Override
     public void deletePayment(String callerUserId, String workspaceId, String paymentId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // F17 F: khoá ghi theo gói — phải đứng TRƯỚC delete() vì method này không có @Transactional (xem bên dưới).
+        String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        entitlementsService.assertWriteAllowed(profileId);
         Payment payment = paymentRepository.findByIdAndWorkspaceId(paymentId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.FINANCE_PAYMENT_NOT_FOUND));
         // D8 — KHÔNG đảo ngược một status PAID mà payment này có thể đã gây ra; không có cơ sở diagram
@@ -119,7 +126,7 @@ public class PaymentServiceImpl implements PaymentService {
             // @Transactional, nên delete() ở trên đã commit xong rồi — để ném ở đây không rollback được
             // gì cả, chỉ trả 500 cho một thao tác đã thành công. ⚠️ Nghĩa là đây là một trong ba chỗ
             // luật không bảo vệ được; muốn an toàn thật phải kéo method vào @Transactional trước.
-            auditLogService.record(workspaceId, financeProfileResolver.resolveProfileId(workspaceId),
+            auditLogService.record(workspaceId, profileId,
                     callerUserId, "finance.payment_deleted", "Payment", paymentId);
         } catch (RuntimeException e) {
             log.warn("finance.payment.delete_audit_write_failed paymentId={}", paymentId, e);

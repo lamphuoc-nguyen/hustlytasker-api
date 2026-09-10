@@ -72,7 +72,8 @@ public class BillingJanitor {
 
     // ---- (a) --------------------------------------------------------------------------------------------
 
-    void reenqueueUnprocessedWebhooks(LocalDateTime now) {
+    /** Public để test Giai đoạn F gọi từng bước với `now` tiêm được (khuôn ReviewUploadJanitor). */
+    public void reenqueueUnprocessedWebhooks(LocalDateTime now) {
         BillingProperties.Webhook config = properties.getWebhook();
         LocalDateTime notAfter = now.minusHours(config.getReenqueueMinAgeHours());
         LocalDateTime notBefore = now.minusDays(config.getReenqueueMaxAgeDays());
@@ -103,7 +104,7 @@ public class BillingJanitor {
 
     // ---- (b) --------------------------------------------------------------------------------------------
 
-    void expireByTime(LocalDateTime now) {
+    public void expireByTime(LocalDateTime now) {
         int graceDays = properties.getGraceDays();
         // Hết dùng thử.
         for (PlanSubscription s : subscriptionRepository.findByStatusAndTrialEndsAtBefore(
@@ -157,7 +158,7 @@ public class BillingJanitor {
 
     // ---- (c) --------------------------------------------------------------------------------------------
 
-    void reconcileWithGateway() {
+    public void reconcileWithGateway() {
         List<PlanSubscription> withGatewayId = subscriptionRepository
                 .findByPaddleSubscriptionIdIsNotNull(PageRequest.of(0, RECONCILE_BATCH));
         int mismatches = 0;

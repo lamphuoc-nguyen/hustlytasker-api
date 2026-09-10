@@ -203,6 +203,8 @@ public class ClientServiceImpl implements ClientService {
         // D9 — cùng thứ tự IDOR.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        // F17 F: khôi phục là đường GHI — khoá theo gói (ô "restore client" của bảng rule × path).
+        entitlementsService.assertWriteAllowed(profileId);
 
         Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
@@ -426,6 +428,8 @@ public class ClientServiceImpl implements ClientService {
         // Cùng thứ tự IDOR đã lập cho mọi method khác của module này.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        // F17 F: khoá ghi theo gói (ô "move client").
+        entitlementsService.assertWriteAllowed(profileId);
 
         Integer newParentId = request.getParentId();
 
@@ -494,6 +498,8 @@ public class ClientServiceImpl implements ClientService {
     public List<ClientResponse> reorderClients(String callerUserId, String workspaceId, List<Integer> orderedIds) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        // F17 F: khoá ghi theo gói (ô "reorder client").
+        entitlementsService.assertWriteAllowed(profileId);
 
         List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS);
 
@@ -526,6 +532,8 @@ public class ClientServiceImpl implements ClientService {
     public ClientResponse swapWithParent(String callerUserId, String workspaceId, Integer clientId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        // F17 F: khoá ghi theo gói (ô "swap with parent").
+        entitlementsService.assertWriteAllowed(profileId);
 
         Client child = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
@@ -591,6 +599,8 @@ public class ClientServiceImpl implements ClientService {
         // Cùng thứ tự IDOR đã lập cho mọi method khác của module này.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        // F17 F: khoá ghi theo gói (ô "rename client").
+        entitlementsService.assertWriteAllowed(profileId);
 
         Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));

@@ -1,0 +1,648 @@
+package xyz.hustlytasker.billing;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.analytics.service.impl.AnalyticsCallerGuard;
+import xyz.hustlytasker.billing.config.BillingProperties;
+import xyz.hustlytasker.billing.entity.BillingInterval;
+import xyz.hustlytasker.billing.entity.PlanCode;
+import xyz.hustlytasker.billing.entity.PlanSubscription;
+import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
+import xyz.hustlytasker.billing.entity.SubscriptionStatus;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionMemberRepository;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
+import xyz.hustlytasker.billing.service.QuotaService;
+import xyz.hustlytasker.billing.service.SubscriptionService;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientTier;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
+import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
+import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
+import xyz.hustlytasker.crm.service.ClientService;
+import xyz.hustlytasker.crm.service.ShareLinkAdminService;
+import xyz.hustlytasker.finance.dto.request.CreateInvoiceRequest;
+import xyz.hustlytasker.finance.dto.request.RecordPaymentRequest;
+import xyz.hustlytasker.finance.entity.Invoice;
+import xyz.hustlytasker.finance.entity.InvoiceStatus;
+import xyz.hustlytasker.finance.repository.InvoiceRepository;
+import xyz.hustlytasker.finance.service.InvoiceService;
+import xyz.hustlytasker.finance.service.PaymentService;
+import xyz.hustlytasker.payroll.service.PayrollBonusService;
+import xyz.hustlytasker.portal.entity.ClientShareLink;
+import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
+import xyz.hustlytasker.portal.service.ClientRequestActionsService;
+import xyz.hustlytasker.portal.util.PortalTokenHasher;
+import xyz.hustlytasker.review.dto.request.CreateCommentRequest;
+import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
+import xyz.hustlytasker.review.dto.request.RestoreReviewItemsRequest;
+import xyz.hustlytasker.review.dto.request.ReviewTrashItemRef;
+import xyz.hustlytasker.review.dto.request.ReviewTrashItemType;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewFolder;
+import xyz.hustlytasker.review.entity.ReviewMediaKind;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.repository.ReviewFolderRepository;
+import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.service.ReviewCommentService;
+import xyz.hustlytasker.review.service.ReviewTrashService;
+import xyz.hustlytasker.review.service.ReviewUploadService;
+import xyz.hustlytasker.review.service.TaskSyncService;
+import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
+import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
+import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
+import xyz.hustlytasker.task.dto.request.SaveHookGraphRequest;
+import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
+import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.request.UpdateProfileSettingsRequest;
+import xyz.hustlytasker.tenant.entity.InvitationStatus;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.ProfileAccess;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.entity.ProfileStatus;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceInvitation;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceInvitationRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.ProfileService;
+import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
+import xyz.hustlytasker.tenant.service.WorkspaceService;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * F17 Giai đoạn F — <b>ghim TỪNG Ô của bảng rule × path</b> (Giai đoạn E, khuôn G2 của F04). Mỗi ô là một cặp
+ * (quy tắc, đường ghi) và một lệnh gọi service THẬT với fixture tối thiểu để tới được guard; assert mã lỗi
+ * BILLING_* CỤ THỂ, nên test chỉ xanh khi đúng guard đó nổ ở đúng chỗ đó — "chặn ở một đường, hở ở đường kia"
+ * là dạng lỗi chiếm 6/12 finding của vòng F02+F03 và chỉ có bảng này bắt được.
+ *
+ * <p>Quy ước fixture: một {@link Tenant} = user OWNER của profile + workspace ACTIVE + WorkspaceMember ADMIN.
+ * Không gói ⇒ LOCKED (1271); EXPIRED trong 30 ngày ⇒ GRACE (1270); STUDIO ACTIVE ⇒ gate tính năng (1272) và
+ * gate trần (1273–1276). Công tắc tổng bật qua setter {@link BillingProperties} và trả lại sau mỗi test.
+ *
+ * <p>Break-it-first (kỷ luật F04/F16): các ô do Giai đoạn F đóng (task assign/unassign/status/restore/raw-footage,
+ * review comment/decision/restore, crm move/rename/reorder/swap/restore, finance void/payment, tenant invite/role/
+ * settings/logo) đã được chạy ĐỎ với {@code git stash} trên {@code src/main} trước khi bật guard — xem checklist F.
+ */
+@SpringBootTest
+@Testcontainers
+class BillingGateRuleByPathIntegrationTest {
+
+    private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
+
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean JavaMailSender javaMailSender;
+
+    @Autowired BillingProperties properties;
+    @Autowired QuotaService quotaService;
+    @Autowired SubscriptionService subscriptionService;
+    @Autowired TaskService taskService;
+    @Autowired ReviewUploadService reviewUploadService;
+    @Autowired ReviewCommentService reviewCommentService;
+    @Autowired TaskSyncService taskSyncService;
+    @Autowired ReviewTrashService reviewTrashService;
+    @Autowired ClientService clientService;
+    @Autowired ShareLinkAdminService shareLinkAdminService;
+    @Autowired InvoiceService invoiceService;
+    @Autowired PaymentService paymentService;
+    @Autowired PayrollBonusService payrollBonusService;
+    @Autowired ClientRequestActionsService clientRequestActionsService;
+    @Autowired AnalyticsCallerGuard analyticsCallerGuard;
+    @Autowired ProfileService profileService;
+    @Autowired WorkspaceService workspaceService;
+    @Autowired WorkspaceInvitationService workspaceInvitationService;
+
+    @Autowired UserRepository userRepository;
+    @Autowired ProfileRepository profileRepository;
+    @Autowired ProfileAccessRepository profileAccessRepository;
+    @Autowired WorkspaceRepository workspaceRepository;
+    @Autowired WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired WorkspaceInvitationRepository workspaceInvitationRepository;
+    @Autowired TaskRepository taskRepository;
+    @Autowired ReviewFolderRepository folderRepository;
+    @Autowired ReviewAssetRepository assetRepository;
+    @Autowired ReviewVersionRepository versionRepository;
+    @Autowired ClientRepository clientRepository;
+    @Autowired ClientShareLinkRepository clientShareLinkRepository;
+    @Autowired InvoiceRepository invoiceRepository;
+    @Autowired PlanSubscriptionRepository subscriptionRepository;
+    @Autowired PlanSubscriptionMemberRepository memberRepository;
+
+    private String originalEnforcement;
+
+    @BeforeEach
+    void enforce() {
+        originalEnforcement = properties.getEnforcementStart();
+        properties.setEnforcementStart(ENFORCED_SINCE);
+    }
+
+    @AfterEach
+    void restore() {
+        properties.setEnforcementStart(originalEnforcement);
+    }
+
+    // =====================================================================================================
+    // Khoá ghi × MỌI đường ghi — LOCKED (không gói) ⇒ 1271
+    // =====================================================================================================
+
+    @Test
+    void writeLockBlocksEveryTaskWritePathWhenLocked() {
+        Tenant t = tenant("rp_task");
+        Task task = newTask(t);
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.createTask", () ->
+                taskService.createTask(o, t.ws(), CreateTaskRequest.builder().title("t").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.createTaskBatch", () ->
+                taskService.createTaskBatch(o, t.ws(), CreateTaskBatchRequest.builder()
+                        .rows(List.of(CreateTaskBatchRequest.Row.builder().title("t").build())).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.updateTask", () ->
+                taskService.updateTask(o, task.getId(), UpdateTaskRequest.builder().title("x").version(0).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.assignTask", () ->
+                taskService.assignTask(o, task.getId(), AssignTaskRequest.builder().assigneeId(o).version(0).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.unassignTask", () ->
+                taskService.unassignTask(o, task.getId(), 0));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.updateTaskStatus", () ->
+                taskService.updateTaskStatus(o, task.getId(), UpdateTaskStatusRequest.builder()
+                        .status(TaskStatusCatalog.IN_PROGRESS).version(0).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.restoreCancelledTask", () ->
+                taskService.restoreCancelledTask(o, task.getId(), 0));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.saveRawFootage", () ->
+                taskService.saveRawFootage(o, task.getId(), SaveHookGraphRequest.builder()
+                        .manualGraph(Map.of("nodes", List.of(Map.of("id", "n1")))).build()));
+    }
+
+    @Test
+    void writeLockBlocksEveryReviewWritePathWhenLocked() {
+        Tenant t = tenant("rp_review");
+        Task task = newTask(t);
+        ReviewFolder folder = newFolder(t);
+        ReviewAsset asset = newAsset(t, folder, task.getId());
+        ReviewVersion version = newVersion(t, asset, 10L);
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.initiateUpload", () ->
+                reviewUploadService.initiateUpload(o, uploadRequest(t, 10L), "k-" + UUID.randomUUID(), false));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.createComment", () ->
+                reviewCommentService.createComment(o, version.getId(), CreateCommentRequest.builder().body("hi").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.approveAndSendToClient", () ->
+                taskSyncService.approveAndSendToClient(o, asset.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.confirmFixDone", () ->
+                taskSyncService.confirmFixDone(o, asset.getId()));
+        ReviewAsset trashed = trash(t, folder, 10L);
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.restoreItems", () ->
+                reviewTrashService.restoreItems(o, restoreRequest(t, trashed)));
+    }
+
+    @Test
+    void writeLockBlocksEveryCrmWritePathWhenLocked() {
+        Tenant t = tenant("rp_crm");
+        Client client = newClient(t, "c");
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.createClient", () ->
+                clientService.createClient(o, t.ws(), CreateClientRequest.builder().name("n").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.moveClient", () ->
+                clientService.moveClient(o, t.ws(), client.getId(), MoveClientRequest.builder().build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.reorderClients", () ->
+                clientService.reorderClients(o, t.ws(), List.of(client.getId())));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.swapWithParent", () ->
+                clientService.swapWithParent(o, t.ws(), client.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.renameClient", () ->
+                clientService.renameClient(o, t.ws(), client.getId(), RenameClientRequest.builder().name("m").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.restoreClient", () ->
+                clientService.restoreClient(o, t.ws(), client.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.createClientShareLink", () ->
+                shareLinkAdminService.createClientShareLink(o, t.ws(), client.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.setClientShareLinkPassphrase", () ->
+                shareLinkAdminService.setClientShareLinkPassphrase(o, t.ws(), "link", "passphrase-1"));
+    }
+
+    @Test
+    void writeLockBlocksEveryFinanceAndPayrollAndPortalWritePathWhenLocked() {
+        Tenant t = tenant("rp_money");
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_LOCKED, "finance.createInvoiceRecord", () ->
+                invoiceService.createInvoiceRecord(o, t.ws(), invoiceRequest(1)));
+        assertBilling(ErrorCode.BILLING_LOCKED, "finance.voidInvoice", () ->
+                invoiceService.voidInvoice(o, t.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "finance.recordPayment", () ->
+                paymentService.recordPayment(o, t.ws(), RecordPaymentRequest.builder().clientId(1).amount(BigDecimal.ONE).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "finance.deletePayment", () ->
+                paymentService.deletePayment(o, t.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.calculate", () ->
+                payrollBonusService.calculate(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "portal.accept", () ->
+                clientRequestActionsService.accept(o, t.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "analytics.callerIsClient", () ->
+                analyticsCallerGuard.callerIsClient(o, t.profile.getId()));
+    }
+
+    @Test
+    void writeLockBlocksEveryTenantWritePathWhenLocked() {
+        Tenant t = tenant("rp_tenant");
+        String o = t.owner.getId();
+        User other = newUser("rp_tenant_other");
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.createWorkspace", () ->
+                profileService.createWorkspace(o, t.profile.getId(), CreateWorkspaceRequest.builder().name("w").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.inviteToWorkspace", () ->
+                workspaceInvitationService.inviteToWorkspace(o, t.ws(), InviteToWorkspaceRequest.builder()
+                        .usernameOrEmail(other.getEmail()).role(WorkspaceRole.MEMBER).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.changeMemberRole", () ->
+                workspaceService.changeMemberRole(o, t.ws(), o, WorkspaceRole.MEMBER));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.toggleMarketplace(open)", () ->
+                workspaceService.toggleMarketplace(o, t.ws(), true));
+        UpdateProfileSettingsRequest settings = new UpdateProfileSettingsRequest();
+        settings.setName("Đổi tên");
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.updateProfileSettings", () ->
+                profileService.updateProfileSettings(o, t.profile.getId(), settings));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.updateProfileLogo", () ->
+                profileService.updateProfileLogo(o, t.profile.getId(),
+                        new MockMultipartFile("file", "logo.png", "image/png", new byte[]{(byte) 0x89, 'P', 'N', 'G'})));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.updateProfileBanner", () ->
+                profileService.updateProfileBanner(o, t.profile.getId(),
+                        new MockMultipartFile("file", "banner.png", "image/png", new byte[]{(byte) 0x89, 'P', 'N', 'G'})));
+        // Gỡ người / huỷ lời mời cố ý KHÔNG bị khoá — hạ cấp, giải phóng ghế (ghi ở bảng rule × path).
+        assertNotBilling("tenant.removeMember", () -> workspaceService.removeMember(o, t.ws(), other.getId()));
+    }
+
+    // =====================================================================================================
+    // GRACE — chỉ-đọc (1270), vẫn thấy tính năng — một đường đại diện mỗi module
+    // =====================================================================================================
+
+    @Test
+    void graceIsReadOnlyOnOneRepresentativePathPerModule() {
+        Tenant t = tenant("rp_grace");
+        seed(t.profile, PlanCode.AGENCY, SubscriptionStatus.EXPIRED, LocalDateTime.now().minusDays(1));
+        Task task = newTask(t);
+        Client client = newClient(t, "g");
+        ReviewFolder folder = newFolder(t);
+        ReviewVersion version = newVersion(t, newAsset(t, folder, task.getId()), 1L);
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.createTask", () ->
+                taskService.createTask(o, t.ws(), CreateTaskRequest.builder().title("t").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.assignTask", () ->
+                taskService.assignTask(o, task.getId(), AssignTaskRequest.builder().assigneeId(o).version(0).build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "review.initiateUpload", () ->
+                reviewUploadService.initiateUpload(o, uploadRequest(t, 1L), "k-" + UUID.randomUUID(), false));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "review.createComment", () ->
+                reviewCommentService.createComment(o, version.getId(), CreateCommentRequest.builder().body("hi").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "review.restoreItems", () ->
+                reviewTrashService.restoreItems(o, restoreRequest(t, trash(t, folder, 1L))));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "crm.renameClient", () ->
+                clientService.renameClient(o, t.ws(), client.getId(), RenameClientRequest.builder().name("m").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "finance.recordPayment", () ->
+                paymentService.recordPayment(o, t.ws(), RecordPaymentRequest.builder().clientId(client.getId()).amount(BigDecimal.ONE).build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.calculate", () -> payrollBonusService.calculate(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.accept", () ->
+                clientRequestActionsService.accept(o, t.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.createWorkspace", () ->
+                profileService.createWorkspace(o, t.profile.getId(), CreateWorkspaceRequest.builder().name("w").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.changeMemberRole", () ->
+                workspaceService.changeMemberRole(o, t.ws(), o, WorkspaceRole.MEMBER));
+        // D6: GRACE vẫn THẤY tính năng gói cũ — gate tính năng đơn thuần (không phải gate ghi) cho qua.
+        assertFalse(analyticsCallerGuard.callerIsClient(o, t.profile.getId()), "ANALYTICS của Agency vẫn xem được khi GRACE");
+    }
+
+    // =====================================================================================================
+    // Tính năng theo gói — STUDIO ACTIVE thiếu 5 tính năng Agency ⇒ 1272; có VELOX/MARKETPLACE_PUBLISH/… ⇒ qua
+    // =====================================================================================================
+
+    @Test
+    void featureGatesFollowThePlanOnStudio() {
+        Tenant t = tenant("rp_feature");
+        seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "portal.accept × CLIENT_INTAKE", () ->
+                clientRequestActionsService.accept(o, t.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics × ANALYTICS", () ->
+                analyticsCallerGuard.callerIsClient(o, t.profile.getId()));
+        // Studio CÓ các tính năng này — guard phải cho qua (lỗi sau đó, nếu có, không phải BILLING_*).
+        assertNotBilling("tenant.toggleMarketplace × MARKETPLACE_PUBLISH", () -> workspaceService.toggleMarketplace(o, t.ws(), true));
+        assertNotBilling("task.createTaskBatch × VELOX", () -> taskService.createTaskBatch(o, t.ws(), CreateTaskBatchRequest.builder()
+                .rows(List.of(CreateTaskBatchRequest.Row.builder().title("velox").build())).build()));
+        assertNotBilling("crm.setClientShareLinkPassphrase × SHARE_LINK_PROTECTION", () ->
+                shareLinkAdminService.setClientShareLinkPassphrase(o, t.ws(), "link", "passphrase-1"));
+        assertNotBilling("payroll.calculate × PAYROLL_FULL", () -> payrollBonusService.calculate(o, t.ws()));
+    }
+
+    // =====================================================================================================
+    // Trần — ghế / dung lượng (kể cả TRIALING và restore) / hoá đơn tháng / khách portal / pool
+    // =====================================================================================================
+
+    @Test
+    void seatCapIsConsumedAtAcceptInvitationNotAtInvite() {
+        Tenant t = tenant("rp_seat");
+        PlanSubscription s = seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        s.setOverrideSeats(1);
+        s.setOverrideNote("1 ghế để test");
+        subscriptionRepository.save(s);
+        User invited = newUser("rp_seat_invited");
+        User invitee = newUser("rp_seat_invitee");
+        // Mời KHÔNG tiêu ghế — phải qua (người được mời khác với người accept bên dưới: UNIQUE (workspace, user, status)).
+        assertNotBilling("tenant.inviteToWorkspace", () -> workspaceInvitationService.inviteToWorkspace(t.owner.getId(), t.ws(),
+                InviteToWorkspaceRequest.builder().usernameOrEmail(invited.getEmail()).role(WorkspaceRole.MEMBER).build()));
+        WorkspaceInvitation inv = workspaceInvitationRepository.save(WorkspaceInvitation.builder()
+                .workspaceId(t.ws()).invitedUserId(invitee.getId()).invitedById(t.owner.getId()).role(WorkspaceRole.MEMBER)
+                .token(UUID.randomUUID().toString()).status(InvitationStatus.PENDING).expiresAt(LocalDateTime.now().plusDays(1)).build());
+        assertBilling(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, "tenant.acceptInvitation × ghế", () ->
+                workspaceInvitationService.acceptInvitation(invitee.getId(), inv.getId()));
+        assertEquals(InvitationStatus.PENDING, workspaceInvitationRepository.findById(inv.getId()).orElseThrow().getStatus(),
+                "CAS ACCEPTED phải rollback cùng transaction khi guard ném");
+        assertTrue(profileAccessRepository.findByUserIdAndProfileId(invitee.getId(), t.profile.getId()).isEmpty());
+        // Người ĐÃ có ghế không tiêu thêm — owner tự nhận lời mời khác vẫn qua guard ghế.
+        assertBilling(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, "quota.assertCanAddSeat", () -> quotaService.assertCanAddSeat(t.profile.getId()));
+    }
+
+    @Test
+    void storageCapCoversUploadTrialCeilingAndTrashRestore() {
+        Tenant t = tenant("rp_storage");
+        PlanSubscription s = seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        ReviewFolder folder = newFolder(t);
+        String o = t.owner.getId();
+
+        // Override 1 byte ⇒ upload 2 byte và khôi phục version 2 byte đều vượt. (@Version: reload trước MỖI lần ghi.)
+        s = subscriptionRepository.findById(s.getId()).orElseThrow();
+        s.setOverrideStorageBytes(1L);
+        s.setOverrideNote("1 byte để test");
+        subscriptionRepository.save(s);
+        assertBilling(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED, "review.initiateUpload × dung lượng", () ->
+                reviewUploadService.initiateUpload(o, uploadRequest(t, 2L), "k-" + UUID.randomUUID(), false));
+        ReviewAsset trashed = trash(t, folder, 2L);
+        assertBilling(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED, "review.restoreItems × dung lượng", () ->
+                reviewTrashService.restoreItems(o, restoreRequest(t, trashed)));
+        assertTrue(assetRepository.findById(trashed.getId()).orElseThrow().getDeletedAt() != null, "chặn TRƯỚC khi gỡ dấu");
+        // Còn chỗ (1 byte) ⇒ khôi phục version 1 byte đi qua guard.
+        assertNotBilling("review.restoreItems trong trần", () -> reviewTrashService.restoreItems(o, restoreRequest(t, trash(t, folder, 1L))));
+
+        // D3.2: TRIALING đọc trần 100 GB thay vì 250 GB của Studio.
+        s = subscriptionRepository.findById(s.getId()).orElseThrow();
+        s.setOverrideStorageBytes(null);
+        s.setOverrideNote(null);
+        s.setStatus(SubscriptionStatus.TRIALING);
+        s.setTrialEndsAt(LocalDateTime.now().plusDays(5));
+        subscriptionRepository.save(s);
+        long overTrial = 100_000_000_001L;
+        assertBilling(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED, "review.initiateUpload × trần TRIALING", () ->
+                reviewUploadService.initiateUpload(o, uploadRequest(t, overTrial), "k-" + UUID.randomUUID(), false));
+        s = subscriptionRepository.findById(s.getId()).orElseThrow();
+        s.setStatus(SubscriptionStatus.ACTIVE);
+        subscriptionRepository.save(s);
+        quotaService.assertCanStore(t.profile.getId(), overTrial); // ACTIVE: cùng số byte nằm trong 250 GB
+    }
+
+    @Test
+    void monthlyInvoiceCapOnStudioIsFive() {
+        Tenant t = tenant("rp_invoice");
+        seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        Client client = newClient(t, "inv");
+        for (int i = 0; i < 4; i++) {
+            newInvoice(t, client, InvoiceStatus.SENT, LocalDateTime.now());
+        }
+        newInvoice(t, client, InvoiceStatus.DRAFT, LocalDateTime.now());              // DRAFT không đếm
+        newInvoice(t, client, InvoiceStatus.SENT, LocalDateTime.now().minusMonths(2)); // tháng khác không đếm
+        assertNotBilling("finance.createInvoiceRecord hoá đơn thứ 5", () ->
+                invoiceService.createInvoiceRecord(t.owner.getId(), t.ws(), invoiceRequest(client.getId())));
+        newInvoice(t, client, InvoiceStatus.SENT, LocalDateTime.now());
+        assertBilling(ErrorCode.BILLING_INVOICE_QUOTA_EXCEEDED, "finance.createInvoiceRecord hoá đơn thứ 6", () ->
+                invoiceService.createInvoiceRecord(t.owner.getId(), t.ws(), invoiceRequest(client.getId())));
+    }
+
+    @Test
+    void portalClientCapOnStudioIsTenDistinctClientsWithALiveLink() {
+        Tenant t = tenant("rp_portal");
+        seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        for (int i = 0; i < 10; i++) {
+            Client c = newClient(t, "p" + i);
+            newShareLink(t, c, null);
+            newShareLink(t, c, null);                       // hai link cùng khách = MỘT khách
+        }
+        Client revoked = newClient(t, "revoked");
+        newShareLink(t, revoked, LocalDateTime.now());      // link đã thu hồi không đếm
+        assertBilling(ErrorCode.BILLING_PORTAL_CLIENT_QUOTA_EXCEEDED, "crm.createClientShareLink × khách portal", () ->
+                shareLinkAdminService.createClientShareLink(t.owner.getId(), t.ws(), newClient(t, "eleventh").getId()));
+    }
+
+    @Test
+    void aTrashedProfileStillOccupiesItsPoolSlot() {
+        Tenant t = tenant("rp_pool");
+        seed(t.profile, PlanCode.AGENCY, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        Profile p2 = ownedProfile(t.owner);
+        Profile p3 = ownedProfile(t.owner);
+        Profile p4 = ownedProfile(t.owner);
+        subscriptionService.addPoolMember(t.owner.getId(), t.profile.getId(), p2.getId());
+        subscriptionService.addPoolMember(t.owner.getId(), t.profile.getId(), p3.getId());
+        p3.setStatus(ProfileStatus.SOFT_DELETED);
+        p3.setDeletedAt(LocalDateTime.now());
+        profileRepository.save(p3);
+        assertBilling(ErrorCode.BILLING_POOL_FULL, "billing.addPoolMember × profile trong thùng rác vẫn chiếm chỗ", () ->
+                subscriptionService.addPoolMember(t.owner.getId(), t.profile.getId(), p4.getId()));
+    }
+
+    // =====================================================================================================
+    // Trước enforcement-start: MỌI hàng cho qua
+    // =====================================================================================================
+
+    @Test
+    void beforeEnforcementStartNoGateThrowsABillingError() {
+        properties.setEnforcementStart("");
+        Tenant t = tenant("rp_off");
+        Task task = newTask(t);
+        Client client = newClient(t, "off");
+        String o = t.owner.getId();
+        assertNotBilling("task.createTask", () -> taskService.createTask(o, t.ws(), CreateTaskRequest.builder().title("t").build()));
+        assertNotBilling("task.assignTask", () -> taskService.assignTask(o, task.getId(), AssignTaskRequest.builder().assigneeId(o).version(0).build()));
+        assertNotBilling("crm.renameClient", () -> clientService.renameClient(o, t.ws(), client.getId(), RenameClientRequest.builder().name("m").build()));
+        assertNotBilling("finance.recordPayment", () -> paymentService.recordPayment(o, t.ws(),
+                RecordPaymentRequest.builder().clientId(client.getId()).amount(BigDecimal.ONE).build()));
+        assertNotBilling("portal.accept", () -> clientRequestActionsService.accept(o, t.ws(), UUID.randomUUID().toString()));
+        assertNotBilling("tenant.changeMemberRole", () -> workspaceService.changeMemberRole(o, t.ws(), o, WorkspaceRole.ADMIN));
+        assertNotBilling("tenant.toggleMarketplace", () -> workspaceService.toggleMarketplace(o, t.ws(), true));
+        assertFalse(analyticsCallerGuard.callerIsClient(o, t.profile.getId()));
+        quotaService.assertCanAddSeat(t.profile.getId());
+        quotaService.assertCanStore(t.profile.getId(), Long.MAX_VALUE / 2);
+    }
+
+    // =====================================================================================================
+    // assert helpers
+    // =====================================================================================================
+
+    private static void assertBilling(ErrorCode expected, String cell, Executable call) {
+        AppException e = assertThrows(AppException.class, call, "ô [" + cell + "] phải bị chặn bởi " + expected);
+        assertEquals(expected, e.getErrorCode(), "ô [" + cell + "] chặn bằng mã sai");
+    }
+
+    /** Đường đi có thể ném lỗi nghiệp vụ khác (id bịa, thiếu fixture) — chỉ cần KHÔNG phải BILLING_*. */
+    private static void assertNotBilling(String cell, Executable call) {
+        try {
+            call.execute();
+        } catch (AppException e) {
+            if (e.getErrorCode().name().startsWith("BILLING_")) {
+                fail("ô [" + cell + "] không được chặn bởi gate gói, nhưng nhận " + e.getErrorCode());
+            }
+        } catch (Throwable other) {
+            throw new AssertionError("ô [" + cell + "] ném lỗi ngoài dự kiến", other);
+        }
+    }
+
+    // =====================================================================================================
+    // fixtures
+    // =====================================================================================================
+
+    private record Tenant(User owner, Profile profile, Workspace workspace) {
+        String ws() {
+            return workspace.getId();
+        }
+    }
+
+    private Tenant tenant(String tag) {
+        User owner = newUser(tag);
+        Profile profile = profileRepository.save(Profile.builder().name("F17F_" + tag + "_" + UUID.randomUUID()).build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("WS_" + tag + "_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(ws.getId()).role(WorkspaceRole.OWNER).build());
+        return new Tenant(owner, profile, ws);
+    }
+
+    private Profile ownedProfile(User owner) {
+        Profile p = profileRepository.save(Profile.builder().name("F17F_pool_" + UUID.randomUUID()).build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(p.getId()).role(ProfileRole.OWNER).build());
+        return p;
+    }
+
+    private User newUser(String tag) {
+        String name = tag + "_" + UUID.randomUUID().toString().substring(0, 8);
+        return userRepository.save(User.builder().username(name).email(name + "@example.com").role(UserRole.USER).sessionVersion(0).build());
+    }
+
+    private PlanSubscription seed(Profile owner, PlanCode plan, SubscriptionStatus status, LocalDateTime periodEnd) {
+        PlanSubscription s = subscriptionRepository.save(PlanSubscription.builder()
+                .ownerProfileId(owner.getId()).planCode(plan).status(status).billingInterval(BillingInterval.MONTH)
+                .currentPeriodStart(periodEnd == null ? null : periodEnd.minusMonths(1)).currentPeriodEnd(periodEnd).build());
+        memberRepository.save(PlanSubscriptionMember.builder().subscriptionId(s.getId()).profileId(owner.getId()).addedAt(LocalDateTime.now()).build());
+        return s;
+    }
+
+    private Task newTask(Tenant t) {
+        return taskRepository.save(Task.builder().title("T_" + UUID.randomUUID()).workspaceId(t.ws()).profileId(t.profile.getId())
+                .status(TaskStatusCatalog.ASSIGNED).isArchived(false).isPenalized(false).version(0).build());
+    }
+
+    private ReviewFolder newFolder(Tenant t) {
+        String name = "f_" + UUID.randomUUID();
+        return folderRepository.saveAndFlush(ReviewFolder.builder().workspaceId(t.ws()).name(name).path("/" + name).depth(0)
+                .createdById(t.owner.getId()).build());
+    }
+
+    private ReviewAsset newAsset(Tenant t, ReviewFolder folder, String taskId) {
+        return assetRepository.saveAndFlush(ReviewAsset.builder().folderId(folder.getId()).workspaceId(t.ws()).taskId(taskId)
+                .name("a_" + UUID.randomUUID()).mediaKind(ReviewMediaKind.VIDEO).createdById(t.owner.getId()).build());
+    }
+
+    private ReviewVersion newVersion(Tenant t, ReviewAsset asset, long sizeBytes) {
+        return versionRepository.saveAndFlush(ReviewVersion.builder().assetId(asset.getId()).versionNumber(1).workspaceId(t.ws())
+                .fileName("v1.mp4").mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4").sizeBytes(sizeBytes)
+                .pipelineStatus(ReviewPipelineStatus.READY).reviewState(ReviewState.AWAITING_REVIEW).uploaderId(t.owner.getId()).build());
+    }
+
+    /** Một asset + version đã nằm trong thùng rác cùng một mẻ (deleteBatchId). */
+    private ReviewAsset trash(Tenant t, ReviewFolder folder, long sizeBytes) {
+        ReviewAsset asset = newAsset(t, folder, null);
+        ReviewVersion version = newVersion(t, asset, sizeBytes);
+        String batch = UUID.randomUUID().toString();
+        LocalDateTime at = LocalDateTime.now().minusMinutes(1);
+        asset.setDeletedAt(at);
+        asset.setDeletedById(t.owner.getId());
+        asset.setDeleteBatchId(batch);
+        version.setDeletedAt(at);
+        version.setDeleteBatchId(batch);
+        versionRepository.saveAndFlush(version);
+        return assetRepository.saveAndFlush(asset);
+    }
+
+    private static RestoreReviewItemsRequest restoreRequest(Tenant t, ReviewAsset asset) {
+        return RestoreReviewItemsRequest.builder().workspaceId(t.ws())
+                .items(List.of(ReviewTrashItemRef.builder().type(ReviewTrashItemType.ASSET).id(asset.getId()).build())).build();
+    }
+
+    private static InitiateUploadRequest uploadRequest(Tenant t, long sizeBytes) {
+        return InitiateUploadRequest.builder().workspaceId(t.ws()).fileName("clip.mp4").mimeType("video/mp4").sizeBytes(sizeBytes).build();
+    }
+
+    private Client newClient(Tenant t, String name) {
+        return clientRepository.save(Client.builder().name(name + "_" + UUID.randomUUID()).profileId(t.profile.getId()).status("ACTIVE")
+                .tier(ClientTier.standard).inputQuality(3).paymentRating(3).depositBalance(BigDecimal.ZERO).updatedAt(LocalDateTime.now()).build());
+    }
+
+    private void newShareLink(Tenant t, Client client, LocalDateTime revokedAt) {
+        clientShareLinkRepository.save(ClientShareLink.builder().tokenHash(PortalTokenHasher.hash(UUID.randomUUID().toString()))
+                .clientId(client.getId()).profileId(t.profile.getId()).createdAt(LocalDateTime.now()).revokedAt(revokedAt).build());
+    }
+
+    private void newInvoice(Tenant t, Client client, InvoiceStatus status, LocalDateTime issueDate) {
+        invoiceRepository.save(Invoice.builder().invoiceNumber("INV-" + UUID.randomUUID()).clientId(client.getId()).createdBy(t.owner.getId())
+                .issueDate(issueDate).subtotalAmount(BigDecimal.TEN).depositDeducted(BigDecimal.ZERO).taxPercent(BigDecimal.ZERO)
+                .taxAmount(BigDecimal.ZERO).totalDue(BigDecimal.TEN).billingSnapshot("{}").status(status)
+                .workspaceId(t.ws()).profileId(t.profile.getId()).build());
+    }
+
+    private static CreateInvoiceRequest invoiceRequest(Integer clientId) {
+        return CreateInvoiceRequest.builder().clientId(clientId).taskIds(List.of(UUID.randomUUID().toString()))
+                .billingProfileId(UUID.randomUUID().toString()).requestedDepositDeduction(BigDecimal.ZERO).build();
+    }
+}

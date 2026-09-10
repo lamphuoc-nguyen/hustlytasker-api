@@ -454,6 +454,8 @@ public class ProfileServiceImpl implements ProfileService {
                                                          UpdateProfileSettingsRequest request) {
         // D2 — state diagram nguyên văn "chỉ OWNER".
         profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        // F17 F: khoá ghi theo gói — ô "profile settings" của bảng rule × path.
+        profileQuotaPort.assertWriteAllowed(profileId);
 
         if (request.isEmptyPatch()) {
             throw new AppException(ErrorCode.PROFILE_SETTINGS_NO_CHANGES);
@@ -524,6 +526,8 @@ public class ProfileServiceImpl implements ProfileService {
         // Cùng guard OWNER với updateProfileSettings — ảnh nhận diện của Profile là thứ mọi khách
         // hàng nhìn thấy, nên nó thuộc cùng nhóm quyền với việc đổi tên Profile.
         profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        // F17 F: khoá ghi theo gói — MỘT chỗ cho cả banner lẫn logo, đúng lý do gộp ở javadoc trên.
+        profileQuotaPort.assertWriteAllowed(profileId);
 
         Profile profile = profileRepository.findById(profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));

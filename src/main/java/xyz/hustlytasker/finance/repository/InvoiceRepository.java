@@ -61,9 +61,18 @@ public interface InvoiceRepository extends JpaRepository<Invoice, String> {
     @Transactional
     void deleteByWorkspaceId(String workspaceId);
 
-    /** F17 E (InvoiceUsagePort): hoá đơn ĐÃ PHÁT HÀNH (không DRAFT) trong [from, to) — bộ đếm theo tháng dương lịch (D4a). */
+    /**
+     * F17 E (InvoiceUsagePort): hoá đơn ĐÃ PHÁT HÀNH (không DRAFT) trong [from, to) — bộ đếm theo tháng dương lịch (D4a).
+     *
+     * <p>F17 F: trạng thái loại trừ đi qua THAM SỐ, không phải literal JPQL. Literal
+     * {@code InvoiceStatus.DRAFT} bị Hibernate render thành cast {@code 'DRAFT'::invoicestatus} (không ngoặc kép, chữ
+     * thường) trong khi type Postgres là {@code "InvoiceStatus"} ⇒ {@code type "invoicestatus" does not exist} ngay
+     * lần đầu Studio tạo hoá đơn sau enforcement-start. Test ghim: BillingGateRuleByPathIntegrationTest
+     * .monthlyInvoiceCapOnStudioIsFive — đỏ trước bản vá này.
+     */
     @Query("SELECT COUNT(i) FROM Invoice i WHERE i.workspaceId IN :workspaceIds AND i.issueDate >= :from AND i.issueDate < :to "
-            + "AND i.status <> xyz.hustlytasker.finance.entity.InvoiceStatus.DRAFT")
+            + "AND i.status <> :excluded")
     long countIssuedBetween(@Param("workspaceIds") Collection<String> workspaceIds,
-                            @Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+                            @Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
+                            @Param("excluded") xyz.hustlytasker.finance.entity.InvoiceStatus excluded);
 }

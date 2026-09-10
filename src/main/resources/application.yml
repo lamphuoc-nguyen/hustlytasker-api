@@ -50,6 +50,24 @@ app:
       webhook-tolerance-seconds: ${PADDLE_WEBHOOK_TOLERANCE_SECONDS:300}
       # D10 (1): sweep đối soát chạy trên scheduler pool = 1 (H20) và GỌI MẠNG — timeout cứng, bỏ lượt.
       reconciliation-timeout-seconds: ${PADDLE_RECONCILIATION_TIMEOUT_SECONDS:5}
+      # C2: timeout cho lệnh gọi NẰM TRONG request người dùng (checkout/huỷ/đổi gói/portal) — bỏ lượt ở đây
+      # nghĩa là người dùng không mua được, nên dài hơn timeout đối soát.
+      api-timeout-seconds: ${PADDLE_API_TIMEOUT_SECONDS:10}
+      # Rỗng ⇒ suy ra từ environment (sandbox-api.paddle.com / api.paddle.com). Chỉ đặt khi ghi hình/test.
+      api-base-url: ${PADDLE_API_BASE_URL:}
+      # Trang FE nhúng Paddle.js; Paddle trả về chính url này + "?_ptxn=txn_…" làm link checkout.
+      checkout-url: ${PADDLE_CHECKOUT_URL:}
+      # C2: id giá catalog Paddle (pri_…). Sandbox và live có id KHÁC NHAU ⇒ thuộc môi trường, không phải
+      # bảng Plan. Ghế mua thêm là dòng giá riêng (quantity = số ghế).
+      price-ids:
+        STUDIO_MONTH: ${PADDLE_PRICE_STUDIO_MONTH:}
+        STUDIO_YEAR: ${PADDLE_PRICE_STUDIO_YEAR:}
+        AGENCY_MONTH: ${PADDLE_PRICE_AGENCY_MONTH:}
+        AGENCY_YEAR: ${PADDLE_PRICE_AGENCY_YEAR:}
+        SCALE_MONTH: ${PADDLE_PRICE_SCALE_MONTH:}
+        SCALE_YEAR: ${PADDLE_PRICE_SCALE_YEAR:}
+        SEAT_MONTH: ${PADDLE_PRICE_SEAT_MONTH:}
+        SEAT_YEAR: ${PADDLE_PRICE_SEAT_YEAR:}
     # Sweep (a) của BillingJanitor (cron #13, mỗi giờ :35): phát lại webhook thanh toán chưa xử lý, cửa sổ 1h..7d.
     webhook:
       reenqueue-min-age-hours: ${BILLING_WEBHOOK_REENQUEUE_MIN_AGE_HOURS:1}

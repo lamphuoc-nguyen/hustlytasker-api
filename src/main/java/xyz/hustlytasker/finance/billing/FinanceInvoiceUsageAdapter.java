@@ -17,6 +17,7 @@ public class FinanceInvoiceUsageAdapter implements InvoiceUsagePort {
 
     @Override
     public long countIssuedBetween(Collection<String> workspaceIds, LocalDateTime from, LocalDateTime to) {
-        return workspaceIds.isEmpty() ? 0 : invoiceRepository.countIssuedBetween(workspaceIds, from, to);
+        return workspaceIds.isEmpty() ? 0
+                : invoiceRepository.countIssuedBetween(workspaceIds, from, to, xyz.hustlytasker.finance.entity.InvoiceStatus.DRAFT);
     }
 }

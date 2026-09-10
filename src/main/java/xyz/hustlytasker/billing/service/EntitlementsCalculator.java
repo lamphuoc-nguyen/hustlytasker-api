@@ -58,9 +58,11 @@ public final class EntitlementsCalculator {
                 || sub.getStatus() == SubscriptionStatus.CANCELED;
         boolean inPaidPeriod = paidStatus && sub.getCurrentPeriodEnd() != null && !now.isAfter(sub.getCurrentPeriodEnd());
 
-        Integer seatLimit = sub.getOverrideSeats() != null ? sub.getOverrideSeats()
+        // Giai đoạn F: trần override chỉ THAY THẾ khi override còn hạn — cột còn đó sau overrideUntil không có
+        // nghĩa là còn hiệu lực (test anExpiredOverrideNoLongerGrantsAnything… đỏ trước khi có dòng này).
+        Integer seatLimit = hasOverrideGrant && sub.getOverrideSeats() != null ? sub.getOverrideSeats()
                 : Math.min(plan.getSeatCap(), plan.getSeatsIncluded() + nz(sub.getPurchasedSeats()));
-        Long storageLimit = sub.getOverrideStorageBytes() != null ? sub.getOverrideStorageBytes()
+        Long storageLimit = hasOverrideGrant && sub.getOverrideStorageBytes() != null ? sub.getOverrideStorageBytes()
                 : (inTrial ? plan.getTrialStorageBytes() : plan.getStorageBytes());
         Set<String> features = Set.copyOf(plan.getFeatures());
 

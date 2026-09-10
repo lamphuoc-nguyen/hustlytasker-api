@@ -69,6 +69,9 @@ class TaskStatusInvariantTest {
     @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
 
+    // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+
     @InjectMocks
     private TaskServiceImpl taskService;
 

@@ -48,12 +48,14 @@ public class BillingAdminController {
     }
 
     @GetMapping(BASE + "/codes")
+    @Operation(summary = "Danh sách code đã phát, mới nhất trước (limit kẹp 1..200)")
     public ResponseEntity<ApiResponse<List<RedemptionCodeResponse>>> listCodes(
             @AuthenticationPrincipal(expression = "id") String userId, @RequestParam(defaultValue = "50") int limit) {
         return ResponseEntity.ok(ApiResponse.success(adminService.listCodes(userId, limit)));
     }
 
     @PostMapping(BASE + "/codes/{codeId}/revoke")
+    @Operation(summary = "Thu hồi code — lượt chưa dùng mất hiệu lực ngay (idempotent), thuê bao đã nhập KHÔNG bị chạm")
     public ResponseEntity<ApiResponse<RedemptionCodeResponse>> revokeCode(
             @AuthenticationPrincipal(expression = "id") String userId, @PathVariable String codeId) {
         requireWriteQuota(userId);
@@ -70,6 +72,7 @@ public class BillingAdminController {
     }
 
     @DeleteMapping(BASE + "/subscriptions/{subscriptionId}/override")
+    @Operation(summary = "Gỡ override — trần quay về gói ngay; thuê bao chỉ sống bằng override rơi vào GRACE ngay")
     public ResponseEntity<ApiResponse<SubscriptionResponse>> clearOverride(
             @AuthenticationPrincipal(expression = "id") String userId, @PathVariable String subscriptionId) {
         requireWriteQuota(userId);
@@ -77,6 +80,7 @@ public class BillingAdminController {
     }
 
     @GetMapping(BASE + "/profiles/{profileId}/subscription")
+    @Operation(summary = "Gói của một profile (qua pool — thành viên cũng resolve về gói chủ); 1268 nếu không có")
     public ResponseEntity<ApiResponse<SubscriptionResponse>> subscriptionOfProfile(
             @AuthenticationPrincipal(expression = "id") String userId, @PathVariable String profileId) {
         return ResponseEntity.ok(ApiResponse.success(adminService.getSubscriptionOfProfile(userId, profileId)));

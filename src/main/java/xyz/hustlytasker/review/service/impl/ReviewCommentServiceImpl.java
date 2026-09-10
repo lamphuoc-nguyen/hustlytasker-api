@@ -33,6 +33,10 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     private final ReviewVersionRepository versionRepository;
     private final ReviewCommentRepository commentRepository;
     private final ReviewAccessGuard accessGuard;
+    // F17 F: bình luận cố ý miễn phí mọi gói (§2.5), nhưng GRACE/LOCKED vẫn là chỉ-đọc — bảng rule × path hàng "comment".
+    // Đường guest (createGuestComment) cố ý KHÔNG gate: khách của khách không có quan hệ gì với gói, và trả BILLING_*
+    // cho họ là lộ trạng thái thanh toán của studio ra ngoài.
+    private final xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     private final GuestWriteContextResolver guestWriteContextResolver;
     private final GuestShareVersionResolver guestShareVersionResolver;
 
@@ -52,7 +56,8 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         ReviewVersion version = loadVersionForCaller(userId, versionId);
         // F08 F6 (bảng rule × path): ghi thì workspace phải còn ACTIVE. listComments dùng chung
         // loadVersionForCaller nhưng KHÔNG gọi dòng này — đọc lại thứ mình sắp khôi phục là hợp lệ.
-        accessGuard.requireActiveWorkspace(version.getWorkspaceId());
+        xyz.hustlytasker.tenant.entity.Workspace workspace = accessGuard.requireActiveWorkspace(version.getWorkspaceId());
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
         // msg#10: comment chỉ neo được vào video đã xử lý xong — timecode/duration của một bản đang
         // encode chưa có ý nghĩa gì để hiển thị. Cùng mã REVIEW_VERSION_NOT_READY của ReviewPlaybackService.

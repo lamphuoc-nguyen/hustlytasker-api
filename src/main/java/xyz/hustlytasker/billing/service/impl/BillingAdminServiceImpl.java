@@ -87,7 +87,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Transactional(readOnly = true)
     public List<RedemptionCodeResponse> listCodes(String adminUserId, int limit) {
         requireSystemAdmin(adminUserId);
-        return codeRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, Math.min(limit, 200)))
+        return codeRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, clamp(limit)))
                 .stream().map(RedemptionCodeResponse::from).toList();
     }
 
@@ -145,7 +145,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Transactional(readOnly = true)
     public List<GatewayTransactionResponse> listUnmatchedTransactions(String adminUserId, int limit) {
         requireSystemAdmin(adminUserId);
-        return transactionRepository.findBySubscriptionIdIsNullOrderByOccurredAtDesc(PageRequest.of(0, Math.min(limit, 200)))
+        return transactionRepository.findBySubscriptionIdIsNullOrderByOccurredAtDesc(PageRequest.of(0, clamp(limit)))
                 .stream().map(GatewayTransactionResponse::from).toList();
     }
 
@@ -161,6 +161,11 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     private PlanSubscription load(String subscriptionId) {
         return subscriptionRepository.findById(subscriptionId)
                 .orElseThrow(() -> new AppException(ErrorCode.BILLING_SUBSCRIPTION_NOT_FOUND));
+    }
+
+    /** G1 (F): {@code limit ≤ 0} làm {@code PageRequest.of} ném IllegalArgumentException ⇒ 500; kẹp về [1, 200]. */
+    private static int clamp(int limit) {
+        return Math.max(1, Math.min(limit, 200));
     }
 
     private static String randomCode() {

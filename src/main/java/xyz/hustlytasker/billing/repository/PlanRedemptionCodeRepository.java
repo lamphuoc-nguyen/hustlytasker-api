@@ -28,7 +28,9 @@ public interface PlanRedemptionCodeRepository extends JpaRepository<PlanRedempti
      * lượt / đã thu hồi / không tồn tại — service dịch thành một mã lỗi chung (không lộ lý do, chặn dò code).
      */
     @Transactional
-    @Modifying(clearAutomatically = true)
+    // G (F17): flushAutomatically theo luật N22 — redeemCode gọi CAS này trước khi sửa entity nào, nên hôm nay không có gì
+    // để mất; nhưng một caller sau này save() rồi gọi consumeOneUse sẽ mất im lặng như markProcessed đã mất ở Giai đoạn F.
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("UPDATE PlanRedemptionCode c SET c.usedCount = c.usedCount + 1 "
             + "WHERE c.id = :id AND c.usedCount < c.maxUses AND c.revokedAt IS NULL")
     int consumeOneUse(@Param("id") String id);

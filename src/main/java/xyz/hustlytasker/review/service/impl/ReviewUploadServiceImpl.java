@@ -391,7 +391,10 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         // tức workspace trong thùng rác vẫn nhận được nội dung mới. Xem javadoc
         // ReviewAccessGuard.requireActiveWorkspace. abortUpload cố ý KHÔNG có dòng này: huỷ là dọn
         // dẹp, chặn nó chỉ để lại rác cho janitor mà không ngăn được thiệt hại nào.
-        accessGuard.requireActiveWorkspace(version.getWorkspaceId());
+        Workspace completeWorkspace = accessGuard.requireActiveWorkspace(version.getWorkspaceId());
+        // F17 F: initiate đã kiểm trần + khoá ghi; complete kiểm lại khoá ghi (gói có thể rơi vào GRACE giữa hai bước).
+        // Trần dung lượng KHÔNG kiểm lại ở đây: byte đã được "đặt chỗ" lúc initiate với sizeBytes khai báo.
+        entitlementsService.assertWriteAllowed(completeWorkspace.getProfileId());
 
         if (session.getAbortedAt() != null || session.getCompletedAt() != null) {
             throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
