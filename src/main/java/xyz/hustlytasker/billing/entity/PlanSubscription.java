@@ -93,6 +93,48 @@ public class PlanSubscription extends BaseEntity implements ProfileScopedEntity 
     @Column(name = "\"canceledAt\"")
     private LocalDateTime canceledAt;
 
+    /**
+     * <h2>H24 — "gói cũ áp tới ngày X, sau đó entitlement chuyển sang gói mới"</h2>
+     *
+     * Chốt 2026-09-10 sau khi ĐO trên sandbox: Paddle <b>không hoãn được</b> việc đổi gói —
+     * {@code PATCH /subscriptions} đổi {@code items} ngay, và {@code scheduled_change} của Paddle chỉ sinh ra
+     * từ pause/cancel/resume. Nhưng D9 đã hứa với khách "xuống gói áp cuối kỳ", và khách <b>đã trả tiền</b>
+     * cho trọn kỳ gói cao.
+     *
+     * <p>Nên hai cột này tách <b>gói bên cổng</b> khỏi <b>gói dùng để tính quyền</b>:
+     * <ul>
+     *   <li>{@link #planCode} = gói Paddle đang bán, đọc từ {@code items[].price.id} của webhook ⇒ đối soát (c)
+     *       hằng đêm vẫn khớp, không có WARN giả.</li>
+     *   <li>{@code retainedPlanCode} = gói CAO HƠN mà khách đã trả tiền, còn hiệu lực tới
+     *       {@code effectivePlanFrom}. Từ mốc đó quyền chuyển sang {@code planCode}.</li>
+     * </ul>
+     *
+     * <p><b>Đây là quyền CỘNG THÊM có hạn, không phải nguồn sự thật thứ hai về gói.</b> Ai đọc DB thấy
+     * {@code planCode = STUDIO} mà quota vẫn nới theo AGENCY thì đó là <b>trạng thái chuyển tiếp có chủ đích</b>,
+     * không phải bug — mọi chỗ đọc entitlement đều log rõ điều này.
+     *
+     * <p>Cắt đúng hạn là việc của <b>cron</b> ({@code BillingJanitor} sweep (b)), KHÔNG chờ webhook: phía Paddle
+     * đã xong phần tiền ngay lúc khách bấm, phần còn lại thuần tuý là của mình.
+     */
+    @Column(name = "\"retainedPlanCode\"", columnDefinition = "text")
+    @Enumerated(EnumType.STRING)
+    private PlanCode retainedPlanCode;
+
+    /** Mốc quyền chuyển từ {@link #retainedPlanCode} sang {@link #planCode}. Xem javadoc cột trên. */
+    @Column(name = "\"effectivePlanFrom\"")
+    private LocalDateTime effectivePlanFrom;
+
+    /**
+     * Gói dùng để TÍNH QUYỀN tại thời điểm {@code now} — dùng cái này, đừng dùng thẳng {@link #getPlanCode()}
+     * ở đường quota/feature. Trả gói giữ lại nếu còn hạn, ngược lại trả gói hiện tại.
+     */
+    public PlanCode effectivePlanCodeAt(LocalDateTime now) {
+        if (retainedPlanCode != null && effectivePlanFrom != null && now.isBefore(effectivePlanFrom)) {
+            return retainedPlanCode;
+        }
+        return planCode;
+    }
+
     @Column(name = "\"paddleCustomerId\"", columnDefinition = "text")
     private String paddleCustomerId;
 

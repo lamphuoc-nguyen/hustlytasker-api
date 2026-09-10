@@ -29,13 +29,24 @@ public record SubscriptionResponse(
         Integer overrideSeats,
         Long overrideStorageBytes,
         LocalDateTime overrideUntil,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        /**
+         * H24 — hai trường để UI nói thẳng với khách: <i>"Bạn đang dùng gói {@code retainedPlanCode} tới
+         * {@code effectivePlanFrom}, sau đó tự chuyển sang gói {@code planCode}"</i>.
+         *
+         * <p>{@code null} = không có chuyển tiếp nào đang chạy. Khác {@code null} thì <b>bắt buộc hiện ra</b>:
+         * không nói gì mới là thứ sinh ticket — khách vừa bấm xuống gói, hoá đơn kỳ sau rẻ đi, nhưng tính năng
+         * gói cao vẫn còn; im lặng thì họ sẽ tưởng lượt xuống gói không ăn.
+         */
+        PlanCode retainedPlanCode,
+        LocalDateTime effectivePlanFrom
 ) {
     public static SubscriptionResponse from(PlanSubscription s) {
         boolean hasOverride = s.getOverrideSeats() != null || s.getOverrideStorageBytes() != null;
         return new SubscriptionResponse(s.getId(), s.getOwnerProfileId(), s.getPlanCode(), s.getStatus(),
                 s.getBillingInterval(), s.getPurchasedSeats(), s.getTrialEndsAt(), s.getCurrentPeriodStart(),
                 s.getCurrentPeriodEnd(), s.getGraceEndsAt(), s.getCanceledAt(), hasOverride,
-                s.getOverrideSeats(), s.getOverrideStorageBytes(), s.getOverrideUntil(), s.getCreatedAt());
+                s.getOverrideSeats(), s.getOverrideStorageBytes(), s.getOverrideUntil(), s.getCreatedAt(),
+                s.getRetainedPlanCode(), s.getEffectivePlanFrom());
     }
 }

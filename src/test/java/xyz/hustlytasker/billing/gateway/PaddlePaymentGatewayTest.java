@@ -8,6 +8,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import xyz.hustlytasker.billing.config.BillingProperties;
+import org.mockito.Mockito;
+import xyz.hustlytasker.billing.entity.Plan;
+import xyz.hustlytasker.billing.repository.PlanRepository;
 import xyz.hustlytasker.billing.entity.BillingInterval;
 import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.common.exception.AppException;
@@ -126,13 +129,35 @@ class PaddlePaymentGatewayTest {
         assertEquals("pri_agency_year", body.path("items").get(0).path("price_id").asString());
         assertEquals(1, body.path("items").get(0).path("quantity").asInt());
         // Ghế mua thêm là DÒNG GIÁ RIÊNG với quantity = số ghế, không phải quantity của dòng gói.
-        assertEquals("pri_seat_year", body.path("items").get(1).path("price_id").asString());
+        // Q10: và là giá ghế CỦA GÓI ĐÓ — gói Agency ⇒ pri_seat_agency_year, không phải một giá ghế dùng chung.
+        assertEquals("pri_seat_agency_year", body.path("items").get(1).path("price_id").asString());
         assertEquals(3, body.path("items").get(1).path("quantity").asInt());
         // custom_data.subscriptionId là khoá khớp webhook — Paddle chép nó sang subscription lúc tạo.
         assertEquals("sub-internal-1", body.path("custom_data").path("subscriptionId").asString());
         assertEquals("AGENCY", body.path("custom_data").path("planCode").asString());
         assertEquals("Bearer test-key", transaction.headers().get("Authorization"));
         assertEquals("1", transaction.headers().get("Paddle-Version"));
+    }
+
+    @Test
+    void seatLineUsesThePlansOwnSeatPriceNotOneSharedSeatPrice() {
+        // Q10 (chốt 2026-09-10). Đây là lỗi mà lượt đầu C2 đã có và không test nào thấy: một cặp
+        // SEAT_MONTH/SEAT_YEAR dùng chung cho cả ba gói ⇒ khách Scale mua ghế bị trừ theo giá ghế của
+        // gói khác. Bảng giá bán 165k/139k/109k theo gói, nên giá ghế phải đi theo gói.
+        routes.put("GET /customers", new Response(200, "{\"data\":[{\"id\":\"ctm_1\"}],\"meta\":{}}"));
+        routes.put("POST /transactions", new Response(201, """
+                {"data":{"id":"txn_seat","checkout":{"url":"https://pay.example?_ptxn=txn_seat"}},"meta":{}}"""));
+
+        for (PlanCode plan : PlanCode.values()) {
+            requests.clear();
+            gateway().createCheckout(spec(plan, BillingInterval.MONTH, 2));
+
+            JsonNode body = MAPPER.readTree(requestFor("POST", "/transactions").body());
+            String expected = "pri_seat_" + plan.name().toLowerCase() + "_month";
+            assertEquals(expected, body.path("items").get(1).path("price_id").asString(),
+                    "gói " + plan + " phải dùng đúng dòng giá ghế của nó");
+            assertEquals(2, body.path("items").get(1).path("quantity").asInt());
+        }
     }
 
     @Test
@@ -194,7 +219,7 @@ class PaddlePaymentGatewayTest {
         assertEquals("prorated_immediately", body.path("proration_billing_mode").asString());
         assertEquals(2, body.path("items").size(), "phải gửi TRỌN danh sách items, thiếu dòng nào là xoá dòng đó");
         assertEquals("pri_scale_month", body.path("items").get(0).path("price_id").asString());
-        assertEquals("pri_seat_month", body.path("items").get(1).path("price_id").asString());
+        assertEquals("pri_seat_scale_month", body.path("items").get(1).path("price_id").asString());
     }
 
     @Test
@@ -251,23 +276,71 @@ class PaddlePaymentGatewayTest {
         assertTrue(requests.isEmpty(), "không có customer id thì không được gọi ra cổng");
     }
 
+    // ---- fetchPrice (đường DUY NHẤT số tiền đi từ Paddle vào DB) -----------------------------------------
+
+    @Test
+    void fetchPriceReadsAmountInMajorUnitsAndTheBillingCycle() {
+        routes.put("GET /prices/pri_scale_month", new Response(200, """
+                {"data":{"id":"pri_scale_month","unit_price":{"amount":"29900","currency_code":"USD"},
+                 "billing_cycle":{"interval":"month","frequency":1}},"meta":{}}"""));
+
+        GatewayPrice price = gateway().fetchPrice("pri_scale_month").orElseThrow();
+
+        // 29900 minor units USD = $299.00 — KHÔNG phải 29900. Đây là chỗ một lỗi làm sai giá gấp 100 lần.
+        assertEquals(0, new java.math.BigDecimal("299.00").compareTo(price.amount()), price.amount().toString());
+        assertEquals("USD", price.currency());
+        assertEquals(BillingInterval.MONTH, price.interval());
+    }
+
+    @Test
+    void fetchPriceIsEmptyForUnknownArchivedOneTimeOrOddCyclePrices() {
+        // 404: admin gõ sai id, hoặc price đã archive.
+        routes.put("GET /prices/pri_missing", new Response(404, "{\"error\":{\"code\":\"not_found\"}}"));
+        assertTrue(gateway().fetchPrice("pri_missing").isEmpty());
+
+        // Giá one-time (không có billing_cycle): gán vào một gói thuê bao là bán gói không bao giờ gia hạn.
+        routes.put("GET /prices/pri_onetime", new Response(200, """
+                {"data":{"id":"pri_onetime","unit_price":{"amount":"1000","currency_code":"USD"},
+                 "billing_cycle":null},"meta":{}}"""));
+        assertTrue(gateway().fetchPrice("pri_onetime").isEmpty());
+
+        // Chu kỳ 3 tháng: gán vào ô "tháng" là bán rẻ gấp ba mà không gì khác bắt được.
+        routes.put("GET /prices/pri_quarterly", new Response(200, """
+                {"data":{"id":"pri_quarterly","unit_price":{"amount":"1000","currency_code":"USD"},
+                 "billing_cycle":{"interval":"month","frequency":3}},"meta":{}}"""));
+        assertTrue(gateway().fetchPrice("pri_quarterly").isEmpty());
+
+        // Id rỗng không được đi ra mạng.
+        requests.clear();
+        assertTrue(gateway().fetchPrice("  ").isEmpty());
+        assertTrue(requests.isEmpty(), "id rỗng thì không gọi cổng");
+    }
+
     // ---- boot ------------------------------------------------------------------------------------------
 
     @Test
-    void bootFailsWhenAPriceIdIsMissing() {
-        BillingProperties properties = properties();
-        properties.getPaddle().getPriceIds().remove("SEAT_YEAR");
-        PaddlePaymentGateway gateway = new PaddlePaymentGateway(properties, MAPPER, CLOCK);
+    void checkoutFailsWithAConfigErrorWhenThePlanHasNoPriceId() {
+        // Từ V20 id giá là DỮ LIỆU (bảng Plan), không phải cấu hình boot: gói chưa nối catalog là trạng
+        // thái hợp lệ của hệ thống, nên nó không được làm app chết lúc khởi động — nó phải chết ở đúng
+        // lượt bán, với mã nói rõ chuyện gì (1284) thay vì một 400 khó đọc từ Paddle.
+        Plan unconfigured = Plan.builder().code(PlanCode.SCALE).label("Scale").build();
 
-        IllegalStateException e = assertThrows(IllegalStateException.class, gateway::failFastWhenCredentialsMissing);
-        assertTrue(e.getMessage().contains("SEAT_YEAR"));
+        AppException e = assertThrows(AppException.class,
+                () -> PaddlePaymentGateway.planPriceId(unconfigured, BillingInterval.MONTH, false));
+        assertEquals(ErrorCode.BILLING_PLAN_NOT_CONFIGURED, e.getErrorCode());
+
+        // Và cả ô ghế cũng vậy — nối nửa vời (có giá gói, thiếu giá ghế) vẫn là chưa cấu hình.
+        Plan seatless = Plan.builder().code(PlanCode.SCALE).label("Scale")
+                .paddlePriceIdMonth("pri_scale_month").build();
+        assertEquals(ErrorCode.BILLING_PLAN_NOT_CONFIGURED, assertThrows(AppException.class,
+                () -> PaddlePaymentGateway.planPriceId(seatless, BillingInterval.MONTH, true)).getErrorCode());
     }
 
     @Test
     void bootFailsWhenCredentialsMissing() {
         BillingProperties properties = properties();
         properties.getPaddle().setApiKey("");
-        PaddlePaymentGateway gateway = new PaddlePaymentGateway(properties, MAPPER, CLOCK);
+        PaddlePaymentGateway gateway = new PaddlePaymentGateway(properties, MAPPER, CLOCK, planRepository());
 
         IllegalStateException e = assertThrows(IllegalStateException.class, gateway::failFastWhenCredentialsMissing);
         assertTrue(e.getMessage().contains("PADDLE_API_KEY"));
@@ -302,7 +375,30 @@ class PaddlePaymentGatewayTest {
     // ---- helper -----------------------------------------------------------------------------------------
 
     private PaddlePaymentGateway gateway() {
-        return new PaddlePaymentGateway(properties(), MAPPER, CLOCK);
+        return new PaddlePaymentGateway(properties(), MAPPER, CLOCK, planRepository());
+    }
+
+    /**
+     * Id giá nay đọc từ bảng {@code Plan} (V20) chứ không từ env — stub repo trả sẵn ba gói đã nối catalog.
+     * Không dùng Mockito ở lớp test này (nó cố ý không có Spring, không mock framework): một implement
+     * thủ công của {@code findById} là đủ và đọc được thẳng.
+     */
+    private PlanRepository planRepository() {
+        Map<PlanCode, Plan> plans = new java.util.EnumMap<>(PlanCode.class);
+        for (PlanCode code : PlanCode.values()) {
+            String lower = code.name().toLowerCase();
+            plans.put(code, Plan.builder()
+                    .code(code).label(code.name())
+                    .paddlePriceIdMonth("pri_" + lower + "_month")
+                    .paddlePriceIdYear("pri_" + lower + "_year")
+                    .paddleSeatPriceIdMonth("pri_seat_" + lower + "_month")
+                    .paddleSeatPriceIdYear("pri_seat_" + lower + "_year")
+                    .build());
+        }
+        PlanRepository repo = Mockito.mock(PlanRepository.class);
+        Mockito.when(repo.findById(Mockito.any()))
+                .thenAnswer(inv -> Optional.ofNullable(plans.get(inv.getArgument(0))));
+        return repo;
     }
 
     private BillingProperties properties() {
@@ -313,11 +409,6 @@ class PaddlePaymentGatewayTest {
         paddle.setApiBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
         paddle.setApiTimeoutSeconds(5);
         paddle.setReconciliationTimeoutSeconds(5);
-        paddle.getPriceIds().putAll(Map.of(
-                "STUDIO_MONTH", "pri_studio_month", "STUDIO_YEAR", "pri_studio_year",
-                "AGENCY_MONTH", "pri_agency_month", "AGENCY_YEAR", "pri_agency_year",
-                "SCALE_MONTH", "pri_scale_month", "SCALE_YEAR", "pri_scale_year",
-                "SEAT_MONTH", "pri_seat_month", "SEAT_YEAR", "pri_seat_year"));
         return properties;
     }
 

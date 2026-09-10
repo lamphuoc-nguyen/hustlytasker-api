@@ -16,6 +16,13 @@ import xyz.hustlytasker.billing.entity.SubscriptionEvent;
 import xyz.hustlytasker.billing.entity.SubscriptionEventSource;
 import xyz.hustlytasker.billing.repository.GatewayTransactionRepository;
 import xyz.hustlytasker.billing.repository.PlanRedemptionCodeRepository;
+import xyz.hustlytasker.billing.dto.request.PlanPricesRequest;
+import xyz.hustlytasker.billing.dto.response.PlanAdminResponse;
+import xyz.hustlytasker.billing.entity.BillingInterval;
+import xyz.hustlytasker.billing.entity.Plan;
+import xyz.hustlytasker.billing.entity.PlanCode;
+import xyz.hustlytasker.billing.gateway.GatewayPrice;
+import xyz.hustlytasker.billing.gateway.PaymentGateway;
 import xyz.hustlytasker.billing.repository.PlanRepository;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.billing.repository.SubscriptionEventRepository;
@@ -28,6 +35,8 @@ import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.security.SecureRandom;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -49,6 +58,8 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     private final SubscriptionEventRepository eventRepository;
     private final GatewayTransactionRepository transactionRepository;
     private final BillingAuditPort auditPort;
+    /** Đọc số tiền về từ cổng — admin không gõ tiền (2026-09-10). */
+    private final PaymentGateway gateway;
     private final Clock clock;
 
     @Override
@@ -147,6 +158,64 @@ public class BillingAdminServiceImpl implements BillingAdminService {
         requireSystemAdmin(adminUserId);
         return transactionRepository.findBySubscriptionIdIsNullOrderByOccurredAtDesc(PageRequest.of(0, clamp(limit)))
                 .stream().map(GatewayTransactionResponse::from).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PlanAdminResponse> listPlans(String adminUserId) {
+        requireSystemAdmin(adminUserId);
+        return planRepository.findAllByOrderBySortOrderAsc().stream().map(PlanAdminResponse::from).toList();
+    }
+
+    /**
+     * Đọc cả 4 dòng giá về TRƯỚC, kiểm hết, rồi mới ghi — không ghi dần từng id.
+     *
+     * <p>Vì sao "kiểm hết rồi mới ghi": nếu ghi dần, một id thứ tư sai sẽ để lại gói ở trạng thái nối nửa
+     * vời — bán được theo tháng, chết giữa luồng khi khách chọn năm. Kiểm trước thì lượt hỏng không để lại
+     * dấu vết nào.
+     *
+     * <p>Số tiền lấy từ chính câu trả lời của cổng: {@code monthlyUsd} = giá tháng; {@code annualMonthlyUsd}
+     * = giá năm <b>chia 12</b> (bảng giá hiển thị theo "mỗi tháng khi trả năm", còn Paddle tính trọn năm);
+     * {@code extraSeatUsd} = giá ghế theo tháng.
+     */
+    @Override
+    @Transactional
+    public PlanAdminResponse setPlanPrices(String adminUserId, PlanCode planCode, PlanPricesRequest request) {
+        requireSystemAdmin(adminUserId);
+        Plan plan = planRepository.findById(planCode)
+                .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND));
+
+        GatewayPrice month = requirePrice(request.monthPriceId(), BillingInterval.MONTH);
+        GatewayPrice year = requirePrice(request.yearPriceId(), BillingInterval.YEAR);
+        GatewayPrice seatMonth = requirePrice(request.seatMonthPriceId(), BillingInterval.MONTH);
+        GatewayPrice seatYear = requirePrice(request.seatYearPriceId(), BillingInterval.YEAR);
+
+        plan.setPaddlePriceIdMonth(month.priceId());
+        plan.setPaddlePriceIdYear(year.priceId());
+        plan.setPaddleSeatPriceIdMonth(seatMonth.priceId());
+        plan.setPaddleSeatPriceIdYear(seatYear.priceId());
+        plan.setMonthlyUsd(month.amount());
+        plan.setAnnualMonthlyUsd(year.amount().divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP));
+        plan.setExtraSeatUsd(seatMonth.amount());
+        plan.setPriceSyncedAt(LocalDateTime.now(clock));
+        Plan saved = planRepository.save(plan);
+
+        audit(null, adminUserId, "billing.plan_prices_configured", "Plan", planCode.name());
+        log.info("F17: gói {} nối catalog {} — tháng {} ({}), năm {} ({}), ghế {}/{}", planCode,
+                gateway.providerName(), month.priceId(), month.amount(), year.priceId(), year.amount(),
+                seatMonth.priceId(), seatYear.priceId());
+        return PlanAdminResponse.from(saved);
+    }
+
+    /** Cổng không có id ⇒ 1285; id có thật nhưng sai chu kỳ ⇒ 1286 (bán gói năm với giá tháng). */
+    private GatewayPrice requirePrice(String priceId, BillingInterval expected) {
+        GatewayPrice price = gateway.fetchPrice(priceId)
+                .orElseThrow(() -> new AppException(ErrorCode.BILLING_PRICE_NOT_FOUND));
+        if (price.interval() != expected) {
+            log.warn("F17: price {} có chu kỳ {} nhưng đang được gán vào ô {}", priceId, price.interval(), expected);
+            throw new AppException(ErrorCode.BILLING_PRICE_INTERVAL_MISMATCH);
+        }
+        return price;
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------

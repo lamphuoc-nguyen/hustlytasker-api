@@ -21,6 +21,10 @@ import java.util.Optional;
 @Repository
 public interface PlanSubscriptionRepository extends JpaRepository<PlanSubscription, String> {
 
+    /** H24: các thuê bao đã tới mốc thôi giữ quyền gói cũ — cron (b) dọn, không chờ webhook. */
+    List<PlanSubscription> findByEffectivePlanFromBefore(LocalDateTime now);
+
+
     Optional<PlanSubscription> findByOwnerProfileId(String ownerProfileId);
 
     Optional<PlanSubscription> findByPaddleSubscriptionId(String paddleSubscriptionId);

@@ -62,6 +62,15 @@ public interface PaymentGateway {
      */
     Optional<GatewaySubscriptionSnapshot> fetchSubscription(String gatewaySubscriptionId);
 
+    /**
+     * Đọc một dòng giá trong catalog của cổng. {@code empty} = cổng không có id đó (admin gõ sai / price đã
+     * bị xoá) — người gọi phải coi đó là lỗi cấu hình, KHÔNG phải lỗi hệ thống.
+     *
+     * <p>Đây là đường DUY NHẤT số tiền đi vào bảng {@code Plan}: admin cấu hình price id, hệ thống đọc số
+     * tiền về (chốt 2026-09-10). Không có method nào cho phép ghi số tiền theo chiều ngược lại.
+     */
+    Optional<GatewayPrice> fetchPrice(String priceId);
+
     /** URL customer portal (đổi thẻ, xem hoá đơn, tự huỷ) — Paddle có; cổng không có trả {@code empty}. */
     Optional<String> customerPortalUrl(String gatewayCustomerId);
 }

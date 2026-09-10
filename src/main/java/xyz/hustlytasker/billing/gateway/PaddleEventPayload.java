@@ -7,6 +7,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -41,7 +43,18 @@ public record PaddleEventPayload(
         LocalDateTime canceledAt,
         boolean cancelScheduled,
         String currencyCode,
-        String totalMinorUnits
+        String totalMinorUnits,
+        /**
+         * {@code items[].price.id} → {@code quantity} của chính sự kiện này.
+         *
+         * <p><b>Vì sao phải có (đo trên sandbox thật 2026-09-10):</b> {@code custom_data} được ghi MỘT LẦN lúc
+         * tạo checkout và Paddle <b>không bao giờ cập nhật nó</b> khi đổi gói — {@code changePlan} chỉ PATCH
+         * {@code items}. Nên mọi {@code subscription.updated} sau một lượt nâng gói vẫn mang
+         * {@code custom_data.planCode} của gói CŨ, trong khi {@code items} đã là gói mới. Tin custom_data ⇒
+         * lượt nâng gói bị chính webhook của nó ghi đè ngược lại sau vài giây: khách trả tiền gói cao, DB ghi
+         * gói thấp, quota chặn theo gói thấp. Id giá là thứ DUY NHẤT nói đúng gói tại thời điểm sự kiện.
+         */
+        Map<String, Integer> itemQuantities
 ) {
     private static final Set<String> ZERO_DECIMAL = Set.of("VND", "JPY", "KRW", "CLP", "ISK", "UGX", "XAF", "XOF");
 
@@ -64,7 +77,25 @@ public record PaddleEventPayload(
                 time(data, "canceled_at"),
                 !scheduled.isMissingNode() && !scheduled.isNull() && "cancel".equals(text(scheduled, "action")),
                 text(data, "currency_code"),
-                text(data.path("details").path("totals"), "total"));
+                text(data.path("details").path("totals"), "total"),
+                items(data));
+    }
+
+    private static Map<String, Integer> items(JsonNode data) {
+        JsonNode items = data.path("items");
+        if (!items.isArray()) {
+            return Map.of();
+        }
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (JsonNode item : items) {
+            String priceId = text(item.path("price"), "id");
+            if (priceId != null) {
+                // transaction.* để quantity ở gốc item; subscription.* cũng vậy. Thiếu ⇒ coi như 1.
+                JsonNode qty = item.get("quantity");
+                out.put(priceId, qty == null || qty.isNull() ? 1 : qty.asInt(1));
+            }
+        }
+        return out;
     }
 
     public boolean isSubscriptionEvent() {
@@ -81,10 +112,22 @@ public record PaddleEventPayload(
     }
 
     public BigDecimal amount() {
-        if (totalMinorUnits == null || totalMinorUnits.isBlank()) {
+        return toMajorUnits(totalMinorUnits, currencyCode);
+    }
+
+    /**
+     * Chuỗi đơn vị nhỏ nhất của Paddle → số tiền thật. {@code "3500"} + {@code "USD"} = {@code 35.00};
+     * {@code "990000"} + {@code "VND"} = {@code 990000} (VND không có phần thập phân).
+     *
+     * <p>Tách ra {@code static} để {@link PaddlePaymentGateway#fetchPrice} dùng chung — giá đọc từ
+     * {@code GET /prices} cũng là minor units, và một bản sao thứ hai của danh sách zero-decimal là một
+     * bản sao sẽ lệch.
+     */
+    static BigDecimal toMajorUnits(String minorUnits, String currencyCode) {
+        if (minorUnits == null || minorUnits.isBlank()) {
             return BigDecimal.ZERO;
         }
-        BigDecimal minor = new BigDecimal(totalMinorUnits);
+        BigDecimal minor = new BigDecimal(minorUnits);
         String cur = currencyCode == null ? "" : currencyCode.toUpperCase();
         return ZERO_DECIMAL.contains(cur) ? minor : minor.movePointLeft(2);
     }

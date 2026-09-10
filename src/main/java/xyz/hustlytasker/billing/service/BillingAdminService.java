@@ -2,7 +2,10 @@ package xyz.hustlytasker.billing.service;
 
 import xyz.hustlytasker.billing.dto.request.CreateRedemptionCodeRequest;
 import xyz.hustlytasker.billing.dto.request.OverrideRequest;
+import xyz.hustlytasker.billing.dto.request.PlanPricesRequest;
 import xyz.hustlytasker.billing.dto.response.GatewayTransactionResponse;
+import xyz.hustlytasker.billing.dto.response.PlanAdminResponse;
+import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.billing.dto.response.RedemptionCodeResponse;
 import xyz.hustlytasker.billing.dto.response.SubscriptionResponse;
 
@@ -29,4 +32,14 @@ public interface BillingAdminService {
 
     /** Màn "chờ đối chiếu tay": tiền đã vào mà không khớp thuê bao nào. */
     List<GatewayTransactionResponse> listUnmatchedTransactions(String adminUserId, int limit);
+
+    /** Bảng giá dưới góc nhìn admin: gói nào đã nối catalog, số tiền đọc về lần cuối lúc nào. */
+    List<PlanAdminResponse> listPlans(String adminUserId);
+
+    /**
+     * Nối một gói với 4 dòng giá của cổng và ĐỌC SỐ TIỀN VỀ ngay trong lượt lưu (chốt 2026-09-10: admin
+     * không gõ tiền). Id nào cổng không có ⇒ {@code BILLING_PRICE_NOT_FOUND}; id nào sai chu kỳ ⇒
+     * {@code BILLING_PRICE_INTERVAL_MISMATCH}. Không lưu một phần: sai một id là hỏng cả lượt.
+     */
+    PlanAdminResponse setPlanPrices(String adminUserId, PlanCode planCode, PlanPricesRequest request);
 }

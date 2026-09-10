@@ -22,6 +22,7 @@ import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.billing.config.BillingProperties;
 import xyz.hustlytasker.billing.entity.BillingInterval;
 import xyz.hustlytasker.billing.entity.GatewayTransaction;
+import xyz.hustlytasker.billing.entity.Plan;
 import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.billing.entity.PlanRedemptionCode;
 import xyz.hustlytasker.billing.entity.PlanSubscription;
@@ -29,6 +30,8 @@ import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
 import xyz.hustlytasker.billing.entity.SubscriptionEvent;
 import xyz.hustlytasker.billing.entity.SubscriptionEventSource;
 import xyz.hustlytasker.billing.entity.SubscriptionStatus;
+import xyz.hustlytasker.billing.gateway.GatewayPrice;
+import java.math.BigDecimal;
 import xyz.hustlytasker.billing.gateway.FakePaymentGateway;
 import xyz.hustlytasker.billing.gateway.GatewaySubscriptionSnapshot;
 import xyz.hustlytasker.billing.gateway.WebhookSignatureVerifier;
@@ -116,6 +119,7 @@ class BillingLifecycleIntegrationTest {
     @Autowired BillingProperties properties;
     @Autowired FakePaymentGateway fakeGateway;
     @Autowired BillingJanitor janitor;
+    @Autowired xyz.hustlytasker.billing.repository.PlanRepository planRepository;
     @Autowired EntitlementsService entitlementsService;
     @Autowired QuotaService quotaService;
     @Autowired UserRepository userRepository;
@@ -271,6 +275,156 @@ class BillingLifecycleIntegrationTest {
         String body = "{\"event_type\":\"transaction.completed\",\"data\":{\"id\":\"txn_x\"}}";
         mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
                         .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void afterADowngradeTheCustomerKeepsTheOldPlansRightsUntilTheCronCutsThemAtPeriodEnd() {
+        // H24 (chốt 2026-09-10, hybrid). Paddle KHÔNG hoãn được đổi gói — items xuống STUDIO ngay. Nhưng khách
+        // đã trả tiền trọn kỳ AGENCY, nên QUYỀN giữ ở AGENCY tới hết kỳ. Ba thứ phải đúng cùng lúc:
+        //   1. planCode = STUDIO  (khớp cổng ⇒ đối soát (c) không WARN giả)
+        //   2. quota vẫn nới theo AGENCY tới mốc
+        //   3. cron cắt đúng mốc, KHÔNG chờ webhook (sẽ chẳng có webhook nào cho mốc này cả)
+        Owner o = owner("lc_h24");
+        LocalDateTime periodEnd = LocalDateTime.now().plusDays(12);
+        PlanSubscription s = seedSubscription(o.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, periodEnd);
+        s.setRetainedPlanCode(PlanCode.AGENCY);
+        s.setEffectivePlanFrom(periodEnd);
+        subscriptionRepository.save(s);
+
+        Entitlements during = entitlementsService.getEntitlements(o.profile.getId());
+        assertEquals(PlanCode.AGENCY, during.planCode(),
+                "còn hạn giữ quyền ⇒ quyền tính theo AGENCY dù planCode trong DB đã là STUDIO");
+        assertEquals(PlanCode.STUDIO, subscriptionRepository.findById(s.getId()).orElseThrow().getPlanCode(),
+                "planCode vẫn phải bằng gói bên cổng — giữ quyền là quyền CỘNG THÊM, không phải nguồn sự thật thứ hai");
+
+        // Cron chạy TRƯỚC mốc: chưa được cắt.
+        janitor.expireByTime(LocalDateTime.now().plusDays(11));
+        assertEquals(PlanCode.AGENCY, subscriptionRepository.findById(s.getId()).orElseThrow().getRetainedPlanCode());
+
+        // Cron chạy SAU mốc: cắt, và từ đó quota tụt về STUDIO.
+        janitor.expireByTime(periodEnd.plusMinutes(1));
+        PlanSubscription after = subscriptionRepository.findById(s.getId()).orElseThrow();
+        assertNull(after.getRetainedPlanCode(), "cron phải cắt đúng mốc, không chờ webhook");
+        assertNull(after.getEffectivePlanFrom());
+        assertEquals(PlanCode.STUDIO, entitlementsService.getEntitlements(o.profile.getId()).planCode(),
+                "hết hạn giữ quyền ⇒ quyền tụt về gói thật");
+    }
+
+    @Test
+    void aPlanChangeIsReadFromItemPriceIdsNotFromStaleCustomData() throws Exception {
+        // ĐO ĐƯỢC TRÊN SANDBOX THẬT 2026-09-10, và đây là lỗi mà 16 test stub của C2 KHÔNG THỂ bắt:
+        // custom_data ghi MỘT LẦN lúc checkout, changePlan chỉ PATCH items ⇒ Paddle không bao giờ cập nhật
+        // custom_data. Sau khi nâng STUDIO→AGENCY, chính webhook subscription.updated của lượt nâng đó mang
+        // custom_data.planCode = STUDIO kèm items = giá AGENCY. Bản cũ đọc custom_data ⇒ ghi đè ngược gói về
+        // STUDIO vài giây sau khi khách nâng: khách trả tiền AGENCY, quota chặn theo STUDIO.
+        // Stub không bắt được vì stub tự dựng custom_data nên hai bên luôn khớp — chỉ payload THẬT mới lệch.
+        User admin = newUser("lc_items_admin", UserRole.ADMIN);
+        wirePlan(admin, PlanCode.STUDIO, "pri_it_studio_m", "pri_it_studio_y", "pri_it_seat_s_m", "pri_it_seat_s_y");
+        // SCALE chứ không phải AGENCY: bảng Plan dùng CHUNG giữa các test, và một test khác ghim
+        // "AGENCY chưa nối giá" để chứng minh lượt lưu hỏng không để lại nửa cấu hình nào.
+        wirePlan(admin, PlanCode.SCALE, "pri_it_scale_m", "pri_it_scale_y", "pri_it_seat_sc_m", "pri_it_seat_sc_y");
+
+        Owner o = owner("lc_items");
+        PlanSubscription s = seedSubscription(o.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE,
+                LocalDateTime.now().plusDays(20));
+        s.setPaddleSubscriptionId("sub_items_" + s.getId());
+        s.setPurchasedSeats(0);
+        subscriptionRepository.save(s);
+
+        // custom_data nói STUDIO (giá trị cũ, đóng băng từ lúc checkout) — items nói AGENCY + 3 ghế.
+        String eventId = "evt_" + UUID.randomUUID();
+        String body = subscriptionEvent(eventId, "subscription.updated", s.getPaddleSubscriptionId(), s.getId(),
+                "active", "STUDIO", LocalDateTime.now().plusDays(20),
+                "pri_it_scale_m:1", "pri_it_seat_sc_m:3");
+        mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
+                        .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body)))
+                .andExpect(status().isOk());
+
+        awaitUntil("gói đọc theo id giá, không theo custom_data",
+                () -> subscriptionRepository.findById(s.getId()).orElseThrow().getPlanCode() == PlanCode.SCALE);
+        PlanSubscription after = subscriptionRepository.findById(s.getId()).orElseThrow();
+        assertEquals(PlanCode.SCALE, after.getPlanCode(), "items thắng custom_data");
+        assertEquals(3, after.getPurchasedSeats(), "số ghế lấy từ quantity của dòng giá ghế");
+    }
+
+    /** Nối một gói với 4 id giá qua endpoint admin — FakePaymentGateway trả giá cho id bất kỳ. */
+    private void wirePlan(User admin, PlanCode code, String m, String y, String sm, String sy) throws Exception {
+        fakeGateway.putPrice(new GatewayPrice(m, new BigDecimal("10.00"), "USD", BillingInterval.MONTH));
+        fakeGateway.putPrice(new GatewayPrice(y, new BigDecimal("120.00"), "USD", BillingInterval.YEAR));
+        fakeGateway.putPrice(new GatewayPrice(sm, new BigDecimal("2.00"), "USD", BillingInterval.MONTH));
+        fakeGateway.putPrice(new GatewayPrice(sy, new BigDecimal("24.00"), "USD", BillingInterval.YEAR));
+        mockMvc.perform(put("/api/v1/admin/billing/plans/" + code + "/prices").with(csrf())
+                        .header("Authorization", bearer(admin)).contentType("application/json")
+                        .content(json(Map.of("monthPriceId", m, "yearPriceId", y,
+                                "seatMonthPriceId", sm, "seatYearPriceId", sy))))
+                .andExpect(status().isOk());
+    }
+
+    // ---- cấu hình giá: admin trỏ price id, HỆ THỐNG đọc số tiền về (chốt 2026-09-10) ---------------------
+
+    @Test
+    void adminWiresAPlanToTheCatalogAndTheAmountsComeBackFromTheGatewayNotFromTheRequest() throws Exception {
+        User admin = newUser("lc_price_admin", UserRole.ADMIN);
+        fakeGateway.putPrice(new GatewayPrice("pri_x_month", new BigDecimal("35.00"), "USD", BillingInterval.MONTH));
+        fakeGateway.putPrice(new GatewayPrice("pri_x_year", new BigDecimal("348.00"), "USD", BillingInterval.YEAR));
+        fakeGateway.putPrice(new GatewayPrice("pri_x_seat_m", new BigDecimal("6.00"), "USD", BillingInterval.MONTH));
+        fakeGateway.putPrice(new GatewayPrice("pri_x_seat_y", new BigDecimal("72.00"), "USD", BillingInterval.YEAR));
+
+        mockMvc.perform(put("/api/v1/admin/billing/plans/STUDIO/prices").with(csrf())
+                        .header("Authorization", bearer(admin)).contentType("application/json")
+                        .content(json(Map.of("monthPriceId", "pri_x_month", "yearPriceId", "pri_x_year",
+                                "seatMonthPriceId", "pri_x_seat_m", "seatYearPriceId", "pri_x_seat_y"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.configured").value(true))
+                .andExpect(jsonPath("$.data.monthPriceId").value("pri_x_month"))
+                // Số tiền KHÔNG có trong request — nó tới từ cổng. $348/năm ⇒ hiển thị $29/tháng.
+                .andExpect(jsonPath("$.data.monthlyUsd").value(35.00))
+                .andExpect(jsonPath("$.data.annualMonthlyUsd").value(29.00))
+                .andExpect(jsonPath("$.data.extraSeatUsd").value(6.00))
+                .andExpect(jsonPath("$.data.priceSyncedAt").isNotEmpty());
+
+        // Và bảng giá công khai đi theo, không cần ai gõ lại số.
+        mockMvc.perform(get("/api/v1/billing/plans").header("Authorization", bearer(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.code == 'STUDIO')].monthlyUsd").value(org.hamcrest.Matchers.hasItem(35.00)));
+    }
+
+    @Test
+    void aPriceIdWithTheWrongBillingCycleIsRejectedAndNothingIsSaved() throws Exception {
+        User admin = newUser("lc_price_mismatch", UserRole.ADMIN);
+        // Id có thật, nhưng là giá NĂM và đang bị gán vào ô "tháng" — bán gói năm với giá tháng.
+        fakeGateway.putPrice(new GatewayPrice("pri_y_year", new BigDecimal("1188.00"), "USD", BillingInterval.YEAR));
+        fakeGateway.putPrice(new GatewayPrice("pri_y_seat_m", new BigDecimal("5.00"), "USD", BillingInterval.MONTH));
+        fakeGateway.putPrice(new GatewayPrice("pri_y_seat_y", new BigDecimal("60.00"), "USD", BillingInterval.YEAR));
+
+        mockMvc.perform(put("/api/v1/admin/billing/plans/AGENCY/prices").with(csrf())
+                        .header("Authorization", bearer(admin)).contentType("application/json")
+                        .content(json(Map.of("monthPriceId", "pri_y_year", "yearPriceId", "pri_y_year",
+                                "seatMonthPriceId", "pri_y_seat_m", "seatYearPriceId", "pri_y_seat_y"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.BILLING_PRICE_INTERVAL_MISMATCH.getCode()));
+
+        // Hỏng một id ⇒ KHÔNG lưu một phần: gói vẫn chưa nối, không có nửa cấu hình nào sót lại.
+        mockMvc.perform(get("/api/v1/admin/billing/plans").header("Authorization", bearer(admin)))
+                .andExpect(jsonPath("$.data[?(@.code == 'AGENCY')].monthPriceId")
+                        .value(org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.nullValue())));
+    }
+
+    @Test
+    void configuringPricesIsAdminOnlyAndUnknownIdsAreRefused() throws Exception {
+        Owner notAdmin = owner("lc_price_notadmin");
+        mockMvc.perform(put("/api/v1/admin/billing/plans/SCALE/prices").with(csrf())
+                        .header("Authorization", bearer(notAdmin.user)).contentType("application/json")
+                        .content(json(Map.of("monthPriceId", "a", "yearPriceId", "b",
+                                "seatMonthPriceId", "c", "seatYearPriceId", "d"))))
+                .andExpect(status().isForbidden());
+
+        User admin = newUser("lc_price_unknown", UserRole.ADMIN);
+        mockMvc.perform(put("/api/v1/admin/billing/plans/SCALE/prices").with(csrf())
+                        .header("Authorization", bearer(admin)).contentType("application/json")
+                        .content(json(Map.of("monthPriceId", "", "yearPriceId", "b",
+                                "seatMonthPriceId", "c", "seatYearPriceId", "d"))))
                 .andExpect(status().isBadRequest());
     }
 
@@ -727,9 +881,19 @@ class BillingLifecycleIntegrationTest {
                 .andExpect(status().isOk());
         awaitUntil("gói đổi sang STUDIO", () -> subscriptionRepository.findById(s.getId()).orElseThrow().getPlanCode() == PlanCode.STUDIO);
 
+        // ⚠️ ĐỔI HÀNH VI 2026-09-10 (H24, chủ dự án chốt "giữ quyền tới cuối kỳ"). Trước đây test này ghim
+        // "webhook về ⇒ trần tụt ngay xuống 5". Nay KHÔNG còn đúng, và đó là chủ đích: khách đã trả tiền trọn
+        // kỳ AGENCY nên giữ trần 15 tới hết kỳ; `planCode` vẫn đi theo cổng để đối soát (c) không WARN giả.
         Entitlements e = entitlementsService.getEntitlements(o.profile.getId());
-        assertEquals(5, e.seatLimit());
+        assertEquals(15, e.seatLimit(), "H24: còn hạn giữ quyền ⇒ vẫn trần AGENCY");
+        assertEquals(PlanCode.AGENCY, e.planCode(), "quyền theo gói giữ lại, không theo gói cổng");
         assertEquals(EntitlementStatus.ACTIVE, e.status());
+        quotaService.assertCanAddSeat(o.profile.getId());  // còn hạn ⇒ vẫn thêm được ghế
+
+        // Cron cắt đúng mốc (KHÔNG chờ webhook — sẽ chẳng có webhook nào cho mốc này). Từ đây mới là trần STUDIO.
+        janitor.expireByTime(s.getCurrentPeriodEnd().plusMinutes(1));
+        Entitlements afterCut = entitlementsService.getEntitlements(o.profile.getId());
+        assertEquals(5, afterCut.seatLimit(), "hết hạn giữ quyền ⇒ trần tụt về STUDIO");
         assertEquals(ErrorCode.BILLING_SEAT_CAP_EXCEEDED,
                 assertThrows(AppException.class, () -> quotaService.assertCanAddSeat(o.profile.getId())).getErrorCode());
         assertEquals(8, profileAccessRepository.findByProfileId(o.profile.getId()).size(), "D6: vượt trần chỉ KHOÁ THÊM, không xoá ai");
@@ -867,7 +1031,7 @@ class BillingLifecycleIntegrationTest {
     }
 
     private String subscriptionEvent(String eventId, String type, String paddleSubId, String ourSubId, String paddleStatus,
-                                     String planCode, LocalDateTime periodEnd) {
+                                     String planCode, LocalDateTime periodEnd, String... itemPriceIds) {
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("id", paddleSubId);
         data.put("status", paddleStatus);
@@ -886,6 +1050,14 @@ class BillingLifecycleIntegrationTest {
             custom.put("planCode", planCode);
         }
         data.put("custom_data", custom);
+        if (itemPriceIds != null && itemPriceIds.length > 0) {
+            List<Map<String, Object>> items = new java.util.ArrayList<>();
+            for (String pair : itemPriceIds) {
+                String[] parts = pair.split(":", 2);
+                items.add(Map.of("price", Map.of("id", parts[0]), "quantity", Integer.parseInt(parts[1])));
+            }
+            data.put("items", items);
+        }
         return objectMapper.writeValueAsString(Map.of("event_id", eventId, "event_type", type,
                 "occurred_at", iso(LocalDateTime.now()), "data", data));
     }

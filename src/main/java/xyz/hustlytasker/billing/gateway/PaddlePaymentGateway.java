@@ -13,6 +13,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.billing.config.BillingProperties;
 import xyz.hustlytasker.billing.entity.BillingInterval;
+import xyz.hustlytasker.billing.entity.Plan;
+import xyz.hustlytasker.billing.repository.PlanRepository;
 import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
@@ -20,6 +22,7 @@ import xyz.hustlytasker.webhook.entity.WebhookEvent;
 
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -74,16 +77,29 @@ import java.util.function.Supplier;
  * {@code reconciliation-timeout-seconds} (ngắn, bỏ lượt không mất gì), các lệnh nằm trong request người dùng
  * dùng {@code api-timeout-seconds}.
  *
- * <p>D7: adapter KHÔNG tự tính tiền. Giá nằm ở catalog Paddle ({@code pri_…} trong
- * {@code app.billing.paddle.price-ids}); bảng {@code Plan} vẫn là nguồn sự thật để HIỂN THỊ và để gate quota.
- * Hai nơi phải khớp nhau bằng tay — {@code BillingJanitor} (c) đối soát và chỉ log WARN (D8).
+ * <p>D7: adapter KHÔNG tự tính tiền. Số tiền nằm ở catalog Paddle; bảng {@code Plan} giữ <b>id</b> của các
+ * dòng giá đó (4 cột, {@code V20}) cộng một <b>bản sao</b> số tiền để hiển thị và gate quota.
+ *
+ * <p><b>Đổi 2026-09-10:</b> id giá chuyển từ 12 biến môi trường {@code PADDLE_PRICE_*} vào bảng {@code Plan}
+ * — id giá là dữ liệu vận hành (admin đổi lúc chạy qua {@code PUT /admin/billing/plans/{code}/prices}), không
+ * phải cấu hình môi trường (phải deploy mới đổi được). Bản sao số tiền chỉ đi MỘT chiều Paddle → DB (lúc lưu
+ * id, và qua webhook {@code price.updated}); không có đường nào ghi tay số tiền, nên hai nơi không còn "phải
+ * khớp nhau bằng tay" nữa. {@code BillingJanitor} (c) vẫn đối soát và chỉ log WARN (D8) — nay là lưới an toàn
+ * cho ca webhook mất, không phải cho ca người gõ sai.
  */
 @Slf4j
 @Component
 @ConditionalOnProperty(name = "app.billing.mock", havingValue = "false")
 public class PaddlePaymentGateway implements PaymentGateway {
 
-    /** Ghế mua thêm là một DÒNG GIÁ riêng ({@code quantity} = số ghế), không phải quantity của dòng gói. */
+    /**
+     * Ghế mua thêm là một DÒNG GIÁ riêng ({@code quantity} = số ghế), không phải quantity của dòng gói.
+     * <p><b>Một giá ghế cho MỖI GÓI</b> (`Q10`, chốt 2026-09-10): bảng giá bán ghế phụ theo gói — Studio
+     * 165.000 / Agency 139.000 / Scale 109.000, gói càng to ghế càng rẻ — nên một id giá phẳng dùng chung
+     * cho cả ba gói sẽ tính sai tiền cho hai trong ba. Khoá là {@code SEAT_<PLAN>_<INTERVAL>} ⇒ catalog
+     * Paddle có <b>12</b> price, không phải 8. Khách mua ghế SAU khi đã subscribe, qua {@code changePlan}
+     * với cùng {@code planCode} và số ghế mới — nên lúc tính tiền luôn biết gói, không có ca "chưa có gói".
+     */
     static final String SEAT_PRICE_PREFIX = "SEAT";
 
     private final BillingProperties properties;
@@ -92,11 +108,15 @@ public class PaddlePaymentGateway implements PaymentGateway {
     private final WebhookSignatureVerifier verifier;
     private final RestClient api;
     private final RestClient reconciliationApi;
+    /** Id giá đọc từ bảng {@code Plan} (V20) — trước 2026-09-10 nằm ở 12 biến môi trường PADDLE_PRICE_*. */
+    private final PlanRepository planRepository;
 
-    public PaddlePaymentGateway(BillingProperties properties, ObjectMapper objectMapper, Clock clock) {
+    public PaddlePaymentGateway(BillingProperties properties, ObjectMapper objectMapper, Clock clock,
+                                PlanRepository planRepository) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.planRepository = planRepository;
         BillingProperties.Paddle p = properties.getPaddle();
         this.verifier = new WebhookSignatureVerifier(p.getWebhookSecret(), p.getWebhookToleranceSeconds(), clock);
         this.api = restClient(p, p.getApiTimeoutSeconds());
@@ -128,26 +148,10 @@ public class PaddlePaymentGateway implements PaymentGateway {
             throw new IllegalStateException("F17: app.billing.mock=false nhưng PADDLE_API_KEY / "
                     + "PADDLE_WEBHOOK_SECRET trống. Đặt cả hai, hoặc BILLING_MOCK=true.");
         }
-        List<String> missing = new ArrayList<>();
-        for (PlanCode plan : PlanCode.values()) {
-            for (BillingInterval interval : BillingInterval.values()) {
-                String key = priceKey(plan.name(), interval);
-                if (blank(p.getPriceIds().get(key))) {
-                    missing.add(key);
-                }
-            }
-        }
-        for (BillingInterval interval : BillingInterval.values()) {
-            String key = priceKey(SEAT_PRICE_PREFIX, interval);
-            if (blank(p.getPriceIds().get(key))) {
-                missing.add(key);
-            }
-        }
-        if (!missing.isEmpty()) {
-            throw new IllegalStateException("F17 C2: thiếu id giá Paddle cho " + missing
-                    + ". Tạo price trong catalog Paddle (" + p.getEnvironment()
-                    + ") rồi điền PADDLE_PRICE_* tương ứng, hoặc BILLING_MOCK=true.");
-        }
+        // Id giá KHÔNG còn được soát ở đây: từ V20 chúng nằm trong bảng Plan và admin đổi được lúc chạy,
+        // nên "thiếu id giá" là trạng thái dữ liệu hợp lệ (gói chưa nối catalog) chứ không phải lỗi boot.
+        // Nó chết ở đúng chỗ có ngữ cảnh: checkout/đổi gói ném BILLING_PLAN_NOT_CONFIGURED.
+
         log.info("F17: PaddlePaymentGateway ({}) — provider={} tại {}, timeout api={}s / đối soát={}s.",
                 p.getEnvironment(), WebhookEvent.PROVIDER_PADDLE, p.resolvedApiBaseUrl(),
                 p.getApiTimeoutSeconds(), p.getReconciliationTimeoutSeconds());
@@ -182,7 +186,8 @@ public class PaddlePaymentGateway implements PaymentGateway {
             // checkout.url null = tài khoản Paddle chưa có "default payment link" và PADDLE_CHECKOUT_URL trống.
             // Lỗi CẤU HÌNH, không phải lỗi mạng — nói thẳng trong log thay vì để "gateway error" chung chung.
             log.error("F17 C2: Paddle tạo transaction {} nhưng không trả checkout.url — đặt PADDLE_CHECKOUT_URL "
-                    + "hoặc cấu hình default payment link trong dashboard Paddle.", transactionId);
+                    + "VÀ cấu hình default payment link trong dashboard Paddle (bắt buộc ở cấp tài khoản, "
+                    + "đo 2026-09-10 — thiếu nó thì POST /transactions ăn 400 chứ không tới được đây).", transactionId);
             throw new AppException(ErrorCode.BILLING_GATEWAY_ERROR);
         }
         return new CheckoutSession(checkoutUrl, transactionId);
@@ -352,6 +357,47 @@ public class PaddlePaymentGateway implements PaymentGateway {
         }
     }
 
+    /**
+     * {@code GET /prices/{id}} — đường DUY NHẤT số tiền đi từ Paddle vào bảng {@code Plan}.
+     *
+     * <p>{@code empty} có ba nghĩa và cả ba đều là "đừng lưu id này": Paddle không có id đó (404), dòng giá
+     * không phải giá định kỳ ({@code billing_cycle} rỗng — đó là giá one-time), hoặc chu kỳ không phải
+     * đúng 1 tháng/1 năm (vd {@code frequency = 3} = hàng quý — gán vào ô "tháng" là bán rẻ gấp ba).
+     * Mỗi ca đều log rõ lý do, vì người đọc log là admin vừa gõ id vào form.
+     */
+    @Override
+    public Optional<GatewayPrice> fetchPrice(String priceId) {
+        if (blank(priceId)) {
+            return Optional.empty();
+        }
+        JsonNode data;
+        try {
+            data = data(get(api, uri -> uri.path("/prices/" + priceId).build(), "fetchPrice"));
+        } catch (HttpClientErrorException.NotFound e) {
+            log.warn("F17: Paddle không có price {} — admin gõ sai id, hoặc price đã bị archive", priceId);
+            return Optional.empty();
+        }
+        JsonNode unitPrice = data.path("unit_price");
+        String currency = unitPrice.path("currency_code").asString(null);
+        BigDecimal amount = PaddleEventPayload.toMajorUnits(unitPrice.path("amount").asString(null), currency);
+
+        JsonNode cycle = data.path("billing_cycle");
+        if (cycle.isMissingNode() || cycle.isNull()) {
+            log.warn("F17: price {} không có billing_cycle (giá one-time) — không dùng cho thuê bao được", priceId);
+            return Optional.empty();
+        }
+        int frequency = cycle.path("frequency").asInt(0);
+        String unit = cycle.path("interval").asString("");
+        BillingInterval interval = frequency == 1 && "month".equals(unit) ? BillingInterval.MONTH
+                : frequency == 1 && "year".equals(unit) ? BillingInterval.YEAR
+                : null;
+        if (interval == null) {
+            log.warn("F17: price {} có chu kỳ {} {} — chỉ nhận đúng 1 month hoặc 1 year", priceId, frequency, unit);
+            return Optional.empty();
+        }
+        return Optional.of(new GatewayPrice(priceId, amount, currency, interval));
+    }
+
     // ---- helper -----------------------------------------------------------------------------------------
 
     /** Envelope Paddle: {@code { "data": …, "meta": { "request_id": … } }}. */
@@ -363,25 +409,29 @@ public class PaddlePaymentGateway implements PaymentGateway {
     }
 
     private List<Map<String, Object>> itemsFor(PlanCode planCode, BillingInterval interval, int extraSeats) {
+        Plan plan = planRepository.findById(planCode)
+                .orElseThrow(() -> new AppException(ErrorCode.BILLING_PLAN_NOT_CONFIGURED));
         List<Map<String, Object>> items = new ArrayList<>();
-        items.add(Map.of("price_id", priceId(priceKey(planCode.name(), interval)), "quantity", 1));
+        items.add(Map.of("price_id", planPriceId(plan, interval, false), "quantity", 1));
         if (extraSeats > 0) {
-            items.add(Map.of("price_id", priceId(priceKey(SEAT_PRICE_PREFIX, interval)), "quantity", extraSeats));
+            items.add(Map.of("price_id", planPriceId(plan, interval, true), "quantity", extraSeats));
         }
         return items;
     }
 
-    static String priceKey(String plan, BillingInterval interval) {
-        return plan + "_" + interval.name();
-    }
-
-    private String priceId(String key) {
-        String id = properties.getPaddle().getPriceIds().get(key);
-        if (blank(id)) {
-            // Không tới được nếu failFastWhenCredentialsMissing đã chạy — giữ để một lần thêm PlanCode/
-            // BillingInterval mà quên id giá không đi thẳng ra Paddle thành một 400 khó đọc.
-            log.error("F17 C2: thiếu id giá Paddle cho {} — điền app.billing.paddle.price-ids.{}", key, key);
-            throw new AppException(ErrorCode.BILLING_GATEWAY_ERROR);
+    /**
+     * Id giá của gói, đọc từ bảng {@code Plan} (V20 — trước đó là env {@code PADDLE_PRICE_*}).
+     * Chưa cấu hình ⇒ {@code BILLING_PLAN_NOT_CONFIGURED} chứ KHÔNG đi ra Paddle với id rỗng: một 409 nói
+     * đúng chuyện gì xảy ra vẫn tốt hơn một 400 của Paddle mà người đọc log phải tự đoán.
+     */
+    static String planPriceId(Plan plan, BillingInterval interval, boolean seat) {
+        String id = seat
+                ? (interval == BillingInterval.YEAR ? plan.getPaddleSeatPriceIdYear() : plan.getPaddleSeatPriceIdMonth())
+                : (interval == BillingInterval.YEAR ? plan.getPaddlePriceIdYear() : plan.getPaddlePriceIdMonth());
+        if (id == null || id.isBlank()) {
+            log.error("F17: gói {} chưa có id giá {}{} — admin phải cấu hình ở PUT /admin/billing/plans/{}/prices",
+                    plan.getCode(), seat ? "ghế " : "", interval, plan.getCode());
+            throw new AppException(ErrorCode.BILLING_PLAN_NOT_CONFIGURED);
         }
         return id;
     }

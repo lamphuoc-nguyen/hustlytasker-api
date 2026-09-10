@@ -815,7 +815,18 @@ public enum ErrorCode {
     // Chữ ký sai ⇒ từ chối, KHÔNG log-rồi-cho-qua (Giai đoạn C1). 401 như Mux (MuxWebhookController).
     BILLING_WEBHOOK_SIGNATURE_INVALID(1282, "Chữ ký webhook không hợp lệ", HttpStatus.UNAUTHORIZED),
     // Cổng lỗi/timeout khi tạo checkout — không lộ chi tiết nội bộ, cùng khuôn PORTAL_INVOICE_PDF_RENDER_FAILED.
-    BILLING_GATEWAY_ERROR(1283, "Không kết nối được cổng thanh toán, vui lòng thử lại sau", HttpStatus.BAD_GATEWAY);
+    BILLING_GATEWAY_ERROR(1283, "Không kết nối được cổng thanh toán, vui lòng thử lại sau", HttpStatus.BAD_GATEWAY),
+    // 2026-09-10 — id giá nay nằm trong bảng Plan (V20), không còn trong env: gói chưa được admin nối với
+    // catalog thì DỪNG Ở ĐÂY, không đi ra Paddle với một id rỗng rồi ăn một 400 khó đọc.
+    BILLING_PLAN_NOT_CONFIGURED(1284, "Gói này chưa được cấu hình giá. Liên hệ quản trị viên.",
+            HttpStatus.CONFLICT),
+    // Admin trỏ gói sang một price id mà Paddle không có (gõ sai / price đã bị archive).
+    BILLING_PRICE_NOT_FOUND(1285, "Không tìm thấy dòng giá này trong catalog cổng thanh toán",
+            HttpStatus.BAD_REQUEST),
+    // Trỏ ô "giá tháng" sang một price id chu kỳ NĂM (hoặc ngược lại) = bán gói năm với giá tháng. Không có
+    // thứ gì khác trong hệ bắt được ca này, nên nó phải chết ngay lúc admin bấm lưu.
+    BILLING_PRICE_INTERVAL_MISMATCH(1286, "Chu kỳ của dòng giá không khớp ô đang cấu hình",
+            HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
