@@ -22,6 +22,9 @@ import java.util.Optional;
 public interface PlanSubscriptionRepository extends JpaRepository<PlanSubscription, String> {
 
     /** H24: các thuê bao đã tới mốc thôi giữ quyền gói cũ — cron (b) dọn, không chờ webhook. */
+    @CrossProfileQuery("Cron (b) của BillingJanitor quét TOÀN HỆ THỐNG theo mốc effectivePlanFrom để cắt quyền "
+            + "gói cũ sau một lượt xuống gói (H24) — không có profile nào để lọc theo, và cũng không được lọc: "
+            + "bỏ sót một thuê bao nghĩa là khách đó giữ quyền gói cao vĩnh viễn mà không trả tiền.")
     List<PlanSubscription> findByEffectivePlanFromBefore(LocalDateTime now);
 
 
