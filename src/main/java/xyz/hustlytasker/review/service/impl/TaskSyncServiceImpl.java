@@ -109,6 +109,10 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     private final TaskStatusHistoryRepository taskStatusHistoryRepository;
     private final TaskTransitionGuard taskTransitionGuard;
     private final ReviewAccessGuard reviewAccessGuard;
+    // F17 F: cả hai caller của loadAssetTaskContext đều là đường ghi (duyệt & gửi khách — tạo ShareLink qua
+    // SharesService; xác nhận sửa xong) — bảng rule × path hàng "share/decision". Guard ở đây, không ở
+    // SharesService: getOrCreatePrimaryShareForAsset chạy REQUIRES_NEW trong listener AFTER_COMMIT, ném ở đó bị nuốt.
+    private final xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     private final TaskAdminNotifier taskAdminNotifier;
     private final SharesService sharesService;
     private final GuestSubscriptionService guestSubscriptionService;
@@ -392,7 +396,8 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         // confirmFixDone. Trước dòng này, một workspace đã nằm trong thùng rác vẫn làm được cả hai:
         // guard duy nhất ở đây là thành viên + task chưa lưu trữ, không có ai hỏi workspace còn sống
         // không. Đây là ô trống đắt nhất mà bảng rule × path tìm ra.
-        reviewAccessGuard.requireActiveWorkspace(asset.getWorkspaceId());
+        xyz.hustlytasker.tenant.entity.Workspace workspace = reviewAccessGuard.requireActiveWorkspace(asset.getWorkspaceId());
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
         return new AssetTaskContext(asset, task, member.getRole());
     }
 

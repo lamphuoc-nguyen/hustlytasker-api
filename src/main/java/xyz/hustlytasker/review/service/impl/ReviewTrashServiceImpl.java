@@ -66,6 +66,10 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
     private final ReviewFolderPathResolver folderPathResolver;
     private final WorkspaceAccessService workspaceAccessService;
     private final Clock clock;
+    // F17 F: khôi phục từ thùng rác là đường vòng qua trần dung lượng (StorageUsagePort chỉ đếm file còn sống) —
+    // bảng rule × path hàng "dung lượng × restore". deleteItems cố ý không gate: xoá là giải phóng.
+    private final xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+    private final xyz.hustlytasker.billing.service.QuotaService quotaService;
 
     // ─────────────────────────────────────────────────────────────────────── E1 · deleteItems
 
@@ -263,7 +267,11 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         String workspaceId = request.getWorkspaceId();
 
         // Khôi phục là đường GHI ⇒ workspace phải còn ACTIVE, cùng ranh giới với deleteItems.
-        reviewAccessGuard.requireActiveWorkspaceAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        xyz.hustlytasker.tenant.entity.Workspace workspace =
+                reviewAccessGuard.requireActiveWorkspaceAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        // F17 F: khoá ghi theo gói (GRACE/LOCKED không khôi phục được — thùng rác vẫn xem được).
+        String billingProfileId = workspace.getProfileId();
+        entitlementsService.assertWriteAllowed(billingProfileId);
 
         Set<String> requestedFolderIds = idsOfType(request.getItems(), ReviewTrashItemType.FOLDER);
         Set<String> requestedAssetIds = idsOfType(request.getItems(), ReviewTrashItemType.ASSET);
@@ -354,6 +362,12 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         ReviewFolder root = (foldersToReHome.isEmpty() && assetsToReHome.isEmpty())
                 ? null
                 : folderPathResolver.ensureRootFolder(workspaceId, userId);
+
+        // F17 F: byte sắp sống lại = byte "đang vào" đối với trần dung lượng — kiểm TRƯỚC khi gỡ dấu, cùng phép cộng
+        // null-safe của decrementFolderCounters. Có thể ném BILLING_STORAGE_CAP_EXCEEDED; chưa ghi gì nên không có gì để rollback.
+        long restoredBytes = versions.stream()
+                .mapToLong(v -> v.getSizeBytes() == null ? 0L : v.getSizeBytes()).sum();
+        quotaService.assertCanStore(billingProfileId, restoredBytes);
 
         try {
             int restoredVersions = versions.isEmpty() ? 0

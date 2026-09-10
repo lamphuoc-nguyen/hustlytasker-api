@@ -20,10 +20,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class NotificationBypassConfigTest {
 
-    /** Đúng những gì user chốt ở C-D2. Đổi hằng số này là đổi hành vi sản phẩm, không phải sửa test. */
+    /**
+     * Đúng những gì user chốt ở C-D2. Đổi hằng số này là đổi hành vi sản phẩm, không phải sửa test.
+     *
+     * <p><b>Đổi lần 1 — F17 D9 (chủ dự án chốt 2026-09-02, code 2026-09-09):</b> hai thông báo tiền nong
+     * {@code BILLING_TRIAL_ENDING} ("sắp hết thử — 14 ngày nữa là chỉ-đọc") và {@code BILLING_PAYMENT_FAILED}
+     * ("Paddle thu tiền hỏng, đang thử lại") vượt cả digest lẫn giờ im lặng: đây là hai thông báo DUY NHẤT của
+     * cả vòng đời thuê bao (D9 "im lặng, chỉ báo khi thu tiền hỏng và khi thử sắp hết"), và một cái bị gom vào
+     * digest sáng hôm sau có thể tới sau khi khách đã bị khoá ghi. Giai đoạn D thêm vào bảng nhưng quên dòng này —
+     * full suite Giai đoạn G bắt được, đúng việc test này sinh ra để làm.
+     */
     private static final Set<NotificationType> EXPECTED_BYPASS = EnumSet.of(
             NotificationType.TASK_OVERDUE,
-            NotificationType.TASK_DEADLINE_APPROACHING);
+            NotificationType.TASK_DEADLINE_APPROACHING,
+            NotificationType.BILLING_TRIAL_ENDING,
+            NotificationType.BILLING_PAYMENT_FAILED);
 
     @Test
     void exactlyTheTwoDeadlineTypesBypassBothGates() {

@@ -89,11 +89,13 @@ public class ReviewAccessGuard {
      * chứng minh mình là thành viên rồi, nên "workspace đang ở thùng rác" là thông tin nghiệp vụ hợp
      * lệ — cùng lập luận đã ghi ở javadoc class.
      */
-    public void requireActiveWorkspace(String workspaceId) {
+    public Workspace requireActiveWorkspace(String workspaceId) {
         Workspace workspace = workspaceRepository.findById(workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
+        // F17 F: trả về Workspace đã load để caller lấy profileId cho khoá ghi theo gói mà không tốn thêm query.
+        return workspace;
     }
 }

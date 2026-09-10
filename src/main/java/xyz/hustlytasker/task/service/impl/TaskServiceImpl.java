@@ -419,6 +419,8 @@ public class TaskServiceImpl implements TaskService {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
 
         Workspace workspace = loadActiveWorkspace(task);
+        // F17 F: khoá ghi theo gói — ô "giao task" của bảng rule × path (E để trống, F đóng).
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
         workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
         
@@ -469,6 +471,8 @@ public class TaskServiceImpl implements TaskService {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
 
         Workspace workspace = loadActiveWorkspace(task);
+        // F17 F: khoá ghi theo gói — ô "thu hồi task".
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
         String oldAssigneeId = task.getAssigneeId();
         if (oldAssigneeId == null) {
@@ -623,7 +627,8 @@ public class TaskServiceImpl implements TaskService {
 
         // G2 (rule "workspace phải ACTIVE" × path D1): B1/C1/C2 đều check, riêng D1 bỏ trống — tức
         // task trong workspace đã soft-delete vẫn đổi trạng thái thoải mái. Đúng dạng lỗi rule × path.
-        loadActiveWorkspace(task);
+        // F17 F: cùng chỗ, thêm khoá ghi theo gói — ô "đổi trạng thái" của bảng rule × path.
+        entitlementsService.assertWriteAllowed(loadActiveWorkspace(task).getProfileId());
 
         // C4 (rule "status ↔ assignee nhất quán" × path D1): 3 status ràng buộc với assignee không được
         // nhận thẳng từ request — suy lại từ assignee THẬT của task. D1 từng là path duy nhất bỏ trống
@@ -721,6 +726,8 @@ public class TaskServiceImpl implements TaskService {
     public TaskResponse restoreCancelledTask(String callerUserId, String taskId, Integer expectedVersion) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
         Workspace workspace = loadActiveWorkspace(task);
+        // F17 F: khoá ghi theo gói — ô "khôi phục task đã huỷ".
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
         // Điều kiện tiên quyết của E3 — chỉ khôi phục được task đang ở "đã huỷ" (CANCELLED_ANY, cả 2
         // chính tả). Task đã tồn tại và caller đã chứng minh quyền ADMIN, nên đây là lỗi nghiệp vụ rõ
@@ -892,7 +899,8 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public TaskRawFootageResponse saveRawFootage(String callerUserId, String taskId, SaveHookGraphRequest request) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
-        loadActiveWorkspace(task);
+        // F17 F: khoá ghi theo gói — ô "raw footage" của bảng rule × path.
+        entitlementsService.assertWriteAllowed(loadActiveWorkspace(task).getProfileId());
 
         // B3: không có schema Zod hookGraphSchema gốc để dịch 1:1 (legacy validate cấu trúc node/edge
         // chi tiết) — chỉ validate tối thiểu ở tầng có thể kiểm chứng được: manualGraph không được null

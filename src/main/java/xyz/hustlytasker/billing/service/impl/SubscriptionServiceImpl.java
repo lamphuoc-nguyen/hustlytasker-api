@@ -103,7 +103,8 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Transactional(readOnly = true)
     public List<SubscriptionEventResponse> listEvents(String userId, String profileId, int limit) {
         profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
-        return eventRepository.findByProfileIdOrderByOccurredAtDesc(profileId, PageRequest.of(0, Math.min(limit, 100)))
+        // G1 (F): kẹp cả hai đầu — limit ≤ 0 làm PageRequest.of ném IllegalArgumentException ⇒ 500 thay vì 400.
+        return eventRepository.findByProfileIdOrderByOccurredAtDesc(profileId, PageRequest.of(0, Math.max(1, Math.min(limit, 100))))
                 .stream().map(SubscriptionEventResponse::from).toList();
     }
 

@@ -5,6 +5,9 @@ import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * F17 — khuôn {@code ReviewProperties} ({@code app.review}), prefix {@code app.billing}. Biến môi trường ở
  * {@code env.example}; {@code .env} thật không commit.
@@ -54,6 +57,12 @@ public class BillingProperties {
     @Getter
     @Setter
     public static class Paddle {
+
+        /** Xác minh trên developer.paddle.com 2026-09-09 (C2): chỉ có version 1. Gửi tường minh. */
+        public static final String API_VERSION = "1";
+        private static final String LIVE_BASE_URL = "https://api.paddle.com";
+        private static final String SANDBOX_BASE_URL = "https://sandbox-api.paddle.com";
+
         /** {@code sandbox} | {@code live}. Sandbox end-to-end là bước bắt buộc của Giai đoạn H. */
         private String environment = "sandbox";
         private String apiKey = "";
@@ -66,5 +75,39 @@ public class BillingProperties {
          * nếu quá hạn. Bỏ một lượt đối soát không mất gì vì D8 là "chỉ log".
          */
         private int reconciliationTimeoutSeconds = 5;
+        /**
+         * C2: timeout cứng cho các lệnh gọi API nằm TRONG request của người dùng (checkout, huỷ, đổi gói,
+         * portal). Dài hơn {@link #reconciliationTimeoutSeconds} vì ở đây bỏ lượt = người dùng không mua được,
+         * còn bỏ một lượt đối soát thì không mất gì (D8 chỉ log).
+         */
+        private int apiTimeoutSeconds = 10;
+        /**
+         * C2: đè base URL (chỉ dùng cho test/ghi hình). Rỗng ⇒ suy ra từ {@link #environment} —
+         * {@code sandbox} ⇒ {@code sandbox-api.paddle.com}, còn lại ⇒ {@code api.paddle.com}.
+         */
+        private String apiBaseUrl = "";
+        /**
+         * C2: trang FE nhúng Paddle.js. Paddle trả về CHÍNH url này kèm {@code ?_ptxn=txn_…} trong
+         * {@code data.checkout.url} của transaction, và đó là link ta đưa cho người dùng. Rỗng ⇒ Paddle dùng
+         * "default payment link" cấu hình trong dashboard; nếu dashboard cũng trống thì
+         * {@code data.checkout.url} về {@code null} và {@link xyz.hustlytasker.billing.gateway.PaddlePaymentGateway}
+         * ném {@code BILLING_GATEWAY_ERROR} — đó là lỗi cấu hình, không phải lỗi mạng.
+         */
+        private String checkoutUrl = "";
+        /**
+         * C2: id giá Paddle ({@code pri_…}) theo khoá {@code "<PlanCode>_<BillingInterval>"} —
+         * {@code STUDIO_MONTH}, {@code AGENCY_YEAR}… — cộng {@code SEAT_MONTH}/{@code SEAT_YEAR} cho ghế mua
+         * thêm (một dòng riêng, {@code quantity} = số ghế). ĐỂ Ở CẤU HÌNH chứ không phải cột bảng
+         * {@code Plan}: id giá của sandbox và của live khác nhau, nên nó thuộc về môi trường như
+         * {@code PADDLE_API_KEY}, không phải về dữ liệu thương mại.
+         */
+        private Map<String, String> priceIds = new LinkedHashMap<>();
+
+        public String resolvedApiBaseUrl() {
+            if (apiBaseUrl != null && !apiBaseUrl.isBlank()) {
+                return apiBaseUrl.trim();
+            }
+            return "live".equalsIgnoreCase(environment) ? LIVE_BASE_URL : SANDBOX_BASE_URL;
+        }
     }
 }

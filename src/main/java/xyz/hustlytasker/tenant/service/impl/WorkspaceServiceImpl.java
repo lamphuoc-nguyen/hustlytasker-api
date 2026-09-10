@@ -359,11 +359,15 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         // của riêng luồng invite. Trước khi sửa, guard này chỉ tồn tại ở B2 bước 3 và vòng qua được
         // bằng đúng 1 request: mời với role=MEMBER (hợp lệ) rồi PATCH .../role lên ADMIN. Biến thể
         // nặng hơn là newRole=OWNER — một workspace ADMIN tự nâng chính mình lên OWNER.
+        // F17 F: load Workspace vô điều kiện (trước đây chỉ ở nhánh ADMIN/OWNER) để khoá ghi theo gói cho MỌI
+        // lần đổi role — ô "đổi role" của bảng rule × path. removeMember cố ý KHÔNG có guard: gỡ người là
+        // hạ cấp/giải phóng ghế, chặn nó khi LOCKED chỉ giữ khách kẹt lại với trần đang vượt.
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         if (newRole == WorkspaceRole.ADMIN || newRole == WorkspaceRole.OWNER) {
-            Workspace workspace = workspaceRepository.findById(workspaceId)
-                    .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
             profileAccessService.verifyAccess(callerId, workspace.getProfileId(), ProfileRole.OWNER);
         }
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
 
         WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));

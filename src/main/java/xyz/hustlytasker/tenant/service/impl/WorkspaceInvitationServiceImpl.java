@@ -90,6 +90,10 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
             profileAccessService.verifyAccess(callerId, workspace.getProfileId(), ProfileRole.OWNER);
         }
 
+        // F17 F: mời là đường GHI (tạo WorkspaceInvitation, gửi thư) — khoá theo gói. Ghế được TIÊU ở acceptInvitation
+        // (assertCanAddSeat), không phải ở đây — hai ô khác nhau của bảng rule × path.
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
+
         // Bước 4: rate limit caller — 40 lời mời/giờ, không giới hạn theo 1 workspace cụ thể.
         if (!rateLimitService.isInviteCallerAllowed(callerId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);

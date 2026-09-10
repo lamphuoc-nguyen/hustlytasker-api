@@ -103,6 +103,10 @@ public class SubscriptionController {
     @Operation(summary = "D9: huỷ, hiệu lực cuối kỳ (OWNER)")
     public ResponseEntity<ApiResponse<SubscriptionResponse>> cancel(
             @PathVariable String profileId, @AuthenticationPrincipal(expression = "id") String userId) {
+        // G1 (F): huỷ gọi ra cổng (cancelSubscription) — cùng ngân sách 10/giờ với checkout/đổi gói, không phải đường miễn phí.
+        if (!rateLimitService.isBillingCheckoutAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
         return ResponseEntity.ok(ApiResponse.success(subscriptionService.cancel(userId, profileId)));
     }
 
@@ -130,6 +134,10 @@ public class SubscriptionController {
     public ResponseEntity<ApiResponse<Void>> addPoolMember(
             @PathVariable String profileId, @AuthenticationPrincipal(expression = "id") String userId,
             @Valid @RequestBody PoolMemberRequest request) {
+        // G1 (F): gắn/gỡ pool là đường ghi có audit — cùng ngân sách checkout (10/giờ), đủ cho pool 1/3/5.
+        if (!rateLimitService.isBillingCheckoutAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
         subscriptionService.addPoolMember(userId, profileId, request.profileId());
         return ResponseEntity.ok(ApiResponse.success(null));
     }
@@ -139,6 +147,9 @@ public class SubscriptionController {
     public ResponseEntity<ApiResponse<Void>> removePoolMember(
             @PathVariable String profileId, @PathVariable String memberProfileId,
             @AuthenticationPrincipal(expression = "id") String userId) {
+        if (!rateLimitService.isBillingCheckoutAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
         subscriptionService.removePoolMember(userId, profileId, memberProfileId);
         return ResponseEntity.ok(ApiResponse.success(null));
     }

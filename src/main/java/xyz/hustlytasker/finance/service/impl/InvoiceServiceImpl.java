@@ -237,6 +237,9 @@ public class InvoiceServiceImpl implements InvoiceService {
     @Transactional
     public InvoiceResponse voidInvoice(String callerUserId, String workspaceId, String invoiceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // F17 F: void là đường GHI lên sổ tiền — khoá theo gói (ô "voidInvoice" của bảng rule × path). Đặt TRƯỚC
+        // advisory lock và entityManager.clear() để không chen vào điệu re-read có chủ ý bên dưới.
+        entitlementsService.assertWriteAllowed(financeProfileResolver.resolveProfileId(workspaceId));
 
         // Fast pre-check TRƯỚC khi khoá — cùng khuôn PayrollBonusServiceImpl.calculate's msg#14-15.
         Invoice fastCheckInvoice = loadInvoiceOrThrow(invoiceId, workspaceId);
