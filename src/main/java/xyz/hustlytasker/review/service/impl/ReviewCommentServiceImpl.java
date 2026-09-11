@@ -540,9 +540,18 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         return new GuestCommentContext(share, comment, version, guest);
     }
 
-    /** E2: sửa/xoá — thêm luật "của chính phiên mình" (1304, 403: comment công khai, khách vốn thấy nó). */
+    /**
+     * E2: sửa/xoá — thêm luật "của chính phiên mình" (1304, 403: comment công khai, khách vốn thấy nó).
+     *
+     * <p>RV J1: {@code allowComments} kiểm ở ĐÂY như tạo comment và initiate ảnh — kế hoạch E2 ghi "mọi đường ghi: requireShare +
+     * allowComments (trừ reaction/raw)", bản E bỏ sót; bảng luật × đường đi của J1 mới thấy: nhân viên tắt bình luận mà khách vẫn
+     * sửa/xoá được comment của mình. Reaction cố ý không kiểm (kế hoạch E2).
+     */
     private GuestCommentContext loadOwnGuestComment(String slug, String unlockToken, String guestToken, String commentId) {
         ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
+        if (!share.isAllowComments()) {
+            throw new AppException(ErrorCode.GUEST_COMMENTS_DISABLED);
+        }
         GuestSession guest = requireGuest(share, guestToken);
         GuestCommentContext ctx = loadPublicGuestComment(share, commentId, guest);
         if (!guest.getId().equals(ctx.comment().getGuestSessionId())) {

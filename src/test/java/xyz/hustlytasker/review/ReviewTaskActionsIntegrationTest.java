@@ -265,6 +265,24 @@ class ReviewTaskActionsIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1130));
     }
 
+    /**
+     * RV J1: guard quyền chạy TRƯỚC câu tra "có asset đã duyệt" (javadoc {@code confirmTaskComplete}). Bản C đặt ngược nên MEMBER
+     * nhận 1289 khi chưa duyệt và 1130 khi đã duyệt — dò được trạng thái duyệt của task. Nay hai trường hợp cùng một câu trả lời.
+     */
+    @Test
+    void aNonAdminCannotProbeWhetherATaskHasAnApprovedAsset() throws Exception {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A5);
+        String url = "/api/v1/review/tasks/" + s.task().getId() + "/confirm-complete";
+
+        mockMvc.perform(post(url).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1130));
+        approve(s.asset());
+        mockMvc.perform(post(url).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1130));
+    }
+
     @Test
     void aForeignUserGetsTheSameAnswerAsForAMissingTask() throws Exception {
         Scene s = scene(TaskStatusCatalog.REVIEW_A5);

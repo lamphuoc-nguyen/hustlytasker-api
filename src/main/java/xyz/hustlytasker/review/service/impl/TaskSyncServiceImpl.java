@@ -344,13 +344,15 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         Workspace workspace = reviewAccessGuard.requireActiveWorkspace(task.getWorkspaceId());
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
+        // Hoàn tất là terminal ⇒ guard chỉ cho admin (non-admin: TASK_NOT_ASSIGNEE / TASK_ADMIN_ONLY_STATUS).
+        // RV J1: guard này phải chạy TRƯỚC câu tra "có asset đã duyệt" như javadoc ghi — bản C đặt sau, nên một MEMBER dò được
+        // task nào đã có asset ở "Hoàn tất" (1289 khi chưa có, 1129/1130 khi có).
+        taskTransitionGuard.ensureCallerAllowed(callerUserId, tctx.callerRole(), task, TaskStatusCatalog.COMPLETED);
+
         ReviewAsset approvedAsset = assetRepository
                 .findFirstByWorkspaceIdAndTaskIdAndStatusIdAndDeletedAtIsNull(
                         task.getWorkspaceId(), taskId, TaskStatusCatalog.COMPLETED)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_TASK_NOT_APPROVED_FOR_COMPLETION));
-
-        // Hoàn tất là terminal ⇒ guard chỉ cho admin (non-admin: TASK_NOT_ASSIGNEE / TASK_ADMIN_ONLY_STATUS).
-        taskTransitionGuard.ensureCallerAllowed(callerUserId, tctx.callerRole(), task, TaskStatusCatalog.COMPLETED);
 
         if (TaskStatusCatalog.COMPLETED.equals(task.getStatus())) {
             // Q-RV-9: bấm lại trên task đã Hoàn tất — không lật, không thư, không audit.
