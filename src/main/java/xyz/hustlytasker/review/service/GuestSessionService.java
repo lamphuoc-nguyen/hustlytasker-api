@@ -20,6 +20,12 @@ public interface GuestSessionService {
      */
     GuestSession resolveGuestForWrite(String shareLinkId, String bearerToken, String inlineName, String inlineEmail, String userAgent);
 
+    /**
+     * RV E1 — tra phiên theo token cho đường ĐỌC: có thì trả, không/hết hạn thì rỗng, KHÔNG tạo mới, không ném. Dùng để
+     * đánh dấu {@code mine}/{@code reactedByMe} trên danh sách comment và làm guard "phải có phiên sẵn" của reaction/ảnh.
+     */
+    java.util.Optional<GuestSession> findGuestByToken(String shareLinkId, String bearerToken);
+
     record IdentityResult(String rawToken, GuestSession guestSession) {
     }
 }

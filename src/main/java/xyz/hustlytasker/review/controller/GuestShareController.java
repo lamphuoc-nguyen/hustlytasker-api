@@ -7,7 +7,9 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -19,7 +21,15 @@ import xyz.hustlytasker.common.util.IpUtil;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.review.dto.request.AddReactionRequest;
 import xyz.hustlytasker.review.dto.request.CreateGuestCommentRequest;
+import xyz.hustlytasker.review.dto.request.EditCommentRequest;
+import xyz.hustlytasker.review.dto.request.InitiateGuestCommentAttachmentRequest;
+import xyz.hustlytasker.review.dto.response.CommentDeleteResponse;
+import xyz.hustlytasker.review.dto.response.CommentReactionResponse;
+import xyz.hustlytasker.review.dto.response.GuestNotificationStatusResponse;
+import xyz.hustlytasker.review.dto.response.InitiateCommentAttachmentResponse;
+import xyz.hustlytasker.review.dto.response.SignedUrlResponse;
 import xyz.hustlytasker.review.dto.request.CreateGuestIdentityRequest;
 import xyz.hustlytasker.review.dto.request.RequestGuestPinRequest;
 import xyz.hustlytasker.review.dto.request.SubmitGuestDecisionRequest;
@@ -280,5 +290,177 @@ public class GuestShareController {
         // access log của Caddy và khỏi header Referer khi trang portal điều hướng tiếp.
         return ResponseEntity.ok(ApiResponse.success(
                 guestSubscriptionService.unsubscribeGuestByToken(request.getToken())));
+    }
+
+    // ================================================================================ RV E1/E2 — comment phía khách
+
+    @GetMapping("/api/v1/review/share/{slug}/versions/{versionId}/comments")
+    @Operation(summary = "RV E1 (RV-17): comment CÔNG KHAI của một version trong link, cũ nhất trước, kèm ảnh + reaction. "
+            + "X-Guest-Token tuỳ chọn để tô mine/reactedByMe. Đọc được cả khi link tắt bình luận.")
+    public ResponseEntity<ApiResponse<java.util.List<CommentResponse>>> listGuestComments(
+            @PathVariable String slug,
+            @PathVariable String versionId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isShareContentAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.listGuestComments(slug, unlockToken, guestToken, versionId)));
+    }
+
+    @PatchMapping("/api/v1/review/share/{slug}/comments/{commentId}")
+    @Operation(summary = "RV E2: khách sửa comment của chính phiên mình (khác phiên ⇒ 1304).")
+    public ResponseEntity<ApiResponse<CommentResponse>> editGuestComment(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @Valid @RequestBody EditCommentRequest request,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        requireGuestCommentWindows(httpRequest);
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.editGuestComment(slug, unlockToken, guestToken, commentId, request)));
+    }
+
+    @DeleteMapping("/api/v1/review/share/{slug}/comments/{commentId}")
+    @Operation(summary = "RV E2: khách xoá mềm comment của chính phiên mình; gốc kéo theo reply còn sống.")
+    public ResponseEntity<ApiResponse<CommentDeleteResponse>> deleteGuestComment(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        requireGuestCommentWindows(httpRequest);
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.deleteGuestComment(slug, unlockToken, guestToken, commentId)));
+    }
+
+    @PostMapping("/api/v1/review/share/{slug}/comments/{commentId}/reactions")
+    @Operation(summary = "RV E2: khách thêm emoji lên comment công khai — cần X-Guest-Token có sẵn (thiếu ⇒ 1163). Bấm lại là no-op.")
+    public ResponseEntity<ApiResponse<java.util.List<CommentReactionResponse>>> addGuestReaction(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @Valid @RequestBody AddReactionRequest request,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isGuestReactionAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.addGuestReaction(slug, unlockToken, guestToken, commentId, request)));
+    }
+
+    @DeleteMapping("/api/v1/review/share/{slug}/comments/{commentId}/reactions/{emoji}")
+    @Operation(summary = "RV E2: khách gỡ reaction của chính mình. Không có thì trả nguyên trạng.")
+    public ResponseEntity<ApiResponse<java.util.List<CommentReactionResponse>>> removeGuestReaction(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @PathVariable String emoji,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isGuestReactionAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.removeGuestReaction(slug, unlockToken, guestToken, commentId, emoji)));
+    }
+
+    @PostMapping("/api/v1/review/share/{slug}/comment-attachments/initiate")
+    @Operation(summary = "RV E2: vé PUT R2 (1 giờ) cho ảnh đính kèm của khách — cần X-Guest-Token có sẵn, link phải cho bình luận; "
+            + "30 lượt/giờ/IP.")
+    public ResponseEntity<ApiResponse<InitiateCommentAttachmentResponse>> initiateGuestAttachment(
+            @PathVariable String slug,
+            @Valid @RequestBody InitiateGuestCommentAttachmentRequest request,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isGuestAttachmentInitiateAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(
+                reviewCommentService.initiateGuestAttachment(slug, unlockToken, guestToken, request)));
+    }
+
+    @GetMapping("/api/v1/review/share/{slug}/comment-attachments/{attachmentId}/raw")
+    @Operation(summary = "RV E2: ảnh đính kèm của một comment công khai trong link ⇒ 302 sang R2 ký 15 phút. Ảnh của comment "
+            + "nội bộ ⇒ 1164 như 'không có'.")
+    public ResponseEntity<Void> guestAttachmentRaw(
+            @PathVariable String slug,
+            @PathVariable String attachmentId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isShareContentAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        String url = reviewCommentService.resolveGuestAttachmentRawUrl(slug, unlockToken, attachmentId);
+        return ResponseEntity.status(HttpStatus.FOUND).location(java.net.URI.create(url)).build();
+    }
+
+    // ================================================================================ RV E3/E4/E6
+
+    @GetMapping("/api/v1/review/share/{slug}/versions/{versionId}/download-url")
+    @Operation(summary = "RV E3: URL tải bản gốc (ký 15 phút). Link phải allowDownload (1305); downloadOnlyWhenApproved thì bản "
+            + "phải APPROVED (1306); chưa READY ⇒ 1152.")
+    public ResponseEntity<ApiResponse<SignedUrlResponse>> guestDownloadUrl(
+            @PathVariable String slug,
+            @PathVariable String versionId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isGuestDownloadAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewPlaybackService.issueGuestDownloadUrl(slug, unlockToken, versionId)));
+    }
+
+    @GetMapping("/api/v1/review/share/{slug}/versions/{versionId}/view-url")
+    @Operation(summary = "RV E4 (Q-RV-11): URL xem ảnh gốc (ký 15 phút) — chỉ ảnh; video dùng vé playback (1307).")
+    public ResponseEntity<ApiResponse<SignedUrlResponse>> guestViewUrl(
+            @PathVariable String slug,
+            @PathVariable String versionId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isGuestPlaybackAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewPlaybackService.issueGuestViewUrl(slug, unlockToken, versionId)));
+    }
+
+    @GetMapping("/api/v1/review/share/{slug}/notifications")
+    @Operation(summary = "RV E6: phiên khách (X-Guest-Token bắt buộc) có đang nhận thư về asset này không. Asset phải trong link.")
+    public ResponseEntity<ApiResponse<GuestNotificationStatusResponse>> guestNotificationStatus(
+            @PathVariable String slug,
+            @RequestParam String assetId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        if (!rateLimitService.isShareContentAllowed(IpUtil.extractClientIp(httpRequest))) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                guestSubscriptionService.getGuestNotificationStatus(slug, unlockToken, guestToken, assetId)));
+    }
+
+    /** E2: sửa/xoá dùng lại hai cửa sổ của tạo comment (msg#19) — cùng loại thao tác, cùng chi phí. */
+    private void requireGuestCommentWindows(HttpServletRequest httpRequest) {
+        String ip = IpUtil.extractClientIp(httpRequest);
+        if (!rateLimitService.isGuestCommentPerMinuteAllowed(ip) || !rateLimitService.isGuestCommentPerHourAllowed(ip)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
     }
 }

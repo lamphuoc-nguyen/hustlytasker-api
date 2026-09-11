@@ -6,6 +6,10 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.dto.response.PlaybackTicketResponse;
+import xyz.hustlytasker.review.dto.response.SignedUrlResponse;
+import xyz.hustlytasker.review.entity.ReviewMediaKind;
+import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.storage.R2Storage;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.media.MuxPlaybackTokenIssuer;
@@ -27,6 +31,11 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
     private final MuxPlaybackTokenIssuer tokenIssuer;
     private final GuestShareGateService guestShareGateService;
     private final GuestShareVersionResolver guestShareVersionResolver;
+    private final R2Storage r2Storage;
+    private final java.time.Clock clock;
+
+    /** RV E3/E4 — cùng TTL với {@code /raw} của ảnh đính kèm: đủ cho một lượt mở/tải, ngắn để link lộ ra không sống lâu. */
+    private static final java.time.Duration SIGNED_URL_TTL = java.time.Duration.ofMinutes(15);
 
     @Override
     @Transactional(readOnly = true)
@@ -89,6 +98,71 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
                 share.getId(), version.getWorkspaceId(), versionId, resolved.isHead());
 
         return buildTicket(version);
+    }
+
+    // ================================================================================ RV E3/E4
+
+    @Override
+    @Transactional(readOnly = true)
+    public SignedUrlResponse issueViewUrl(String userId, String versionId) {
+        ReviewVersion version = versionRepository.findByIdAndDeletedAtIsNull(versionId)
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
+        accessGuard.requireVersionAccess(userId, version.getWorkspaceId());
+        SignedUrlResponse response = signedImageUrl(version);
+        AUDIT_LOG.info("event=REVIEW_VIEW_URL userId={} workspaceId={} versionId={}", userId, version.getWorkspaceId(), versionId);
+        return response;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SignedUrlResponse issueGuestViewUrl(String slug, String unlockToken, String versionId) {
+        ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
+        ReviewVersion version = guestShareVersionResolver.resolve(share, versionId).version();
+        SignedUrlResponse response = signedImageUrl(version);
+        AUDIT_LOG.info("event=REVIEW_GUEST_VIEW_URL shareLinkId={} workspaceId={} versionId={}",
+                share.getId(), version.getWorkspaceId(), versionId);
+        return response;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SignedUrlResponse issueGuestDownloadUrl(String slug, String unlockToken, String versionId) {
+        ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
+        // Cờ link kiểm TRƯỚC resolver: "link này không cho tải" không phụ thuộc bản nào, và trả lời nó trước không lộ gì.
+        if (!share.isAllowDownload()) {
+            throw new AppException(ErrorCode.GUEST_DOWNLOAD_DISABLED);
+        }
+        ReviewVersion version = guestShareVersionResolver.resolve(share, versionId).version();
+        if (share.isDownloadOnlyWhenApproved() && version.getReviewState() != ReviewState.APPROVED) {
+            throw new AppException(ErrorCode.GUEST_DOWNLOAD_NOT_APPROVED);
+        }
+        if (version.getPipelineStatus() != ReviewPipelineStatus.READY || version.getR2Key() == null) {
+            throw new AppException(ErrorCode.REVIEW_VERSION_NOT_READY);
+        }
+        AUDIT_LOG.info("event=REVIEW_GUEST_DOWNLOAD_URL shareLinkId={} workspaceId={} versionId={}",
+                share.getId(), version.getWorkspaceId(), versionId);
+        return signedUrl(version);
+    }
+
+    /** Q-RV-11: ảnh gốc, không qua VPS. Video không có view-url — vé Mux là đường xem duy nhất của nó. */
+    private SignedUrlResponse signedImageUrl(ReviewVersion version) {
+        if (version.getMediaKind() != ReviewMediaKind.IMAGE) {
+            throw new AppException(ErrorCode.REVIEW_VIEW_URL_NOT_IMAGE);
+        }
+        if (version.getPipelineStatus() != ReviewPipelineStatus.READY || version.getR2Key() == null) {
+            throw new AppException(ErrorCode.REVIEW_VERSION_NOT_READY);
+        }
+        return signedUrl(version);
+    }
+
+    private SignedUrlResponse signedUrl(ReviewVersion version) {
+        return SignedUrlResponse.builder()
+                .versionId(version.getId())
+                .fileName(version.getFileName())
+                .mimeType(version.getMimeType())
+                .url(r2Storage.presignGetObject(version.getR2Key(), SIGNED_URL_TTL))
+                .expiresAt(java.time.LocalDateTime.now(clock).plus(SIGNED_URL_TTL))
+                .build();
     }
 
     /** Vé video và vé thumbnail là HAI vé khác nhau — xem comment ở {@link #issueTicket}. */

@@ -18,6 +18,7 @@ import xyz.hustlytasker.review.dto.request.CompleteUploadRequest;
 import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
 import xyz.hustlytasker.review.dto.response.InitiateUploadResponse;
 import xyz.hustlytasker.review.dto.response.PlaybackTicketResponse;
+import xyz.hustlytasker.review.dto.response.SignedUrlResponse;
 import xyz.hustlytasker.review.dto.response.TaskReviewAssetResponse;
 import xyz.hustlytasker.review.dto.response.UploadStatusResponse;
 import xyz.hustlytasker.review.service.ReviewPlaybackService;
@@ -103,6 +104,16 @@ public class ReviewUploadController {
             @PathVariable String versionId
     ) {
         return ResponseEntity.ok(ApiResponse.success(reviewPlaybackService.issueTicket(userId, versionId)));
+    }
+
+    @GetMapping("/api/v1/review/versions/{versionId}/view-url")
+    @Operation(summary = "RV E4 (RV-23): URL xem ẢNH gốc trên R2, ký 15 phút — ảnh không đi qua Mux nên không có vé playback. "
+            + "Video ⇒ 1307.")
+    public ResponseEntity<ApiResponse<SignedUrlResponse>> issueViewUrl(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @PathVariable String versionId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(reviewPlaybackService.issueViewUrl(userId, versionId)));
     }
 
     @GetMapping("/api/v1/tasks/{taskId}/review-asset")

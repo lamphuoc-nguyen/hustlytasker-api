@@ -214,6 +214,19 @@ public class R2StorageImpl implements R2Storage {
     }
 
     @Override
+    public List<ListedObject> listObjects(String prefix) {
+        List<ListedObject> out = new java.util.ArrayList<>();
+        // ListObjectsV2 trả tối đa 1000 key/trang; paginator tự theo continuation token.
+        s3.listObjectsV2Paginator(software.amazon.awssdk.services.s3.model.ListObjectsV2Request.builder()
+                        .bucket(bucket)
+                        .prefix(prefix)
+                        .build())
+                .contents()
+                .forEach(o -> out.add(new ListedObject(o.key(), o.size() == null ? 0L : o.size(), o.lastModified())));
+        return out;
+    }
+
+    @Override
     public java.io.InputStream openObjectStream(String key) {
         // ResponseInputStream tự stream byte về, KHÔNG tải cả object vào bộ nhớ trước — bắt buộc cho
         // một video có thể nặng hàng GB. Đây là ngoại lệ duy nhất của bất biến "bytes never touch VPS",

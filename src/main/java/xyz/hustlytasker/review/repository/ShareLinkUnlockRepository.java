@@ -32,4 +32,14 @@ public interface ShareLinkUnlockRepository extends JpaRepository<ShareLinkUnlock
     @Modifying(clearAutomatically = true)
     @Query("DELETE FROM ShareLinkUnlock u WHERE u.expiresAt < :now")
     int deleteExpired(@Param("now") LocalDateTime now);
+
+    /**
+     * RV F4 ({@code RV-9}) — đổi/gỡ mật khẩu link ⇒ mọi bằng chứng "đã mở khoá" của link đó chết ngay. Hệ cũ làm việc này
+     * bằng {@code pv} (password version) trong JWT; Java lưu unlock ở bảng nên xoá hàng là đủ và không cần thêm cột. Bulk
+     * DELETE trong transaction của PATCH — cùng khuôn {@link #deleteExpired}.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM ShareLinkUnlock u WHERE u.shareLinkId = :shareLinkId")
+    int deleteByShareLinkId(@Param("shareLinkId") String shareLinkId);
 }

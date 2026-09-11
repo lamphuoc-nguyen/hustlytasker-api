@@ -826,7 +826,84 @@ public enum ErrorCode {
     // Trỏ ô "giá tháng" sang một price id chu kỳ NĂM (hoặc ngược lại) = bán gói năm với giá tháng. Không có
     // thứ gì khác trong hệ bắt được ca này, nên nó phải chết ngay lúc admin bấm lưu.
     BILLING_PRICE_INTERVAL_MISMATCH(1286, "Chu kỳ của dòng giá không khớp ô đang cấu hình",
-            HttpStatus.BAD_REQUEST);
+            HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn C (2026-09-10) — hành động F07 còn thiếu. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // C1 feedback-done (state F07 "F8 markFeedbackDone (admin chốt phiên feedback)"). TaskTransitionGuard KHÔNG chặn
+    // assignee khi đích là A3 (A3 không thuộc CLIENT_FACING/TERMINAL), nên luật admin-only phải có mã riêng.
+    REVIEW_FEEDBACK_ADMIN_ONLY(1287, "Chỉ người quản lý mới chốt được phiên feedback", HttpStatus.FORBIDDEN),
+    REVIEW_TASK_NOT_READY_FOR_FEEDBACK(1288,
+            "Chỉ mở được phiên feedback khi task ở \"Đã nộp video (nội bộ)\" hoặc \"Đã sửa feedback (nội bộ)\"",
+            HttpStatus.CONFLICT),
+    // C2 confirm-complete. 1290 là luật MỚI so với code hệ cũ: Q-RV-9 chốt theo state diagram (chỉ từ A2/A5).
+    REVIEW_TASK_NOT_APPROVED_FOR_COMPLETION(1289, "Chưa có bản dựng nào ở trạng thái duyệt cho task này",
+            HttpStatus.CONFLICT),
+    REVIEW_TASK_NOT_READY_TO_COMPLETE(1290, "Task chưa ở trạng thái có thể xác nhận Hoàn tất", HttpStatus.CONFLICT),
+    // C3 PUT asset status.
+    REVIEW_ASSET_STATUS_INVALID(1291, "Trạng thái không hợp lệ", HttpStatus.BAD_REQUEST),
+    REVIEW_ASSET_ROW_VERSION_MISMATCH(1292, "Asset đã bị thay đổi. Tải lại rồi thử lại", HttpStatus.CONFLICT),
+    // C4 resolve — hệ cũ trả 404 cho reply (comments.ts setResolved).
+    REVIEW_COMMENT_REPLY_NOT_RESOLVABLE(1293, "Reply không thể resolve riêng", HttpStatus.NOT_FOUND),
+
+    // ---- RV Giai đoạn D (2026-09-11) — comment đầy đủ phía nhân viên. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // D3 tạo comment — F07 sequence msg#11 "[Body + annotation + attachment đều rỗng, hoặc startFrame ngoài phạm vi]".
+    REVIEW_COMMENT_EMPTY(1294, "Comment phải có nội dung, ghi chú vẽ hoặc ảnh đính kèm", HttpStatus.BAD_REQUEST),
+    REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE(1295, "Mốc thời gian nằm ngoài độ dài video", HttpStatus.BAD_REQUEST),
+    // RV-4: cha phải sống, cùng version, là comment gốc (ERD "reply 1 cấp"). Khách còn phải: cha không phải comment nội bộ.
+    REVIEW_COMMENT_PARENT_INVALID(1296, "Comment gốc không hợp lệ", HttpStatus.BAD_REQUEST),
+    // D3/D6 ảnh đính kèm.
+    REVIEW_ATTACHMENT_NOT_UPLOADED(1297, "Ảnh đính kèm chưa được tải lên", HttpStatus.BAD_REQUEST),
+    REVIEW_ATTACHMENT_TOO_LARGE(1298, "Ảnh đính kèm vượt quá 10MB", HttpStatus.PAYLOAD_TOO_LARGE),
+    REVIEW_ATTACHMENT_NOT_IMAGE(1299, "Chỉ đính kèm được ảnh (JPEG, PNG, WebP, GIF)", HttpStatus.BAD_REQUEST),
+    REVIEW_ATTACHMENT_ALREADY_CLAIMED(1300, "Ảnh đính kèm này đã được gắn vào một comment khác", HttpStatus.CONFLICT),
+    // D4 sửa/xoá.
+    REVIEW_COMMENT_NOT_AUTHOR(1301, "Chỉ tác giả được sửa comment này", HttpStatus.FORBIDDEN),
+    REVIEW_COMMENT_DELETE_FORBIDDEN(1302, "Không có quyền xoá comment này", HttpStatus.FORBIDDEN),
+    // D5 reaction.
+    REVIEW_REACTION_EMOJI_INVALID(1303, "Emoji không hợp lệ", HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn E (2026-09-11) — phía khách còn thiếu. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // E2: khách chỉ sửa/xoá comment của chính phiên mình. 403 chứ không 404: comment công khai, khách vốn nhìn thấy nó.
+    GUEST_COMMENT_NOT_OWNER(1304, "Bạn chỉ sửa hoặc xoá được bình luận của chính mình", HttpStatus.FORBIDDEN),
+    // E3: hai cờ của ShareLink lần đầu có endpoint để gate (javadoc ReviewPlaybackServiceImpl.issueGuestTicket).
+    GUEST_DOWNLOAD_DISABLED(1305, "Link này không cho phép tải xuống", HttpStatus.FORBIDDEN),
+    GUEST_DOWNLOAD_NOT_APPROVED(1306, "Chỉ tải được sau khi bản này đã được duyệt", HttpStatus.FORBIDDEN),
+    // E4: view-url chỉ cho ảnh; video xem bằng vé playback.
+    REVIEW_VIEW_URL_NOT_IMAGE(1307, "Chỉ ảnh mới có view-url; video xem qua vé playback", HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn F (2026-09-11) — CRUD share link /r/ cho nhân viên. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // F1/F3: một mã cho "không có", "của workspace khác", "không phải thành viên" và "asset không nằm trong workspace" —
+    // IDOR-generic như ReviewAccessGuard: caller chưa chứng minh gì thì không được biết id có tồn tại hay không.
+    REVIEW_SHARE_NOT_FOUND(1308, "Link chia sẻ không tồn tại", HttpStatus.NOT_FOUND),
+    // F4/F5: sửa/thu hồi là việc của người tạo hoặc admin workspace (cùng luật xoá comment D4). 403 chứ không 404: thành
+    // viên vốn thấy link này trong danh sách.
+    REVIEW_SHARE_FORBIDDEN(1309, "Chỉ người tạo link hoặc quản trị viên mới sửa được link này", HttpStatus.FORBIDDEN),
+    REVIEW_SHARE_ROW_VERSION_MISMATCH(1310, "Link đã bị thay đổi. Tải lại rồi thử lại", HttpStatus.CONFLICT),
+    // F2: cùng lý lẽ 1228 — con trỏ rác là 400, không im lặng quay về trang đầu.
+    REVIEW_SHARE_CURSOR_INVALID(1311, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+    REVIEW_SHARE_EXPIRES_IN_PAST(1312, "Hạn của link phải ở tương lai", HttpStatus.BAD_REQUEST),
+    // D-RV-8: trim rồi 4–72 ký tự trước khi băm — cùng biên với mật khẩu tài khoản.
+    REVIEW_SHARE_PASSWORD_INVALID(1313, "Mật khẩu link phải từ 4 đến 72 ký tự", HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn G (2026-09-11) — File Explorer I: cây + thư mục. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // Một mã cho "không có", "trong thùng rác", "của workspace khác" và "không phải thành viên" — cùng lý lẽ 1308.
+    REVIEW_FOLDER_NOT_FOUND(1314, "Thư mục hoặc tệp không tồn tại", HttpStatus.NOT_FOUND),
+    REVIEW_FOLDER_NAME_INVALID(1315, "Tên phải từ 1 đến 255 ký tự và không chứa dấu /", HttpStatus.BAD_REQUEST),
+    // Q-RV-13: tạo mới thì tự thêm " (n)"; đổi tên / di chuyển / ungroup va tên thì báo, không lặng lẽ đổi tên người dùng gõ.
+    REVIEW_FOLDER_NAME_CONFLICT(1316, "Đã có mục cùng tên ở thư mục đích", HttpStatus.CONFLICT),
+    REVIEW_FOLDER_ROW_VERSION_MISMATCH(1317, "Mục đã bị thay đổi. Tải lại rồi thử lại", HttpStatus.CONFLICT),
+    REVIEW_FOLDER_MAX_DEPTH(1318, "Thư mục lồng quá 20 cấp", HttpStatus.BAD_REQUEST),
+    REVIEW_FOLDER_CYCLE(1319, "Không thể chuyển thư mục vào chính nó hoặc thư mục con của nó", HttpStatus.BAD_REQUEST),
+    // Gốc của workspace (systemKey ≠ null) — cùng lý lẽ P6-19: upload tra gốc theo systemKey toàn cục.
+    REVIEW_FOLDER_SYSTEM(1320, "Không thể đổi tên, di chuyển hay gỡ nhóm thư mục gốc", HttpStatus.CONFLICT),
+    // G2: không cắt im lặng — một cây thiếu nhánh trông y hệt một cây đầy đủ.
+    REVIEW_TREE_TOO_LARGE(1321, "Cây thư mục quá lớn để tải một lần (tối đa 2000 thư mục)", HttpStatus.BAD_REQUEST),
+    REVIEW_CHILDREN_CURSOR_INVALID(1322, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+    // G7 ungroup xoá cứng hàng thư mục: con (kể cả trong thùng rác) giữ FK RESTRICT; mục share link giữ FK CASCADE.
+    REVIEW_UNGROUP_HAS_SUBFOLDERS(1323, "Thư mục còn thư mục con (kể cả trong thùng rác)", HttpStatus.CONFLICT),
+    REVIEW_UNGROUP_SHARED(1324, "Thư mục đang nằm trong một link chia sẻ", HttpStatus.CONFLICT),
+    REVIEW_UNGROUP_FORBIDDEN(1325, "Chỉ người tạo thư mục hoặc quản trị viên mới gỡ nhóm được", HttpStatus.FORBIDDEN),
+    REVIEW_GROUP_INVALID_SELECTION(1326, "Cần ít nhất 2 tệp khác nhau trong cùng một thư mục", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

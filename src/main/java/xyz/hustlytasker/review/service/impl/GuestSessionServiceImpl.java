@@ -58,6 +58,19 @@ public class GuestSessionServiceImpl implements GuestSessionService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public java.util.Optional<GuestSession> findGuestByToken(String shareLinkId, String bearerToken) {
+        if (bearerToken == null || bearerToken.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        // Cùng hai bộ lọc của resolveGuestForWrite (namespaced theo share, còn hạn) — chỉ khác là không đóng dấu
+        // lastSeenAt: đây là đường đọc, không mở transaction ghi cho một lượt poll danh sách.
+        return guestSessionRepository
+                .findByShareLinkIdAndTokenHash(shareLinkId, GuestTokenGenerator.hash(bearerToken))
+                .filter(s -> s.getExpiresAt().isAfter(LocalDateTime.now(clock)));
+    }
+
+    @Override
     @Transactional
     public GuestSession resolveGuestForWrite(String shareLinkId, String bearerToken, String inlineName, String inlineEmail, String userAgent) {
         if (bearerToken != null && !bearerToken.isBlank()) {

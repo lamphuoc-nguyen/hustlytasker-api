@@ -8,9 +8,13 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
+import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.dto.response.TaskStatusFlipResponse;
 import xyz.hustlytasker.review.entity.ReviewActivity;
@@ -20,17 +24,21 @@ import xyz.hustlytasker.review.event.TaskSentToClientEvent;
 import xyz.hustlytasker.review.repository.ReviewActivityRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewCommentRepository;
+import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.service.GuestSubscriptionService;
-import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.service.TaskSyncService;
+import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.util.ReviewActivityTypes;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
+import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskAdminNotifier;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
+import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
@@ -61,6 +69,11 @@ import java.util.Set;
  *       {@code TERMINAL} nên {@code ensureCallerAllowed} đã tự cho phép đúng combo này — không cần
  *       nhánh if riêng.</li>
  * </ul>
+ *
+ * <p><b>RV (2026-09-10)</b> thêm ba method của cạnh "F7 Mux READY" (RV-1, Giai đoạn B), {@code markFeedbackDone} và
+ * {@code confirmTaskComplete} (Giai đoạn C), và sửa hai lỗi thật của hai hành động cũ: resolve theo cả asset (RV-5) và
+ * dòng activity {@code TASK_SENT_TO_CLIENT} bị {@code clear()} nuốt (RV-20). Mọi hành vi khác giữ đúng Java trước RV —
+ * hệ Next.js cũ chỉ là tham khảo luồng (chủ dự án chốt 2026-09-10).
  */
 @Slf4j
 @Service
@@ -69,7 +82,6 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
-    private static final String ACTIVITY_TASK_SENT_TO_CLIENT = "TASK_SENT_TO_CLIENT";
     private static final String CLIENT_REVIEW_AWAITING = "AWAITING";
     /** F08 msg#51/#54. Cột {@code Task.clientReview} là text tự do — xem §6 rủi ro 5 của checklist F08. */
     private static final String CLIENT_REVIEW_CHANGES = "CHANGES";
@@ -101,9 +113,32 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             TaskStatusCatalog.REVIEW_A3, TaskStatusCatalog.REVIEW_A4,
             TaskStatusCatalog.REVIEW_A6, TaskStatusCatalog.REVIEW_A7);
 
+    /** RV C1 — state F07: A2 → A3 ("F8 markFeedbackDone") và A4 → A3 ("F8 mở vòng feedback mới"). */
+    private static final Set<String> FEEDBACK_OPEN_FROM = Set.of(TaskStatusCatalog.REVIEW_A2, TaskStatusCatalog.REVIEW_A4);
+
+    /** RV C2 — {@code Q-RV-9}: state F07 vẽ đúng hai cạnh vào Hoàn tất từ vòng review — A2 ("đường nội bộ") và A5. */
+    private static final Set<String> COMPLETE_FROM = Set.of(TaskStatusCatalog.REVIEW_A2, TaskStatusCatalog.REVIEW_A5);
+
+    /**
+     * RV-B — khách đang cầm một link SỐNG: đã gửi mà chưa quyết ({@code AWAITING}) hoặc đã yêu cầu sửa và
+     * vẫn đang xem cùng link ({@code CHANGES}). {@code APPROVED}/null là đã khép, không có gì để thu hồi.
+     */
+    private static final Set<String> LIVE_CLIENT_REVIEW = Set.of(CLIENT_REVIEW_AWAITING, CLIENT_REVIEW_CHANGES);
+
+    /** RV-B — ba status "phía khách" mà một head mới phải kéo về duyệt nội bộ (cạnh A5 → A2 của state F07). */
+    private static final Set<String> CLIENT_PHASE = Set.of(
+            TaskStatusCatalog.REVIEW_A5, TaskStatusCatalog.REVIEW_A6, TaskStatusCatalog.REVIEW_A7);
+
+    /** RV-B — số lần đọc-lại-rồi-CAS khi cú lật do sự kiện thua một update đồng thời (xem syncTaskFromReviewEvent). */
+    private static final int EVENT_FLIP_ATTEMPTS = 3;
+
+    /** RV-B — thông báo nộp video, cùng giọng nhánh "Editor đã nộp sản phẩm" của {@code TaskServiceImpl}. */
+    static final String SUBMITTED_NOTIFICATION_TITLE = "Editor đã nộp video";
+
     private final ReviewAssetRepository assetRepository;
     private final ReviewActivityRepository activityRepository;
     private final ReviewCommentRepository commentRepository;
+    private final ShareLinkRepository shareLinkRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final TaskRepository taskRepository;
     private final TaskStatusHistoryRepository taskStatusHistoryRepository;
@@ -116,6 +151,9 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     private final TaskAdminNotifier taskAdminNotifier;
     private final SharesService sharesService;
     private final GuestSubscriptionService guestSubscriptionService;
+    private final NotificationRepository notificationRepository;
+    private final NotificationEmailGate notificationEmailGate;
+    private final EmailService emailService;
     private final ReviewProperties reviewProperties;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
@@ -156,9 +194,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void onTaskSentToClient(TaskSentToClientEvent event) {
         try {
-            // #27
-            activityRepository.save(ReviewActivity.builder()
-                    .type(ACTIVITY_TASK_SENT_TO_CLIENT)
+            // #27 — saveAndFlush, KHÔNG save (RV-20): hai bước dưới là casUpdateClientReview, một
+            // @Modifying(clearAutomatically) không flush. Với save() dòng activity còn nằm trong action queue lúc
+            // clear() chạy và bị vứt đi im lặng — đúng bẫy F17-1, và không test nào từng đếm dòng này.
+            activityRepository.saveAndFlush(ReviewActivity.builder()
+                    .type(ReviewActivityTypes.TASK_SENT_TO_CLIENT)
                     .workspaceId(event.workspaceId())
                     .taskId(event.taskId())
                     .assetId(event.assetId())
@@ -224,7 +264,7 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                 callerUserId, task.getId(), task.getWorkspaceId(), assetId, targetStatus);
 
         eventPublisher.publishEvent(new ReviewFixConfirmedEvent(
-                task.getWorkspaceId(), task.getId(), ctx.asset().getCurrentVersionId(), callerUserId));
+                task.getWorkspaceId(), task.getId(), assetId, callerUserId));
 
         return toFlipResponse(updated);
     }
@@ -233,11 +273,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void onReviewFixConfirmed(ReviewFixConfirmedEvent event) {
         try {
-            // #41: best-effort — asset chưa từng có version (không nên xảy ra ở A3/A6, nhưng không NPE).
-            if (event.versionId() != null) {
-                commentRepository.resolveAllOpenRootComments(
-                        event.versionId(), LocalDateTime.now(clock), event.actorUserId());
-            }
+            // #41 + RV-5: đóng vòng feedback trên MỌI version của asset. Trước RV câu này chỉ resolve head lúc bấm —
+            // nhưng editor thường up bản sửa (head đổi) rồi mới bấm "Đã sửa xong", nên feedback của vòng trước bị
+            // bỏ lại mở.
+            commentRepository.resolveAllOpenRootCommentsOfAsset(
+                    event.assetId(), LocalDateTime.now(clock), event.actorUserId());
             // #42: TaskAdminNotifier tự publish một event AFTER_COMMIT khác — chạy sau khi listener
             // NÀY (đang REQUIRES_NEW) commit, không lồng transaction.
             taskAdminNotifier.notifyAdmins(event.workspaceId(), NotificationType.TASK_STATUS_CHANGED,
@@ -247,6 +287,292 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         } catch (Exception e) {
             log.error("F07 C3: bridge lỗi (resolve comment / notify manager) cho taskId={}", event.taskId(), e);
         }
+    }
+
+    // ================================================================================ RV C1: F8 feedback-done
+
+    /**
+     * RV C1 — cạnh "F8 markFeedbackDone" (A2 → A3) và "F8 mở vòng feedback mới" (A4 → A3) của state diagram F07.
+     *
+     * <p>Admin-only kiểm tường minh: A3 không thuộc {@code CLIENT_FACING}/{@code TERMINAL} nên
+     * {@link TaskTransitionGuard} không tự chặn assignee cho đích này. Diagram không vẽ thông báo hay activity nào cho
+     * cạnh này, và code không thêm.
+     */
+    @Override
+    @Transactional
+    public TaskStatusFlipResponse markFeedbackDone(String callerUserId, String assetId) {
+        AssetTaskContext ctx = loadAssetTaskContext(callerUserId, assetId);
+        Task task = ctx.task();
+
+        if (!TaskAccessGuard.isAdmin(ctx.callerRole())) {
+            throw new AppException(ErrorCode.REVIEW_FEEDBACK_ADMIN_ONLY);
+        }
+        if (!FEEDBACK_OPEN_FROM.contains(task.getStatus())) {
+            throw new AppException(ErrorCode.REVIEW_TASK_NOT_READY_FOR_FEEDBACK);
+        }
+
+        String fromStatus = task.getStatus();
+        Task updated = flipStatus(task, TaskStatusCatalog.REVIEW_A3, callerUserId, TaskStatusHistory.Source.INTERNAL);
+
+        AUDIT_LOG.info("event=REVIEW_FEEDBACK_CLOSED userId={} taskId={} workspaceId={} assetId={} from={}",
+                callerUserId, task.getId(), task.getWorkspaceId(), assetId, fromStatus);
+        return toFlipResponse(updated);
+    }
+
+    // ================================================================================ RV C2: confirmTaskHoanTat
+
+    /**
+     * RV C2 — cạnh "confirmTaskHoanTat" của state diagram F07: chỉ từ A2 ("đường nội bộ") hoặc A5, và task phải có một
+     * asset đang ở status {@code Hoàn tất}. Hoàn tất là terminal nên {@link TaskTransitionGuard} chỉ cho admin. Bấm lại
+     * trên task đã Hoàn tất là no-op ({@code Q-RV-9}).
+     *
+     * <p>Kiểm quyền TRƯỚC điều kiện "có asset đã duyệt", để người ngoài không dò được trạng thái duyệt của task.
+     *
+     * <p>Không gọi {@code TaskService}: lật qua cùng khuôn {@link #flipStatus} như approve-send, rồi chép đúng nhánh
+     * Hoàn tất của {@code TaskServiceImpl} (audit {@code TASK_COMPLETED}, thông báo + thư kèm tiền công). Nếu nhánh đó
+     * đổi, đổi cả chỗ này.
+     */
+    @Override
+    @Transactional
+    public TaskStatusFlipResponse confirmTaskComplete(String callerUserId, String taskId) {
+        TaskAccessGuard.TaskContext tctx = TaskAccessGuard.resolveContext(
+                taskRepository, workspaceMemberRepository, callerUserId, taskId, WorkspaceRole.MEMBER);
+        Task task = tctx.task();
+        Workspace workspace = reviewAccessGuard.requireActiveWorkspace(task.getWorkspaceId());
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+
+        ReviewAsset approvedAsset = assetRepository
+                .findFirstByWorkspaceIdAndTaskIdAndStatusIdAndDeletedAtIsNull(
+                        task.getWorkspaceId(), taskId, TaskStatusCatalog.COMPLETED)
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_TASK_NOT_APPROVED_FOR_COMPLETION));
+
+        // Hoàn tất là terminal ⇒ guard chỉ cho admin (non-admin: TASK_NOT_ASSIGNEE / TASK_ADMIN_ONLY_STATUS).
+        taskTransitionGuard.ensureCallerAllowed(callerUserId, tctx.callerRole(), task, TaskStatusCatalog.COMPLETED);
+
+        if (TaskStatusCatalog.COMPLETED.equals(task.getStatus())) {
+            // Q-RV-9: bấm lại trên task đã Hoàn tất — không lật, không thư, không audit.
+            return toFlipResponse(task);
+        }
+        if (Boolean.TRUE.equals(task.getIsArchived())) {
+            throw new AppException(ErrorCode.REVIEW_TASK_ARCHIVED);
+        }
+        if (!COMPLETE_FROM.contains(task.getStatus())) {
+            throw new AppException(ErrorCode.REVIEW_TASK_NOT_READY_TO_COMPLETE);
+        }
+
+        String fromStatus = task.getStatus();
+        Task completed = flipStatus(task, TaskStatusCatalog.COMPLETED, callerUserId, TaskStatusHistory.Source.INTERNAL);
+
+        // RV C7 đọc dòng này ("Lịch sử trạng thái" của asset). saveAndFlush đẩy luôn dòng TaskStatusHistory mà
+        // flipStatus vừa save().
+        activityRepository.saveAndFlush(ReviewActivity.builder()
+                .type(ReviewActivityTypes.TASK_COMPLETED_FROM_ASSET)
+                .workspaceId(task.getWorkspaceId())
+                .taskId(taskId)
+                .assetId(approvedAsset.getId())
+                .actorUserId(callerUserId)
+                .meta(Map.of("fromStatus", fromStatus, "toStatus", TaskStatusCatalog.COMPLETED))
+                .createdAt(LocalDateTime.now(clock))
+                .build());
+
+        // Cùng dòng audit của TaskServiceImpl.updateTaskStatus — mốc F13 · Payroll tính lương theo.
+        AUDIT_LOG.info("event=TASK_COMPLETED userId={} taskId={} workspaceId={} assigneeId={} wageVND={} from={} source=review",
+                callerUserId, taskId, completed.getWorkspaceId(), completed.getAssigneeId(), completed.getWageVND(), fromStatus);
+        notifyAssigneeCompleted(completed, workspace, callerUserId);
+        return toFlipResponse(completed);
+    }
+
+    // ================================================================================ RV-B: F7 Mux READY
+
+    /**
+     * Thu hồi link khách TRƯỚC, rồi mới lật task — vì khi task đang ở A6/A7 thì A6/A7 không phải tiền nhiệm của A2,
+     * cú lật sẽ bị guard chặn; chỉ bước thu hồi mới kéo được task ra khỏi phía khách.
+     *
+     * <p>Báo manager khi <b>một trong hai</b> bước thật sự đổi dữ liệu: nếu chỉ báo khi cú lật {@code applied}, thì
+     * trường hợp bước thu hồi đã tự ghi A2 (cú lật thành no-op) sẽ không ai được báo.
+     */
+    @Override
+    @Transactional
+    public void syncTaskOnVersionReady(String workspaceId, String assetId, String versionId, String uploaderId) {
+        ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId).orElse(null);
+        if (asset == null || asset.getTaskId() == null) {
+            // Asset vào thùng rác / gỡ khỏi task giữa lúc READY commit và lúc listener chạy. Bình thường.
+            log.debug("RV-B: bỏ qua đồng bộ Task cho assetId={} — asset không còn sống hoặc không gắn task", assetId);
+            return;
+        }
+        String taskId = asset.getTaskId();
+
+        String resetFrom = revokeClientExposureOnNewVersion(taskId, assetId, workspaceId);
+        EventFlip flip = syncTaskFromReviewEvent(taskId, workspaceId, TaskStatusCatalog.REVIEW_A2);
+
+        if (flip.applied() || resetFrom != null) {
+            notifyManagerOfSubmission(taskId, workspaceId, uploaderId);
+        }
+
+        AUDIT_LOG.info("event=REVIEW_TASK_SYNC_ON_READY taskId={} workspaceId={} assetId={} versionId={} flipped={} resetFrom={}",
+                taskId, workspaceId, assetId, versionId, flip.applied(), resetFrom);
+    }
+
+    /**
+     * Hai điểm cần biết:
+     * <ul>
+     *   <li><b>CAS theo {@code version}</b> (khuôn {@code casUpdateStatus} của cả dự án): một lượt sửa tiêu đề đồng
+     *       thời cũng làm thua, nên bù bằng {@link #EVENT_FLIP_ATTEMPTS} lần đọc-lại.</li>
+     *   <li><b>Ghi {@code TaskStatusHistory} {@code source=SYSTEM}</b> như mọi cú lật review khác; deadline theo
+     *       {@link TaskStatusCatalog#requiresNullDeadline} (F04 D2).</li>
+     * </ul>
+     */
+    @Override
+    @Transactional
+    public EventFlip syncTaskFromReviewEvent(String taskId, String workspaceId, String targetStatus) {
+        if (!TaskStatusCatalog.isValidStatus(targetStatus)) {
+            log.error("RV-B: syncTaskFromReviewEvent với status không hợp lệ '{}' cho taskId={}", targetStatus, taskId);
+            return new EventFlip(false, null, null);
+        }
+        for (int attempt = 1; attempt <= EVENT_FLIP_ATTEMPTS; attempt++) {
+            Task task = taskRepository.findByIdAndWorkspaceId(taskId, workspaceId).orElse(null);
+            if (task == null) {
+                log.warn("RV-B: task {} không còn trong workspace {} — bỏ qua đồng bộ", taskId, workspaceId);
+                return new EventFlip(false, null, null);
+            }
+            String from = task.getStatus();
+            // F07 state note: sự kiện review KHÔNG BAO GIỜ tự lật task terminal. TERMINAL chứa cả hai
+            // chính tả của "đã huỷ".
+            if (Boolean.TRUE.equals(task.getIsArchived()) || TaskStatusCatalog.TERMINAL.contains(from)) {
+                return new EventFlip(false, from, null);
+            }
+            if (targetStatus.equals(from)) {
+                return new EventFlip(false, from, targetStatus);
+            }
+            Set<String> predecessors = TaskStatusCatalog.REVIEW_EVENT_PREDECESSORS.get(targetStatus);
+            if (predecessors != null && !predecessors.contains(from)) {
+                // Webhook tới trễ không được kéo một task đã đi tiếp lùi lại một bước.
+                log.info("RV-B: guard tiền nhiệm chặn {} → {} cho taskId={}", from, targetStatus, taskId);
+                return new EventFlip(false, from, null);
+            }
+            int updated = taskRepository.casUpdateStatus(
+                    task.getId(),
+                    targetStatus,
+                    TaskStatusCatalog.requiresNullDeadline(targetStatus) ? null : task.getDeadline(),
+                    task.getIsArchived(),
+                    task.getProductLink(),
+                    task.getVersion());
+            if (updated == 1) {
+                // saveAndFlush: casUpdateStatus là @Modifying(clearAutomatically) — một persist chưa flush
+                // trước câu bulk kế tiếp sẽ biến mất im lặng (bài học notifyUploader / F17-1).
+                taskStatusHistoryRepository.saveAndFlush(TaskStatusHistory.builder()
+                        .taskId(task.getId())
+                        .fromStatus(from)
+                        .toStatus(targetStatus)
+                        .changedByUserId(null)
+                        .source(TaskStatusHistory.Source.SYSTEM)
+                        .createdAt(LocalDateTime.now(clock))
+                        .build());
+                return new EventFlip(true, from, targetStatus);
+            }
+            log.info("RV-B: thua CAS lần {} khi lật taskId={} sang {} — đọc lại", attempt, taskId, targetStatus);
+        }
+        log.warn("RV-B: bỏ cuộc sau {} lần thua CAS khi lật taskId={} sang {}", EVENT_FLIP_ATTEMPTS, taskId, targetStatus);
+        return new EventFlip(false, null, null);
+    }
+
+    /**
+     * Cạnh A5 → A2 "revokeClientExposureOnNewVersion" của state diagram F07.
+     *
+     * <p>Head mới của asset chưa được duyệt lại, mà {@code /r/} phục vụ head ⇒ nếu khách đang cầm link
+     * sống thì phải (1) thu hồi mọi link còn sống chứa asset, (2) xoá tín hiệu {@code clientReview}, và
+     * (3) kéo task đang ở A5/A6/A7 về A2.
+     *
+     * <p>Không nuốt lỗi: hàm này chạy trong transaction của listener bền; ném ra thì cả lượt rollback và sự kiện ở
+     * trạng thái chưa hoàn tất — tốt hơn một nửa thao tác đã ghi.
+     */
+    @Override
+    @Transactional
+    public String revokeClientExposureOnNewVersion(String taskId, String assetId, String workspaceId) {
+        Task task = taskRepository.findByIdAndWorkspaceId(taskId, workspaceId).orElse(null);
+        // Kiểm null TRƯỚC contains: Set.of(...).contains(null) ném NPE chứ không trả false — và clientReview null
+        // là trạng thái của MỌI task chưa từng gửi khách. Test RV-B bắt được đúng lỗi này ở lượt chạy đầu (RV-18).
+        if (task == null || task.getClientReview() == null || !LIVE_CLIENT_REVIEW.contains(task.getClientReview())) {
+            return null;
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        int sharesRevoked = shareLinkRepository.revokeLiveSharesContainingAsset(workspaceId, assetId, now);
+
+        String from = task.getStatus();
+        String resetFrom = null;
+        if (CLIENT_PHASE.contains(from) && !TaskStatusCatalog.TERMINAL.contains(from)) {
+            int reset = taskRepository.revokeClientExposureAndResetStatus(
+                    taskId, workspaceId, from, TaskStatusCatalog.REVIEW_A2, LIVE_CLIENT_REVIEW);
+            if (reset == 1) {
+                taskStatusHistoryRepository.saveAndFlush(TaskStatusHistory.builder()
+                        .taskId(taskId)
+                        .fromStatus(from)
+                        .toStatus(TaskStatusCatalog.REVIEW_A2)
+                        .changedByUserId(null)
+                        .source(TaskStatusHistory.Source.SYSTEM)
+                        .reason("revokeClientExposureOnNewVersion")
+                        .createdAt(now)
+                        .build());
+                resetFrom = from;
+            }
+        }
+        if (resetFrom == null) {
+            // Status không ở phía khách (vd A2 đang có clientReview CHANGES từ fallback), hoặc đã đổi dưới
+            // chân ta giữa lượt đọc và lượt ghi: vẫn phải xoá tín hiệu khách.
+            taskRepository.revokeClientExposure(taskId, workspaceId, LIVE_CLIENT_REVIEW);
+        }
+
+        AUDIT_LOG.info("event=REVIEW_CLIENT_EXPOSURE_REVOKED taskId={} workspaceId={} assetId={} sharesRevoked={} resetFrom={}",
+                taskId, workspaceId, assetId, sharesRevoked, resetFrom);
+        return resetFrom;
+    }
+
+    // ================================================================================ thông báo
+
+    /**
+     * Khuôn nhánh "Editor đã nộp sản phẩm" của {@code TaskServiceImpl.sendDeliveryOrStartEvents}: in-app cho
+     * {@code assignedById}, không có thì mọi OWNER/ADMIN qua {@link TaskAdminNotifier} (F05 A3). Người up là actor —
+     * họ đã có {@code VIDEO_VERSION_UPLOADED}, không báo họ lần hai.
+     */
+    private void notifyManagerOfSubmission(String taskId, String workspaceId, String uploaderId) {
+        Task task = taskRepository.findById(taskId).orElse(null);
+        if (task == null) {
+            return;
+        }
+        String body = "Editor đã nộp video cho task: " + task.getTitle() + ", cần duyệt.";
+        if (task.getAssignedById() != null) {
+            if (!task.getAssignedById().equals(uploaderId)) {
+                notificationRepository.save(Notification.builder()
+                        .userId(task.getAssignedById())
+                        .type(NotificationType.TASK_STATUS_CHANGED)
+                        .taskId(taskId)
+                        .title(SUBMITTED_NOTIFICATION_TITLE)
+                        .body(body)
+                        .actorId(uploaderId)
+                        .build());
+            }
+        } else {
+            taskAdminNotifier.notifyAdmins(workspaceId, NotificationType.TASK_STATUS_CHANGED,
+                    SUBMITTED_NOTIFICATION_TITLE, body, uploaderId);
+        }
+    }
+
+    /** RV C2 — chép nhánh "E1 hoàn tất" của {@code TaskServiceImpl.sendDeliveryOrStartEvents}: in-app + thư kèm tiền công. */
+    private void notifyAssigneeCompleted(Task task, Workspace workspace, String actorUserId) {
+        if (task.getAssigneeId() == null) {
+            return;
+        }
+        // saveAndFlush: cổng email CAS claimForEmail theo id — một dòng chưa flush thì update trúng 0 dòng.
+        Notification saved = notificationRepository.saveAndFlush(Notification.builder()
+                .userId(task.getAssigneeId())
+                .type(NotificationType.TASK_STATUS_CHANGED)
+                .taskId(task.getId())
+                .title("Task đã hoàn tất")
+                .body("Task: " + task.getTitle() + " trong workspace " + workspace.getName() + " đã được duyệt hoàn tất.")
+                .actorId(actorUserId)
+                .build());
+        notificationEmailGate.maybeSend(saved, email ->
+                emailService.sendTaskCompletedEmail(email, task.getTitle(), workspace.getName(), task.getWageVND()));
     }
 
     // ================================================================================ F08 C6/C7
@@ -267,12 +593,6 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         boolean changed = false;
         String target = guestChangesTargetStatus(task.getStatus());
         if (target != null) {
-            // "giữ deadline" — nhãn của chính cạnh fallback trong state diagram F07. Đây là điểm F08
-            // LỆCH có chủ ý khỏi TaskStatusCatalog.requiresNullDeadline(REVISION) mà D1 của F04 áp
-            // dụng khi NHÂN VIÊN đổi status: ở đó null hoá deadline là để cron E5 không đánh "Quá
-            // hạn" cho task đã nộp. Ở đây không có rủi ro đó — OVERDUE_ELIGIBLE chỉ chứa
-            // "Đang thực hiện", nên một task đã sang Revision không nằm trong tầm quét của E5 dù
-            // deadline còn nguyên. Giữ deadline mới là hành vi khách/quản lý nhìn thấy ở hệ cũ (§1.1).
             changed = flipStatusForGuest(task, target, guestSessionId);
         }
 
@@ -391,12 +711,12 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         if (Boolean.TRUE.equals(task.getIsArchived())) {
             throw new AppException(ErrorCode.REVIEW_TASK_ARCHIVED);
         }
-        // F08 F6 (bảng rule × path, 2026-08-26): CẢ HAI caller của method này đều là đường ghi —
-        // approveAndSendToClient (lật status Task, tạo share link, GỬI THƯ RA NGOÀI cho khách) và
-        // confirmFixDone. Trước dòng này, một workspace đã nằm trong thùng rác vẫn làm được cả hai:
+        // F08 F6 (bảng rule × path, 2026-08-26): MỌI caller của method này đều là đường ghi —
+        // approveAndSendToClient (lật status Task, tạo share link, GỬI THƯ RA NGOÀI cho khách), confirmFixDone, và
+        // từ RV C1 markFeedbackDone. Trước dòng này, một workspace đã nằm trong thùng rác vẫn làm được các việc đó:
         // guard duy nhất ở đây là thành viên + task chưa lưu trữ, không có ai hỏi workspace còn sống
         // không. Đây là ô trống đắt nhất mà bảng rule × path tìm ra.
-        xyz.hustlytasker.tenant.entity.Workspace workspace = reviewAccessGuard.requireActiveWorkspace(asset.getWorkspaceId());
+        Workspace workspace = reviewAccessGuard.requireActiveWorkspace(asset.getWorkspaceId());
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         return new AssetTaskContext(asset, task, member.getRole());
     }
@@ -404,8 +724,9 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     /** delegateFlip: CAS status + insert TaskStatusHistory, cùng transaction (#23-24/#39-40). */
     private Task flipStatus(Task task, String targetStatus, String callerUserId, TaskStatusHistory.Source source) {
         int updated = taskRepository.casUpdateStatus(
-                task.getId(), targetStatus, task.getDeadline(), task.getIsArchived(),
-                task.getProductLink(), task.getVersion());
+                task.getId(), targetStatus,
+                TaskStatusCatalog.requiresNullDeadline(targetStatus) ? null : task.getDeadline(),
+                task.getIsArchived(), task.getProductLink(), task.getVersion());
         if (updated == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }

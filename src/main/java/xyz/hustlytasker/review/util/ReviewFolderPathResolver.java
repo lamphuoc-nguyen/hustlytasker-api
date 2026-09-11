@@ -63,13 +63,17 @@ public class ReviewFolderPathResolver {
     }
 
     /**
-     * @param taskId dùng luôn làm TÊN folder, không phải tiêu đề task: tiêu đề đổi được và trùng
+     * @param taskId dùng luôn làm TÊN folder khi TẠO, không phải tiêu đề task: tiêu đề đổi được và trùng
      *               được, trong khi unique index nằm trên {@code (parentId, lower(name))}.
+     *
+     * <p><b>Tra theo cột {@code taskId}, không theo tên dưới root</b> (RV G, quy ước 4): từ Giai đoạn G người dùng đổi tên
+     * và di chuyển được thư mục task. Tra theo tên sẽ không thấy nó nữa và lặng lẽ đẻ thư mục task thứ hai ở root ở lần
+     * upload kế tiếp — asset của cùng một task tách làm hai chỗ.
      */
     public ReviewFolder ensureTaskFolder(ReviewFolder root, String taskId, String createdById) {
         return findOrCreate(
-                () -> folderRepository.findByWorkspaceIdAndParentIdAndNameAndDeletedAtIsNull(
-                        root.getWorkspaceId(), root.getId(), taskId),
+                () -> folderRepository.findFirstByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(
+                        root.getWorkspaceId(), taskId),
                 () -> ReviewFolder.builder()
                         .workspaceId(root.getWorkspaceId())
                         .parentId(root.getId())

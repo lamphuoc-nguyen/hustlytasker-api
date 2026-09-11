@@ -23,4 +23,19 @@ public interface ReviewPlaybackService {
      * để mở trang: cầm một link còn sống, đã qua cổng mật khẩu nếu có.
      */
     PlaybackTicketResponse issueGuestTicket(String slug, String unlockToken, String versionId);
+
+    /**
+     * RV E4 ({@code RV-23}) — ảnh không đi qua Mux nên không có vé; đường xem là GET ký ngắn hạn tới bản gốc trên R2
+     * ({@code Q-RV-11}: không resize/watermark trên VPS). Video ⇒ 1307, dùng vé playback.
+     */
+    xyz.hustlytasker.review.dto.response.SignedUrlResponse issueViewUrl(String userId, String versionId);
+
+    /** RV E4 — bản khách của {@link #issueViewUrl}: cổng {@code requireShare} + {@code GuestShareVersionResolver}. */
+    xyz.hustlytasker.review.dto.response.SignedUrlResponse issueGuestViewUrl(String slug, String unlockToken, String versionId);
+
+    /**
+     * RV E3 — tải bản gốc: endpoint đầu tiên gate được {@code allowDownload} (1305) và {@code downloadOnlyWhenApproved}
+     * (1306) của {@code ShareLink} — xem ghi chú E3 ở javadoc impl của {@link #issueGuestTicket}.
+     */
+    xyz.hustlytasker.review.dto.response.SignedUrlResponse issueGuestDownloadUrl(String slug, String unlockToken, String versionId);
 }

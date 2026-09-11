@@ -12,7 +12,7 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.review.dto.response.TaskStatusFlipResponse;
 import xyz.hustlytasker.review.service.TaskSyncService;
 
-/** F07 C2 (duyệt & gửi khách) + C3 (editor xác nhận đã sửa). */
+/** F07 C2 (duyệt & gửi khách) + C3 (editor xác nhận đã sửa) + RV C1 (chốt phiên feedback) + RV C2 (xác nhận Hoàn tất). */
 @RestController
 @RequiredArgsConstructor
 @Tag(name = "Review Task Sync API", description = "F07: đồng bộ Task.status theo hành động review")
@@ -38,5 +38,25 @@ public class TaskSyncController {
             @PathVariable String assetId
     ) {
         return ResponseEntity.ok(ApiResponse.success(taskSyncService.confirmFixDone(userId, assetId)));
+    }
+
+    @PostMapping("/api/v1/review/assets/{assetId}/feedback-done")
+    @Operation(summary = "RV C1 (state F07 F8): admin chốt phiên feedback nội bộ — Task.status từ "
+            + "\"Đã nộp video (nội bộ)\" hoặc \"Đã sửa feedback (nội bộ)\" → \"Đang sửa feedback (nội bộ)\".")
+    public ResponseEntity<ApiResponse<TaskStatusFlipResponse>> markFeedbackDone(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @PathVariable String assetId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskSyncService.markFeedbackDone(userId, assetId)));
+    }
+
+    @PostMapping("/api/v1/review/tasks/{taskId}/confirm-complete")
+    @Operation(summary = "RV C2 (state F07 confirmTaskHoanTat): admin xác nhận Hoàn tất khi task có asset ở status "
+            + "'Hoàn tất' và task đang ở A2/A5. Task đã Hoàn tất ⇒ trả trạng thái hiện tại, không làm gì thêm.")
+    public ResponseEntity<ApiResponse<TaskStatusFlipResponse>> confirmTaskComplete(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @PathVariable String taskId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskSyncService.confirmTaskComplete(userId, taskId)));
     }
 }

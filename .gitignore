@@ -58,10 +58,8 @@ logs/
 *.md
 
 ### Rác sinh ra bởi công cụ — liệt kê ĐÍCH DANH ###
-# Cố ý KHÔNG dùng `*.txt`: một LICENSE.txt hay fixture test sau này sẽ biến mất không dấu vết.
-# Rác mới thì thêm một dòng tên đích danh vào đây.
-# (Bản 2026-08-29 viết `.txt` trần — vô tác dụng, vì git đọc đó là TÊN file chứ không phải
-#  phần mở rộng; `git check-ignore -v structure.txt` khi đó không khớp gì.)
+# (Luật cũ 2026-08-29 "cố ý KHÔNG dùng *.txt" đã bị THAY bởi khối "File .txt và script" ở cuối file — chủ repo chốt
+#  2026-09-11 ignore theo phần mở rộng; nỗi lo "fixture biến mất" được giữ bằng dòng phủ định cho src/.)
 structure.txt
 effective-pom
 
@@ -80,4 +78,30 @@ diagram-explorer.html
 # (và nếu cần sạch cả lịch sử thì phải viết lại commit — xem tiền lệ ở khối *.md bên trên).
 # File chưa từng được commit — như scripts/mutation/ — thì dòng dưới chặn được ngay.
 scripts/
-.svg
+
+### SVG xuất từ diagram (P1_diagram_*.svg …) — tài liệu tham khảo, không phải sản phẩm (chủ repo, 2026-09-10) ###
+# Dòng cũ ở đây là `.svg` — chỉ khớp một file TÊN ĐÚNG là ".svg", nên 5 file P1_diagram_*.svg vẫn bị track.
+# Đã gỡ khỏi index bằng `git rm --cached`; file vẫn nằm trên máy. Cùng cảnh báo khối *.md: lịch sử cũ vẫn còn chúng.
+*.svg
+
+### File .txt và script chạy tay / script test — không lên GitHub (chủ repo, 2026-09-11) ###
+# Ignore theo PHẦN MỞ RỘNG ở mọi thư mục: ghi chú, dump, script thử (scratch.py, *.ps1 chạy tay, *.http gọi API thử...).
+# Ngoại lệ có chủ ý: file dưới src/ vẫn được theo dõi — template/fixture/resource là một phần của build; ignore chúng thì build
+# chạy trên máy này nhưng hỏng lặng lẽ trên CI và máy khác. Script THẬT SỰ cần commit (vd entrypoint Docker) thì thêm một dòng
+# phủ định đích danh bên dưới.
+# ⚠️ Cùng cảnh báo các khối trên: luật ignore KHÔNG gỡ được file đã tracked. p1_diagrams.txt, scratch.py và
+# scripts/neon_preflight_check.sql đã được gỡ khỏi index bằng `git rm --cached` cùng ngày (file vẫn nằm trên máy);
+# các commit cũ vẫn chứa chúng.
+# Chặn file vào IMAGE prod là việc của .dockerignore (allowlist), không phải của file này.
+*.txt
+*.py
+*.sh
+*.ps1
+*.bat
+*.http
+!src/**/*.txt
+!src/**/*.py
+!src/**/*.sh
+!src/**/*.ps1
+!src/**/*.bat
+!src/**/*.http

@@ -8,7 +8,9 @@ import lombok.Setter;
 import xyz.hustlytasker.review.entity.ReviewComment;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
+/** F07 C1c. RV D2 thêm {@code attachments}/{@code reactions} — rỗng (không null) khi comment không có gì. */
 @Getter
 @Setter
 @NoArgsConstructor
@@ -30,9 +32,29 @@ public class CommentResponse {
     private String resolvedById;
     private LocalDateTime editedAt;
     private LocalDateTime createdAt;
+    @Builder.Default
+    private List<CommentAttachmentResponse> attachments = List.of();
+    @Builder.Default
+    private List<CommentReactionResponse> reactions = List.of();
+    /** RV E1 — comment do chính người đang xem tạo (nhân viên: {@code authorId}; khách: phiên của token gửi kèm). */
+    private boolean mine;
 
     public static CommentResponse fromEntity(ReviewComment c) {
+        return fromEntity(c, List.of(), List.of());
+    }
+
+    public static CommentResponse fromEntity(ReviewComment c,
+                                             List<CommentAttachmentResponse> attachments,
+                                             List<CommentReactionResponse> reactions) {
+        return fromEntity(c, attachments, reactions, false);
+    }
+
+    public static CommentResponse fromEntity(ReviewComment c,
+                                             List<CommentAttachmentResponse> attachments,
+                                             List<CommentReactionResponse> reactions,
+                                             boolean mine) {
         return CommentResponse.builder()
+                .mine(mine)
                 .id(c.getId())
                 .versionId(c.getVersionId())
                 .parentId(c.getParentId())
@@ -47,6 +69,8 @@ public class CommentResponse {
                 .resolvedById(c.getResolvedById())
                 .editedAt(c.getEditedAt())
                 .createdAt(c.getCreatedAt())
+                .attachments(attachments)
+                .reactions(reactions)
                 .build();
     }
 }

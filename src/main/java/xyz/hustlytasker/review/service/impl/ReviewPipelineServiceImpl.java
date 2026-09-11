@@ -219,6 +219,24 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
 
         notifyUploader(version);
+
+        // RV-1: nửa "Task" của note READY (F16 state) chạy ở listener bền, transaction riêng — lỗi phía Task
+        // không được làm version mất READY. Phát SAU notifyUploader (saveAndFlush): registry sự kiện là JPA, và
+        // markProcessed chạy ngay sau đây là @Modifying(clearAutomatically) — nó có flushAutomatically (F17-1),
+        // nên bản ghi event_publication được flush trước khi context bị xoá.
+        //
+        // Version hoặc asset đã vào thùng rác trong lúc Mux nén thì KHÔNG phát: một bản đã bị bỏ đi không được lật
+        // task sang A2 hay thu hồi link đang sống của khách. Head vẫn được trỏ ở trên và người up vẫn được báo — như
+        // trước RV.
+        boolean trashed = version.getDeletedAt() != null
+                || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
+        if (trashed) {
+            log.warn("RV-B: version {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task",
+                    version.getId());
+        } else {
+            eventPublisher.publishEvent(new xyz.hustlytasker.review.event.ReviewVersionReadyEvent(
+                    version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId()));
+        }
         AUDIT_LOG.info("event=REVIEW_VERSION_READY versionId={} workspaceId={} muxAssetId={}",
                 version.getId(), version.getWorkspaceId(), version.getMuxAssetId());
     }
