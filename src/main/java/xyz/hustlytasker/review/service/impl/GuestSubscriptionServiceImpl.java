@@ -18,7 +18,10 @@ import xyz.hustlytasker.review.entity.ShareLink;
 import xyz.hustlytasker.review.repository.GuestEmailVerificationRepository;
 import xyz.hustlytasker.review.repository.GuestSubscriptionRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.service.GuestSessionService;
 import xyz.hustlytasker.review.service.GuestShareGateService;
+import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
+import xyz.hustlytasker.review.dto.response.GuestNotificationStatusResponse;
 import xyz.hustlytasker.review.service.GuestSubscriptionService;
 import xyz.hustlytasker.review.util.GuestTokenGenerator;
 
@@ -48,6 +51,8 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
     private final GuestEmailVerificationRepository verificationRepository;
     private final ReviewAssetRepository assetRepository;
     private final GuestShareGateService guestShareGateService;
+    private final GuestSessionService guestSessionService;
+    private final ShareLinkItemRepository shareLinkItemRepository;
     private final EmailService emailService;
     private final ReviewProperties reviewProperties;
     private final Clock clock;
@@ -313,5 +318,28 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
 
     private static String generate6DigitPin() {
         return String.valueOf(100000 + SECURE_RANDOM.nextInt(900000));
+    }
+
+    // ================================================================================ RV E6
+
+    @Override
+    @Transactional(readOnly = true)
+    public GuestNotificationStatusResponse getGuestNotificationStatus(String slug, String unlockToken, String guestToken,
+                                                                      String assetId) {
+        ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
+        GuestSession guest = guestSessionService.findGuestByToken(share.getId(), guestToken)
+                .orElseThrow(() -> new AppException(ErrorCode.GUEST_IDENTITY_REQUIRED));
+        // Asset phải nằm trong board của link — không thì endpoint này là máy dò "email X có theo dõi asset Y không".
+        if (!shareLinkItemRepository.existsByShareLinkIdAndAssetId(share.getId(), assetId)) {
+            throw new AppException(ErrorCode.GUEST_VERSION_NOT_IN_SHARE);
+        }
+        boolean subscribed = subscriptionRepository.findByEmailAndAssetId(guest.getEmail(), assetId)
+                .filter(sub -> sub.getVerifiedAt() != null && sub.getUnsubscribedAt() == null)
+                .isPresent();
+        return GuestNotificationStatusResponse.builder()
+                .assetId(assetId)
+                .email(guest.getEmail())
+                .subscribed(subscribed)
+                .build();
     }
 }

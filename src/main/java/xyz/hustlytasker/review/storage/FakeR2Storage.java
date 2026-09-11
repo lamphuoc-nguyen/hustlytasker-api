@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -45,7 +46,12 @@ public class FakeR2Storage implements R2Storage {
 
     /** Giả lập việc browser PUT xong file lên R2 (hoặc Mux ghi thumbnail). */
     public void putForTest(String key, byte[] content, String contentType) {
-        objects.put(key, new StoredBlob(content, contentType));
+        putForTest(key, content, contentType, Instant.now());
+    }
+
+    /** RV D6 — kèm mốc sửa, cho test janitor dọn ảnh đính kèm mồ côi theo tuổi object. */
+    public void putForTest(String key, byte[] content, String contentType, Instant lastModified) {
+        objects.put(key, new StoredBlob(content, contentType, lastModified));
     }
 
     public void putForTest(String key, String content, String contentType) {
@@ -98,7 +104,7 @@ public class FakeR2Storage implements R2Storage {
         }
         // Nếu test đã putForTest sẵn nội dung thì giữ nguyên; chưa có thì dựng một object rỗng có
         // kích thước suy từ số part, đủ để headObject trả về thứ gì đó hợp lý.
-        objects.computeIfAbsent(key, k -> new StoredBlob(new byte[0], "application/octet-stream"));
+        objects.computeIfAbsent(key, k -> new StoredBlob(new byte[0], "application/octet-stream", Instant.now()));
     }
 
     @Override
@@ -132,10 +138,21 @@ public class FakeR2Storage implements R2Storage {
     }
 
     @Override
+    public List<ListedObject> listObjects(String prefix) {
+        List<ListedObject> out = new ArrayList<>();
+        objects.forEach((key, blob) -> {
+            if (key.startsWith(prefix)) {
+                out.add(new ListedObject(key, blob.content().length, blob.lastModified()));
+            }
+        });
+        return out;
+    }
+
+    @Override
     public java.io.InputStream openObjectStream(String key) {
         StoredBlob blob = objects.get(key);
         return new java.io.ByteArrayInputStream(blob == null ? new byte[0] : blob.content());
     }
 
-    private record StoredBlob(byte[] content, String contentType) {}
+    private record StoredBlob(byte[] content, String contentType, Instant lastModified) {}
 }

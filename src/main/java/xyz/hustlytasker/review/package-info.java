@@ -34,6 +34,9 @@
                 "task::util",
                 "notification::entity",
                 "notification::repository",
+                // RV Giai đoạn C (2026-09-10): NotificationEmailGate cho thư "task hoàn tất" của confirm-complete — chép
+                // đúng nhánh Hoàn tất của TaskServiceImpl. Cùng cạnh `task` đã mở từ F12 Giai đoạn C.
+                "notification::service",
                 "auth::service",
                 // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
                 "billing::service",

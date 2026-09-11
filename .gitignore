@@ -80,4 +80,8 @@ diagram-explorer.html
 # (và nếu cần sạch cả lịch sử thì phải viết lại commit — xem tiền lệ ở khối *.md bên trên).
 # File chưa từng được commit — như scripts/mutation/ — thì dòng dưới chặn được ngay.
 scripts/
-.svg
+
+### SVG xuất từ diagram (P1_diagram_*.svg …) — tài liệu tham khảo, không phải sản phẩm (chủ repo, 2026-09-10) ###
+# Dòng cũ ở đây là `.svg` — chỉ khớp một file TÊN ĐÚNG là ".svg", nên 5 file P1_diagram_*.svg vẫn bị track.
+# Đã gỡ khỏi index bằng `git rm --cached`; file vẫn nằm trên máy. Cùng cảnh báo khối *.md: lịch sử cũ vẫn còn chúng.
+*.svg

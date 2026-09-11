@@ -269,6 +269,32 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                  @Param("clientReview") String clientReview,
                                  @Param("terminalStatuses") java.util.Collection<String> terminalStatuses);
 
+    // RV Giai đoạn B (RV-1) — revokeClientExposureOnNewVersion: head mới trong khi khách đang cầm link sống.
+    // Hai câu tách riêng chứ không một câu CASE: câu thứ nhất là một cú LẬT status (có history, có guard status
+    // cũ đúng giá trị vừa đọc), câu thứ hai chỉ xoá tín hiệu khách. `status = :expectedStatus` thay cho CAS theo
+    // version: thua ở đây nghĩa là status vừa đổi dưới chân — caller rơi xuống câu thứ hai, không throw. Deadline
+    // giữ nguyên: A2 không thuộc requiresNullDeadline (F04 D2).
+    // flushAutomatically: luật N22/F17-1 — bulk update có clearAutomatically phải flush trước.
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.status = :resetStatus, t.clientReview = null, t.clientReviewedAt = null, " +
+            "t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.workspaceId = :workspaceId AND t.status = :expectedStatus " +
+            "AND t.clientReview IN :liveClientReviews")
+    int revokeClientExposureAndResetStatus(@Param("id") String id,
+                                           @Param("workspaceId") String workspaceId,
+                                           @Param("expectedStatus") String expectedStatus,
+                                           @Param("resetStatus") String resetStatus,
+                                           @Param("liveClientReviews") java.util.Collection<String> liveClientReviews);
+
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.clientReview = null, t.clientReviewedAt = null, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.workspaceId = :workspaceId AND t.clientReview IN :liveClientReviews")
+    int revokeClientExposure(@Param("id") String id,
+                             @Param("workspaceId") String workspaceId,
+                             @Param("liveClientReviews") java.util.Collection<String> liveClientReviews);
+
     // F09 C2 (msg#21) — khách duyệt deliverable qua portal. "task.updateMany pin status+clientReview"
     // là MỘT câu update nguyên tử, không phải hai CAS rời (khác F07's casUpdateClientReview, vốn tách
     // riêng vì bridge của nó chạy ở một transaction khác với productLink cần ghi kèm — ở đây không có

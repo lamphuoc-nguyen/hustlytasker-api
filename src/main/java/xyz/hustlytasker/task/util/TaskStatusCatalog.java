@@ -162,7 +162,22 @@ public final class TaskStatusCatalog {
 
     // D2: vào Revision (#48) và Hoàn tất (#56) đều phải null hoá deadline — nếu không, cron E5 quét
     // theo deadline sẽ đánh "Quá hạn" cho cả task đã nộp/đã xong.
+    // RV (2026-09-10): chủ dự án chốt GIỮ đúng hai status này — các status Review A2–A7 giữ deadline.
     public static boolean requiresNullDeadline(String status) {
         return COMPLETED.equals(status) || REVISION.equals(status);
     }
+
+    /**
+     * RV Giai đoạn B — guard tiền nhiệm cho các cú lật Task do SỰ KIỆN review gây ra (không có người bấm).
+     *
+     * <p>Chỉ khai cạnh mà một sự kiện hệ thống thật sự đi: <b>A2 ← Mux READY</b>. Bốn tiền nhiệm là bốn cạnh
+     * vào A2 của state diagram F07 — {@code Đang thực hiện} ("F7 Mux READY"), {@code Revision} ("nộp lại bản
+     * sửa"), {@code A4} ("re-upload trong vòng nội bộ"), {@code A5} ("revokeClientExposureOnNewVersion").
+     * Các cạnh do người bấm (F8/F9/F10) có guard riêng trong service của chúng; đừng dồn vào đây.
+     *
+     * <p>Không có trong bảng ⇒ không guard tiền nhiệm (vẫn chịu guard terminal/archived của caller).
+     */
+    public static final java.util.Map<String, Set<String>> REVIEW_EVENT_PREDECESSORS = java.util.Map.of(
+            REVIEW_A2, Set.of(IN_PROGRESS, REVISION, REVIEW_A4, REVIEW_A5)
+    );
 }

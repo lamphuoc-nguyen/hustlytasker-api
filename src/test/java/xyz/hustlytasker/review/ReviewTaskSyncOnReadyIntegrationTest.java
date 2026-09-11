@@ -1,0 +1,502 @@
+package xyz.hustlytasker.review;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.notification.entity.Notification;
+import xyz.hustlytasker.notification.entity.NotificationType;
+import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.entity.ShareLink;
+import xyz.hustlytasker.review.media.FakeMuxService;
+import xyz.hustlytasker.review.media.MuxSignatureVerifier;
+import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.repository.ShareLinkRepository;
+import xyz.hustlytasker.review.storage.FakeR2Storage;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * RV Giai đoạn B — {@code RV-1}: version VIDEO READY lật Task sang A2, thu hồi link khách, báo manager.
+ *
+ * <p>Đi đúng đường người dùng: {@code task-upload/initiate} → R2 → {@code complete} → webhook Mux đã ký bằng
+ * verifier thật → listener bền → Task. Không mock {@code TaskSyncService}, không gọi service trực tiếp — một
+ * test gọi thẳng {@code syncTaskOnVersionReady} sẽ xanh cả khi chẳng ai phát sự kiện, đúng cái lỗ {@code RV-1}.
+ *
+ * <p><b>Chờ listener:</b> ca "không có gì được đổi" không chờ được bằng điều kiện dương, nên chờ bản ghi
+ * {@code event_publication} của chính version đó có {@code completion_date} — tức listener ĐÃ chạy xong và
+ * quyết định không làm gì, không phải chưa kịp chạy.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@AutoConfigureMockMvc
+@Testcontainers
+class ReviewTaskSyncOnReadyIntegrationTest {
+
+    @Container
+    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private ObjectMapper objectMapper;
+    @Autowired private JwtUtil jwtUtil;
+    @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private UserRepository userRepository;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private TaskRepository taskRepository;
+    @Autowired private TaskStatusHistoryRepository taskStatusHistoryRepository;
+    @Autowired private ReviewVersionRepository versionRepository;
+    @Autowired private ReviewAssetRepository assetRepository;
+    @Autowired private ShareLinkRepository shareLinkRepository;
+    @Autowired private NotificationRepository notificationRepository;
+    @Autowired private WebhookEventRepository webhookEventRepository;
+    @Autowired private FakeR2Storage fakeR2Storage;
+    @Autowired private FakeMuxService fakeMuxService;
+    @Autowired private MuxSignatureVerifier signatureVerifier;
+
+    @BeforeEach
+    void resetFakes() {
+        fakeR2Storage.reset();
+        fakeMuxService.reset();
+    }
+
+    // ================================================================================ F7: IN_PROGRESS → A2
+
+    @Test
+    void aReadyVideoMovesAnInProgressTaskToSubmittedKeepsTheDeadlineAndTellsTheManager() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        LocalDateTime deadline = LocalDateTime.now().plusDays(2).withNano(0);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, deadline);
+
+        String versionId = uploadTaskVideoUntilProcessing(editor, workspace, task, "cut.mp4");
+        sendReady(versionId);
+
+        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        // F04 D2: chỉ Revision/Hoàn tất xoá deadline — A2 giữ nguyên.
+        assertEquals(deadline, reload(task).getDeadline());
+
+        TaskStatusHistory last = lastHistory(task);
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, last.getFromStatus());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, last.getToStatus());
+        assertEquals(TaskStatusHistory.Source.SYSTEM, last.getSource());
+        assertNull(last.getChangedByUserId());
+
+        // Khuôn "Editor đã nộp sản phẩm" của TaskServiceImpl: báo đúng assignedById, actor là người up.
+        List<Notification> toManager = statusChangedFor(manager);
+        assertEquals(1, toManager.size());
+        Notification notification = toManager.get(0);
+        assertEquals("Editor đã nộp video", notification.getTitle());
+        assertEquals(task.getId(), notification.getTaskId());
+        assertEquals(editor.getId(), notification.getActorId());
+        // Người up đã có VIDEO_VERSION_UPLOADED — không báo họ lần hai về cùng một cú lật.
+        assertTrue(statusChangedFor(editor).isEmpty());
+    }
+
+    @Test
+    void withoutAnAssigningManagerEveryWorkspaceAdminIsToldExceptTheUploader() throws Exception {
+        Workspace workspace = newWorkspace();
+        User owner = newUser("owner");
+        addMember(workspace, owner, WorkspaceRole.OWNER);
+        User otherAdmin = newUser("admin");
+        addMember(workspace, otherAdmin, WorkspaceRole.ADMIN);
+        User member = newUser("member");
+        addMember(workspace, member, WorkspaceRole.MEMBER);
+        // Người up tự là ADMIN: nằm trong tập dự phòng nhưng phải bị loại.
+        User editorAdmin = newUser("editor-admin");
+        addMember(workspace, editorAdmin, WorkspaceRole.ADMIN);
+        Task task = newTask(workspace, editorAdmin, null, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String versionId = uploadTaskVideoUntilProcessing(editorAdmin, workspace, task, "fallback.mp4");
+        sendReady(versionId);
+
+        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        // TaskAdminNotifier ghi SAU khi transaction của listener commit — chờ nó, đừng đọc ngay.
+        awaitUntil("owner được báo", () -> statusChangedFor(owner).size() == 1);
+        assertEquals(1, statusChangedFor(otherAdmin).size());
+        assertTrue(statusChangedFor(member).isEmpty(), "MEMBER không phải manager");
+        assertTrue(statusChangedFor(editorAdmin).isEmpty(), "người up bị loại kể cả khi là ADMIN");
+    }
+
+    // ================================================================================ revoke + B7 đầu-cuối
+
+    /**
+     * Đường đầu-cuối chứng minh {@code RV-1} đóng: upload → READY ⇒ A2 KHÔNG cần đổi status tay ⇒
+     * approve-send chạy (B7); rồi editor up bản mới trong lúc khách đang cầm link ⇒ link bị thu hồi, task về
+     * A2, manager được báo — kể cả khi cú lật A2 là no-op vì bước thu hồi đã tự ghi A2.
+     */
+    @Test
+    void aNewCutWhileTheClientHoldsTheLinkRevokesItAndPullsTheTaskBackToInternalReview() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String v1 = uploadTaskVideoUntilProcessing(editor, workspace, task, "delivery.mp4");
+        sendReady(v1);
+        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
+
+        // F04 D2 ở đường nhân viên: đặt một deadline rồi duyệt gửi khách — A5 giữ nó.
+        LocalDateTime deadline = LocalDateTime.now().plusDays(1).withNano(0);
+        Task withDeadline = reload(task);
+        withDeadline.setDeadline(deadline);
+        taskRepository.save(withDeadline);
+
+        mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(manager)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
+        Task sent = reload(task);
+        assertEquals(deadline, sent.getDeadline());
+        assertEquals("AWAITING", sent.getClientReview());
+        ShareLink liveLink = sharesOf(task).stream().filter(s -> s.getRevokedAt() == null).findFirst().orElseThrow();
+
+        // Editor up bản sửa trùng tên ⇒ version 2 của CÙNG asset (khuôn resolveAssetTarget).
+        String v2 = uploadTaskVideoUntilProcessing(editor, workspace, task, "delivery.mp4");
+        assertEquals(assetId, versionRepository.findById(v2).orElseThrow().getAssetId());
+        sendReady(v2);
+
+        awaitUntil("task bị kéo về A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        Task pulledBack = reload(task);
+        assertNull(pulledBack.getClientReview());
+        assertNull(pulledBack.getClientReviewedAt());
+        assertEquals(deadline, pulledBack.getDeadline(), "F04 D2: kéo về A2 không xoá deadline");
+        assertNotNull(shareLinkRepository.findById(liveLink.getId()).orElseThrow().getRevokedAt(),
+                "bản chưa duyệt lại không được còn lộ qua link /r/ cũ");
+
+        TaskStatusHistory last = lastHistory(task);
+        assertEquals(TaskStatusCatalog.REVIEW_A5, last.getFromStatus());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, last.getToStatus());
+        assertEquals(TaskStatusHistory.Source.SYSTEM, last.getSource());
+
+        // Lần 1 (IN_PROGRESS → A2) + lần 2 (A5 → A2). Lần 2 là ca cú lật A2 thành no-op vì bước thu hồi đã tự ghi
+        // A2 — vẫn phải báo.
+        List<Notification> toManager = statusChangedFor(manager);
+        assertEquals(2, toManager.size(), () -> toManager.stream().map(Notification::getBody).toList().toString());
+        assertTrue(toManager.stream().allMatch(n -> "Editor đã nộp video".equals(n.getTitle())));
+
+        // Và luồng đi tiếp được: admin duyệt lại bản mới.
+        mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(manager)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
+    }
+
+    // ================================================================================ không được lật
+
+    @Test
+    void aLateReadyWebhookDoesNotDragATaskThatIsAlreadyFixingFeedback() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.REVIEW_A3, null);
+
+        String versionId = uploadTaskVideoUntilProcessing(editor, workspace, task, "late.mp4");
+        sendReady(versionId);
+        awaitReadyEventHandled(versionId);
+
+        assertEquals(TaskStatusCatalog.REVIEW_A3, reload(task).getStatus());
+        assertTrue(taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId()).isEmpty());
+        assertTrue(statusChangedFor(manager).isEmpty());
+    }
+
+    @Test
+    void aReadyVideoNeverReopensACompletedTask() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.COMPLETED, null);
+
+        String versionId = uploadTaskVideoUntilProcessing(editor, workspace, task, "after-done.mp4");
+        sendReady(versionId);
+        awaitReadyEventHandled(versionId);
+
+        assertEquals(TaskStatusCatalog.COMPLETED, reload(task).getStatus());
+        assertTrue(statusChangedFor(manager).isEmpty());
+    }
+
+    @Test
+    void aRedeliveredReadyWebhookDoesNotTellTheManagerTwice() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String versionId = uploadTaskVideoUntilProcessing(editor, workspace, task, "twice.mp4");
+        sendReady(versionId);
+        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        int historyBefore = taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId()).size();
+
+        // Mux gửi lại "ready" dưới một event id MỚI (đường mà ledger ON CONFLICT không chặn được).
+        String secondEventId = sendReady(versionId);
+        awaitUntil("webhook thứ hai đã xử lý", () -> webhookEventRepository.findById(secondEventId)
+                .map(e -> e.getProcessedAt() != null).orElse(false));
+
+        assertEquals(1, statusChangedFor(manager).size());
+        assertEquals(historyBefore, taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId()).size());
+        assertEquals(1, readyPublicationsFor(versionId, false),
+                "casMuxReady thua ⇒ không phát ReviewVersionReadyEvent lần hai");
+    }
+
+    @Test
+    void aVersionThatBecomesReadyWhileItsAssetIsInTheTrashLeavesTheTaskAloneButStillTellsTheUploader() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String versionId = uploadTaskVideoUntilProcessing(editor, workspace, task, "thrown-away.mp4");
+        ReviewAsset asset = assetRepository.findById(versionRepository.findById(versionId).orElseThrow().getAssetId())
+                .orElseThrow();
+        asset.setDeletedAt(LocalDateTime.now());
+        assetRepository.save(asset);
+
+        String eventId = sendReady(versionId);
+        awaitUntil("webhook đã xử lý", () -> webhookEventRepository.findById(eventId)
+                .map(e -> e.getProcessedAt() != null).orElse(false));
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        assertEquals(ReviewPipelineStatus.READY, version.getPipelineStatus(), "metadata vẫn được ghi");
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
+        assertEquals(0, readyPublicationsFor(versionId, false));
+        assertTrue(statusChangedFor(manager).isEmpty());
+        // Như trước RV: head vẫn được trỏ và người up vẫn được báo — chỉ nửa "Task" bị bỏ qua.
+        assertTrue(notificationRepository.findAll().stream()
+                .anyMatch(n -> editor.getId().equals(n.getUserId())
+                        && n.getType() == NotificationType.VIDEO_VERSION_UPLOADED));
+    }
+
+    // ================================================================================ fixtures
+
+    private String bearerFor(User user) {
+        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    private User newUser(String prefix) {
+        String username = prefix + "_" + UUID.randomUUID();
+        return userRepository.save(User.builder()
+                .username(username).email(username + "@example.com")
+                .role(UserRole.USER).sessionVersion(0).build());
+    }
+
+    private Workspace newWorkspace() {
+        Profile profile = profileRepository.save(Profile.builder().name("Profile_" + UUID.randomUUID()).build());
+        return workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+    }
+
+    private void addMember(Workspace workspace, User user, WorkspaceRole role) {
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(user.getId()).workspaceId(workspace.getId()).role(role).build());
+    }
+
+    private Task newTask(Workspace workspace, User assignee, User assignedBy, String status, LocalDateTime deadline) {
+        return taskRepository.save(Task.builder()
+                .title("Task_" + UUID.randomUUID())
+                .status(status)
+                .workspaceId(workspace.getId())
+                .assigneeId(assignee.getId())
+                .assignedById(assignedBy == null ? null : assignedBy.getId())
+                .deadline(deadline)
+                .value(BigDecimal.ZERO)
+                .build());
+    }
+
+    private Task reload(Task task) {
+        return taskRepository.findById(task.getId()).orElseThrow();
+    }
+
+    private TaskStatusHistory lastHistory(Task task) {
+        List<TaskStatusHistory> history = taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId());
+        assertTrue(!history.isEmpty(), "chưa có dòng lịch sử nào");
+        return history.get(history.size() - 1);
+    }
+
+    private List<Notification> statusChangedFor(User user) {
+        return notificationRepository.findAll().stream()
+                .filter(n -> user.getId().equals(n.getUserId()))
+                .filter(n -> n.getType() == NotificationType.TASK_STATUS_CHANGED)
+                .collect(Collectors.toList());
+    }
+
+    private List<ShareLink> sharesOf(Task task) {
+        return shareLinkRepository.findAll().stream()
+                .filter(s -> task.getId().equals(s.getTaskId()))
+                .collect(Collectors.toList());
+    }
+
+    /** Đưa một video đi hết initiate (task-upload) → PUT R2 → complete → PROCESSING + có muxAssetId. */
+    private String uploadTaskVideoUntilProcessing(User editor, Workspace workspace, Task task, String fileName)
+            throws Exception {
+        MvcResult initiated = mockMvc.perform(post("/api/v1/review/task-upload/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workspaceId", workspace.getId(),
+                                "taskId", task.getId(),
+                                "fileName", fileName,
+                                "mimeType", "video/mp4",
+                                "sizeBytes", 1024L))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");
+        String versionId = data.path("versionId").asString();
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        fakeR2Storage.putForTest(version.getR2Key(), mp4Bytes(), "video/mp4");
+
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"parts\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pipelineStatus").value("PROCESSING"));
+
+        awaitUntil("versionId=" + versionId + " được gắn muxAssetId",
+                () -> versionRepository.findById(versionId).map(v -> v.getMuxAssetId() != null).orElse(false));
+        return versionId;
+    }
+
+    /** Ký bằng verifier thật rồi POST vào endpoint thật. Trả event id của webhook. */
+    private String sendReady(String versionId) throws Exception {
+        String muxAssetId = versionRepository.findById(versionId).orElseThrow().getMuxAssetId();
+        String eventId = "evt_" + UUID.randomUUID();
+        String body = objectMapper.writeValueAsString(fakeMuxService.readyWebhookPayload(eventId, muxAssetId));
+        mockMvc.perform(post("/api/v1/webhooks/mux")
+                        .header("Mux-Signature", signatureVerifier.sign(body, Instant.now().getEpochSecond()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+        return eventId;
+    }
+
+    private int readyPublicationsFor(String versionId, boolean completedOnly) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM event_publication WHERE event_type LIKE ? AND serialized_event LIKE ?"
+                        + (completedOnly ? " AND completion_date IS NOT NULL" : ""),
+                Integer.class, "%ReviewVersionReadyEvent", "%" + versionId + "%");
+        return count == null ? 0 : count;
+    }
+
+    /** Listener của ReviewVersionReadyEvent cho version này ĐÃ chạy xong (kể cả khi nó quyết định không làm gì). */
+    private void awaitReadyEventHandled(String versionId) {
+        awaitUntil("ReviewVersionReadyEvent của " + versionId + " hoàn tất",
+                () -> readyPublicationsFor(versionId, true) >= 1);
+    }
+
+    private void awaitUntil(String what, java.util.function.BooleanSupplier condition) {
+        long deadline = System.currentTimeMillis() + 15_000;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+        throw new AssertionError("Quá 15s mà vẫn chưa xảy ra: " + what);
+    }
+
+    private static byte[] mp4Bytes() {
+        byte[] head = new byte[64];
+        System.arraycopy("ftyp".getBytes(StandardCharsets.US_ASCII), 0, head, 4, 4);
+        System.arraycopy("isom".getBytes(StandardCharsets.US_ASCII), 0, head, 8, 4);
+        return head;
+    }
+
+    @SuppressWarnings("unused")
+    private static Set<String> ids(List<Notification> notifications) {
+        return notifications.stream().map(Notification::getId).collect(Collectors.toSet());
+    }
+}

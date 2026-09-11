@@ -1,7 +1,9 @@
 package xyz.hustlytasker.review.dto.request;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -26,7 +28,8 @@ public class CreateGuestCommentRequest implements GuestIdentityFields {
     @NotBlank(message = "Thiếu versionId")
     private String versionId;
 
-    @NotBlank(message = "Nội dung comment không được để trống")
+    /** RV E2: như nhân viên (msg#11) — cần một trong body / annotation / attachments, kiểm ở service (1294). */
+    @Size(max = 5000, message = "Nội dung comment tối đa 5000 ký tự")
     private String body;
 
     /** Điểm neo trên timeline (ms). Null = comment chung, không gắn thời điểm nào. */
@@ -45,4 +48,8 @@ public class CreateGuestCommentRequest implements GuestIdentityFields {
 
     @Email(message = "Email không hợp lệ")
     private String guestEmail;
+
+    /** RV E2 — ảnh đã PUT qua {@code share/{slug}/comment-attachments/initiate} bằng CÙNG phiên khách. Tối đa 6. */
+    @Size(max = 6, message = "Tối đa 6 ảnh đính kèm")
+    private java.util.List<@Valid CommentAttachmentInput> attachments;
 }

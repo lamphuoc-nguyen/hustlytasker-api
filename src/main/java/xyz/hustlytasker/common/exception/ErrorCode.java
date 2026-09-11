@@ -826,7 +826,50 @@ public enum ErrorCode {
     // Trỏ ô "giá tháng" sang một price id chu kỳ NĂM (hoặc ngược lại) = bán gói năm với giá tháng. Không có
     // thứ gì khác trong hệ bắt được ca này, nên nó phải chết ngay lúc admin bấm lưu.
     BILLING_PRICE_INTERVAL_MISMATCH(1286, "Chu kỳ của dòng giá không khớp ô đang cấu hình",
-            HttpStatus.BAD_REQUEST);
+            HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn C (2026-09-10) — hành động F07 còn thiếu. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // C1 feedback-done (state F07 "F8 markFeedbackDone (admin chốt phiên feedback)"). TaskTransitionGuard KHÔNG chặn
+    // assignee khi đích là A3 (A3 không thuộc CLIENT_FACING/TERMINAL), nên luật admin-only phải có mã riêng.
+    REVIEW_FEEDBACK_ADMIN_ONLY(1287, "Chỉ người quản lý mới chốt được phiên feedback", HttpStatus.FORBIDDEN),
+    REVIEW_TASK_NOT_READY_FOR_FEEDBACK(1288,
+            "Chỉ mở được phiên feedback khi task ở \"Đã nộp video (nội bộ)\" hoặc \"Đã sửa feedback (nội bộ)\"",
+            HttpStatus.CONFLICT),
+    // C2 confirm-complete. 1290 là luật MỚI so với code hệ cũ: Q-RV-9 chốt theo state diagram (chỉ từ A2/A5).
+    REVIEW_TASK_NOT_APPROVED_FOR_COMPLETION(1289, "Chưa có bản dựng nào ở trạng thái duyệt cho task này",
+            HttpStatus.CONFLICT),
+    REVIEW_TASK_NOT_READY_TO_COMPLETE(1290, "Task chưa ở trạng thái có thể xác nhận Hoàn tất", HttpStatus.CONFLICT),
+    // C3 PUT asset status.
+    REVIEW_ASSET_STATUS_INVALID(1291, "Trạng thái không hợp lệ", HttpStatus.BAD_REQUEST),
+    REVIEW_ASSET_ROW_VERSION_MISMATCH(1292, "Asset đã bị thay đổi. Tải lại rồi thử lại", HttpStatus.CONFLICT),
+    // C4 resolve — hệ cũ trả 404 cho reply (comments.ts setResolved).
+    REVIEW_COMMENT_REPLY_NOT_RESOLVABLE(1293, "Reply không thể resolve riêng", HttpStatus.NOT_FOUND),
+
+    // ---- RV Giai đoạn D (2026-09-11) — comment đầy đủ phía nhân viên. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // D3 tạo comment — F07 sequence msg#11 "[Body + annotation + attachment đều rỗng, hoặc startFrame ngoài phạm vi]".
+    REVIEW_COMMENT_EMPTY(1294, "Comment phải có nội dung, ghi chú vẽ hoặc ảnh đính kèm", HttpStatus.BAD_REQUEST),
+    REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE(1295, "Mốc thời gian nằm ngoài độ dài video", HttpStatus.BAD_REQUEST),
+    // RV-4: cha phải sống, cùng version, là comment gốc (ERD "reply 1 cấp"). Khách còn phải: cha không phải comment nội bộ.
+    REVIEW_COMMENT_PARENT_INVALID(1296, "Comment gốc không hợp lệ", HttpStatus.BAD_REQUEST),
+    // D3/D6 ảnh đính kèm.
+    REVIEW_ATTACHMENT_NOT_UPLOADED(1297, "Ảnh đính kèm chưa được tải lên", HttpStatus.BAD_REQUEST),
+    REVIEW_ATTACHMENT_TOO_LARGE(1298, "Ảnh đính kèm vượt quá 10MB", HttpStatus.PAYLOAD_TOO_LARGE),
+    REVIEW_ATTACHMENT_NOT_IMAGE(1299, "Chỉ đính kèm được ảnh (JPEG, PNG, WebP, GIF)", HttpStatus.BAD_REQUEST),
+    REVIEW_ATTACHMENT_ALREADY_CLAIMED(1300, "Ảnh đính kèm này đã được gắn vào một comment khác", HttpStatus.CONFLICT),
+    // D4 sửa/xoá.
+    REVIEW_COMMENT_NOT_AUTHOR(1301, "Chỉ tác giả được sửa comment này", HttpStatus.FORBIDDEN),
+    REVIEW_COMMENT_DELETE_FORBIDDEN(1302, "Không có quyền xoá comment này", HttpStatus.FORBIDDEN),
+    // D5 reaction.
+    REVIEW_REACTION_EMOJI_INVALID(1303, "Emoji không hợp lệ", HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn E (2026-09-11) — phía khách còn thiếu. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // E2: khách chỉ sửa/xoá comment của chính phiên mình. 403 chứ không 404: comment công khai, khách vốn nhìn thấy nó.
+    GUEST_COMMENT_NOT_OWNER(1304, "Bạn chỉ sửa hoặc xoá được bình luận của chính mình", HttpStatus.FORBIDDEN),
+    // E3: hai cờ của ShareLink lần đầu có endpoint để gate (javadoc ReviewPlaybackServiceImpl.issueGuestTicket).
+    GUEST_DOWNLOAD_DISABLED(1305, "Link này không cho phép tải xuống", HttpStatus.FORBIDDEN),
+    GUEST_DOWNLOAD_NOT_APPROVED(1306, "Chỉ tải được sau khi bản này đã được duyệt", HttpStatus.FORBIDDEN),
+    // E4: view-url chỉ cho ảnh; video xem bằng vé playback.
+    REVIEW_VIEW_URL_NOT_IMAGE(1307, "Chỉ ảnh mới có view-url; video xem qua vé playback", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

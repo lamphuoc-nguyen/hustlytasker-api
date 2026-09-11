@@ -33,6 +33,29 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
     Optional<ShareLink> findBySlug(String slug);
 
     /**
+     * RV Giai đoạn B (RV-1) — {@code revokeClientExposureOnNewVersion} bước (1): thu hồi MỌI link còn sống có
+     * asset này trong board — head mới chưa được duyệt lại mà {@code /r/} phục vụ head (cạnh A5 → A2 của state F07).
+     *
+     * <p>Khác {@link #recordView}: ĐÂY là một thay đổi nghiệp vụ của link, nên có bump {@code rowVersion} (một
+     * PATCH của admin đang giữ CAS phải thua) và đóng dấu {@code updatedAt} tường minh (bulk JPQL không đi qua
+     * {@code AuditingEntityListener}).
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ShareLink s
+               SET s.revokedAt = :now,
+                   s.updatedAt = :now,
+                   s.rowVersion = s.rowVersion + 1
+             WHERE s.workspaceId = :workspaceId
+               AND s.revokedAt IS NULL
+               AND EXISTS (SELECT i.id FROM ShareLinkItem i WHERE i.shareLinkId = s.id AND i.assetId = :assetId)
+            """)
+    int revokeLiveSharesContainingAsset(@Param("workspaceId") String workspaceId,
+                                        @Param("assetId") String assetId,
+                                        @Param("now") LocalDateTime now);
+
+    /**
      * F08 B2 — đếm một lượt khách xem (#16). <b>Bulk update, KHÔNG phải dirty-checking</b>, vì hai lý
      * do độc lập nhau — cả hai đều là phát hiện của vòng review 5 (HISTORY_CODE_REVIEWS §8, F08-2/F08-3):
      *

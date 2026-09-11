@@ -163,5 +163,17 @@ class TaskStatusCatalogTest {
         assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.IN_PROGRESS));
         assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.CANCELLED));
         assertFalse(TaskStatusCatalog.requiresNullDeadline(null));
+        // RV (2026-09-10): các status Review giữ deadline — chủ dự án chốt giữ F04 D2.
+        assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.REVIEW_A2));
+        assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.REVIEW_A5));
+    }
+
+    @Test
+    void submittedPredecessorsAreExactlyTheFourEdgesIntoA2() {
+        // RV Giai đoạn B: bốn cạnh vào A2 của state diagram F07. Thêm/bớt một cạnh là đổi luồng — đổi cùng diagram.
+        assertEquals(java.util.Map.of(TaskStatusCatalog.REVIEW_A2, java.util.Set.of(
+                        TaskStatusCatalog.IN_PROGRESS, TaskStatusCatalog.REVISION,
+                        TaskStatusCatalog.REVIEW_A4, TaskStatusCatalog.REVIEW_A5)),
+                TaskStatusCatalog.REVIEW_EVENT_PREDECESSORS);
     }
 }

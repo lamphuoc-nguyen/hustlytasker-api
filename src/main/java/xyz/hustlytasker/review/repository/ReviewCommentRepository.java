@@ -4,11 +4,13 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.review.entity.ReviewComment;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 public interface ReviewCommentRepository extends JpaRepository<ReviewComment, String> {
 
@@ -20,6 +22,9 @@ public interface ReviewCommentRepository extends JpaRepository<ReviewComment, St
      * <p>Chỉ trả comment {@code internal=true}: F07 là phía nhân viên. Comment của khách
      * ({@code internal=false}, tạo qua F08) không hiện ở đây — đúng ranh giới {@code isInternal} mà
      * schema đã vẽ sẵn.
+     *
+     * <p>RV (2026-09-10): chủ dự án chốt GIỮ ranh giới này (Java là chuẩn) — nhân viên chỉ thấy comment nội bộ ở
+     * đây; comment của khách đọc qua câu ngay dưới.
      */
     List<ReviewComment> findByVersionIdAndInternalTrueAndDeletedAtIsNullOrderByCreatedAtDesc(String versionId);
 
@@ -29,6 +34,36 @@ public interface ReviewCommentRepository extends JpaRepository<ReviewComment, St
      * không phải một hộp thư đọc từ mới nhất.
      */
     List<ReviewComment> findByVersionIdAndInternalFalseAndDeletedAtIsNullOrderByCreatedAtAsc(String versionId);
+
+    /** RV C4 — comment còn sống. Quyền kiểm ở service qua version của nó (comment không có cột workspaceId). */
+    Optional<ReviewComment> findByIdAndDeletedAtIsNull(String id);
+
+    /** RV D4 — id các reply còn sống của một comment gốc (ERD: reply 1 cấp, nên không cần đệ quy). */
+    @Query("SELECT c.id FROM ReviewComment c WHERE c.parentId = :parentId AND c.deletedAt IS NULL")
+    List<String> findLiveReplyIds(@Param("parentId") String parentId);
+
+    /**
+     * RV D4 — xoá mềm một mẻ comment. {@code deletedAt IS NULL} trong WHERE là cốt lõi: số dòng trả về là số dòng THẬT SỰ
+     * vừa đổi, và {@link #decrementCommentCount} trừ đúng con số đó — hai request xoá cùng một cây chạy chồng nhau thì chỉ
+     * một bên đếm được, bộ đếm không bị trừ hai lần rồi tụt dưới số comment còn sống.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE ReviewComment c SET c.deletedAt = :now WHERE c.id IN :ids AND c.deletedAt IS NULL")
+    int softDeleteByIds(@Param("ids") Collection<String> ids, @Param("now") LocalDateTime now);
+
+    /**
+     * RV D4 — đối xứng với {@link #incrementCommentCount}, kẹp ở 0. {@code commentCount} là số hiển thị phi chuẩn hoá
+     * (không quyết định quyền của ai) nên kẹp là đủ, không cần CAS.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.commentCount = CASE WHEN v.commentCount > :n THEN v.commentCount - :n ELSE 0 END
+             WHERE v.id = :versionId
+            """)
+    int decrementCommentCount(@Param("versionId") String versionId, @Param("n") int n);
 
     /**
      * #12: {@code $transaction} của bản Next.js cũ — tạo comment và tăng {@code commentCount} phải
@@ -41,25 +76,48 @@ public interface ReviewCommentRepository extends JpaRepository<ReviewComment, St
     @Query("UPDATE ReviewVersion v SET v.commentCount = v.commentCount + 1 WHERE v.id = :versionId")
     void incrementCommentCount(@Param("versionId") String versionId);
 
-    @Modifying
+    /**
+     * RV C4 — resolve một comment GỐC còn mở. {@code Q-RV-7} (chủ dự án chốt 2026-09-10): <b>giữ người resolve đầu
+     * tiên</b> — đã resolve thì 0 dòng, caller coi là no-op (khác hệ cũ, nơi mỗi lần bấm ghi đè người/giờ).
+     *
+     * <p>Thay cho {@code resolveIfOpen} cũ (0 caller, không lọc comment gốc/đã xoá, không flush).
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE ReviewComment c SET c.resolvedAt = :resolvedAt, c.resolvedById = :resolvedById
-            WHERE c.id = :id AND c.resolvedAt IS NULL
+            WHERE c.id = :id AND c.parentId IS NULL AND c.resolvedAt IS NULL AND c.deletedAt IS NULL
             """)
-    int resolveIfOpen(@Param("id") String id,
-                       @Param("resolvedAt") LocalDateTime resolvedAt,
-                       @Param("resolvedById") String resolvedById);
+    int resolveRootIfOpen(@Param("id") String id,
+                          @Param("resolvedAt") LocalDateTime resolvedAt,
+                          @Param("resolvedById") String resolvedById);
 
-    /** #41: đóng mọi comment gốc còn mở của một version khi editor báo đã sửa xong (best-effort). */
-    @Modifying
+    /** RV C4 — mở lại (bỏ resolve). Chưa resolve thì 0 dòng, no-op. */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewComment c SET c.resolvedAt = NULL, c.resolvedById = NULL
+            WHERE c.id = :id AND c.parentId IS NULL AND c.resolvedAt IS NOT NULL AND c.deletedAt IS NULL
+            """)
+    int reopenRootIfResolved(@Param("id") String id);
+
+    /**
+     * #41 + RV-5: đóng mọi comment gốc còn mở trên <b>MỌI version của asset</b> khi editor báo đã sửa xong.
+     *
+     * <p>Thay cho bản cũ lọc theo MỘT version ({@code currentVersionId}): luồng thật là feedback nằm trên v1 → editor
+     * up v2 (head đổi) → bấm "Đã sửa xong" ⇒ bản cũ resolve trên v2, không có gì, comment v1 mở mãi. Hệ cũ
+     * ({@code task-sync.ts:321-328}) lấy mọi version của asset, kể cả version đã vào thùng rác — giữ đúng như vậy.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE ReviewComment c SET c.resolvedAt = :resolvedAt, c.resolvedById = :resolvedById
-            WHERE c.versionId = :versionId AND c.parentId IS NULL
-                  AND c.resolvedAt IS NULL AND c.deletedAt IS NULL
+            WHERE c.parentId IS NULL AND c.resolvedAt IS NULL AND c.deletedAt IS NULL
+              AND c.versionId IN (SELECT v.id FROM ReviewVersion v WHERE v.assetId = :assetId)
             """)
-    int resolveAllOpenRootComments(@Param("versionId") String versionId,
-                                    @Param("resolvedAt") LocalDateTime resolvedAt,
-                                    @Param("resolvedById") String resolvedById);
+    int resolveAllOpenRootCommentsOfAsset(@Param("assetId") String assetId,
+                                          @Param("resolvedAt") LocalDateTime resolvedAt,
+                                          @Param("resolvedById") String resolvedById);
 
     /**
      * F16 D9.2 — bao nhiêu {@code ReviewComment} sẽ BỊ HUỶ nếu một lô version bị purge.

@@ -67,8 +67,10 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
      */
     private static final String ASSET_APPROVED_STATUS = TaskStatusCatalog.COMPLETED;
 
-    private static final String ACTIVITY_GUEST_APPROVED = "GUEST_DECISION_APPROVED";
-    private static final String ACTIVITY_GUEST_CHANGES_REQUESTED = "GUEST_DECISION_CHANGES_REQUESTED";
+    private static final String ACTIVITY_GUEST_APPROVED =
+            xyz.hustlytasker.review.util.ReviewActivityTypes.GUEST_DECISION_APPROVED;
+    private static final String ACTIVITY_GUEST_CHANGES_REQUESTED =
+            xyz.hustlytasker.review.util.ReviewActivityTypes.GUEST_DECISION_CHANGES_REQUESTED;
 
     private final ReviewVersionRepository versionRepository;
     private final ReviewAssetRepository assetRepository;

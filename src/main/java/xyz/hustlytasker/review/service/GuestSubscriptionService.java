@@ -48,4 +48,11 @@ public interface GuestSubscriptionService {
      * A11 và không ai khác.
      */
     void notifyGuestsOfAsset(String assetId, String shareSlug);
+
+    /**
+     * RV E6 — khách đang xem (phiên của {@code guestToken}, bắt buộc có sẵn ⇒ thiếu 1163) có đang nhận thư về
+     * {@code assetId} không. Asset phải nằm trong link (1164). Dòng đang chờ PIN là CHƯA đăng ký.
+     */
+    xyz.hustlytasker.review.dto.response.GuestNotificationStatusResponse getGuestNotificationStatus(
+            String slug, String unlockToken, String guestToken, String assetId);
 }

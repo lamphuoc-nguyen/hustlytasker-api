@@ -32,6 +32,10 @@ public class RateLimitService {
     private static final int MARKETPLACE_TOGGLE_LIMIT_PER_HOUR = 20;
     private static final int TASK_CLAIM_LIMIT_PER_HOUR = 60;
     private static final int REVIEW_UPLOAD_INITIATE_LIMIT_PER_HOUR = 100;
+    private static final int REVIEW_COMMENT_ATTACHMENT_INITIATE_LIMIT_PER_HOUR = 100;
+    private static final int GUEST_REACTION_LIMIT_PER_MINUTE = 30;
+    private static final int GUEST_ATTACHMENT_INITIATE_LIMIT_PER_HOUR = 30;
+    private static final int GUEST_DOWNLOAD_LIMIT_PER_MINUTE = 30;
     private static final int SHARE_UNLOCK_LIMIT_PER_MINUTE = 5;
     private static final int GUEST_IDENTITY_LIMIT_PER_MINUTE = 10;
     private static final int SHARE_GATE_LIMIT_PER_MINUTE = 60;
@@ -228,6 +232,33 @@ public class RateLimitService {
     public boolean isReviewUploadInitiateAllowed(String userId) {
         return checkRateLimit("ratelimit:review:upload-initiate:" + userId,
                 REVIEW_UPLOAD_INITIATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // RV D6 (2026-09-11): presign PUT cho ảnh đính kèm comment — cùng lý lẽ và cùng con số với upload-initiate ở trên
+    // (mỗi lượt là một object có thể nằm lại trên R2 tới khi janitor dọn), nhưng bucket RIÊNG: một buổi kéo-thả cả
+    // folder video không được ăn hết ô của người đang chèn ảnh vào comment, và ngược lại.
+    public boolean isCommentAttachmentInitiateAllowed(String userId) {
+        return checkRateLimit("ratelimit:review:comment-attachment-initiate:" + userId,
+                REVIEW_COMMENT_ATTACHMENT_INITIATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // RV E2/E3 (2026-09-11): ba đường mới của khách trên /r/. Key theo IP — cùng lý lẽ isGuestCommentPerMinuteAllowed
+    // (slug là đòn bẩy khoá-chéo, guestSessionId thì khách tự tạo vô hạn). Reaction cùng con số với isPortalReactionAllowed
+    // (một INSERT ON CONFLICT rẻ); initiate ảnh chặt hơn nhân viên (30 vs 100/giờ) vì khách không có tài khoản để truy;
+    // download 30/phút — mỗi lượt là một URL ký, không phải byte qua VPS, nên trần này chống dò chứ không chống tải.
+    public boolean isGuestReactionAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:review:guest-reaction:ip:" + ipAddress,
+                GUEST_REACTION_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
+    public boolean isGuestAttachmentInitiateAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:review:guest-attachment-initiate:ip:" + ipAddress,
+                GUEST_ATTACHMENT_INITIATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    public boolean isGuestDownloadAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:review:guest-download:ip:" + ipAddress,
+                GUEST_DOWNLOAD_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     // F08 B3 msg#11: "limitDb 5/60s failClosed" trên POST .../unlock.

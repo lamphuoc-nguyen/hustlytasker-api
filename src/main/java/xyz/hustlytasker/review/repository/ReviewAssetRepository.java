@@ -22,6 +22,43 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
     Optional<ReviewAsset> findByIdAndDeletedAtIsNull(String id);
 
     /**
+     * RV C2 — guard của confirm-complete (state F07 "asset ở status Hoàn tất"): task có ít nhất một asset SỐNG đang ở
+     * status duyệt ({@code "Hoàn tất"}). Một dòng là đủ; {@code workspaceId} lấy từ Task đã kiểm quyền.
+     */
+    Optional<ReviewAsset> findFirstByWorkspaceIdAndTaskIdAndStatusIdAndDeletedAtIsNull(
+            String workspaceId, String taskId, String statusId);
+
+    /**
+     * RV C3 — đặt {@code statusId} không CAS (caller không gửi {@code expectedRowVersion} ⇒ last-write-wins).
+     * {@code statusId = null} là "Bỏ trạng thái". Bump {@code rowVersion} như mọi lần ghi cột này.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.statusId = :statusId,
+                   a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id
+               AND a.deletedAt IS NULL
+            """)
+    int setStatus(@Param("id") String id, @Param("statusId") String statusId);
+
+    /** RV C3 — như {@link #setStatus} nhưng CAS theo {@code rowVersion} trong WHERE (hệ cũ "[E2]", không đọc-rồi-ghi). */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.statusId = :statusId,
+                   a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id
+               AND a.deletedAt IS NULL
+               AND a.rowVersion = :expectedRowVersion
+            """)
+    int casSetStatus(@Param("id") String id,
+                     @Param("statusId") String statusId,
+                     @Param("expectedRowVersion") int expectedRowVersion);
+
+    /**
      * Tra theo taskId — không phải để phục vụ luồng upload (asset target ở đó tra theo
      * folderId+name, xem {@link #findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull}), mà để trang
      * review tự tìm lại asset của một task khi mở lại (xem {@code TaskReviewAssetResponse}).

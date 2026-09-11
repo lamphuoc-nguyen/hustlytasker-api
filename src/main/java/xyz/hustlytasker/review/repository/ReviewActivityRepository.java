@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.review.entity.ReviewActivity;
 
+import java.util.Collection;
 import java.util.List;
 
 /** F07 Giai đoạn B chỉ {@code save()}; F08 C3 thêm một câu đọc — xem javadoc {@link ReviewActivity}. */
@@ -25,4 +26,11 @@ public interface ReviewActivityRepository extends JpaRepository<ReviewActivity, 
      * nơi chưa kiểm quyền. Điều kiện nằm trong WHERE thì không quên được.
      */
     List<ReviewActivity> findByWorkspaceIdAndVersionIdOrderByCreatedAtAsc(String workspaceId, String versionId);
+
+    /**
+     * RV C7 — lịch sử trạng thái của một asset: các loại activity cho trước, cũ nhất trước. {@code workspaceId}
+     * trong WHERE cùng lý do câu trên.
+     */
+    List<ReviewActivity> findByWorkspaceIdAndAssetIdAndTypeInOrderByCreatedAtAsc(
+            String workspaceId, String assetId, Collection<String> types);
 }

@@ -58,6 +58,16 @@ public interface R2Storage {
      */
     java.io.InputStream openObjectStream(String key);
 
+    /**
+     * RV D6 — liệt kê object dưới một tiền tố (phân trang bên trong, trả trọn). Chỉ metadata (key, size, mốc sửa), không
+     * byte nào — vẫn trong bất biến của class. Dùng cho janitor dọn ảnh đính kèm mồ côi ({@code review-attach/}); đừng gọi
+     * trên tiền tố rộng như gốc bucket.
+     */
+    List<ListedObject> listObjects(String prefix);
+
+    /** RV D6 — một dòng của {@link #listObjects}. */
+    record ListedObject(String key, long sizeBytes, java.time.Instant lastModified) {}
+
     record PresignedPart(int partNumber, String url) {}
 
     record UploadedPart(int partNumber, String etag) {}
