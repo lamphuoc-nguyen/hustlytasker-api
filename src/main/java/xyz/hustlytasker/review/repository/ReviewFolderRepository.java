@@ -34,15 +34,17 @@ public interface ReviewFolderRepository extends JpaRepository<ReviewFolder, Stri
      * atomic ở tầng DB nên không bao giờ mất số đếm. CAS ở đây sẽ chỉ đẻ thêm vòng retry để giải
      * quyết một vấn đề mà DB đã giải quyết sẵn.
      *
-     * <p>{@code rowVersion} vẫn được bump để mọi optimistic-lock khác trên folder này biết là nó đã đổi.
+     * <p><b>KHÔNG bump {@code rowVersion}</b> (RV G, quy ước 3 — trước G câu này có bump). {@code rowVersion} canh những
+     * thứ người dùng sửa (tên, chỗ đứng); counter thì không ai sửa tay. Giữ bump nghĩa là mọi upload vào một thư mục làm
+     * lượt đổi tên / di chuyển kế tiếp của client — vốn cầm {@code rowVersion} từ danh sách — nhận 409 oan. Test G9
+     * "upload rồi đổi tên bằng rowVersion cũ" canh đúng chỗ này.
      */
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("""
             UPDATE ReviewFolder f
                SET f.itemCount = f.itemCount + :itemDelta,
-                   f.totalSizeBytes = f.totalSizeBytes + :sizeDelta,
-                   f.rowVersion = f.rowVersion + 1
+                   f.totalSizeBytes = f.totalSizeBytes + :sizeDelta
              WHERE f.id = :id
             """)
     int addToCounters(@Param("id") String id,
@@ -251,4 +253,109 @@ public interface ReviewFolderRepository extends JpaRepository<ReviewFolder, Stri
                     @Param("id") String id,
                     @Param("path") String path,
                     @Param("depth") int depth);
+
+    // ── RV Giai đoạn G · File Explorer I ─────────────────────────────────────────────────────────
+
+    /**
+     * G — khoá cây của một workspace ({@code "review:tree:" + workspaceId}), giữ tới hết transaction. Mọi đường ghi cây
+     * (tạo, đổi tên, di chuyển, group, ungroup) đọc lại và kiểm tên DƯỚI khoá này; khuôn {@code ShareLinkRepository}.
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
+    void acquireAdvisoryLock(@Param("key") String key);
+
+    Optional<ReviewFolder> findByIdAndDeletedAtIsNull(String id);
+
+    /** G1 quy ước 4 — thư mục task tra theo cột {@code taskId}, xem {@code ReviewFolderPathResolver.ensureTaskFolder}. */
+    Optional<ReviewFolder> findFirstByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(String workspaceId, String taskId);
+
+    /** G2 — cả cây sống; caller truyền {@code Limit} = trần + 1 để phân biệt "đúng trần" với "vượt trần". */
+    List<ReviewFolder> findByWorkspaceIdAndDeletedAtIsNullOrderByNameAsc(String workspaceId, Limit limit);
+
+    /** G3/G4 — thư mục con sống trực tiếp (danh sách con, kiểm tên anh em). */
+    List<ReviewFolder> findByWorkspaceIdAndParentIdAndDeletedAtIsNullOrderByNameAsc(String workspaceId, String parentId);
+
+    /**
+     * G3/G8 — một tầng con, <b>KỂ CẢ hàng trong thùng rác</b>: khác {@link #findByWorkspaceIdAndParentIdInAndDeletedAtIsNull}
+     * của P6. Viết lại {@code path}/{@code depth} và đo chiều cao cây con phải thấy cả hậu duệ đã xoá mềm — khôi phục sau này
+     * đọc lại đúng những cột đó.
+     */
+    List<ReviewFolder> findByWorkspaceIdAndParentIdIn(String workspaceId, Collection<String> parentIds);
+
+    /** G7 ungroup — còn con nào không, KỂ CẢ đã xoá mềm ({@code ReviewFolder_parentId_fkey} là RESTRICT — §6). */
+    boolean existsByWorkspaceIdAndParentId(String workspaceId, String parentId);
+
+    /** G4 — số thư mục con SỐNG theo cha: {@code [parentId, count]}. */
+    @Query("""
+            SELECT f.parentId, count(f) FROM ReviewFolder f
+             WHERE f.workspaceId = :workspaceId AND f.parentId IN :parentIds AND f.deletedAt IS NULL
+             GROUP BY f.parentId
+            """)
+    List<Object[]> countLiveChildrenByParent(@Param("workspaceId") String workspaceId,
+                                             @Param("parentIds") Collection<String> parentIds);
+
+    /**
+     * G4 — tổng byte version sống của CẢ cây con sống, cho từng thư mục đã cho: {@code [folderId, bytes]}. Thư mục không có
+     * byte nào không có dòng. Tính sống thay vì đọc {@code totalSizeBytes} vì counter lưu đã trôi được (G quy ước 2 —
+     * {@code RV-25}). {@code lvl < 100} là phanh cho dữ liệu hỏng có chu trình {@code parentId}, cùng trần BFS của P6.
+     */
+    @Query(value = """
+            WITH RECURSIVE sub(root_id, id, lvl) AS (
+                SELECT f.id, f.id, 0 FROM "ReviewFolder" f
+                 WHERE f."workspaceId" = :workspaceId AND f.id IN (:folderIds)
+                UNION ALL
+                SELECT sub.root_id, c.id, sub.lvl + 1 FROM "ReviewFolder" c
+                  JOIN sub ON c."parentId" = sub.id
+                 WHERE c."workspaceId" = :workspaceId AND c."deletedAt" IS NULL AND sub.lvl < 100
+            )
+            SELECT sub.root_id, COALESCE(SUM(v."sizeBytes"), 0)
+              FROM sub
+              JOIN "ReviewAsset" a ON a."folderId" = sub.id AND a."deletedAt" IS NULL
+              JOIN "ReviewVersion" v ON v."assetId" = a.id AND v."deletedAt" IS NULL
+             GROUP BY sub.root_id
+            """, nativeQuery = true)
+    List<Object[]> sumLiveSubtreeBytes(@Param("workspaceId") String workspaceId,
+                                       @Param("folderIds") Collection<String> folderIds);
+
+    /** G3 PATCH — đổi tên, CAS {@code rowVersion} TRONG câu UPDATE (một cơ chế cho 1317, khuôn C3/F4). */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewFolder f
+               SET f.name = :name, f.path = :path, f.updatedAt = :now, f.rowVersion = f.rowVersion + 1
+             WHERE f.id = :id AND f.workspaceId = :workspaceId AND f.deletedAt IS NULL
+               AND f.rowVersion = :expectedRowVersion
+            """)
+    int casRename(@Param("workspaceId") String workspaceId,
+                  @Param("id") String id,
+                  @Param("expectedRowVersion") int expectedRowVersion,
+                  @Param("name") String name,
+                  @Param("path") String path,
+                  @Param("now") LocalDateTime now);
+
+    /** G8 — đổi cha, CAS {@code rowVersion}. Hậu duệ viết lại bằng {@link #rewritePath}. */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewFolder f
+               SET f.parentId = :parentId, f.path = :path, f.depth = :depth, f.updatedAt = :now,
+                   f.rowVersion = f.rowVersion + 1
+             WHERE f.id = :id AND f.workspaceId = :workspaceId AND f.deletedAt IS NULL
+               AND f.rowVersion = :expectedRowVersion
+            """)
+    int casMove(@Param("workspaceId") String workspaceId,
+                @Param("id") String id,
+                @Param("expectedRowVersion") int expectedRowVersion,
+                @Param("parentId") String parentId,
+                @Param("path") String path,
+                @Param("depth") int depth,
+                @Param("now") LocalDateTime now);
+
+    /**
+     * G7 ungroup — xoá cứng hàng thư mục ĐÃ RỖNG. Caller bảo đảm trước (dưới khoá cây): không còn con kể cả đã xoá mềm, không
+     * còn asset kể cả trong thùng rác, không {@code ShareLinkItem} nào trỏ tới. Đường xoá cứng duy nhất của module ngoài purge.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM ReviewFolder f WHERE f.id = :id AND f.workspaceId = :workspaceId")
+    int hardDeleteEmpty(@Param("workspaceId") String workspaceId, @Param("id") String id);
 }

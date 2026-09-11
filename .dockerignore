@@ -1,0 +1,11 @@
+# ALLOWLIST (chủ repo, 2026-09-11): build context chỉ gồm đúng những gì Dockerfile COPY — .mvn/, mvnw, pom.xml, src/main/.
+# Mọi thứ khác (.env, *.md, *.txt, scripts/, script thử *.py/*.ps1/*.http, target/, src/test/, docker-compose*, Caddyfile...)
+# không bao giờ tới Docker daemon, nên một `COPY . .` viết thêm sau này cũng không kéo được chúng vào image prod.
+#
+# Thêm một đường COPY mới vào Dockerfile thì PHẢI thêm dòng `!` tương ứng ở đây — thiếu thì build báo "not found",
+# tức là lỗi hiện ra ngay lúc build chứ không lặng lẽ lọt file.
+*
+!.mvn/
+!mvnw
+!pom.xml
+!src/main/

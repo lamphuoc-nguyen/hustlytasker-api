@@ -65,4 +65,10 @@ public interface ShareLinkItemRepository extends JpaRepository<ShareLinkItem, St
 
     /** RV F1/F3 — các mục của một link theo thứ tự người tạo xếp; caller đã xác minh link thuộc workspace của mình. */
     List<ShareLinkItem> findByShareLinkIdOrderBySortIndexAscAssetIdAsc(String shareLinkId);
+
+    /**
+     * RV G7 ungroup — thư mục có đang nằm trong link nào không. {@code ShareLinkItem_folderId_fkey} là {@code ON DELETE
+     * CASCADE} (V1:4470): xoá cứng thư mục mà không kiểm ở đây sẽ lặng lẽ rút nó khỏi link của khách.
+     */
+    long countByFolderId(String folderId);
 }

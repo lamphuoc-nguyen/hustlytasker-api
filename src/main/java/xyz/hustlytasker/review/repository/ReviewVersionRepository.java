@@ -399,6 +399,21 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             """)
     int restoreBatch(@Param("workspaceId") String workspaceId, @Param("ids") Collection<String> ids);
 
+    // ── RV Giai đoạn G · File Explorer ────────────────────────────────────────────────────────────
+
+    /**
+     * G4/G7/G8 — thống kê version SỐNG theo asset trong một câu: {@code [assetId, số version, tổng commentCount, tổng
+     * sizeBytes]}. Danh sách con dùng hai cột giữa; di chuyển/group/ungroup dùng cột cuối để chuyển {@code totalSizeBytes}
+     * giữa hai thư mục theo đúng nghĩa F06 (mọi version đều chiếm chỗ).
+     */
+    @Query("""
+            SELECT v.assetId, count(v), COALESCE(SUM(v.commentCount), 0), COALESCE(SUM(v.sizeBytes), 0)
+              FROM ReviewVersion v
+             WHERE v.workspaceId = :workspaceId AND v.assetId IN :assetIds AND v.deletedAt IS NULL
+             GROUP BY v.assetId
+            """)
+    List<Object[]> liveStatsByAsset(@Param("workspaceId") String workspaceId, @Param("assetIds") Collection<String> assetIds);
+
     /** F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row. */
     @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
     long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);

@@ -883,7 +883,27 @@ public enum ErrorCode {
     REVIEW_SHARE_CURSOR_INVALID(1311, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
     REVIEW_SHARE_EXPIRES_IN_PAST(1312, "Hạn của link phải ở tương lai", HttpStatus.BAD_REQUEST),
     // D-RV-8: trim rồi 4–72 ký tự trước khi băm — cùng biên với mật khẩu tài khoản.
-    REVIEW_SHARE_PASSWORD_INVALID(1313, "Mật khẩu link phải từ 4 đến 72 ký tự", HttpStatus.BAD_REQUEST);
+    REVIEW_SHARE_PASSWORD_INVALID(1313, "Mật khẩu link phải từ 4 đến 72 ký tự", HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn G (2026-09-11) — File Explorer I: cây + thư mục. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // Một mã cho "không có", "trong thùng rác", "của workspace khác" và "không phải thành viên" — cùng lý lẽ 1308.
+    REVIEW_FOLDER_NOT_FOUND(1314, "Thư mục hoặc tệp không tồn tại", HttpStatus.NOT_FOUND),
+    REVIEW_FOLDER_NAME_INVALID(1315, "Tên phải từ 1 đến 255 ký tự và không chứa dấu /", HttpStatus.BAD_REQUEST),
+    // Q-RV-13: tạo mới thì tự thêm " (n)"; đổi tên / di chuyển / ungroup va tên thì báo, không lặng lẽ đổi tên người dùng gõ.
+    REVIEW_FOLDER_NAME_CONFLICT(1316, "Đã có mục cùng tên ở thư mục đích", HttpStatus.CONFLICT),
+    REVIEW_FOLDER_ROW_VERSION_MISMATCH(1317, "Mục đã bị thay đổi. Tải lại rồi thử lại", HttpStatus.CONFLICT),
+    REVIEW_FOLDER_MAX_DEPTH(1318, "Thư mục lồng quá 20 cấp", HttpStatus.BAD_REQUEST),
+    REVIEW_FOLDER_CYCLE(1319, "Không thể chuyển thư mục vào chính nó hoặc thư mục con của nó", HttpStatus.BAD_REQUEST),
+    // Gốc của workspace (systemKey ≠ null) — cùng lý lẽ P6-19: upload tra gốc theo systemKey toàn cục.
+    REVIEW_FOLDER_SYSTEM(1320, "Không thể đổi tên, di chuyển hay gỡ nhóm thư mục gốc", HttpStatus.CONFLICT),
+    // G2: không cắt im lặng — một cây thiếu nhánh trông y hệt một cây đầy đủ.
+    REVIEW_TREE_TOO_LARGE(1321, "Cây thư mục quá lớn để tải một lần (tối đa 2000 thư mục)", HttpStatus.BAD_REQUEST),
+    REVIEW_CHILDREN_CURSOR_INVALID(1322, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+    // G7 ungroup xoá cứng hàng thư mục: con (kể cả trong thùng rác) giữ FK RESTRICT; mục share link giữ FK CASCADE.
+    REVIEW_UNGROUP_HAS_SUBFOLDERS(1323, "Thư mục còn thư mục con (kể cả trong thùng rác)", HttpStatus.CONFLICT),
+    REVIEW_UNGROUP_SHARED(1324, "Thư mục đang nằm trong một link chia sẻ", HttpStatus.CONFLICT),
+    REVIEW_UNGROUP_FORBIDDEN(1325, "Chỉ người tạo thư mục hoặc quản trị viên mới gỡ nhóm được", HttpStatus.FORBIDDEN),
+    REVIEW_GROUP_INVALID_SELECTION(1326, "Cần ít nhất 2 tệp khác nhau trong cùng một thư mục", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

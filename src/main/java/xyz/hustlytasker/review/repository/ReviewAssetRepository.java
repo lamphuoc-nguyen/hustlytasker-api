@@ -294,4 +294,96 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
     int reHomeToRoot(@Param("workspaceId") String workspaceId,
                      @Param("id") String id,
                      @Param("folderId") String folderId);
+
+    // ── RV Giai đoạn G · File Explorer I ─────────────────────────────────────────────────────────
+
+    long countByWorkspaceIdAndFolderIdAndDeletedAtIsNull(String workspaceId, String folderId);
+
+    /** G7 ungroup — asset sống của thư mục sắp gỡ (kiểm tên ở cha, trả {@code movedAssetIds}). */
+    List<ReviewAsset> findByWorkspaceIdAndFolderIdAndDeletedAtIsNull(String workspaceId, String folderId);
+
+    /** G4 — số asset SỐNG trực tiếp theo thư mục: {@code [folderId, count]}. */
+    @Query("""
+            SELECT a.folderId, count(a) FROM ReviewAsset a
+             WHERE a.workspaceId = :workspaceId AND a.folderId IN :folderIds AND a.deletedAt IS NULL
+             GROUP BY a.folderId
+            """)
+    List<Object[]> countLiveByFolder(@Param("workspaceId") String workspaceId,
+                                     @Param("folderIds") Collection<String> folderIds);
+
+    /**
+     * G7/G8 — tên asset sống ở một thư mục, đã hạ chữ thường bằng {@code lower()} của Postgres — đúng hàm mà
+     * {@code review_asset_name_per_folder} dùng, nên so ở Java không lệch với index vì locale.
+     */
+    @Query("""
+            SELECT lower(a.name) FROM ReviewAsset a
+             WHERE a.workspaceId = :workspaceId AND a.folderId = :folderId AND a.deletedAt IS NULL
+            """)
+    List<String> findLiveLowerNamesInFolder(@Param("workspaceId") String workspaceId, @Param("folderId") String folderId);
+
+    /** G8 — dời một asset, CAS {@code rowVersion} (cùng cột C3 ghi — status đổi giữa chừng cũng là 1317). */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.folderId = :folderId, a.updatedAt = :now, a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id AND a.workspaceId = :workspaceId AND a.deletedAt IS NULL
+               AND a.rowVersion = :expectedRowVersion
+            """)
+    int casMove(@Param("workspaceId") String workspaceId,
+                @Param("id") String id,
+                @Param("expectedRowVersion") int expectedRowVersion,
+                @Param("folderId") String folderId,
+                @Param("now") LocalDateTime now);
+
+    /** G7 group — dời một mẻ asset sống sang thư mục vừa tạo, trong cùng transaction với việc tạo nó (§6: không nguyên tử). */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.folderId = :folderId, a.updatedAt = :now, a.rowVersion = a.rowVersion + 1
+             WHERE a.workspaceId = :workspaceId AND a.id IN :ids AND a.deletedAt IS NULL
+            """)
+    int moveLiveToFolder(@Param("workspaceId") String workspaceId,
+                         @Param("ids") Collection<String> ids,
+                         @Param("folderId") String folderId,
+                         @Param("now") LocalDateTime now);
+
+    /**
+     * G7 ungroup — dời MỌI asset của thư mục về cha, <b>kể cả asset trong thùng rác</b>: {@code ReviewAsset_folderId_fkey}
+     * là RESTRICT, bỏ sót chúng thì lệnh xoá cứng thư mục ngay sau nổ FK. Khôi phục sau này đưa chúng về cha — đúng chỗ.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.folderId = :toFolderId, a.updatedAt = :now, a.rowVersion = a.rowVersion + 1
+             WHERE a.workspaceId = :workspaceId AND a.folderId = :fromFolderId
+            """)
+    int moveAllOutOfFolder(@Param("workspaceId") String workspaceId,
+                           @Param("fromFolderId") String fromFolderId,
+                           @Param("toFolderId") String toFolderId,
+                           @Param("now") LocalDateTime now);
+
+    /**
+     * G4 preview — tối đa 2 asset sống có head cho mỗi thư mục (cũ nhất trước), một câu {@code ROW_NUMBER()} thay vì một câu
+     * mỗi thư mục: {@code [assetId, folderId, mediaKind, pipelineStatus, muxPlaybackId]}. Enum ép {@code text} để không phải
+     * ánh xạ kiểu native của Postgres ở tầng native query.
+     */
+    @Query(value = """
+            SELECT t.id, t."folderId", t."mediaKind", t."pipelineStatus", t."muxPlaybackId" FROM (
+                SELECT a.id, a."folderId",
+                       CAST(a."mediaKind" AS text) AS "mediaKind",
+                       CAST(v."pipelineStatus" AS text) AS "pipelineStatus",
+                       v."muxPlaybackId",
+                       ROW_NUMBER() OVER (PARTITION BY a."folderId" ORDER BY a."createdAt", a.id) AS rn
+                  FROM "ReviewAsset" a
+                  JOIN "ReviewVersion" v ON v.id = a."currentVersionId"
+                 WHERE a."workspaceId" = :workspaceId AND a."folderId" IN (:folderIds) AND a."deletedAt" IS NULL
+            ) t
+             WHERE t.rn <= 2
+             ORDER BY t."folderId", t.rn
+            """, nativeQuery = true)
+    List<Object[]> findPreviewTiles(@Param("workspaceId") String workspaceId,
+                                    @Param("folderIds") Collection<String> folderIds);
 }
