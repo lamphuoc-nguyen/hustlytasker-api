@@ -1,7 +1,9 @@
 package xyz.hustlytasker.review.repository;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -322,6 +324,58 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
             "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id)")
     long countPurgeCandidatesHeldByHeadGuard(@Param("cutoff") LocalDateTime cutoff);
+
+    // ── RV Giai đoạn H1 · purge đếm tham chiếu (RV-10) + kiểm lại dưới khoá (RV-26) ─────────────────────
+
+    /** H1 — khoá hàng version trước khi kiểm lại rồi xoá. Khuôn {@code ReviewAssetRepository.findAndLockById}. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT v FROM ReviewVersion v WHERE v.id = :id")
+    Optional<ReviewVersion> findAndLockById(@Param("id") String id);
+
+    /** H1 — vế head-guard của {@link #findPurgeCandidates}, kiểm lại cho đúng một hàng dưới khoá. */
+    @Query("SELECT CASE WHEN count(a) > 0 THEN true ELSE false END FROM ReviewAsset a WHERE a.currentVersionId = :versionId")
+    boolean isHeadOfAnyAsset(@Param("versionId") String versionId);
+
+    /**
+     * H1 — số hàng version KHÁC (sống hay trong thùng rác) còn trỏ tới cùng object R2. Từ copy H6, bản copy mang nguyên
+     * {@code r2Key} của nguồn ({@code reviews/{ws}/{asset}/{version}/…} — id của NGUỒN), nên không suy được chủ sở hữu từ
+     * key hay từ workspace.
+     */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    long countByR2KeyAndIdNot(String r2Key, String id);
+
+    /** H1 — như {@link #countByR2KeyAndIdNot}, cho thumbnail. */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    long countByThumbnailKeyAndIdNot(String thumbnailKey, String id);
+
+    /** H1 — như {@link #countByR2KeyAndIdNot}, cho Mux: bản copy chung {@code muxPlaybackId}, {@code muxAssetId} null. */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    long countByMuxPlaybackIdAndIdNot(String muxPlaybackId, String id);
+
+    /** H1 — người nhận {@code muxAssetId} khi hàng đang giữ nó bị purge: hàng cũ nhất cùng playback chưa giữ id nào. */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    Optional<ReviewVersion> findFirstByMuxPlaybackIdAndMuxAssetIdIsNullOrderByCreatedAtAscIdAsc(String muxPlaybackId);
+
+    /**
+     * H1 — chuyển {@code muxAssetId} sang hàng còn sống. Webhook Mux khớp version theo cột này
+     * ({@link #findByMuxAssetId}), và nó UNIQUE (V1:3189) ⇒ caller phải xoá + flush hàng cũ TRƯỚC.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE ReviewVersion v SET v.muxAssetId = :muxAssetId WHERE v.id = :id AND v.muxAssetId IS NULL")
+    int handOverMuxAsset(@Param("id") String id, @Param("muxAssetId") String muxAssetId);
+
+    /** H1 — dry-run: trong các ứng viên, bao nhiêu hàng còn hàng khác cùng {@code r2Key} (object sẽ được giữ lại). */
+    @CrossWorkspaceQuery("Cron purge quét toàn hệ thống — không có workspace nào để scope theo")
+    @Query("SELECT count(v) FROM ReviewVersion v WHERE v.id IN :ids AND v.r2Key IS NOT NULL " +
+            "AND EXISTS (SELECT 1 FROM ReviewVersion o WHERE o.r2Key = v.r2Key AND o.id <> v.id)")
+    long countSharingR2KeyAmong(@Param("ids") Collection<String> ids);
+
+    /** H1 — dry-run: như {@link #countSharingR2KeyAmong}, theo {@code muxPlaybackId}. */
+    @CrossWorkspaceQuery("Cron purge quét toàn hệ thống — không có workspace nào để scope theo")
+    @Query("SELECT count(v) FROM ReviewVersion v WHERE v.id IN :ids AND v.muxPlaybackId IS NOT NULL " +
+            "AND EXISTS (SELECT 1 FROM ReviewVersion o WHERE o.muxPlaybackId = v.muxPlaybackId AND o.id <> v.id)")
+    long countSharingMuxPlaybackAmong(@Param("ids") Collection<String> ids);
 
     // ── P6 Giai đoạn E · deleteItems ──────────────────────────────────────────────────────────────
 
