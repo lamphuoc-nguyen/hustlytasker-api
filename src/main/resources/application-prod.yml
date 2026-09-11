@@ -26,6 +26,22 @@ app:
   base-url: ${APP_BASE_URL}
   oauth2:
     redirect-uri: ${OAUTH2_REDIRECT_URI}
+  # --- Mặc định AN TOÀN cho prod (2026-09-11) ---
+  # application.yml để `mock: true` cho media và billing vì cả suite chạy ở profile local mà không export biến nào.
+  # Ở prod chính mặc định đó là cái bẫy: quên một dòng trong .env là chạy bản giả mà không có lỗi nào. Hai khối
+  # dưới đây lật mặc định về phía ồn ào — cùng khuôn `integration.mock` / `review.mock` bên dưới.
+  # Ghim bởi ProdProfileSafeDefaultsTest.
+  media:
+    # Thiếu MEDIA_MOCK ⇒ R2 thật; thiếu một biến MEDIA_R2_* ⇒ boot fail-fast (R2PublicImageStorage). Bản giả giữ
+    # ảnh người dùng trong RAM và mất sạch sau mỗi lần restart — chỉ đặt true khi CỐ Ý chấp nhận điều đó.
+    mock: ${MEDIA_MOCK:false}
+  billing:
+    # Thiếu BILLING_MOCK ⇒ Paddle thật; thiếu PADDLE_* ⇒ boot fail-fast (PaddlePaymentGateway).
+    mock: ${BILLING_MOCK:false}
+    # CỨNG, không có biến môi trường: nếu prod CỐ Ý chạy BILLING_MOCK=true (chưa có Paddle LIVE) thì
+    # FakePaymentGateway vẫn TỪ CHỐI mọi webhook. Secret của bản giả là hằng số trong mã nguồn — nhận webhook
+    # bằng nó tức là ai đọc được repo cũng tự ký được sự kiện "đã thanh toán" và kích hoạt gói không mất tiền.
+    fake-webhooks-enabled: false
   # --- F06 · Review upload (R2 + Mux) ---
   # Khối này BẮT BUỘC phải có ở prod: thiếu nó thì `app.review.*` không bind được và app không boot
   # (đúng cái đã xảy ra với `resend.*` ngày 2026-08-23). Indent 2 space = con của `app:` ở TRÊN —

@@ -61,7 +61,10 @@ logs/
 # (Luật cũ 2026-08-29 "cố ý KHÔNG dùng *.txt" đã bị THAY bởi khối "File .txt và script" ở cuối file — chủ repo chốt
 #  2026-09-11 ignore theo phần mở rộng; nỗi lo "fixture biến mất" được giữ bằng dòng phủ định cho src/.)
 structure.txt
-effective-pom
+# `effective-pom*` chứ không phải `effective-pom` (sửa 2026-09-11): `mvn help:effective-pom -Doutput=...` ra
+# `effective-pom.xml` (và bản `-reverted.xml`) — dòng cũ không khớp đuôi .xml nên hai file ~389 KB đã bị commit
+# từ 2026-08-18. Cùng cảnh báo các khối dưới: luật này không gỡ được file đã tracked, phải `git rm --cached`.
+effective-pom*
 
 ### 9.7 MB — bản gốc ở E:\Work\HustlyTasker\drive\01-diagrams\ (xem PROJECT_STATE §7.0) ###
 diagram-explorer.html

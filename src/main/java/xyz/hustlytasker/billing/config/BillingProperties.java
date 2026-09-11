@@ -31,6 +31,14 @@ public class BillingProperties {
      */
     private boolean mock = true;
 
+    /**
+     * {@code false} ⇒ {@code FakePaymentGateway} từ chối MỌI webhook, kể cả chữ ký đúng. Mặc định {@code true} để test
+     * đi qua webhook thật; {@code application-prod.yml} đặt cứng {@code false} (2026-09-11) — secret của bản giả là
+     * hằng số {@code FakePaymentGateway.WEBHOOK_SECRET} nằm trong repo, nên ở prod nhận webhook bằng nó tức là ai đọc
+     * được mã nguồn cũng tự ký được sự kiện "đã thanh toán".
+     */
+    private boolean fakeWebhooksEnabled = true;
+
     /** ISO-8601 local date-time; rỗng = chưa cưỡng chế. Xem javadoc class. */
     private String enforcementStart = "";
 
