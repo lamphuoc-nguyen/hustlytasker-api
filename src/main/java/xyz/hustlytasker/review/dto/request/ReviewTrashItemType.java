@@ -1,19 +1,18 @@
 package xyz.hustlytasker.review.dto.request;
 
 /**
- * P6 Giai đoạn E — loại của một phần tử trong {@code items[]} mà {@code deleteItems} nhận.
+ * P6 Giai đoạn E — loại của một phần tử trong {@code items[]} mà {@code deleteItems} / {@code restoreItems} nhận.
  *
- * <p><b>Chỉ hai giá trị, và {@code VERSION} CỐ Ý không có.</b> State diagram gộp cả ba entity vào một
- * máy trạng thái tên "Review item", nên đọc lướt sẽ tưởng cả ba đều là thứ người dùng chọn được. Nhưng
- * class diagram chỉ vẽ {@code TeamTrash} thao tác trên cây thư mục + file, và không sequence nào vẽ một
- * người bấm xoá đúng một VERSION lẻ. Version đi theo asset của nó — {@code deleteItems} vẫn đóng dấu
- * {@code deletedAt}/{@code deleteBatchId} lên từng version (đúng ba nhãn cạnh
- * "{@code deletedAt + deleteBatchId}" của class diagram), nhưng qua đường subtree chứ không qua
- * {@code items[]}.
+ * <p>P6 cố ý chỉ có {@code FOLDER}/{@code ASSET}: version đi theo asset của nó qua đường subtree. <b>RV H4 thêm
+ * {@code VERSION}</b> — chủ dự án chốt {@code Q-RV-16} (2026-09-11): xoá lẻ một version vào thùng rác, khôi phục được (UI
+ * hệ cũ hứa 30 ngày). Version của một asset / thư mục cũng được chọn trong cùng lượt vẫn đi theo cha; chọn hết version
+ * sống của một asset ⇒ xoá cả asset.
  *
- * <p>Mở thêm {@code VERSION} là **thêm một bước vào luồng** (§1.1) — hỏi trước, đừng suy.
+ * <p>Các request khác dùng chung enum này ({@code MoveReviewItemsRequest}, sau này copy H6) chỉ nhận
+ * {@code FOLDER}/{@code ASSET}; một id {@code VERSION} ở đó không khớp asset nào ⇒ {@code 1314}.
  */
 public enum ReviewTrashItemType {
     FOLDER,
-    ASSET
+    ASSET,
+    VERSION
 }

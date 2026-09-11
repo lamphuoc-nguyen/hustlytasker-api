@@ -41,7 +41,9 @@ public class ReviewUploadController {
 
     @PostMapping("/api/v1/review/uploads/initiate")
     @Operation(summary = "F06 C1: Mở phiên upload, trả về danh sách presigned URL để browser PUT thẳng lên R2. "
-            + "Bắt buộc header Idempotency-Key; gửi lại cùng key sẽ KÝ LẠI url cho phiên cũ, không tạo phiên mới.")
+            + "Bắt buộc header Idempotency-Key; gửi lại cùng key sẽ KÝ LẠI url cho phiên cũ, không tạo phiên mới. "
+            + "RV H2: đích tuỳ chọn folderId (trùng tên ⇒ version mới) HOẶC assetId (version mới, không tra tên; khác loại "
+            + "video/ảnh ⇒ 409 1328); cả hai / kèm taskId ⇒ 1327; đích không có ⇒ 1314; taskId không thuộc workspace ⇒ TASK_NOT_FOUND.")
     public ResponseEntity<ApiResponse<InitiateUploadResponse>> initiateUpload(
             @AuthenticationPrincipal(expression = "id") String userId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,

@@ -50,7 +50,8 @@ public class ReviewTrashController {
     @PostMapping("/api/v1/review/trash")
     @Operation(summary = "E1: Bỏ folder/asset vào thùng rác — quét cả subtree, mọi hàng mang cùng một "
             + "deleteBatchId. Idempotent theo từng hàng: mục đã ở trong thùng rác được bỏ qua, không "
-            + "đóng dấu lại. Yêu cầu là thành viên workspace và workspace còn ACTIVE.")
+            + "đóng dấu lại. Yêu cầu là thành viên workspace và workspace còn ACTIVE. RV H4: type VERSION xoá lẻ một version "
+            + "(đang upload/nén ⇒ 1330; chọn hết version sống ⇒ xoá cả asset; xoá head ⇒ head về version READY số lớn nhất).")
     public ResponseEntity<ApiResponse<DeleteReviewItemsResponse>> deleteItems(
             @AuthenticationPrincipal(expression = "id") String userId,
             @Valid @RequestBody DeleteReviewItemsRequest request
@@ -61,7 +62,9 @@ public class ReviewTrashController {
     @PostMapping("/api/v1/review/trash/restore")
     @Operation(summary = "F1: Khôi phục từ thùng rác — chọn một mục sẽ khôi phục CẢ MẺ của nó "
             + "(theo deleteBatchId, msg#20). Mục nào có thư mục cha vẫn còn trong thùng rác thì được đưa "
-            + "về thư mục gốc và liệt kê trong movedToRoot. Va tên ở vị trí cũ ⇒ hỏng cả lượt (1230).")
+            + "về thư mục gốc và liệt kê trong movedToRoot. Va tên ở vị trí cũ ⇒ hỏng cả lượt (1230). RV H4: VERSION mà asset "
+            + "đang trong thùng rác ⇒ 1336; head tiến lên bản mới hơn ⇒ thu hồi link khách + task về A2 (Q-RV-20); counter "
+            + "thư mục được cộng lại.")
     public ResponseEntity<ApiResponse<RestoreReviewItemsResponse>> restoreItems(
             @AuthenticationPrincipal(expression = "id") String userId,
             @Valid @RequestBody RestoreReviewItemsRequest request
@@ -70,7 +73,8 @@ public class ReviewTrashController {
     }
 
     @GetMapping("/api/v1/review/trash")
-    @Operation(summary = "E3: Thùng rác của một workspace — folder và asset trộn chung, mới xoá trước, "
+    @Operation(summary = "E3: Thùng rác của một workspace — folder, asset và (RV H4) version xoá lẻ của asset còn sống "
+            + "(kèm assetId, versionNumber) trộn chung, mới xoá trước, "
             + "phân trang keyset (cursor đục, KHÔNG phải offset). cursor rỗng = trang đầu; nextCursor "
             + "null trong response = hết trang.")
     public ResponseEntity<ApiResponse<ReviewTrashListResponse>> listTrash(

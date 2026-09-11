@@ -189,6 +189,19 @@ public class R2StorageImpl implements R2Storage {
     }
 
     @Override
+    public String presignGetObject(String key, Duration ttl, String downloadFileName) {
+        // response-content-disposition nằm TRONG chữ ký: client không sửa được tên tải về mà không làm hỏng URL.
+        return presigner.presignGetObject(GetObjectPresignRequest.builder()
+                .signatureDuration(ttl)
+                .getObjectRequest(GetObjectRequest.builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .responseContentDisposition(ContentDispositions.attachment(downloadFileName))
+                        .build())
+                .build()).url().toString();
+    }
+
+    @Override
     public byte[] readHead(String key, int byteCount) {
         try {
             // Range-request: chỉ vài chục byte đầu rời R2, không tải cả file về VPS.

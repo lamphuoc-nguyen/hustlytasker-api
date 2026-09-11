@@ -135,6 +135,9 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     /** RV-B — thông báo nộp video, cùng giọng nhánh "Editor đã nộp sản phẩm" của {@code TaskServiceImpl}. */
     static final String SUBMITTED_NOTIFICATION_TITLE = "Editor đã nộp video";
 
+    /** RV H2 ({@code Q-RV-20}) — ảnh READY cũng đi đường này; nói đúng loại sản phẩm, không gọi ảnh là video. */
+    static final String SUBMITTED_IMAGE_NOTIFICATION_TITLE = "Editor đã nộp ảnh";
+
     private final ReviewAssetRepository assetRepository;
     private final ReviewActivityRepository activityRepository;
     private final ReviewCommentRepository commentRepository;
@@ -406,7 +409,7 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         EventFlip flip = syncTaskFromReviewEvent(taskId, workspaceId, TaskStatusCatalog.REVIEW_A2);
 
         if (flip.applied() || resetFrom != null) {
-            notifyManagerOfSubmission(taskId, workspaceId, uploaderId);
+            notifyManagerOfSubmission(taskId, workspaceId, uploaderId, asset.getMediaKind());
         }
 
         AUDIT_LOG.info("event=REVIEW_TASK_SYNC_ON_READY taskId={} workspaceId={} assetId={} versionId={} flipped={} resetFrom={}",
@@ -534,26 +537,30 @@ public class TaskSyncServiceImpl implements TaskSyncService {
      * {@code assignedById}, không có thì mọi OWNER/ADMIN qua {@link TaskAdminNotifier} (F05 A3). Người up là actor —
      * họ đã có {@code VIDEO_VERSION_UPLOADED}, không báo họ lần hai.
      */
-    private void notifyManagerOfSubmission(String taskId, String workspaceId, String uploaderId) {
+    private void notifyManagerOfSubmission(String taskId, String workspaceId, String uploaderId,
+                                           xyz.hustlytasker.review.entity.ReviewMediaKind mediaKind) {
         Task task = taskRepository.findById(taskId).orElse(null);
         if (task == null) {
             return;
         }
-        String body = "Editor đã nộp video cho task: " + task.getTitle() + ", cần duyệt.";
+        boolean image = mediaKind == xyz.hustlytasker.review.entity.ReviewMediaKind.IMAGE;
+        String title = image ? SUBMITTED_IMAGE_NOTIFICATION_TITLE : SUBMITTED_NOTIFICATION_TITLE;
+        String body = (image ? "Editor đã nộp ảnh cho task: " : "Editor đã nộp video cho task: ")
+                + task.getTitle() + ", cần duyệt.";
         if (task.getAssignedById() != null) {
             if (!task.getAssignedById().equals(uploaderId)) {
                 notificationRepository.save(Notification.builder()
                         .userId(task.getAssignedById())
                         .type(NotificationType.TASK_STATUS_CHANGED)
                         .taskId(taskId)
-                        .title(SUBMITTED_NOTIFICATION_TITLE)
+                        .title(title)
                         .body(body)
                         .actorId(uploaderId)
                         .build());
             }
         } else {
             taskAdminNotifier.notifyAdmins(workspaceId, NotificationType.TASK_STATUS_CHANGED,
-                    SUBMITTED_NOTIFICATION_TITLE, body, uploaderId);
+                    title, body, uploaderId);
         }
     }
 

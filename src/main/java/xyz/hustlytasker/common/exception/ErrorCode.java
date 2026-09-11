@@ -903,7 +903,28 @@ public enum ErrorCode {
     REVIEW_UNGROUP_HAS_SUBFOLDERS(1323, "Thư mục còn thư mục con (kể cả trong thùng rác)", HttpStatus.CONFLICT),
     REVIEW_UNGROUP_SHARED(1324, "Thư mục đang nằm trong một link chia sẻ", HttpStatus.CONFLICT),
     REVIEW_UNGROUP_FORBIDDEN(1325, "Chỉ người tạo thư mục hoặc quản trị viên mới gỡ nhóm được", HttpStatus.FORBIDDEN),
-    REVIEW_GROUP_INVALID_SELECTION(1326, "Cần ít nhất 2 tệp khác nhau trong cùng một thư mục", HttpStatus.BAD_REQUEST);
+    REVIEW_GROUP_INVALID_SELECTION(1326, "Cần ít nhất 2 tệp khác nhau trong cùng một thư mục", HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn H (2026-09-11) — File Explorer II: asset, version, tải về. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // H2: đích upload là folderId HOẶC assetId, chỉ trên C1 và không kèm taskId (task đi theo thư mục / asset đích).
+    REVIEW_UPLOAD_TARGET_INVALID(1327, "Chỉ chọn một đích upload (thư mục hoặc tệp) và không kèm task", HttpStatus.BAD_REQUEST),
+    // H2: một chồng version chỉ chứa một loại media — player của asset chọn theo mediaKind.
+    REVIEW_UPLOAD_MEDIA_KIND_MISMATCH(1328, "Version mới phải cùng loại (video hoặc ảnh) với tệp đích", HttpStatus.CONFLICT),
+    REVIEW_FOLDER_BATCH_TOO_LARGE(1329, "Mỗi lượt tạo tối đa 250 đường dẫn thư mục", HttpStatus.BAD_REQUEST),
+    // H4/H5: version đang upload / đang nén — xoá, tách, gộp nó thì driveCompletion/applyReady trỏ head vào asset đã đổi dưới chân.
+    REVIEW_VERSION_BUSY(1330, "Version đang tải lên hoặc đang xử lý — chờ xong (hoặc huỷ upload) rồi thử lại", HttpStatus.CONFLICT),
+    // H5 tách: asset chỉ còn đúng version này — tách ra là để lại một asset rỗng.
+    REVIEW_VERSION_LAST_IN_STACK(1331, "Tệp chỉ còn một version — không có gì để tách", HttpStatus.CONFLICT),
+    // H5 gộp: cùng một asset, khác loại media, hoặc nguồn thuộc task khác (task không được mất asset review trong im lặng).
+    REVIEW_STACK_INVALID(1332, "Không gộp được: phải là hai tệp khác nhau, cùng loại media và không thuộc task khác", HttpStatus.BAD_REQUEST),
+    // H5 gộp xoá cứng nguồn ⇒ ShareLinkItem CASCADE ⇒ link khách của nguồn chết im lặng. Khuôn 1324 của ungroup.
+    REVIEW_STACK_SOURCE_SHARED(1333, "Tệp nguồn đang nằm trong một link chia sẻ — gỡ khỏi link trước khi gộp", HttpStatus.CONFLICT),
+    // H6: một lượt copy chèn trong MỘT transaction dưới khoá cây — trần số hàng (thư mục + tệp) mới, không cắt im lặng.
+    REVIEW_COPY_TOO_LARGE(1334, "Mỗi lượt sao chép tối đa 500 thư mục và tệp", HttpStatus.BAD_REQUEST),
+    // H7: không cắt im lặng (§6 — hệ cũ cắt ở 1000 và zip thiếu tệp mà không ai biết).
+    REVIEW_MANIFEST_TOO_LARGE(1335, "Thư mục có hơn 1000 tệp — hãy tải từng thư mục con", HttpStatus.BAD_REQUEST),
+    // H4: khôi phục một version lẻ khi chính asset của nó đang ở thùng rác (xoá ở lượt khác) — khôi phục asset trước.
+    REVIEW_TRASH_VERSION_ASSET_DELETED(1336, "Tệp của version này đang trong thùng rác — khôi phục tệp trước", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;

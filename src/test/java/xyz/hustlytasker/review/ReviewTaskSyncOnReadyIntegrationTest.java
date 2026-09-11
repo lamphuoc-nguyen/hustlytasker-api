@@ -62,6 +62,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -259,6 +260,53 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                 .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
     }
 
+    // ================================================================================ RV H2 · Q-RV-20: ảnh cũng bridge
+
+    /**
+     * {@code Q-RV-20} (chủ dự án chốt 2026-09-11): ảnh mới trong lúc khách cầm link đi đúng đường video — link cũ bị thu
+     * hồi, task về A2 để nội bộ duyệt, manager được báo, approve-send gửi link MỚI. Trước H2 (D-RV-4) link cũ còn sống và
+     * khách thấy ngay bản chưa ai duyệt.
+     */
+    @Test
+    void aNewImageWhileTheClientHoldsTheLinkRevokesItAndPullsTheTaskBackToInternalReview() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User designer = newUser("designer");
+        addMember(workspace, designer, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, designer, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String v1 = uploadTaskImageUntilReady(designer, workspace, task, "poster.png");
+        awaitUntil("ảnh READY đưa task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
+
+        mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(manager)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
+        ShareLink oldLink = sharesOf(task).stream().filter(s -> s.getRevokedAt() == null).findFirst().orElseThrow();
+
+        String v2 = uploadTaskImageUntilReady(designer, workspace, task, "poster.png");
+        assertEquals(assetId, versionRepository.findById(v2).orElseThrow().getAssetId());
+
+        awaitUntil("task bị kéo về A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        assertNull(reload(task).getClientReview());
+        assertNotNull(shareLinkRepository.findById(oldLink.getId()).orElseThrow().getRevokedAt(),
+                "ảnh chưa duyệt không được lộ qua link /r/ cũ");
+        awaitUntil("manager được báo hai lần", () -> statusChangedFor(manager).size() == 2);
+        assertTrue(statusChangedFor(manager).stream().allMatch(n -> "Editor đã nộp ảnh".equals(n.getTitle())),
+                () -> statusChangedFor(manager).stream().map(Notification::getTitle).toList().toString());
+
+        mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(manager)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
+        ShareLink newLink = sharesOf(task).stream().filter(s -> s.getRevokedAt() == null).findFirst().orElseThrow();
+        assertNotEquals(oldLink.getId(), newLink.getId(), "khách nhận link mới cho bản đã duyệt lại");
+    }
+
     // ================================================================================ không được lật
 
     @Test
@@ -443,6 +491,45 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         awaitUntil("versionId=" + versionId + " được gắn muxAssetId",
                 () -> versionRepository.findById(versionId).map(v -> v.getMuxAssetId() != null).orElse(false));
         return versionId;
+    }
+
+    /** RV H2 — ảnh đi initiate (task-upload) → PUT R2 → complete ⇒ READY ngay, không qua Mux. */
+    private String uploadTaskImageUntilReady(User editor, Workspace workspace, Task task, String fileName) throws Exception {
+        MvcResult initiated = mockMvc.perform(post("/api/v1/review/task-upload/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workspaceId", workspace.getId(),
+                                "taskId", task.getId(),
+                                "fileName", fileName,
+                                "mimeType", "image/png",
+                                "sizeBytes", 512L))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");
+        String versionId = data.path("versionId").asString();
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        fakeR2Storage.putForTest(version.getR2Key(), pngBytes(), "image/png");
+
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"parts\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pipelineStatus").value("READY"));
+        return versionId;
+    }
+
+    private static byte[] pngBytes() {
+        byte[] head = new byte[64];
+        head[0] = (byte) 0x89;
+        head[1] = 0x50;
+        head[2] = 0x4E;
+        head[3] = 0x47;
+        return head;
     }
 
     /** Ký bằng verifier thật rồi POST vào endpoint thật. Trả event id của webhook. */

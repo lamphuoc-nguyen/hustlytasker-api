@@ -9,7 +9,8 @@ import xyz.hustlytasker.review.dto.response.ReviewTrashListResponse;
 /**
  * P6 Giai đoạn E — thùng rác của lane Review. Ánh xạ {@code ReviewFoldersLib} của class diagram
  * ({@code deleteItems(items)} · {@code listTrash(workspaceId, cursor)} · {@code restoreItems(items)}),
- * cả ba đều đã build (E: hai method đầu · F: {@code restoreItems}).
+ * cả ba đều đã build (E: hai method đầu · F: {@code restoreItems}). RV H4 ({@code Q-RV-16}) thêm loại {@code VERSION} trên
+ * đúng ba đường này — không route mới.
  *
  * <h2>Vì sao lane này tồn tại</h2>
  * {@code P6-3}: {@code ReviewTrashPurgeJanitor} đã quét một thùng rác mà <b>không đường Java nào bỏ đồ
@@ -25,11 +26,15 @@ import xyz.hustlytasker.review.dto.response.ReviewTrashListResponse;
 public interface ReviewTrashService {
 
     /**
-     * E1 — bỏ một mẻ folder/asset vào thùng rác, <b>quét cả subtree</b>, tất cả mang <b>cùng một</b>
+     * E1 — bỏ một mẻ folder/asset/version vào thùng rác, <b>quét cả subtree</b>, tất cả mang <b>cùng một</b>
      * {@code deleteBatchId} (state diagram: <i>"deleteItems - quét cả subtree cùng deleteBatchId"</i>).
      *
      * <p>Subtree của một FOLDER = mọi folder hậu duệ (BFS theo {@code parentId}) + mọi asset trong chúng
      * + mọi version của các asset đó. Subtree của một ASSET = chính nó + version của nó.
+     *
+     * <p><b>VERSION (RV H4):</b> version của một asset/thư mục cũng được chọn đi theo cha; đang upload/nén ⇒ 409
+     * {@code 1330} cả lượt; chọn hết version sống của asset ⇒ xoá cả asset; còn lại xoá lẻ, head nằm trong số đó ⇒ head lùi
+     * về version sống READY số lớn nhất ngay trong transaction (không bridge — không có nội dung mới nào lộ ra khách).
      *
      * <p><b>Idempotent theo từng hàng, không theo cả lượt.</b> Hàng đã nằm trong thùng rác được BỎ QUA,
      * không đóng dấu lại — nên {@code deleteBatchId} và {@code deletedAt} của mẻ trước còn nguyên và mẻ
@@ -45,8 +50,8 @@ public interface ReviewTrashService {
     /**
      * E3 — danh sách thùng rác của một workspace, phân trang <b>keyset</b> (không offset).
      *
-     * <p>Trả về folder và asset trộn chung, sắp theo {@code (deletedAt DESC, id DESC)}. Version không
-     * xuất hiện: nó không phải thứ người dùng chọn được (xem {@code ReviewTrashItemType}).
+     * <p>Trả về folder, asset và (RV H4) version xoá lẻ trộn chung, sắp theo {@code (deletedAt DESC, id DESC)}. Version chỉ
+     * xuất hiện khi asset của nó còn sống — version trong asset đã xoá đi theo dòng ASSET.
      *
      * <p><b>Đây là đường ĐỌC</b>, nên workspace trong thùng rác vẫn liệt kê được — cùng ranh giới mà
      * {@code ReviewAccessGuard} đã vạch cho F08 F6: chặn đường đọc chỉ làm người dùng mất khả năng xem lại
@@ -67,6 +72,10 @@ public interface ReviewTrashService {
      * {@code path}/{@code depth} được viết lại — cho chính nó <b>và cho mọi hậu duệ trong mẻ</b> (F4);
      * không làm thế thì {@code path} chỉ vào một cây không còn tồn tại. {@code ReviewVersion} không có
      * đường re-home nào: nó không mang {@code orphanedFromPurge} ({@code P6-8}) và luôn theo asset.
+     *
+     * <p><b>RV H4:</b> version sống lại lẻ mà asset của nó đang trong thùng rác (xoá ở lượt khác) ⇒ 409 {@code 1336}; head
+     * của asset đặt lại theo luật chung, head TIẾN lên bản số lớn hơn ⇒ bridge {@code Q-RV-20} (thu hồi link khách, task về
+     * A2). Counter thư mục được CỘNG LẠI cho mọi loại — vá {@code N31}.
      *
      * <p><b>Idempotent:</b> mục đã sống được bỏ qua, không tính vào {@code restored[]}.
      *

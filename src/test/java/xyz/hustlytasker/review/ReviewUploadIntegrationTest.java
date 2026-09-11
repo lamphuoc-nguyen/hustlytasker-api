@@ -46,8 +46,12 @@ import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -427,6 +431,233 @@ class ReviewUploadIntegrationTest {
                                 "mimeType", "video/mp4",
                                 "sizeBytes", 1024L))))
                 .andReturn().getResponse().getContentAsString();
+    }
+
+    // ---- RV H2: đích upload (RV-15) + taskId của C1 (RV-27) -----------------------------------------
+
+    @Test
+    void droppingIntoAFolderCreatesTheAssetThereAndTheSameNameAgainBecomesVersionTwo() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("h2folder");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        String folderId = createFolder(editor, workspace, "Khách A");
+
+        JsonNode first = initiate(editor, withField(initiateBody(workspace, "Logo.png", "image/png", 700L),
+                "folderId", folderId), UUID.randomUUID().toString());
+        JsonNode second = initiate(editor, withField(initiateBody(workspace, "logo.PNG", "image/png", 300L),
+                "folderId", folderId), UUID.randomUUID().toString());
+
+        assertEquals(first.path("assetId").asString(), second.path("assetId").asString(),
+                "trùng tên (không phân biệt hoa thường) trong thư mục đích = version mới — luật F06");
+        assertEquals(2, second.path("versionNumber").asInt());
+        ReviewAsset asset = assetRepository.findById(first.path("assetId").asString()).orElseThrow();
+        assertEquals(folderId, asset.getFolderId());
+        assertEquals("Logo.png", asset.getName(), "Q-RV-15: tên asset giữ đuôi file");
+        ReviewFolder folder = folderRepository.findById(folderId).orElseThrow();
+        assertEquals(1, folder.getItemCount());
+        assertEquals(1000L, folder.getTotalSizeBytes());
+    }
+
+    @Test
+    void uploadingOntoAnAssetAddsAVersionWithoutLookingAtTheFileName() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("h2asset");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        String assetId = initiate(editor, initiateBody(workspace, "clip.mp4", "video/mp4", 1000L),
+                UUID.randomUUID().toString()).path("assetId").asString();
+
+        JsonNode second = initiate(editor, withField(initiateBody(workspace, "clip FINAL v3.mov", "video/quicktime", 2000L),
+                "assetId", assetId), UUID.randomUUID().toString());
+
+        assertEquals(assetId, second.path("assetId").asString());
+        assertEquals(2, second.path("versionNumber").asInt());
+        ReviewFolder root = folderRepository
+                .findBySystemKey(ReviewFolderPathResolver.rootSystemKey(workspace.getId())).orElseThrow();
+        assertTrue(assetRepository.findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(root.getId(), "clip FINAL v3.mov").isEmpty(),
+                "đích assetId không tra tên — không được đẻ asset mới theo tên file");
+        assertEquals(1, root.getItemCount());
+        assertEquals(3000L, root.getTotalSizeBytes());
+    }
+
+    @Test
+    void anImageCannotBecomeAVersionOfAVideoAsset() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("h2kind");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        String assetId = initiate(editor, initiateBody(workspace, "cut.mp4", "video/mp4", 1000L),
+                UUID.randomUUID().toString()).path("assetId").asString();
+
+        expectInitiateError("/api/v1/review/uploads/initiate", editor,
+                withField(initiateBody(workspace, "still.png", "image/png", 10L), "assetId", assetId), 409, 1328);
+
+        assertEquals(1, versionRepository
+                .findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(workspace.getId(), assetId).size());
+    }
+
+    @Test
+    void aTargetMustBeExactlyOneOnC1AndNeverComesWithATask() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("h2shape");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        String folderId = createFolder(editor, workspace, "F");
+        String assetId = initiate(editor, initiateBody(workspace, "a.mp4", "video/mp4", 10L),
+                UUID.randomUUID().toString()).path("assetId").asString();
+        Task task = newTask(workspace, editor);
+        Map<String, Object> base = initiateBody(workspace, "b.mp4", "video/mp4", 10L);
+
+        expectInitiateError("/api/v1/review/uploads/initiate", editor,
+                withField(withField(base, "folderId", folderId), "assetId", assetId), 400, 1327);
+        expectInitiateError("/api/v1/review/uploads/initiate", editor,
+                withField(withField(base, "folderId", folderId), "taskId", task.getId()), 400, 1327);
+        // C2 là bàn giao task: đích của nó luôn là thư mục task, không nhận đích tường minh.
+        expectInitiateError("/api/v1/review/task-upload/initiate", editor,
+                withField(withField(base, "taskId", task.getId()), "assetId", assetId), 400, 1327);
+    }
+
+    @Test
+    void aTargetFromAnotherWorkspaceIsIndistinguishableFromOneThatDoesNotExist() throws Exception {
+        Workspace mine = newWorkspace(WorkspaceStatus.ACTIVE);
+        Workspace theirs = newWorkspace(WorkspaceStatus.ACTIVE);
+        User me = newUser("h2me");
+        User them = newUser("h2them");
+        addMember(mine, me, WorkspaceRole.MEMBER);
+        addMember(theirs, them, WorkspaceRole.MEMBER);
+        String theirFolder = createFolder(them, theirs, "Bí mật");
+        String theirAsset = initiate(them, initiateBody(theirs, "secret.mp4", "video/mp4", 10L),
+                UUID.randomUUID().toString()).path("assetId").asString();
+        String url = "/api/v1/review/uploads/initiate";
+
+        String foreignFolder = expectInitiateError(url, me,
+                withField(initiateBody(mine, "x.mp4", "video/mp4", 10L), "folderId", theirFolder), 404, 1314);
+        String fictionFolder = expectInitiateError(url, me,
+                withField(initiateBody(mine, "x.mp4", "video/mp4", 10L), "folderId", UUID.randomUUID().toString()), 404, 1314);
+        assertEquals(foreignFolder, fictionFolder);
+
+        expectInitiateError(url, me, withField(initiateBody(mine, "x.mp4", "video/mp4", 10L), "assetId", theirAsset), 404, 1314);
+        assertEquals(1, versionRepository
+                .findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(theirs.getId(), theirAsset).size(),
+                "asset của workspace khác không được nhận version");
+    }
+
+    @Test
+    void c1RejectsATaskIdThatIsNotATaskOfTheWorkspace() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        Workspace foreign = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("h2task");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task foreignTask = newTask(foreign, editor);
+        String url = "/api/v1/review/uploads/initiate";
+
+        String realButForeign = expectInitiateError(url, editor,
+                withField(initiateBody(workspace, "x.mp4", "video/mp4", 10L), "taskId", foreignTask.getId()), 404, 1125);
+        String pureFiction = expectInitiateError(url, editor,
+                withField(initiateBody(workspace, "x.mp4", "video/mp4", 10L), "taskId", UUID.randomUUID().toString()), 404, 1125);
+        assertEquals(realButForeign, pureFiction);
+        assertTrue(folderRepository.findFirstByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(
+                workspace.getId(), foreignTask.getId()).isEmpty(), "RV-27: không dựng thư mục task cho một task lạ");
+
+        Task own = newTask(workspace, editor);
+        JsonNode ok = initiate(editor, withField(initiateBody(workspace, "ok.mp4", "video/mp4", 10L), "taskId", own.getId()),
+                UUID.randomUUID().toString());
+        assertEquals(own.getId(), assetRepository.findById(ok.path("assetId").asString()).orElseThrow().getTaskId());
+    }
+
+    @Test
+    void folderBatchBuildsEveryPrefixOnceAndReusesLiveFoldersRegardlessOfCase() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("h2batch");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        String footage = createFolder(editor, workspace, "Footage");
+
+        JsonNode data = folderBatch(editor, workspace,
+                List.of("footage/Day 1/cam A", " footage / Day 1 /cam B ", "Stills", "STILLS"), 200).path("data");
+        JsonNode map = data.path("map");
+
+        assertEquals(footage, map.path("footage").asString(), "thư mục có sẵn khác hoa thường được DÙNG LẠI, không ' (2)'");
+        assertEquals(4, data.path("created").asInt(), "Day 1, cam A, cam B, Stills — STILLS là cùng một thư mục");
+        assertEquals(map.path("Stills").asString(), map.path("STILLS").asString());
+        assertEquals(map.path("footage/Day 1/cam A").asString().isEmpty(), false);
+        ReviewFolder camA = folderRepository.findById(map.path("footage/Day 1/cam A").asString()).orElseThrow();
+        assertEquals(map.path("footage/Day 1").asString(), camA.getParentId());
+        assertEquals(3, camA.getDepth());
+        assertEquals("/Footage/Day 1/cam A", camA.getPath());
+        assertEquals(map.path("footage/Day 1").asString(),
+                folderRepository.findById(map.path("footage/Day 1/cam B").asString()).orElseThrow().getParentId(),
+                "segment đã trim trỏ cùng cha");
+
+        JsonNode again = folderBatch(editor, workspace, List.of("footage/Day 1/cam A"), 200).path("data");
+        assertEquals(0, again.path("created").asInt(), "thả lại cùng thư mục không đẻ cây thứ hai");
+        assertEquals(camA.getId(), again.path("map").path("footage/Day 1/cam A").asString());
+    }
+
+    @Test
+    void folderBatchRejectsTooManyPathsTooDeepTreesAndBadSegmentsWithoutCreatingAnything() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("h2batchbad");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+
+        List<String> tooManyPaths = IntStream.rangeClosed(1, 251).mapToObj(i -> "p" + i).toList();
+        assertEquals(1329, folderBatch(editor, workspace, tooManyPaths, 400).path("code").asInt());
+        // 126 đường dẫn nhưng 252 tiền tố — trần tính SAU khi thêm tiền tố.
+        List<String> tooManyPrefixes = IntStream.rangeClosed(1, 126).mapToObj(i -> "x" + i + "/y").toList();
+        assertEquals(1329, folderBatch(editor, workspace, tooManyPrefixes, 400).path("code").asInt());
+        String tooDeep = IntStream.rangeClosed(1, 21).mapToObj(i -> "d" + i).collect(Collectors.joining("/"));
+        assertEquals(1318, folderBatch(editor, workspace, List.of(tooDeep), 400).path("code").asInt());
+        assertEquals(1315, folderBatch(editor, workspace, List.of("ok/" + "n".repeat(256)), 400).path("code").asInt());
+
+        assertTrue(folderRepository.findBySystemKey(ReviewFolderPathResolver.rootSystemKey(workspace.getId()))
+                .map(root -> folderRepository.findByWorkspaceIdAndParentIdAndDeletedAtIsNullOrderByNameAsc(
+                        workspace.getId(), root.getId()).isEmpty())
+                .orElse(true), "lượt bị từ chối không để lại thư mục nào");
+    }
+
+    private static Map<String, Object> withField(Map<String, Object> body, String key, Object value) {
+        Map<String, Object> copy = new HashMap<>(body);
+        copy.put(key, value);
+        return copy;
+    }
+
+    private String createFolder(User user, Workspace workspace, String name) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/v1/review/folders")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("workspaceId", workspace.getId(), "name", name))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).path("data").path("id").asString();
+    }
+
+    private Task newTask(Workspace workspace, User assignee) {
+        return taskRepository.save(Task.builder()
+                .title("Task_" + UUID.randomUUID()).workspaceId(workspace.getId()).profileId(workspace.getProfileId())
+                .status(TaskStatusCatalog.ASSIGNED).assigneeId(assignee.getId())
+                .isArchived(false).version(0).build());
+    }
+
+    /** Trả nguyên body lỗi để test IDOR so byte-identical. */
+    private String expectInitiateError(String url, User user, Map<String, Object> body, int httpStatus, int code)
+            throws Exception {
+        return mockMvc.perform(post(url)
+                        .with(csrf())
+                        .header("Authorization", bearerFor(user))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().is(httpStatus))
+                .andExpect(jsonPath("$.code").value(code))
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    private JsonNode folderBatch(User user, Workspace workspace, List<String> paths, int httpStatus) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/v1/review/folders/batch")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("workspaceId", workspace.getId(), "paths", paths))))
+                .andExpect(status().is(httpStatus))
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString());
     }
 
     // ---- D1 / D2 / D3 ----------------------------------------------------------------------------

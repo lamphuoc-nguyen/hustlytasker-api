@@ -70,6 +70,9 @@ public class RateLimitService {
     private static final int PORTAL_DOCUMENT_LIST_LIMIT_PER_MINUTE = 60;
     private static final int PORTAL_DOCUMENT_ZIP_LIMIT = 12;
     private static final int PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS = 600;
+    // RV H7 (Q-RV-17): manifest tải thư mục của nhân viên — giữ 12 lượt / 600s của share-zip, theo người gọi + workspace.
+    private static final int REVIEW_MANIFEST_LIMIT = 12;
+    private static final int REVIEW_MANIFEST_WINDOW_SECONDS = 600;
     private static final int CLIENT_REQUEST_ACTION_LIMIT_PER_HOUR = 100;
     private static final int TASK_COMMENT_ACTION_LIMIT_PER_HOUR = 200;
     private static final int NOTIFICATION_UNSUBSCRIBE_LIMIT_PER_MINUTE = 20;
@@ -523,6 +526,12 @@ public class RateLimitService {
     public boolean isPortalDocumentZipAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:portal:document-zip:ip:" + ipAddress,
                 PORTAL_DOCUMENT_ZIP_LIMIT, Duration.ofSeconds(PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS));
+    }
+
+    // RV H7: mỗi lượt ký tới 1000 URL — khuôn isPortalDocumentZipAllowed, nhưng theo user + workspace (đường nhân viên có danh tính).
+    public boolean isReviewManifestAllowed(String userId, String workspaceId) {
+        return checkRateLimit("ratelimit:review:manifest:" + userId + ":" + workspaceId,
+                REVIEW_MANIFEST_LIMIT, Duration.ofSeconds(REVIEW_MANIFEST_WINDOW_SECONDS));
     }
 
     // F10 A4 (2026-08-28, AskUserQuestion): sequence không vẽ limiter nào cho accept/reject, nhưng
