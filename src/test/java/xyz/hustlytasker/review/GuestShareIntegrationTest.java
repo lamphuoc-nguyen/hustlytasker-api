@@ -109,9 +109,15 @@ class GuestShareIntegrationTest {
                 .role(UserRole.USER).sessionVersion(0).build());
     }
 
-    /** Mỗi test một IP riêng — mọi limiter của cụm khách key theo IP và cả file dùng chung một Redis. */
+    /**
+     * Mỗi lời gọi một IP riêng — mọi limiter của cụm khách key theo IP và cả file dùng chung một Redis. Bộ đếm, không ngẫu
+     * nhiên — bốc trùng IP mà test rate limit đã đốt cạn là đỏ giả 429 (`OPEN_ITEMS` N37).
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_IP = new java.util.concurrent.atomic.AtomicInteger();
+
     private static String isolatedIp() {
-        return "198.51.100." + (1 + new java.util.Random().nextInt(250));
+        int n = NEXT_IP.incrementAndGet();
+        return "198.51." + (100 + n / 250) + "." + (1 + n % 250);
     }
 
     private static org.springframework.test.web.servlet.request.RequestPostProcessor fromIp(String ip) {
@@ -293,7 +299,7 @@ class GuestShareIntegrationTest {
     // tốn một câu SELECT thay vì một lượt ghi.
     @Test
     void gateIsRateLimitedPerIpAfterSixtyRequestsPerMinute() throws Exception {
-        String isolatedIp = "198.51.100." + (1 + new java.util.Random().nextInt(250));
+        String isolatedIp = isolatedIp();
 
         for (int i = 0; i < 60; i++) {
             mockMvc.perform(get(BASE + "rl-probe-" + UUID.randomUUID() + "/gate")

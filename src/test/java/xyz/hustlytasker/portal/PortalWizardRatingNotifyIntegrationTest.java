@@ -97,8 +97,12 @@ class PortalWizardRatingNotifyIntegrationTest {
 
     private static final String BASE = "/api/v1/portal/share/";
 
+    /** Mỗi lời gọi một IP khác, không ngẫu nhiên — bốc trùng IP mà test rate limit đã đốt cạn là đỏ giả 429 (`OPEN_ITEMS` N37). */
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_IP = new java.util.concurrent.atomic.AtomicInteger();
+
     private static String isolatedIp() {
-        return "203.0.113." + (1 + new java.util.Random().nextInt(250));
+        int n = NEXT_IP.incrementAndGet();
+        return "203.0." + (113 + n / 250) + "." + (1 + n % 250);
     }
 
     private Integer newClient(String profileId) {
