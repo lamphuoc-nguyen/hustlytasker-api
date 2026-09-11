@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.NotificationType;
@@ -29,6 +30,14 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
 
     private final ClientTaskRequestRepository requestRepository;
     private final ProfileAdminNotifier profileAdminNotifier;
+    private final ClientRepository clientRepository;
+
+    /** CRM "Receive requests" switch ({@code Client.acceptsRequests}); a missing row counts as off. */
+    private boolean acceptsRequests(Integer clientId) {
+        return clientRepository.findById(clientId)
+                .map(c -> Boolean.TRUE.equals(c.getAcceptsRequests()))
+                .orElse(false);
+    }
 
     @Override
     @Transactional
@@ -41,6 +50,11 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
         Integer clientId = request.getClientId() != null ? request.getClientId() : scope.rootClientId();
         if (!scope.coversClient(clientId)) {
             throw new AppException(ErrorCode.PORTAL_REQUEST_SCOPE_INVALID);
+        }
+        // Checked after the scope guard so an out-of-scope id can't probe another client's switch. The
+        // link's root client being off blocks every brand under it, not just the root itself.
+        if (!acceptsRequests(scope.rootClientId()) || !acceptsRequests(clientId)) {
+            throw new AppException(ErrorCode.PORTAL_REQUESTS_DISABLED);
         }
 
         String title = PortalTextSanitizer.sanitizeClientText(request.getTitle());

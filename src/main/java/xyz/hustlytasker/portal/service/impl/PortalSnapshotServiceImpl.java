@@ -3,6 +3,8 @@ package xyz.hustlytasker.portal.service.impl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
 import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
 import xyz.hustlytasker.portal.service.PortalInvoiceService;
@@ -11,7 +13,10 @@ import xyz.hustlytasker.portal.service.ShareLinkScope;
 import xyz.hustlytasker.portal.util.PortalDerive;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -37,13 +42,25 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
     // Mapping hoá đơn sống ở MỘT chỗ: danh sách (msg#9) và PDF (msg#52) phải whitelist y hệt
     // nhau. Hai bản sao là một cửa rò chờ sẵn — chỉ cần sửa một bên là bên kia lệch.
     private final PortalInvoiceService invoiceService;
+    private final WorkspaceRepository workspaceRepository;
+    private final ClientRepository clientRepository;
 
     @Override
     public PortalSnapshotResponse build(ShareLinkScope scope) {
+        // The new-request wizard's two pickers. Sent even when there are no tasks/invoices yet — a brand-new
+        // client with nothing shared is exactly who needs to file their first request.
+        List<PortalSnapshotResponse.PortalPeriod> periods = toPeriods(scope);
+        List<PortalSnapshotResponse.PortalBrand> brands = toBrands(scope);
+
         // Phạm vi rỗng thì không gọi DB: `IN ()` là JPQL không hợp lệ ở một số provider, và một link
         // không với tới workspace nào là chuyện có thật (profile chưa có workspace ACTIVE nào).
         if (scope.workspaceIds().isEmpty() || scope.clientIds().isEmpty()) {
-            return PortalSnapshotResponse.builder().tasks(List.of()).invoices(List.of()).build();
+            return PortalSnapshotResponse.builder()
+                    .tasks(List.of())
+                    .invoices(List.of())
+                    .periods(periods)
+                    .brands(brands)
+                    .build();
         }
 
         List<Task> tasks = taskRepository.findPortalTasksByWorkspaceIdIn(scope.workspaceIds(), scope.clientIds());
@@ -68,7 +85,48 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .invoices(invoices.stream()
                         .map(i -> invoiceService.toPortalInvoice(i, itemsByInvoice.getOrDefault(i.id(), List.of())))
                         .toList())
+                .periods(periods)
+                .brands(brands)
                 .build();
+    }
+
+    /**
+     * msg#39 "period" picker — the scope's ACTIVE workspaces, newest first. Filtered through
+     * {@code scope.coversWorkspace} rather than re-deriving the set, so the list can never offer a workspace
+     * that {@code ClientTaskRequestService#submit} would then reject as out of scope.
+     */
+    private List<PortalSnapshotResponse.PortalPeriod> toPeriods(ShareLinkScope scope) {
+        if (scope.workspaceIds().isEmpty()) {
+            return List.of();
+        }
+        return workspaceRepository
+                .findByProfileIdAndStatusOrderByCreatedAtDesc(scope.profileId(), WorkspaceStatus.ACTIVE)
+                .stream()
+                .filter(w -> scope.coversWorkspace(w.getId()))
+                .map(w -> PortalSnapshotResponse.PortalPeriod.builder().id(w.getId()).name(w.getName()).build())
+                .toList();
+    }
+
+    /**
+     * msg#39 "brand" picker — the link's own client first, then its sub-clients in CRM order. The root is
+     * always sent with {@code parentId = null} (even when the link was issued to a sub-client), since the
+     * scope is only ever one level deep and the portal treats a null parent as "the link's own client".
+     */
+    private List<PortalSnapshotResponse.PortalBrand> toBrands(ShareLinkScope scope) {
+        if (scope.clientIds().isEmpty()) {
+            return List.of();
+        }
+        Integer rootId = scope.rootClientId();
+        return clientRepository.findAllById(scope.clientIds()).stream()
+                .sorted(Comparator.comparing((Client c) -> !c.getId().equals(rootId))
+                        .thenComparing(Client::getSortOrder)
+                        .thenComparing(Client::getId))
+                .map(c -> PortalSnapshotResponse.PortalBrand.builder()
+                        .id(c.getId())
+                        .name(c.getName())
+                        .parentId(c.getId().equals(rootId) ? null : rootId)
+                        .build())
+                .toList();
     }
 
     private PortalSnapshotResponse.PortalTask toPortalTask(Task t) {

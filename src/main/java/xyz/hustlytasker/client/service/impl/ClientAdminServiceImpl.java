@@ -110,6 +110,16 @@ public class ClientAdminServiceImpl implements ClientAdminService {
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
+    public void setAcceptsRequests(Integer clientId, boolean acceptsRequests) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setAcceptsRequests(acceptsRequests);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
     public void updateSortOrders(Map<Integer, Integer> sortOrderByClientId) {
         if (sortOrderByClientId.isEmpty()) {
             return;

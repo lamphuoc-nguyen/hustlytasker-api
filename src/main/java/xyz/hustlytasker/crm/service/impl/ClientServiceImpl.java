@@ -15,6 +15,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -636,6 +637,37 @@ public class ClientServiceImpl implements ClientService {
         return toResponse(renamed, null);
     }
 
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse setAcceptsRequests(String callerUserId, String workspaceId, Integer clientId,
+                                             SetClientAcceptsRequestsRequest request) {
+        // Same IDOR order and plan write lock as renameClient.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+
+        boolean acceptsRequests = request.getAcceptsRequests();
+        clientAdminService.setAcceptsRequests(clientId, acceptsRequests);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId,
+                    acceptsRequests ? "crm.client_requests_enabled" : "crm.client_requests_disabled",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=accepts_requests", e);
+        }
+
+        Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toResponse(updated, null);
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------
 
     // D8 — BFS từng cấp bằng method đọc đã có sẵn (findByProfileIdAndParentIdAndStatus), không method mới.
@@ -741,6 +773,7 @@ public class ClientServiceImpl implements ClientService {
                 .inputQuality(c.getInputQuality())
                 .paymentRating(c.getPaymentRating())
                 .depositBalance(c.getDepositBalance())
+                .acceptsRequests(c.getAcceptsRequests())
                 .subsidiaries(subsidiaries)
                 .build();
     }

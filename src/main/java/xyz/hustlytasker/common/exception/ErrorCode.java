@@ -924,7 +924,13 @@ public enum ErrorCode {
     // H7: không cắt im lặng (§6 — hệ cũ cắt ở 1000 và zip thiếu tệp mà không ai biết).
     REVIEW_MANIFEST_TOO_LARGE(1335, "Thư mục có hơn 1000 tệp — hãy tải từng thư mục con", HttpStatus.BAD_REQUEST),
     // H4: khôi phục một version lẻ khi chính asset của nó đang ở thùng rác (xoá ở lượt khác) — khôi phục asset trước.
-    REVIEW_TRASH_VERSION_ASSET_DELETED(1336, "Tệp của version này đang trong thùng rác — khôi phục tệp trước", HttpStatus.CONFLICT);
+    REVIEW_TRASH_VERSION_ASSET_DELETED(1336, "Tệp của version này đang trong thùng rác — khôi phục tệp trước", HttpStatus.CONFLICT),
+
+    // ---- CRM "Receive requests" switch (V22, Client.acceptsRequests) ----
+    // 403 not 404: the caller already holds a valid, in-scope token (the scope guard runs first), so there's
+    // no token-probing concern — same reasoning as the PORTAL_PASSPHRASE_* exception to uniform failure.
+    // 1337, không phải 1327 như trên nhánh gốc: RV Giai đoạn H đã lấy 1327–1336 (lúc merge 2026-09-12).
+    PORTAL_REQUESTS_DISABLED(1337, "Khách hàng này hiện không nhận yêu cầu mới", HttpStatus.FORBIDDEN);
 
     private final int code;
     private final String message;
