@@ -62,4 +62,7 @@ public interface ShareLinkItemRepository extends JpaRepository<ShareLinkItem, St
             """)
     List<ReviewAsset> findAssetsForShare(@Param("shareLinkId") String shareLinkId,
                                          @Param("workspaceId") String workspaceId);
+
+    /** RV F1/F3 — các mục của một link theo thứ tự người tạo xếp; caller đã xác minh link thuộc workspace của mình. */
+    List<ShareLinkItem> findByShareLinkIdOrderBySortIndexAscAssetIdAsc(String shareLinkId);
 }

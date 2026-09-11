@@ -1,6 +1,8 @@
 package xyz.hustlytasker.review.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -8,22 +10,43 @@ import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.config.ReviewProperties;
+import xyz.hustlytasker.review.dto.request.CreateShareLinkRequest;
+import xyz.hustlytasker.review.dto.request.ShareLinkStateFilter;
+import xyz.hustlytasker.review.dto.request.UpdateShareLinkRequest;
+import xyz.hustlytasker.review.dto.response.ShareLinkListResponse;
 import xyz.hustlytasker.review.dto.response.ShareLinkResponse;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ShareLink;
+import xyz.hustlytasker.review.entity.ShareLinkItem;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
+import xyz.hustlytasker.review.repository.ShareLinkUnlockRepository;
 import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.util.ReviewShareCursor;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
- * F07 C2 message #27-29 ({@code getOrCreatePrimaryShareForAsset} + advisory lock) và RV C5 "Copy link khách".
+ * F07 C2 message #27-29 ({@code getOrCreatePrimaryShareForAsset} + advisory lock), RV C5 "Copy link khách", và RV F (CRUD
+ * link cho nhân viên — xem javadoc interface về quyền và về việc không có xoá cứng).
  *
  * <p>{@code getOrCreatePrimaryShareForAsset} chạy dưới {@code REQUIRES_NEW}: {@code TaskSyncServiceImpl} gọi nó từ
  * một {@code @TransactionalEventListener(AFTER_COMMIT)}, tức là KHÔNG có transaction cha nào để join.
@@ -32,16 +55,29 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class SharesServiceImpl implements SharesService {
 
+    private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
+
     private static final String LOCK_KEY_PREFIX = "review:share:";
     static final String PRIMARY_SHARE_NAME = "CLIENT_BOARD";
+    /** F15 — cùng tên tính năng mà {@code ShareLinkAdminServiceImpl} gate cho mật khẩu link portal. */
+    static final String PASSWORD_FEATURE = "SHARE_LINK_PROTECTION";
+    static final int PASSWORD_MIN = 4;
+    static final int PASSWORD_MAX = 72;
+    static final int DEFAULT_PAGE_SIZE = 50;
+    static final int MAX_PAGE_SIZE = 200;
 
     private final ShareLinkRepository shareLinkRepository;
     private final ShareLinkItemRepository shareLinkItemRepository;
+    private final ShareLinkUnlockRepository shareLinkUnlockRepository;
     private final ReviewAssetRepository assetRepository;
     private final TaskRepository taskRepository;
+    private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final WorkspaceAccessService workspaceAccessService;
     private final ReviewAccessGuard accessGuard;
     private final EntitlementsService entitlementsService;
+    private final PasswordEncoder passwordEncoder;
     private final ReviewProperties reviewProperties;
+    private final Clock clock;
 
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -85,5 +121,267 @@ public class SharesServiceImpl implements SharesService {
 
         ShareLink share = getOrCreatePrimaryShareForAsset(asset.getWorkspaceId(), task.getId(), assetId, callerUserId);
         return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl());
+    }
+
+    // ================================================================================ RV F — CRUD cho nhân viên
+
+    /**
+     * F1. Cổng billing đứng TRƯỚC khi tra asset (mọi cổng gói "ở đầu đường ghi" — F17 E), rồi mới tới thứ người dùng gửi.
+     * {@code taskId} để null: ERD "null = tạo từ Team"; link CLIENT_BOARD của task chỉ có một đường tạo là approve-send / C5.
+     */
+    @Override
+    @Transactional
+    public ShareLinkResponse createShareLink(String callerUserId, CreateShareLinkRequest request) {
+        Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        LocalDateTime now = LocalDateTime.now(clock);
+
+        String passwordHash = null;
+        if (request.getPassword() != null && !request.getPassword().isBlank()) {
+            entitlementsService.requireFeature(workspace.getProfileId(), PASSWORD_FEATURE);
+            passwordHash = passwordEncoder.encode(normalizePassword(request.getPassword()));
+        }
+        requireFutureOrNull(request.getExpiresAt(), now);
+
+        List<String> assetIds = new ArrayList<>(new LinkedHashSet<>(request.getAssetIds()));
+        Map<String, ReviewAsset> assets = assetRepository.findByWorkspaceIdAndIdIn(workspace.getId(), assetIds).stream()
+                .filter(a -> a.getDeletedAt() == null)
+                .collect(Collectors.toMap(ReviewAsset::getId, Function.identity()));
+        if (assets.size() != assetIds.size()) {
+            // Một mã cho "không có", "của workspace khác" và "trong thùng rác": caller chưa chứng minh gì về id đó.
+            throw new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND);
+        }
+
+        ShareLink share = shareLinkRepository.save(ShareLink.builder()
+                .slug(UUID.randomUUID().toString())
+                .workspaceId(workspace.getId())
+                .name(blankToNull(request.getName()))
+                .allowComments(orDefault(request.getAllowComments(), true))
+                .allowDownload(orDefault(request.getAllowDownload(), false))
+                .downloadOnlyWhenApproved(orDefault(request.getDownloadOnlyWhenApproved(), true))
+                .showAllVersions(orDefault(request.getShowAllVersions(), false))
+                .passwordHash(passwordHash)
+                .expiresAt(request.getExpiresAt())
+                .createdById(callerUserId)
+                .build());
+        List<ShareLinkResponse.Item> items = new ArrayList<>(assetIds.size());
+        for (int i = 0; i < assetIds.size(); i++) {
+            String assetId = assetIds.get(i);
+            // ShareLinkItem không kế thừa BaseEntity nên createdAt đặt tay (xem javadoc entity).
+            shareLinkItemRepository.save(ShareLinkItem.builder()
+                    .shareLinkId(share.getId()).assetId(assetId).sortIndex(i).createdAt(now).build());
+            items.add(ShareLinkResponse.Item.builder().assetId(assetId).name(assets.get(assetId).getName()).sortIndex(i).build());
+        }
+
+        AUDIT_LOG.info("event=REVIEW_SHARE_CREATED userId={} workspaceId={} shareId={} items={} password={} expiresAt={}",
+                callerUserId, workspace.getId(), share.getId(), assetIds.size(), passwordHash != null, request.getExpiresAt());
+        return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl(), items);
+    }
+
+    /** F2. Đường ĐỌC: chỉ kiểm tư cách thành viên, không đòi ACTIVE — cùng ranh giới {@code listTrash}. */
+    @Override
+    @Transactional(readOnly = true)
+    public ShareLinkListResponse listShareLinks(String callerUserId, String workspaceId, ShareLinkStateFilter state,
+                                                String assetId, String cursor, int limit) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        ShareLinkStateFilter effectiveState = state == null ? ShareLinkStateFilter.ALL : state;
+        int pageSize = limit <= 0 ? DEFAULT_PAGE_SIZE : Math.min(limit, MAX_PAGE_SIZE);
+
+        LocalDateTime now = LocalDateTime.now(clock);
+        // Giá trị giữ chỗ khi cờ tắt — câu query không được nhận null (xem javadoc findPageForWorkspace).
+        boolean afterCursor = cursor != null && !cursor.isBlank();
+        LocalDateTime cursorCreatedAt = now;
+        String cursorId = "";
+        if (afterCursor) {
+            ReviewShareCursor.Position at = ReviewShareCursor.decode(cursor);
+            cursorCreatedAt = at.createdAt();
+            cursorId = at.id();
+        }
+        String assetFilter = blankToNull(assetId);
+        boolean all = effectiveState == ShareLinkStateFilter.ALL;
+        List<ShareLink> rows = shareLinkRepository.findPageForWorkspace(
+                workspaceId,
+                all || effectiveState == ShareLinkStateFilter.LIVE,
+                all || effectiveState == ShareLinkStateFilter.REVOKED,
+                all || effectiveState == ShareLinkStateFilter.EXPIRED,
+                now,
+                assetFilter != null,
+                assetFilter == null ? "" : assetFilter,
+                afterCursor,
+                cursorCreatedAt,
+                cursorId,
+                Limit.of(pageSize + 1));
+
+        boolean hasMore = rows.size() > pageSize;
+        List<ShareLink> page = hasMore ? rows.subList(0, pageSize) : rows;
+        String baseUrl = reviewProperties.getClientPortalBaseUrl();
+        List<ShareLinkResponse> items = page.stream().map(s -> ShareLinkResponse.fromEntity(s, baseUrl)).toList();
+        String nextCursor = null;
+        if (hasMore && !page.isEmpty()) {
+            ShareLink last = page.get(page.size() - 1);
+            nextCursor = ReviewShareCursor.encode(last.getCreatedAt(), last.getId());
+        }
+        return ShareLinkListResponse.builder().items(items).nextCursor(nextCursor).build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ShareLinkResponse getShareLink(String callerUserId, String shareId) {
+        ShareLink share = loadForRead(callerUserId, shareId);
+        return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl(), itemsOf(share));
+    }
+
+    /**
+     * F4. Một câu UPDATE với điều kiện {@code rowVersion} = bản client đưa lên (nếu có) hoặc bản vừa nạp — 0 dòng ⇒ 1310.
+     * Cổng billing và băm mật khẩu chạy trước câu CAS; một PATCH thua CAS chỉ tốn một lần băm, không ghi gì.
+     */
+    @Override
+    @Transactional
+    public ShareLinkResponse updateShareLink(String callerUserId, String shareId, UpdateShareLinkRequest request) {
+        WriteContext ctx = loadForWrite(callerUserId, shareId);
+        ShareLink share = ctx.share();
+        // Một cơ chế duy nhất cho 1310 (khuôn casSetStatus của C3): điều kiện rowVersion nằm TRONG câu UPDATE — bản client đưa
+        // lên nếu có, không thì bản vừa nạp. Không kiểm sớm ở đây: phá thử F7 chứng minh chính câu CAS chịu tải, không phải một
+        // if trước nó.
+        int expectedRowVersion = request.getExpectedRowVersion() != null ? request.getExpectedRowVersion() : share.getRowVersion();
+        LocalDateTime now = LocalDateTime.now(clock);
+
+        String passwordHash = share.getPasswordHash();
+        boolean passwordChanged = false;
+        if (request.getPassword() != null) {
+            if (request.getPassword().isBlank()) {
+                passwordChanged = passwordHash != null;
+                passwordHash = null;
+            } else {
+                entitlementsService.requireFeature(ctx.workspace().getProfileId(), PASSWORD_FEATURE);
+                passwordHash = passwordEncoder.encode(normalizePassword(request.getPassword()));
+                passwordChanged = true;
+            }
+        }
+
+        LocalDateTime expiresAt = share.getExpiresAt();
+        if (Boolean.TRUE.equals(request.getClearExpiresAt())) {
+            expiresAt = null;
+        } else if (request.getExpiresAt() != null) {
+            requireFutureOrNull(request.getExpiresAt(), now);
+            expiresAt = request.getExpiresAt();
+        }
+
+        int updated = shareLinkRepository.casUpdateSettings(
+                share.getId(),
+                expectedRowVersion,
+                request.getName() != null ? blankToNull(request.getName()) : share.getName(),
+                request.getAllowComments() != null ? request.getAllowComments() : share.isAllowComments(),
+                request.getAllowDownload() != null ? request.getAllowDownload() : share.isAllowDownload(),
+                request.getDownloadOnlyWhenApproved() != null ? request.getDownloadOnlyWhenApproved() : share.isDownloadOnlyWhenApproved(),
+                request.getShowAllVersions() != null ? request.getShowAllVersions() : share.isShowAllVersions(),
+                passwordHash,
+                expiresAt,
+                now);
+        if (updated == 0) {
+            throw new AppException(ErrorCode.REVIEW_SHARE_ROW_VERSION_MISMATCH);
+        }
+        if (passwordChanged) {
+            // RV-9: bằng chứng "đã mở khoá" gắn với mật khẩu cũ — đổi/gỡ là chết hết, khách nhập lại.
+            int unlocksDropped = shareLinkUnlockRepository.deleteByShareLinkId(share.getId());
+            AUDIT_LOG.info("event=REVIEW_SHARE_PASSWORD_{} userId={} workspaceId={} shareId={} unlocksDropped={}",
+                    passwordHash == null ? "CLEARED" : "SET", callerUserId, share.getWorkspaceId(), share.getId(), unlocksDropped);
+        }
+        AUDIT_LOG.info("event=REVIEW_SHARE_UPDATED userId={} workspaceId={} shareId={}",
+                callerUserId, share.getWorkspaceId(), share.getId());
+        return reload(share.getId());
+    }
+
+    @Override
+    @Transactional
+    public ShareLinkResponse setShareRevoked(String callerUserId, String shareId, boolean revoked) {
+        WriteContext ctx = loadForWrite(callerUserId, shareId);
+        ShareLink share = ctx.share();
+        boolean currentlyRevoked = share.getRevokedAt() != null;
+        if (currentlyRevoked == revoked) {
+            // Đã đúng trạng thái: không đổi gì, không bump rowVersion — cùng bất biến C3/F08 "không đổi thì không ghi".
+            return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl(), itemsOf(share));
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        shareLinkRepository.setRevoked(share.getId(), revoked ? now : null, now);
+        AUDIT_LOG.info("event=REVIEW_SHARE_{} userId={} workspaceId={} shareId={}",
+                revoked ? "REVOKED" : "UNREVOKED", callerUserId, share.getWorkspaceId(), share.getId());
+        return reload(share.getId());
+    }
+
+    // ================================================================================ Chung
+
+    private record WriteContext(ShareLink share, Workspace workspace) {
+    }
+
+    /** Đọc: không có / workspace khác / không phải thành viên ⇒ đúng một mã, kiểm quyền TRƯỚC khi lộ gì. */
+    private ShareLink loadForRead(String callerUserId, String shareId) {
+        ShareLink share = shareLinkRepository.findById(shareId)
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND));
+        try {
+            workspaceAccessService.verifyAccess(callerUserId, share.getWorkspaceId(), WorkspaceRole.MEMBER);
+        } catch (AppException e) {
+            throw new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND);
+        }
+        return share;
+    }
+
+    /**
+     * Ghi: thành viên (1308 nếu không) → người tạo hoặc admin (1309) → workspace ACTIVE → khoá ghi theo gói. Thứ tự IDOR
+     * trước, quyền sau, trạng thái workspace cuối — cùng thứ tự {@code ReviewCommentServiceImpl.loadCommentForWrite}.
+     */
+    private WriteContext loadForWrite(String callerUserId, String shareId) {
+        ShareLink share = shareLinkRepository.findById(shareId)
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND));
+        WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, share.getWorkspaceId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND));
+        if (!callerUserId.equals(share.getCreatedById()) && !TaskAccessGuard.isAdmin(member.getRole())) {
+            throw new AppException(ErrorCode.REVIEW_SHARE_FORBIDDEN);
+        }
+        Workspace workspace = accessGuard.requireActiveWorkspace(share.getWorkspaceId());
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        return new WriteContext(share, workspace);
+    }
+
+    private List<ShareLinkResponse.Item> itemsOf(ShareLink share) {
+        List<ShareLinkItem> rows = shareLinkItemRepository.findByShareLinkIdOrderBySortIndexAscAssetIdAsc(share.getId());
+        List<String> assetIds = rows.stream().map(ShareLinkItem::getAssetId).filter(id -> id != null).toList();
+        Map<String, String> names = assetIds.isEmpty() ? Map.of()
+                : assetRepository.findByWorkspaceIdAndIdIn(share.getWorkspaceId(), assetIds).stream()
+                        .collect(Collectors.toMap(ReviewAsset::getId, ReviewAsset::getName));
+        return rows.stream()
+                .filter(r -> r.getAssetId() != null)
+                .map(r -> ShareLinkResponse.Item.builder()
+                        .assetId(r.getAssetId()).name(names.get(r.getAssetId())).sortIndex(r.getSortIndex()).build())
+                .toList();
+    }
+
+    private ShareLinkResponse reload(String shareId) {
+        ShareLink after = shareLinkRepository.findById(shareId)
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND));
+        return ShareLinkResponse.fromEntity(after, reviewProperties.getClientPortalBaseUrl(), itemsOf(after));
+    }
+
+    /** D-RV-8: trim TRƯỚC khi đo và băm — cùng biên 4–72 với mật khẩu tài khoản; băm bằng đúng bean gate khách kiểm. */
+    private static String normalizePassword(String raw) {
+        String trimmed = raw.trim();
+        if (trimmed.length() < PASSWORD_MIN || trimmed.length() > PASSWORD_MAX) {
+            throw new AppException(ErrorCode.REVIEW_SHARE_PASSWORD_INVALID);
+        }
+        return trimmed;
+    }
+
+    private static void requireFutureOrNull(LocalDateTime expiresAt, LocalDateTime now) {
+        if (expiresAt != null && !expiresAt.isAfter(now)) {
+            throw new AppException(ErrorCode.REVIEW_SHARE_EXPIRES_IN_PAST);
+        }
+    }
+
+    private static boolean orDefault(Boolean value, boolean fallback) {
+        return value == null ? fallback : value;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 }

@@ -49,6 +49,7 @@ import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.service.ClientRequestActionsService;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
 import xyz.hustlytasker.review.dto.request.CreateCommentRequest;
+import xyz.hustlytasker.review.dto.request.CreateShareLinkRequest;
 import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
 import xyz.hustlytasker.review.dto.request.RestoreReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.ReviewTrashItemRef;
@@ -62,6 +63,7 @@ import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.service.ReviewCommentService;
 import xyz.hustlytasker.review.service.ReviewTrashService;
 import xyz.hustlytasker.review.service.ReviewUploadService;
@@ -160,6 +162,7 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired ReviewTrashService reviewTrashService;
     @Autowired ClientService clientService;
     @Autowired ShareLinkAdminService shareLinkAdminService;
+    @Autowired SharesService sharesService;
     @Autowired InvoiceService invoiceService;
     @Autowired PaymentService paymentService;
     @Autowired PayrollBonusService payrollBonusService;
@@ -377,6 +380,10 @@ class BillingGateRuleByPathIntegrationTest {
                 .rows(List.of(CreateTaskBatchRequest.Row.builder().title("velox").build())).build()));
         assertNotBilling("crm.setClientShareLinkPassphrase × SHARE_LINK_PROTECTION", () ->
                 shareLinkAdminService.setClientShareLinkPassphrase(o, t.ws(), "link", "passphrase-1"));
+        // RV F1: mật khẩu link /r/ của review đi cùng cổng; cổng đứng TRƯỚC khi tra asset nên id bịa vẫn tới được cổng.
+        assertNotBilling("review.createShareLink × SHARE_LINK_PROTECTION", () ->
+                sharesService.createShareLink(o, CreateShareLinkRequest.builder().workspaceId(t.ws())
+                        .assetIds(List.of(UUID.randomUUID().toString())).password("passphrase-1").build()));
         assertNotBilling("payroll.calculate × PAYROLL_FULL", () -> payrollBonusService.calculate(o, t.ws()));
     }
 

@@ -869,7 +869,21 @@ public enum ErrorCode {
     GUEST_DOWNLOAD_DISABLED(1305, "Link này không cho phép tải xuống", HttpStatus.FORBIDDEN),
     GUEST_DOWNLOAD_NOT_APPROVED(1306, "Chỉ tải được sau khi bản này đã được duyệt", HttpStatus.FORBIDDEN),
     // E4: view-url chỉ cho ảnh; video xem bằng vé playback.
-    REVIEW_VIEW_URL_NOT_IMAGE(1307, "Chỉ ảnh mới có view-url; video xem qua vé playback", HttpStatus.BAD_REQUEST);
+    REVIEW_VIEW_URL_NOT_IMAGE(1307, "Chỉ ảnh mới có view-url; video xem qua vé playback", HttpStatus.BAD_REQUEST),
+
+    // ---- RV Giai đoạn F (2026-09-11) — CRUD share link /r/ cho nhân viên. Xem RV_REVIEW_COMPLETION_CHECKLIST.md ----
+    // F1/F3: một mã cho "không có", "của workspace khác", "không phải thành viên" và "asset không nằm trong workspace" —
+    // IDOR-generic như ReviewAccessGuard: caller chưa chứng minh gì thì không được biết id có tồn tại hay không.
+    REVIEW_SHARE_NOT_FOUND(1308, "Link chia sẻ không tồn tại", HttpStatus.NOT_FOUND),
+    // F4/F5: sửa/thu hồi là việc của người tạo hoặc admin workspace (cùng luật xoá comment D4). 403 chứ không 404: thành
+    // viên vốn thấy link này trong danh sách.
+    REVIEW_SHARE_FORBIDDEN(1309, "Chỉ người tạo link hoặc quản trị viên mới sửa được link này", HttpStatus.FORBIDDEN),
+    REVIEW_SHARE_ROW_VERSION_MISMATCH(1310, "Link đã bị thay đổi. Tải lại rồi thử lại", HttpStatus.CONFLICT),
+    // F2: cùng lý lẽ 1228 — con trỏ rác là 400, không im lặng quay về trang đầu.
+    REVIEW_SHARE_CURSOR_INVALID(1311, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
+    REVIEW_SHARE_EXPIRES_IN_PAST(1312, "Hạn của link phải ở tương lai", HttpStatus.BAD_REQUEST),
+    // D-RV-8: trim rồi 4–72 ký tự trước khi băm — cùng biên với mật khẩu tài khoản.
+    REVIEW_SHARE_PASSWORD_INVALID(1313, "Mật khẩu link phải từ 4 đến 72 ký tự", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

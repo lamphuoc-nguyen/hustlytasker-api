@@ -1,5 +1,6 @@
 package xyz.hustlytasker.review.repository;
 
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -9,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.review.entity.ShareLink;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -91,4 +93,97 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
      */
     @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
     void acquireAdvisoryLock(@Param("key") String key);
+
+    /**
+     * RV F2 — danh sách link của một workspace, keyset {@code (createdAt DESC, id DESC)} cùng khuôn
+     * {@code ReviewAssetRepository.findTrashAfter}. Trang đầu truyền {@code cursorCreatedAt = null}.
+     *
+     * <p>Trạng thái tính ngay trong câu query từ {@code revokedAt}/{@code expiresAt} — không có cột trạng thái nào lưu riêng,
+     * đúng cách {@code GuestShareGateServiceImpl.requireShare} tính — nên "gia hạn link đã hết hạn" là đủ để nó sống lại ở cả
+     * hai phía. Ba cờ {@code include*} thay cho một enum để JPQL không phải so chuỗi.
+     *
+     * <p><b>Không có {@code :param IS NULL} nào trong câu này — cố ý.</b> Postgres không suy được kiểu của một tham số null
+     * chỉ xuất hiện trong {@code IS NULL} ({@code could not determine data type of parameter $9} — bắt được bằng test, lượt
+     * đầu của F2), nên tuỳ chọn "không lọc" / "trang đầu" đi bằng cờ boolean {@code filterByAsset}/{@code afterCursor}, còn
+     * {@code assetId}/{@code cursorCreatedAt}/{@code cursorId} luôn được truyền giá trị không-null (caller đưa giá trị giữ
+     * chỗ khi cờ tắt). P6 tránh cùng bẫy bằng hai query {@code findTrashFirstPage}/{@code findTrashAfter}.
+     */
+    @Query("""
+            SELECT s FROM ShareLink s
+             WHERE s.workspaceId = :workspaceId
+               AND (
+                    (:includeLive = true AND s.revokedAt IS NULL AND (s.expiresAt IS NULL OR s.expiresAt > :now))
+                 OR (:includeRevoked = true AND s.revokedAt IS NOT NULL)
+                 OR (:includeExpired = true AND s.revokedAt IS NULL AND s.expiresAt IS NOT NULL AND s.expiresAt <= :now)
+               )
+               AND (:filterByAsset = false
+                    OR EXISTS (SELECT i.id FROM ShareLinkItem i WHERE i.shareLinkId = s.id AND i.assetId = :assetId))
+               AND (:afterCursor = false
+                    OR s.createdAt < :cursorCreatedAt
+                    OR (s.createdAt = :cursorCreatedAt AND s.id < :cursorId))
+             ORDER BY s.createdAt DESC, s.id DESC
+            """)
+    List<ShareLink> findPageForWorkspace(@Param("workspaceId") String workspaceId,
+                                         @Param("includeLive") boolean includeLive,
+                                         @Param("includeRevoked") boolean includeRevoked,
+                                         @Param("includeExpired") boolean includeExpired,
+                                         @Param("now") LocalDateTime now,
+                                         @Param("filterByAsset") boolean filterByAsset,
+                                         @Param("assetId") String assetId,
+                                         @Param("afterCursor") boolean afterCursor,
+                                         @Param("cursorCreatedAt") LocalDateTime cursorCreatedAt,
+                                         @Param("cursorId") String cursorId,
+                                         Limit limit);
+
+    /**
+     * RV F4 — PATCH bằng MỘT câu UPDATE có điều kiện {@code rowVersion} (CAS thủ công, khuôn
+     * {@code ReviewAssetRepository.casSetStatus}): service nạp link, so {@code expectedRowVersion} của client (nếu có) với bản
+     * đã nạp, rồi ghi toàn bộ cột sửa được với {@code rowVersion} vừa nạp làm điều kiện — hai PATCH đồng thời thì đúng một
+     * cái thắng, cái kia 0 dòng ⇒ 1310. {@code updatedAt} đóng dấu tường minh (bulk JPQL không qua
+     * {@code AuditingEntityListener}).
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ShareLink s
+               SET s.name = :name,
+                   s.allowComments = :allowComments,
+                   s.allowDownload = :allowDownload,
+                   s.downloadOnlyWhenApproved = :downloadOnlyWhenApproved,
+                   s.showAllVersions = :showAllVersions,
+                   s.passwordHash = :passwordHash,
+                   s.expiresAt = :expiresAt,
+                   s.updatedAt = :now,
+                   s.rowVersion = s.rowVersion + 1
+             WHERE s.id = :id
+               AND s.rowVersion = :expectedRowVersion
+            """)
+    int casUpdateSettings(@Param("id") String id,
+                          @Param("expectedRowVersion") int expectedRowVersion,
+                          @Param("name") String name,
+                          @Param("allowComments") boolean allowComments,
+                          @Param("allowDownload") boolean allowDownload,
+                          @Param("downloadOnlyWhenApproved") boolean downloadOnlyWhenApproved,
+                          @Param("showAllVersions") boolean showAllVersions,
+                          @Param("passwordHash") String passwordHash,
+                          @Param("expiresAt") LocalDateTime expiresAt,
+                          @Param("now") LocalDateTime now);
+
+    /**
+     * RV F5 — kill-switch theo diagram F07 {@code setShareRevoked(id, revoked)}: {@code revokedAt} null là mở lại. Cùng luật
+     * {@link #revokeLiveSharesContainingAsset}: đây là thay đổi nghiệp vụ ⇒ bump {@code rowVersion} + {@code updatedAt}.
+     * Không điều kiện {@code rowVersion} — kill-switch phải luôn bấm được, kể cả khi ai đó đang sửa link.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ShareLink s
+               SET s.revokedAt = :revokedAt,
+                   s.updatedAt = :now,
+                   s.rowVersion = s.rowVersion + 1
+             WHERE s.id = :id
+            """)
+    int setRevoked(@Param("id") String id,
+                   @Param("revokedAt") LocalDateTime revokedAt,
+                   @Param("now") LocalDateTime now);
 }
