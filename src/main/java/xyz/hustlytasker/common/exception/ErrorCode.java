@@ -903,7 +903,12 @@ public enum ErrorCode {
     REVIEW_UNGROUP_HAS_SUBFOLDERS(1323, "Thư mục còn thư mục con (kể cả trong thùng rác)", HttpStatus.CONFLICT),
     REVIEW_UNGROUP_SHARED(1324, "Thư mục đang nằm trong một link chia sẻ", HttpStatus.CONFLICT),
     REVIEW_UNGROUP_FORBIDDEN(1325, "Chỉ người tạo thư mục hoặc quản trị viên mới gỡ nhóm được", HttpStatus.FORBIDDEN),
-    REVIEW_GROUP_INVALID_SELECTION(1326, "Cần ít nhất 2 tệp khác nhau trong cùng một thư mục", HttpStatus.BAD_REQUEST);
+    REVIEW_GROUP_INVALID_SELECTION(1326, "Cần ít nhất 2 tệp khác nhau trong cùng một thư mục", HttpStatus.BAD_REQUEST),
+
+    // ---- CRM "Receive requests" switch (V22, Client.acceptsRequests) ----
+    // 403 not 404: the caller already holds a valid, in-scope token (the scope guard runs first), so there's
+    // no token-probing concern — same reasoning as the PORTAL_PASSPHRASE_* exception to uniform failure.
+    PORTAL_REQUESTS_DISABLED(1327, "Khách hàng này hiện không nhận yêu cầu mới", HttpStatus.FORBIDDEN);
 
     private final int code;
     private final String message;
