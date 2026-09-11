@@ -8,10 +8,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
+import xyz.hustlytasker.user.dto.request.SaveDashboardLayoutRequest;
 import xyz.hustlytasker.user.dto.request.UpdateMyProfileRequest;
+import xyz.hustlytasker.user.dto.response.DashboardLayoutResponse;
 import xyz.hustlytasker.user.dto.response.UserPublicResponse;
 import xyz.hustlytasker.user.dto.response.UserResponse;
 import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.service.DashboardLayoutService;
 import xyz.hustlytasker.user.service.UserService;
 
 @RestController
@@ -21,6 +24,7 @@ import xyz.hustlytasker.user.service.UserService;
 public class UserController {
 
     private final UserService userService;
+    private final DashboardLayoutService dashboardLayoutService;
 
     @GetMapping("/me")
     @Operation(summary = "Lấy thông tin đầy đủ của chính user đang đăng nhập")
@@ -88,6 +92,26 @@ public class UserController {
     ) {
         User updated = userService.updatePaymentQr(user.getId(), file, bankName, accountNum);
         return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
+    }
+
+    @GetMapping("/me/dashboard-layout")
+    @Operation(summary = "Bố cục panel widget trang Dashboard của chính mình (chưa từng lưu thì widgets = null, không 404)")
+    public ResponseEntity<ApiResponse<DashboardLayoutResponse>> getMyDashboardLayout(
+            @AuthenticationPrincipal(expression = "user") User user) {
+        return ResponseEntity.ok(ApiResponse.success(dashboardLayoutService.getMyLayout(user.getId())));
+    }
+
+    @PutMapping("/me/dashboard-layout")
+    @Operation(
+            summary = "Lưu bố cục panel widget trang Dashboard của chính mình — ghi đè toàn bộ",
+            description = """
+                    Gửi trọn trạng thái: id widget đang bật theo thứ tự hiển thị, và cỡ của từng widget.
+                    Id widget chỉ kiểm định dạng, không kiểm danh mục. Id trùng bị gộp (giữ lần xuất hiện
+                    đầu), cỡ "comfortable" là mặc định nên không được lưu.""")
+    public ResponseEntity<ApiResponse<DashboardLayoutResponse>> saveMyDashboardLayout(
+            @AuthenticationPrincipal(expression = "user") User user,
+            @Valid @RequestBody SaveDashboardLayoutRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(dashboardLayoutService.saveMyLayout(user.getId(), request)));
     }
 
     @GetMapping("/{username}")

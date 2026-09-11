@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.portal.dto.request.RejectClientRequestRequest;
 import xyz.hustlytasker.portal.dto.response.ClientRequestAcceptResponse;
+import xyz.hustlytasker.portal.dto.response.ClientRequestDetailResponse;
 import xyz.hustlytasker.portal.dto.response.ClientRequestSummaryResponse;
 import xyz.hustlytasker.portal.service.ClientRequestActionsService;
 
@@ -50,6 +51,18 @@ public class ClientRequestAdminController {
     ) {
         return ResponseEntity.ok(ApiResponse.success(
                 clientRequestActionsService.unreadCount(userId, workspaceId)));
+    }
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/client-requests/{requestId}")
+    @Operation(summary = "F10: chi tiết một yêu cầu kèm toàn bộ trường intake (rawFootage, refs, script, notes…) cho sheet "
+            + "chi tiết của inbox (yêu cầu ADMIN+). Không có / workspace khác ⇒ PORTAL_CLIENT_REQUEST_NOT_FOUND.")
+    public ResponseEntity<ApiResponse<ClientRequestDetailResponse>> get(
+            @PathVariable String workspaceId,
+            @PathVariable String requestId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(
+                clientRequestActionsService.get(userId, workspaceId, requestId)));
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/client-requests/{requestId}/accept")

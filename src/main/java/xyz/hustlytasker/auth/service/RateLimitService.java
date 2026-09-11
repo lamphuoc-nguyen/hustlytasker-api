@@ -68,6 +68,7 @@ public class RateLimitService {
     private static final int PORTAL_NOTIFY_PIN_MAX_ATTEMPTS = 5;
     private static final int PORTAL_NOTIFY_PIN_ATTEMPT_WINDOW_MINUTES = 10;
     private static final int PORTAL_DOCUMENT_LIST_LIMIT_PER_MINUTE = 60;
+    private static final int PORTAL_REQUEST_LIST_LIMIT_PER_MINUTE = 60;
     private static final int PORTAL_DOCUMENT_ZIP_LIMIT = 12;
     private static final int PORTAL_DOCUMENT_ZIP_WINDOW_SECONDS = 600;
     // RV H7 (Q-RV-17): manifest tải thư mục của nhân viên — giữ 12 lượt / 600s của share-zip, theo người gọi + workspace.
@@ -481,6 +482,13 @@ public class RateLimitService {
     public boolean isPortalRequestSubmitAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:portal:request-submit:ip:" + ipAddress,
                 PORTAL_REQUEST_SUBMIT_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // Trang "Requests" của portal — đọc DB ẩn danh nên vẫn cần limiter, cùng tiền lệ và cùng con số với
+    // isPortalDocumentListAllowed. Key theo IP, không theo token (cùng lý do request-submit ở trên).
+    public boolean isPortalRequestListAllowed(String ipAddress) {
+        return checkRateLimit("ratelimit:portal:request-list:ip:" + ipAddress,
+                PORTAL_REQUEST_LIST_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
     }
 
     // D3 — OTP notifyEmail*, cùng hình dạng hai khoá (email + IP) với isGuestPinRequestAllowedByEmail/

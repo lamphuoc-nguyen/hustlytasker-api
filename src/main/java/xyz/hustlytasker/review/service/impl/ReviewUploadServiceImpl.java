@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.RateLimitService;
@@ -642,23 +643,18 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId) {
         var context = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
 
-        List<ReviewAsset> assets = assetRepository
-                .findByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(
-                        context.task().getWorkspaceId(), taskId);
-        if (assets.isEmpty()) {
+        // Version tạo gần nhất trên mọi asset của task, không theo asset mới nhất — lý do ở javadoc findLatestLiveForTask.
+        Optional<ReviewVersion> latest = versionRepository
+                .findLatestLiveForTask(context.task().getWorkspaceId(), taskId, Limit.of(1))
+                .stream().findFirst();
+        if (latest.isEmpty()) {
             return null;
         }
-        ReviewAsset asset = assets.get(0);
-
-        List<ReviewVersion> versions = versionRepository
-                .findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(
-                        asset.getWorkspaceId(), asset.getId());
-        if (versions.isEmpty()) {
-            // Không nên xảy ra (asset luôn được tạo cùng version đầu tiên), nhưng không có version thì
-            // không có gì để trả — không lộ nửa vời một assetId không có nội dung đứng sau nó.
+        ReviewVersion version = latest.get();
+        ReviewAsset asset = assetRepository.findById(version.getAssetId()).orElse(null);
+        if (asset == null) {
             return null;
         }
-        ReviewVersion version = versions.get(0);
 
         return TaskReviewAssetResponse.builder()
                 .assetId(asset.getId())

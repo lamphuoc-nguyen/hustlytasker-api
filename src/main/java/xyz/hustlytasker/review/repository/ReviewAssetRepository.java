@@ -60,20 +60,6 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
                      @Param("expectedRowVersion") int expectedRowVersion);
 
     /**
-     * Tra theo taskId — không phải để phục vụ luồng upload (asset target ở đó tra theo
-     * folderId+name, xem {@link #findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull}), mà để trang
-     * review tự tìm lại asset của một task khi mở lại (xem {@code TaskReviewAssetResponse}).
-     * Một task có thể có nhiều asset (nhiều file khác tên trong cùng folder task) — mới nhất trước,
-     * caller lấy phần tử đầu làm "asset đang được xem xét".
-     *
-     * <p>Lọc kèm {@code workspaceId} (lấy từ chính Task mà {@code loadTaskForCaller} đã verify, không
-     * bao giờ từ tham số người gọi đưa lên): query trả về NHIỀU dòng nên taskId một mình là không đủ
-     * — xem {@code WorkspaceScopedRepositoryTest}.
-     */
-    List<ReviewAsset> findByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(
-            String workspaceId, String taskId);
-
-    /**
      * Khớp với unique index {@code review_asset_name_per_folder} trên
      * {@code (folderId, lower(name)) WHERE deletedAt IS NULL} (V1:3623).
      *
@@ -151,16 +137,15 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
     int applyGuestDecisionStatus(@Param("id") String id, @Param("statusId") String statusId);
 
     /**
-     * F09 E3 — asset mà một token client portal với tới được. Thêm vào repository CỦA MODULE SỞ HỮU
-     * bảng, đúng khuôn {@code TaskRepository.findPortalTasksByWorkspaceIdIn} của F09 B7, dù caller duy
-     * nhất là {@code portal}.
+     * F09 E3 — asset SỐNG của một tập Task mà token client portal với tới được (caller đã lọc {@code taskIds} theo phạm vi
+     * link). Thêm vào repository CỦA MODULE SỞ HỮU bảng, đúng khuôn {@code TaskRepository.findPortalTasksByWorkspaceIdIn}
+     * của F09 B7, dù caller duy nhất là {@code portal}.
      *
-     * <p>⚠️ {@code ReviewAsset.clientId} là {@code text}, KHÔNG có FK (F09-11) — so sánh bằng CHUỖI với
-     * {@code clientIds}, KHÔNG {@code CAST(... AS integer)}: cột này không có ràng buộc nào đảm bảo mọi
-     * giá trị là số, và một hàng rác sẽ làm cả câu query ném lỗi SQL thay vì chỉ đơn giản không khớp.
+     * <p>Lọc theo {@code taskId}, KHÔNG theo {@code ReviewAsset.clientId}: không đường upload nào ghi cột đó, nên lọc
+     * theo nó chỉ khớp dữ liệu legacy.
      */
-    List<ReviewAsset> findByWorkspaceIdInAndClientIdInAndDeletedAtIsNull(
-            Collection<String> workspaceIds, Collection<String> clientIds);
+    List<ReviewAsset> findByWorkspaceIdInAndTaskIdInAndDeletedAtIsNull(
+            Collection<String> workspaceIds, Collection<String> taskIds);
 
     /**
      * F16 D9.3 / OPEN_ITEMS H18 — đếm asset đã soft-delete quá cửa sổ trash. Xem javadoc song sinh ở

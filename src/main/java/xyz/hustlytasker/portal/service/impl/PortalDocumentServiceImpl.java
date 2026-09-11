@@ -8,14 +8,18 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.portal.dto.response.PortalDocumentLink;
 import xyz.hustlytasker.portal.dto.response.PortalDocumentResponse;
+import xyz.hustlytasker.portal.entity.ClientRequestStatus;
+import xyz.hustlytasker.portal.repository.ClientTaskRequestRepository;
 import xyz.hustlytasker.portal.service.PortalDocumentService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
 import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewMediaKind;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.storage.R2Storage;
+import xyz.hustlytasker.task.repository.TaskRepository;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -25,6 +29,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.zip.Deflater;
 import java.util.zip.ZipOutputStream;
 
@@ -44,6 +49,8 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
 
     private final ReviewAssetRepository reviewAssetRepository;
     private final ReviewVersionRepository reviewVersionRepository;
+    private final ClientTaskRequestRepository clientTaskRequestRepository;
+    private final TaskRepository taskRepository;
     private final R2Storage r2Storage;
 
     @Override
@@ -88,7 +95,10 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
                 .filter(v -> versionIds.contains(v.getId()) && v.getR2Key() != null)
                 .map(v -> PortalDocumentLink.builder()
                         .versionId(v.getId())
-                        .url(r2Storage.presignGetObject(v.getR2Key(), DOWNLOAD_LINK_TTL))
+                        // attachment theo tên file: trình duyệt lưu file thay vì mở video ngay trong tab.
+                        .url(v.getFileName() == null
+                                ? r2Storage.presignGetObject(v.getR2Key(), DOWNLOAD_LINK_TTL)
+                                : r2Storage.presignGetObject(v.getR2Key(), DOWNLOAD_LINK_TTL, v.getFileName()))
                         .build())
                 .toList();
     }
@@ -155,17 +165,31 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
         }
     }
 
+    /**
+     * Asset SỐNG của các Task khách đã yêu cầu: {@code ClientTaskRequest} ACCEPTED trong phạm vi link ⇒ {@code taskId}
+     * ⇒ lọc lại Task còn thuộc client/workspace của link ⇒ {@code ReviewAsset.taskId}.
+     *
+     * <p>Bước lọc lại Task không thừa: staff đổi client của Task sau khi duyệt thì yêu cầu vẫn nằm trong phạm vi cũ, nhưng
+     * file giờ là của client mới. Không lọc theo {@code ReviewAsset.clientId} — không đường upload nào ghi cột đó.
+     */
     private Map<String, ReviewAsset> loadScopedAssetsById(ShareLinkScope scope) {
         if (scope.workspaceIds().isEmpty() || scope.clientIds().isEmpty()) {
             return Map.of();
         }
-        Set<String> clientIdStrings = scope.clientIds().stream()
-                .map(String::valueOf)
-                .collect(java.util.stream.Collectors.toSet());
+        List<String> requestedTaskIds = clientTaskRequestRepository.findRequestedTaskIds(
+                scope.profileId(), scope.workspaceIds(), scope.clientIds(), ClientRequestStatus.ACCEPTED);
+        if (requestedTaskIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> taskIds = taskRepository.findPortalTaskIdsByIdIn(
+                requestedTaskIds, scope.workspaceIds(), scope.clientIds());
+        if (taskIds.isEmpty()) {
+            return Map.of();
+        }
         return reviewAssetRepository
-                .findByWorkspaceIdInAndClientIdInAndDeletedAtIsNull(scope.workspaceIds(), clientIdStrings)
+                .findByWorkspaceIdInAndTaskIdInAndDeletedAtIsNull(scope.workspaceIds(), taskIds)
                 .stream()
-                .collect(java.util.stream.Collectors.toMap(ReviewAsset::getId, a -> a));
+                .collect(Collectors.toMap(ReviewAsset::getId, a -> a));
     }
 
     private List<ReviewVersion> readyVersionsFor(ShareLinkScope scope, Set<String> assetIds) {
@@ -176,16 +200,26 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
                 scope.workspaceIds(), assetIds, ReviewPipelineStatus.READY);
     }
 
-    private static PortalDocumentResponse toResponse(ReviewVersion v, ReviewAsset asset) {
+    private PortalDocumentResponse toResponse(ReviewVersion v, ReviewAsset asset) {
+        boolean current = v.getId().equals(asset.getCurrentVersionId());
+        ReviewMediaKind mediaKind = v.getMediaKind() != null ? v.getMediaKind() : asset.getMediaKind();
+        // Ảnh: xem trước bằng chính bản gốc — allowDownload đã mở nên khách vốn tải được file này. Video không có poster ở
+        // đây: thumbnail Mux cần vé ký của `review.media`, NamedInterface đó chưa mở cho `portal`.
+        String previewUrl = current && mediaKind == ReviewMediaKind.IMAGE && v.getR2Key() != null
+                ? r2Storage.presignGetObject(v.getR2Key(), DOWNLOAD_LINK_TTL)
+                : null;
         return PortalDocumentResponse.builder()
                 .versionId(v.getId())
                 .assetId(v.getAssetId())
+                .taskId(asset.getTaskId())
                 .fileName(v.getFileName())
                 .versionNumber(v.getVersionNumber())
-                .currentVersion(v.getId().equals(asset.getCurrentVersionId()))
+                .currentVersion(current)
+                .mediaKind(mediaKind)
                 .sizeBytes(v.getSizeBytes())
                 .mimeType(v.getMimeType())
                 .uploadedAt(v.getUploadedAt())
+                .previewUrl(previewUrl)
                 .build();
     }
 

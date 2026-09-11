@@ -475,6 +475,69 @@ class ReviewUploadIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
     }
 
+    /**
+     * Thẻ Review video kẹt "Uploading…" (2026-09-12): endpoint từng lấy asset tạo gần nhất rồi version cao nhất của nó. Một
+     * lượt upload bỏ dở trên file MỚI (nằm {@code UPLOADING} tới khi janitor F1 dọn) che mất video vừa nộp xong nếu video đó
+     * rơi vào asset CŨ hơn cùng tên. Giờ trả version tạo gần nhất trên mọi asset của task.
+     */
+    @Test
+    void theTaskReviewAssetIsTheNewestVersionAcrossTheTasksAssetsSoAnAbandonedUploadCannotHideANewerOne() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User assignee = newUser("latest");
+        addMember(workspace, assignee, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, assignee);
+
+        JsonNode firstCut = handoff(assignee, workspace, task, "cut.mp4");
+        JsonNode abandoned = handoff(assignee, workspace, task, "other.mp4");
+        // Lượt upload đang chạy trên file mới vẫn phải hiện ra — thẻ cần nó để báo "Uploading…".
+        assertEquals(abandoned.path("versionId").asString(), taskReviewAsset(assignee, task).path("versionId").asString());
+
+        JsonNode secondCut = handoff(assignee, workspace, task, "cut.mp4");
+        assertEquals(firstCut.path("assetId").asString(), secondCut.path("assetId").asString());
+        assertEquals(2, secondCut.path("versionNumber").asInt());
+        String versionId = secondCut.path("versionId").asString();
+        browserUploads(versionId, mp4Bytes());
+        mockMvc.perform(post("/api/v1/review/uploads/" + secondCut.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(assignee))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"parts\":[]}"))
+                .andExpect(status().isOk());
+
+        JsonNode shown = taskReviewAsset(assignee, task);
+        assertEquals(versionId, shown.path("versionId").asString());
+        assertEquals(firstCut.path("assetId").asString(), shown.path("assetId").asString());
+        assertEquals(2, shown.path("versionNumber").asInt());
+        assertNotEquals("UPLOADING", shown.path("pipelineStatus").asString());
+        assertEquals(ReviewPipelineStatus.UPLOADING,
+                versionRepository.findById(abandoned.path("versionId").asString()).orElseThrow().getPipelineStatus(),
+                "bản bỏ dở vẫn nằm đó — chỉ là không còn che bản mới");
+    }
+
+    private JsonNode handoff(User user, Workspace workspace, Task task, String fileName) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/v1/review/task-upload/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(user))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workspaceId", workspace.getId(),
+                                "taskId", task.getId(),
+                                "fileName", fileName,
+                                "mimeType", "video/mp4",
+                                "sizeBytes", 1024L))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+    }
+
+    private JsonNode taskReviewAsset(User user, Task task) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/v1/tasks/" + task.getId() + "/review-asset")
+                        .header("Authorization", bearerFor(user)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+    }
+
     // ---- RV H2: đích upload (RV-15) + taskId của C1 (RV-27) -----------------------------------------
 
     @Test

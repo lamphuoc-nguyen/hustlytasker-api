@@ -162,6 +162,16 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<CommentResponse> listClientComments(String userId, String versionId) {
+        ReviewVersion version = loadVersionForCaller(userId, versionId);
+        // Đúng câu truy vấn listGuestComments dùng — nhân viên thấy y hệt những gì khách thấy trên link.
+        List<ReviewComment> comments = commentRepository
+                .findByVersionIdAndInternalFalseAndDeletedAtIsNullOrderByCreatedAtAsc(version.getId());
+        return toResponses(comments, Viewer.staff(userId));
+    }
+
+    @Override
     @Transactional
     public CommentResponse createComment(String userId, String versionId, CreateCommentRequest request) {
         ReviewVersion version = loadVersionForCaller(userId, versionId);

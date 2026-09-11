@@ -31,6 +31,13 @@ public interface ReviewCommentService {
 
     List<CommentResponse> listComments(String userId, String versionId);
 
+    /**
+     * Comment của KHÁCH ({@code internal=false}) trên một version, nhìn từ phía nhân viên — cũ nhất trước như {@code /r/}.
+     * Cùng guard đọc với {@link #listComments}. Là danh sách RIÊNG, không gộp vào {@code listComments}: ranh giới
+     * {@code isInternal} được chốt giữ nguyên (RV 2026-09-10), trang review nhân viên chỉ cần đọc được mặt kia của nó.
+     */
+    List<CommentResponse> listClientComments(String userId, String versionId);
+
     /** F07 msg#8-13. RV D3: msg#11 (phải có body/annotation/ảnh; mốc thời gian trong độ dài video) + RV-4 (cha hợp lệ). */
     CommentResponse createComment(String userId, String versionId, CreateCommentRequest request);
 

@@ -274,6 +274,26 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     List<ReviewVersion> findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(
             String workspaceId, String assetId);
 
+    /**
+     * {@code GET /tasks/{taskId}/review-asset} — version SỐNG tạo gần nhất trên MỌI asset sống của task (caller truyền
+     * {@code Limit.of(1)}).
+     *
+     * <p>Chọn theo version chứ KHÔNG "asset tạo gần nhất rồi version cao nhất của nó" (cách cũ, sửa 2026-09-12): một lượt
+     * upload bỏ dở trên file mới (đóng tab ⇒ nằm {@code UPLOADING} tới khi janitor F1 dọn, tới ~25h) che mất video vừa nộp
+     * xong nếu video đó thành version mới của một asset CŨ hơn cùng tên — thẻ Review video kẹt "Uploading…".
+     */
+    @Query("""
+            SELECT v FROM ReviewVersion v
+            WHERE v.workspaceId = :workspaceId AND v.deletedAt IS NULL
+              AND EXISTS (SELECT 1 FROM ReviewAsset a
+                          WHERE a.id = v.assetId AND a.workspaceId = :workspaceId
+                            AND a.taskId = :taskId AND a.deletedAt IS NULL)
+            ORDER BY v.createdAt DESC, v.id DESC
+            """)
+    List<ReviewVersion> findLatestLiveForTask(@Param("workspaceId") String workspaceId,
+                                              @Param("taskId") String taskId,
+                                              Limit limit);
+
     /** Janitor F2 (edge7): version kẹt ở UPLOADED quá lâu vì không ai gọi được driveCompletion. */
     @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
     List<ReviewVersion> findByPipelineStatusAndUpdatedAtBefore(ReviewPipelineStatus status, LocalDateTime before);
