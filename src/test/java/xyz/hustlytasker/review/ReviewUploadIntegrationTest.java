@@ -400,6 +400,48 @@ class ReviewUploadIntegrationTest {
         assertEquals(task.getId(), taskFolder.getTaskId());
     }
 
+    /**
+     * {@code RV-29} (N34 mục 2) — thư mục task được TẠO với tên = taskId dưới root nhưng được TRA theo cột {@code taskId}. Một
+     * thư mục sống ở root mang đúng tên đó mà không gắn task (người dùng tự đặt, hoặc bản copy của thư mục task — copy không
+     * mang {@code taskId}) làm lượt tạo va {@code review_folder_name_per_parent}, lượt tra lại theo taskId trượt ⇒ 400 chung
+     * "Dữ liệu vi phạm ràng buộc" (GlobalExceptionHandler; N34 ghi nhầm là 500) cho MỌI lượt upload của task. Thư mục
+     * task trong thùng rác thì KHÔNG va (index chỉ soi hàng sống). Tên chỉ để hiển thị ⇒ lấy tên kế tiếp " (2)" (khuôn Q-RV-13).
+     */
+    @Test
+    void aTaskUploadStillFindsAHomeWhenALiveRootFolderAlreadyCarriesTheTaskIdAsItsName() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User assignee = newUser("assignee");
+        addMember(workspace, assignee, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, assignee);
+        String squatter = createFolder(assignee, workspace, task.getId());
+
+        Map<String, Object> body = Map.of(
+                "workspaceId", workspace.getId(),
+                "taskId", task.getId(),
+                "fileName", "squatted.mp4",
+                "mimeType", "video/mp4",
+                "sizeBytes", 1024L);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(post("/api/v1/review/task-upload/initiate")
+                            .with(csrf())
+                            .header("Authorization", bearerFor(assignee))
+                            .header("Idempotency-Key", UUID.randomUUID().toString())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(body)))
+                    .andExpect(status().isCreated());
+        }
+
+        ReviewFolder taskFolder = folderRepository
+                .findFirstByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(workspace.getId(), task.getId())
+                .orElseThrow();
+        assertEquals(false, squatter.equals(taskFolder.getId()), "thư mục người dùng không bị nhận làm thư mục task");
+        assertEquals(task.getId() + " (2)", taskFolder.getName());
+        assertEquals(ReviewFolderPathResolver.taskFolderPath(task.getId()), taskFolder.getPath());
+        assertEquals(null, folderRepository.findById(squatter).orElseThrow().getTaskId());
+        assertEquals(1L, folderRepository.findAll().stream().filter(f -> task.getId().equals(f.getTaskId())).count(),
+                "lượt upload thứ hai dùng lại thư mục task, không đẻ thêm");
+    }
+
     @Test
     void handoffToANonExistentTaskLooksExactlyLikeHandoffToSomeoneElsesTask() throws Exception {
         // Hai lý do từ chối phải trả về CÙNG một response, nếu không endpoint thành máy dò taskId.

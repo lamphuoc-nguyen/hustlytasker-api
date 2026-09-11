@@ -69,20 +69,48 @@ public class ReviewFolderPathResolver {
      * <p><b>Tra theo cột {@code taskId}, không theo tên dưới root</b> (RV G, quy ước 4): từ Giai đoạn G người dùng đổi tên
      * và di chuyển được thư mục task. Tra theo tên sẽ không thấy nó nữa và lặng lẽ đẻ thư mục task thứ hai ở root ở lần
      * upload kế tiếp — asset của cùng một task tách làm hai chỗ.
+     *
+     * <p><b>RV-29 — tên bị chiếm:</b> tra theo cột nhưng tạo theo tên, nên một thư mục SỐNG ở root mang đúng tên taskId mà
+     * không gắn task (người dùng tự đặt, hoặc bản copy của thư mục task — copy không mang {@code taskId}) làm lượt tạo va
+     * {@code review_folder_name_per_parent}, lượt tra lại theo taskId vẫn trượt ⇒ mọi upload của task chết ở 400 chung. Tên
+     * chỉ để hiển thị ⇒ thử " (2)", " (3)"… (khuôn Q-RV-13 của Explorer). Mỗi lượt thử đi lại {@link #findOrCreate} nên vẫn
+     * tra theo taskId trước — người thắng đua ở lượt trước được dùng lại, không đẻ thư mục thứ hai. Vi phạm ràng buộc KHÁC
+     * thì ném ngay như cũ. Không khoá cây: đường upload không cầm khoá đó, index là người phân xử.
      */
     public ReviewFolder ensureTaskFolder(ReviewFolder root, String taskId, String createdById) {
-        return findOrCreate(
-                () -> folderRepository.findFirstByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(
-                        root.getWorkspaceId(), taskId),
-                () -> ReviewFolder.builder()
+        Supplier<Optional<ReviewFolder>> finder = () -> folderRepository
+                .findFirstByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(root.getWorkspaceId(), taskId);
+        DataIntegrityViolationException firstNameClash = null;
+        for (int attempt = 1; attempt <= MAX_TASK_FOLDER_NAME_ATTEMPTS; attempt++) {
+            String name = attempt == 1 ? taskId : taskId + " (" + attempt + ")";
+            try {
+                return findOrCreate(finder, () -> ReviewFolder.builder()
                         .workspaceId(root.getWorkspaceId())
                         .parentId(root.getId())
-                        .name(taskId)
+                        .name(name)
                         .path(taskFolderPath(taskId))
                         .depth(1)
                         .taskId(taskId)
                         .createdById(createdById)
                         .build());
+            } catch (DataIntegrityViolationException e) {
+                if (!isFolderNameClash(e)) {
+                    throw e;
+                }
+                if (firstNameClash == null) {
+                    firstNameClash = e;
+                }
+            }
+        }
+        throw firstNameClash;
+    }
+
+    /** RV-29: trần số tên thử cho thư mục task — mỗi lượt là một transaction con, và hơn vài thư mục chiếm tên là dữ liệu lạ. */
+    static final int MAX_TASK_FOLDER_NAME_ATTEMPTS = 20;
+
+    private static boolean isFolderNameClash(DataIntegrityViolationException e) {
+        String message = e.getMostSpecificCause().getMessage();
+        return message != null && message.contains("review_folder_name_per_parent");
     }
 
     /**
