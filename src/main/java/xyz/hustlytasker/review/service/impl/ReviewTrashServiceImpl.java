@@ -506,8 +506,16 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
             // RV H4: head của asset có version sống lại lẻ theo luật chung. Head TIẾN lên bản số lớn hơn = nội dung khách chưa
             // thấy qua link đang cầm ⇒ bridge như ảnh/video READY (Q-RV-20). Gom sự kiện, phát SAU mọi @Modifying: câu bulk
             // clearAutomatically chạy sau một publish sẽ xoá bản ghi event_publication chưa flush (bài học F17-1).
+            //
+            // RV-31: asset khôi phục NGUYÊN cũng chạy luật — video READY trong lúc asset nằm thùng rác không được trỏ head
+            // (applyReady, D-RV-4), nên đây là lượt nó lên head và khách phải mất link cũ. Ca thường head đã đúng luật ⇒ no-op.
+            // Hàng asset này vừa bị restoreBatch UPDATE nên transaction đã giữ khoá của nó.
+            Set<String> headAssetIds = assets.stream()
+                    .map(ReviewAsset::getId)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            headAssetIds.addAll(looseVersionAssets.keySet());
             List<ReviewVersionReadyEvent> bridges = new ArrayList<>();
-            for (String assetId : looseVersionAssets.keySet()) {
+            for (String assetId : headAssetIds) {
                 ReviewAssetHeadPointer.HeadChange change = headPointer.repoint(workspaceId, assetId);
                 if (change.forward()) {
                     bridges.add(new ReviewVersionReadyEvent(workspaceId, assetId, change.toVersionId(), change.toUploaderId()));

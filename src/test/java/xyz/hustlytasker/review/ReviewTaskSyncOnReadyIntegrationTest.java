@@ -393,10 +393,62 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
         assertEquals(0, readyPublicationsFor(versionId, false));
         assertTrue(statusChangedFor(manager).isEmpty());
-        // Như trước RV: head vẫn được trỏ và người up vẫn được báo — chỉ nửa "Task" bị bỏ qua.
+        assertNull(assetRepository.findById(asset.getId()).orElseThrow().getCurrentVersionId(),
+                "D-RV-4 / RV-31: không trỏ head vào bản trong thùng rác");
+        // Người up vẫn được báo (giữ từ trước RV).
         assertTrue(notificationRepository.findAll().stream()
                 .anyMatch(n -> editor.getId().equals(n.getUserId())
                         && n.getType() == NotificationType.VIDEO_VERSION_UPLOADED));
+    }
+
+    /**
+     * {@code RV-31} (N34 mục 4) — đường thật duy nhất để version đang nén vào thùng rác là xoá cả asset (xoá lẻ version đang
+     * chạy là {@code 1330}). Mux READY tới trong lúc đó ⇒ ghi metadata nhưng head KHÔNG đổi (D-RV-4, khuôn
+     * {@code ready_on_trashed_version} của hệ cũ). Khôi phục asset ⇒ bản mới lên head theo luật chung và chạy bridge như READY
+     * thường: link khách đang cầm bị thu hồi, task về A2, manager được báo. Trước khi vá: head bị trỏ ngay lúc READY, lượt
+     * khôi phục thấy head "đã đúng" nên không bridge ⇒ khách mở link cũ thấy bản chưa ai duyệt.
+     */
+    @Test
+    void aCutThatBecomesReadyWhileItsAssetIsInTheTrashTakesTheHeadOnlyOnRestoreAndThenRunsTheBridge() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String v1 = uploadTaskVideoUntilProcessing(editor, workspace, task, "binned.mp4");
+        sendReady(v1);
+        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
+        mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(manager)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
+        ShareLink liveLink = sharesOf(task).stream().filter(s -> s.getRevokedAt() == null).findFirst().orElseThrow();
+
+        String v2 = uploadTaskVideoUntilProcessing(editor, workspace, task, "binned.mp4");
+        assertEquals(assetId, versionRepository.findById(v2).orElseThrow().getAssetId());
+        trashAction(manager, workspace, "/api/v1/review/trash", assetId).andExpect(status().isOk());
+
+        String eventId = sendReady(v2);
+        awaitUntil("webhook READY của v2 đã xử lý", () -> webhookEventRepository.findById(eventId)
+                .map(e -> e.getProcessedAt() != null).orElse(false));
+        assertEquals(ReviewPipelineStatus.READY, versionRepository.findById(v2).orElseThrow().getPipelineStatus(),
+                "metadata vẫn được ghi để khôi phục ra bản xem được");
+        String headWhileTrashed = assetRepository.findById(assetId).orElseThrow().getCurrentVersionId();
+
+        trashAction(manager, workspace, "/api/v1/review/trash/restore", assetId).andExpect(status().isOk());
+
+        assertEquals(1, readyPublicationsFor(v2, false),
+                "khôi phục đưa bản khách chưa thấy lên head ⇒ phải bridge như READY thường");
+        assertEquals(v2, assetRepository.findById(assetId).orElseThrow().getCurrentVersionId());
+        awaitUntil("task bị kéo về A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        assertNotNull(shareLinkRepository.findById(liveLink.getId()).orElseThrow().getRevokedAt(),
+                "bản chưa duyệt không được lộ qua link /r/ cũ");
+        awaitUntil("manager được báo lần hai", () -> statusChangedFor(manager).size() == 2);
+        assertEquals(v1, headWhileTrashed, "D-RV-4: READY trong thùng rác không trỏ head");
     }
 
     // ================================================================================ fixtures
@@ -543,6 +595,18 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                         .content(body))
                 .andExpect(status().isOk());
         return eventId;
+    }
+
+    /** Bỏ vào / khôi phục từ thùng rác đúng một ASSET qua endpoint thật. */
+    private org.springframework.test.web.servlet.ResultActions trashAction(User user, Workspace workspace, String path,
+                                                                           String assetId) throws Exception {
+        return mockMvc.perform(post(path)
+                .with(csrf())
+                .header("Authorization", bearerFor(user))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                        "workspaceId", workspace.getId(),
+                        "items", List.of(Map.of("type", "ASSET", "id", assetId))))));
     }
 
     private int readyPublicationsFor(String versionId, boolean completedOnly) {

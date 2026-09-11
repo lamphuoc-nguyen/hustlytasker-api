@@ -213,23 +213,31 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
             return;
         }
 
-        assetRepository.setCurrentVersion(version.getAssetId(), version.getId());
-        // A6/FR-A04: version mới làm mất hiệu lực phê duyệt cũ. Chỉ XOÁ, không bao giờ GHI statusId —
-        // phần ghi thuộc F07.
-        assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
+        // Version hoặc asset đã vào thùng rác trong lúc Mux nén (D-RV-4, khuôn `ready_on_trashed_version` của hệ cũ): chỉ ghi
+        // metadata (casMuxReady ở trên) để khôi phục ra bản xem được. KHÔNG trỏ head, KHÔNG xoá phê duyệt, KHÔNG phát sự kiện
+        // Task — một bản đã bị bỏ đi không được lật task sang A2 hay thu hồi link đang sống của khách. RV-31: trước đây head
+        // vẫn bị trỏ ở đây, nên lượt khôi phục asset thấy head "đã đúng" và bỏ qua bridge ⇒ khách mở link cũ thấy bản chưa ai
+        // duyệt. Nay restoreItems trỏ head theo luật chung và bridge khi head tiến.
+        //
+        // Kiểm SAU casMuxReady bằng câu đọc mới: casMuxReady đang giữ khoá hàng version, lượt xoá asset UPDATE chính hàng đó
+        // ⇒ nó hoặc đã commit trước (câu đọc thấy), hoặc phải chờ transaction này commit. Xoá lẻ version đang chạy là 1330 nên
+        // không có ca version trong thùng rác mà asset còn sống; `version.getDeletedAt()` rẻ nên vẫn giữ.
+        boolean trashed = version.getDeletedAt() != null
+                || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
+        if (!trashed) {
+            assetRepository.setCurrentVersion(version.getAssetId(), version.getId());
+            // A6/FR-A04: version mới làm mất hiệu lực phê duyệt cũ. Chỉ XOÁ, không bao giờ GHI statusId —
+            // phần ghi thuộc F07.
+            assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
+        }
 
+        // Người up vẫn được báo kể cả khi bản đã vào thùng rác — giữ từ trước RV (hệ cũ không báo).
         notifyUploader(version);
 
         // RV-1: nửa "Task" của note READY (F16 state) chạy ở listener bền, transaction riêng — lỗi phía Task
         // không được làm version mất READY. Phát SAU notifyUploader (saveAndFlush): registry sự kiện là JPA, và
         // markProcessed chạy ngay sau đây là @Modifying(clearAutomatically) — nó có flushAutomatically (F17-1),
         // nên bản ghi event_publication được flush trước khi context bị xoá.
-        //
-        // Version hoặc asset đã vào thùng rác trong lúc Mux nén thì KHÔNG phát: một bản đã bị bỏ đi không được lật
-        // task sang A2 hay thu hồi link đang sống của khách. Head vẫn được trỏ ở trên và người up vẫn được báo — như
-        // trước RV.
-        boolean trashed = version.getDeletedAt() != null
-                || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
         if (trashed) {
             log.warn("RV-B: version {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task",
                     version.getId());
