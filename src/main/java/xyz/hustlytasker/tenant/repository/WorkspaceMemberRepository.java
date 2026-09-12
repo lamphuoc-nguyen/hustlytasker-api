@@ -49,6 +49,18 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
                                                                    @Param("profileId") String profileId,
                                                                    @Param("status") WorkspaceStatus status);
 
+    // Audit 2026-09-12: E4 (thu hồi ProfileAccess) phải gỡ theo mọi membership của user trong profile đó — MỌI status
+    // workspace, kể cả SOFT_DELETED/SUSPENDED: để lại một hàng ở workspace đang trong thùng rác là người bị thu hồi
+    // vẫn khôi phục/vào lại được sau này.
+    @CrossWorkspaceQuery("Scoped theo profileId (tenancy rộng hơn workspace, F02) — mọi workspace CỦA profile đang " +
+            "thu hồi quyền, không phải 1 workspaceId cụ thể; profile mới là ranh giới đúng.")
+    @Query("""
+            select m from WorkspaceMember m
+            join Workspace w on w.id = m.workspaceId
+            where m.userId = :userId and w.profileId = :profileId
+            """)
+    List<WorkspaceMember> findByUserIdInProfile(@Param("userId") String userId, @Param("profileId") String profileId);
+
     // F02-3: đếm số Workspace ACTIVE mà user đang là OWNER trong 1 Profile — dùng chung cho cả
     // createWorkspace (D1) lẫn rollover (E4) qua WorkspaceLimitGuard.
     @Query("""

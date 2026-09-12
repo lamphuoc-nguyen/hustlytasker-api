@@ -301,6 +301,9 @@ public class WorkspaceMembershipManagementIntegrationTest {
     }
 
     // D2 + D3: removing the sole remaining OWNER is blocked.
+    // Audit 2026-09-12: caller đổi từ ADMIN sang chính OWNER đó — ADMIN đụng OWNER nay dừng sớm hơn ở guard
+    // hạng (1338, xem removeMember_workspaceAdminRemovingAnOwner_isBlocked), nên muốn chạm đúng guard OWNER-cuối
+    // thì caller phải ngang hạng với target.
     @Test
     void removeMember_lastOwner_isRejected() throws Exception {
         User owner = newUser("d3c_owner_" + UUID.randomUUID());
@@ -312,11 +315,77 @@ public class WorkspaceMembershipManagementIntegrationTest {
 
         mockMvc.perform(delete("/api/v1/workspaces/" + workspace.getId() + "/members/" + owner.getId())
                         .with(csrf())
-                        .header("Authorization", bearerFor(admin)))
+                        .header("Authorization", bearerFor(owner)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1116));
 
         assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(owner.getId(), workspace.getId()).isPresent());
+    }
+
+    // Audit 2026-09-12 (High): workspace ADMIN hạ role một OWNER — trước bản vá không guard nào so hạng caller với
+    // target (cấp Profile có ensureCanActOn từ F03-2, cấp Workspace thì không). HAI OWNER để guard OWNER-cuối không
+    // che mất lỗi đang ghim.
+    @Test
+    void changeMemberRole_workspaceAdminDemotingAnOwner_isBlocked() throws Exception {
+        User owner1 = newUser("rank_c_owner1_" + UUID.randomUUID());
+        User owner2 = newUser("rank_c_owner2_" + UUID.randomUUID());
+        User admin = newUser("rank_c_admin_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("RankCProfile").build());
+        Workspace workspace = newWorkspace("RankCWs", profile.getId());
+        addMember(owner1.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(owner2.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(admin.getId(), workspace.getId(), WorkspaceRole.ADMIN);
+
+        mockMvc.perform(patch("/api/v1/workspaces/" + workspace.getId() + "/members/" + owner2.getId() + "/role")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content("{\"role\":\"MEMBER\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1338));
+
+        WorkspaceMember unchanged = workspaceMemberRepository.findByUserIdAndWorkspaceId(owner2.getId(), workspace.getId()).orElseThrow();
+        assertEquals(WorkspaceRole.OWNER, unchanged.getRole());
+    }
+
+    // Cùng bản vá, đường gỡ: ADMIN không gỡ được một OWNER (nửa sau của chuỗi chiếm quyền workspace).
+    @Test
+    void removeMember_workspaceAdminRemovingAnOwner_isBlocked() throws Exception {
+        User owner1 = newUser("rank_r_owner1_" + UUID.randomUUID());
+        User owner2 = newUser("rank_r_owner2_" + UUID.randomUUID());
+        User admin = newUser("rank_r_admin_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("RankRProfile").build());
+        Workspace workspace = newWorkspace("RankRWs", profile.getId());
+        addMember(owner1.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(owner2.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(admin.getId(), workspace.getId(), WorkspaceRole.ADMIN);
+
+        mockMvc.perform(delete("/api/v1/workspaces/" + workspace.getId() + "/members/" + owner2.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1338));
+
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(owner2.getId(), workspace.getId()).isPresent());
+    }
+
+    // Guard hạng dùng "cao hơn HẲN" như ProfileMemberGuard: OWNER vẫn gỡ được OWNER khác, phần còn lại do guard
+    // OWNER-cuối quyết. Chặn cả trường hợp ngang hạng thì ensureNotLastOwner thành code chết.
+    @Test
+    void removeMember_ownerRemovingAnotherOwner_succeeds() throws Exception {
+        User owner1 = newUser("rank_o_owner1_" + UUID.randomUUID());
+        User owner2 = newUser("rank_o_owner2_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("RankOProfile").build());
+        Workspace workspace = newWorkspace("RankOWs", profile.getId());
+        addMember(owner1.getId(), workspace.getId(), WorkspaceRole.OWNER);
+        addMember(owner2.getId(), workspace.getId(), WorkspaceRole.OWNER);
+
+        mockMvc.perform(delete("/api/v1/workspaces/" + workspace.getId() + "/members/" + owner2.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner1)))
+                .andExpect(status().isOk());
+
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(owner2.getId(), workspace.getId()).isEmpty());
     }
 
     // D2 + D6: MEMBER role cannot remove another member -> generic 403.

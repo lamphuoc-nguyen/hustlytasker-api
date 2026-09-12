@@ -86,7 +86,9 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
 
         // Bước 3 (chuyển từ B1 — B2 là endpoint public độc lập, guard phải nằm ở service layer để
         // không bị bypass khi gọi thẳng B2, không chỉ qua B1): chỉ OWNER của Profile được cấp role ADMIN.
-        if (request.getRole() == WorkspaceRole.ADMIN) {
+        // Audit 2026-09-12: + OWNER — bản cũ chỉ soi ADMIN nên workspace ADMIN mời thẳng role=OWNER là lọt (direct-add
+        // ghi OWNER ngay, nhánh PENDING ghi OWNER lúc accept). Cùng điều kiện changeMemberRole đã có từ F03-1.
+        if (request.getRole() == WorkspaceRole.ADMIN || request.getRole() == WorkspaceRole.OWNER) {
             profileAccessService.verifyAccess(callerId, workspace.getProfileId(), ProfileRole.OWNER);
         }
 

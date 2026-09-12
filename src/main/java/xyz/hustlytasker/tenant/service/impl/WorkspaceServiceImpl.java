@@ -371,6 +371,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
+        // Audit 2026-09-12: ADMIN không hạ role được một OWNER (1338).
+        workspaceMemberGuard.ensureCanActOn(loadCallerMember(callerId, workspaceId), target);
 
         // D3: chỉ cần chặn khi thật sự hạ role khỏi OWNER — giữ nguyên/thăng lên OWNER không cần guard.
         if (newRole != WorkspaceRole.OWNER) {
@@ -393,11 +395,19 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
 
+        // Audit 2026-09-12: ADMIN không gỡ được một OWNER (1338) — nửa sau của chuỗi chiếm quyền workspace.
+        workspaceMemberGuard.ensureCanActOn(loadCallerMember(callerId, workspaceId), target);
         workspaceMemberGuard.ensureNotLastOwner(target);
 
         workspaceMemberRepository.delete(target);
 
         AUDIT_LOG.info("event=MEMBER_REMOVED userId={} workspaceId={} by callerId={}", targetUserId, workspaceId, callerId);
+    }
+
+    // verifyAccess đã chứng minh caller là member; đọc lại hàng để có role cho guard hạng (verifyAccess trả void).
+    private WorkspaceMember loadCallerMember(String callerId, String workspaceId) {
+        return workspaceMemberRepository.findByUserIdAndWorkspaceId(callerId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
     }
 
     @Override

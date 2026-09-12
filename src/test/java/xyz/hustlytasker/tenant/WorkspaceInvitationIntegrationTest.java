@@ -543,4 +543,54 @@ public class WorkspaceInvitationIntegrationTest {
                 .andExpect(jsonPath("$.data.length()").value(2))
                 .andExpect(jsonPath("$.data[?(@.userId=='" + owner.getId() + "')].username").exists());
     }
+
+    // Audit 2026-09-12 (High): guard B2 bước 3 chỉ soi role=ADMIN, nên workspace ADMIN (không phải OWNER của
+    // Profile) mời thẳng role=OWNER là vượt qua — đúng loại đường vòng F03-1 đã vá ở changeMemberRole. Nhánh
+    // direct-add nặng nhất: target thành OWNER ngay, không ai bấm accept.
+    @Test
+    void inviteToWorkspace_workspaceAdminWithoutProfileOwner_cannotDirectAddAnOwner() throws Exception {
+        User owner = newUser("inv_own_owner");
+        User admin = newUser("inv_own_admin");
+        User target = newUser("inv_own_target");
+        Profile profile = profileRepository.save(Profile.builder().name("InvOwnProfile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(target.getId()).profileId(profile.getId()).role(ProfileRole.USER).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("InvOwnWs").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content(inviteBody(target.getUsername(), "OWNER")))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1102));
+
+        Assertions.assertFalse(workspaceMemberRepository.existsByUserIdAndWorkspaceId(target.getId(), workspace.getId()));
+    }
+
+    // Cùng bản vá, nhánh PENDING: lời mời role=OWNER không được tạo ra — accept sau đó sẽ ghi OWNER.
+    @Test
+    void inviteToWorkspace_workspaceAdminWithoutProfileOwner_cannotSendAPendingOwnerInvitation() throws Exception {
+        User owner = newUser("inv_ownp_owner");
+        User admin = newUser("inv_ownp_admin");
+        User target = newUser("inv_ownp_target");
+        Profile profile = profileRepository.save(Profile.builder().name("InvOwnPendingProfile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("InvOwnPWs").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.OWNER).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content(inviteBody(target.getUsername(), "OWNER")))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1102));
+
+        Assertions.assertTrue(workspaceInvitationRepository.findByWorkspaceIdAndInvitedUserIdAndStatus(
+                workspace.getId(), target.getId(), InvitationStatus.PENDING).isEmpty());
+    }
 }

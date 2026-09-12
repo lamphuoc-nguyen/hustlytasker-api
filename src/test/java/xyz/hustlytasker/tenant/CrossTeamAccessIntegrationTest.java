@@ -18,6 +18,8 @@ import xyz.hustlytasker.tenant.entity.*;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRequestRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -71,6 +73,12 @@ public class CrossTeamAccessIntegrationTest {
     @Autowired
     private ProfileAccessRequestRepository profileAccessRequestRepository;
 
+    @Autowired
+    private WorkspaceRepository workspaceRepository;
+
+    @Autowired
+    private WorkspaceMemberRepository workspaceMemberRepository;
+
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
     }
@@ -90,6 +98,14 @@ public class CrossTeamAccessIntegrationTest {
 
     private void grantProfileAccess(String userId, String profileId, ProfileRole role) {
         profileAccessRepository.save(ProfileAccess.builder().userId(userId).profileId(profileId).role(role).build());
+    }
+
+    private Workspace newWorkspace(String name, String profileId) {
+        return workspaceRepository.save(Workspace.builder().name(name).profileId(profileId).status(WorkspaceStatus.ACTIVE).build());
+    }
+
+    private void addMember(String userId, String workspaceId, WorkspaceRole role) {
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(userId).workspaceId(workspaceId).role(role).build());
     }
 
     // E1: caller who is OWNER of their own (origin) Profile can request access into a different Profile.
@@ -428,6 +444,63 @@ public class CrossTeamAccessIntegrationTest {
                 .andExpect(status().isOk());
 
         assertTrue(profileAccessRepository.findByUserIdAndProfileId(owner2.getId(), profile.getId()).isEmpty());
+    }
+
+    // Audit 2026-09-12 (High): E4 chỉ xoá ProfileAccess, trong khi mọi guard workspace chỉ đọc WorkspaceMember —
+    // người bị thu hồi vẫn vào mọi workspace của profile, không thời hạn. Workspace của profile KHÁC không được đụng.
+    @Test
+    void removeCrossTeamAccess_alsoRemovesTheUsersWorkspaceMembershipsInThatProfileOnly() throws Exception {
+        User owner = newUser("rev_ws_owner_" + UUID.randomUUID());
+        User grantedUser = newUser("rev_ws_granted_" + UUID.randomUUID());
+        Profile profile = newProfile("RevWsProfile");
+        Profile otherProfile = newProfile("RevWsOtherProfile");
+        grantProfileAccess(owner.getId(), profile.getId(), ProfileRole.OWNER);
+        grantProfileAccess(grantedUser.getId(), profile.getId(), ProfileRole.USER);
+        Workspace wsA = newWorkspace("RevWsA", profile.getId());
+        Workspace wsB = newWorkspace("RevWsB", profile.getId());
+        Workspace wsOther = newWorkspace("RevWsOther", otherProfile.getId());
+        addMember(owner.getId(), wsA.getId(), WorkspaceRole.OWNER);
+        addMember(owner.getId(), wsB.getId(), WorkspaceRole.OWNER);
+        addMember(grantedUser.getId(), wsA.getId(), WorkspaceRole.MEMBER);
+        addMember(grantedUser.getId(), wsB.getId(), WorkspaceRole.ADMIN);
+        addMember(grantedUser.getId(), wsOther.getId(), WorkspaceRole.MEMBER);
+
+        mockMvc.perform(delete("/api/v1/profiles/" + profile.getId() + "/cross-team-access/" + grantedUser.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk());
+
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(grantedUser.getId(), wsA.getId()).isEmpty());
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(grantedUser.getId(), wsB.getId()).isEmpty());
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(grantedUser.getId(), wsOther.getId()).isPresent());
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(owner.getId(), wsA.getId()).isPresent());
+
+        mockMvc.perform(get("/api/v1/workspaces/" + wsA.getId() + "/members")
+                        .header("Authorization", bearerFor(grantedUser)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1103));
+    }
+
+    // Cùng bản vá: gỡ membership không được để lại workspace 0 OWNER (chỉ sửa tay được trong DB). Người bị thu hồi
+    // đang là OWNER duy nhất của một workspace ⇒ chặn cả lượt, ProfileAccess lẫn membership còn nguyên.
+    @Test
+    void removeCrossTeamAccess_userIsSoleOwnerOfAWorkspaceInThatProfile_isBlocked() throws Exception {
+        User owner = newUser("rev_so_owner_" + UUID.randomUUID());
+        User grantedUser = newUser("rev_so_granted_" + UUID.randomUUID());
+        Profile profile = newProfile("RevSoleOwnerProfile");
+        grantProfileAccess(owner.getId(), profile.getId(), ProfileRole.OWNER);
+        grantProfileAccess(grantedUser.getId(), profile.getId(), ProfileRole.USER);
+        Workspace workspace = newWorkspace("RevSoleOwnerWs", profile.getId());
+        addMember(grantedUser.getId(), workspace.getId(), WorkspaceRole.OWNER);
+
+        mockMvc.perform(delete("/api/v1/profiles/" + profile.getId() + "/cross-team-access/" + grantedUser.getId())
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1116));
+
+        assertTrue(profileAccessRepository.findByUserIdAndProfileId(grantedUser.getId(), profile.getId()).isPresent());
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(grantedUser.getId(), workspace.getId()).isPresent());
     }
 
     // F03-6: E1 với profileId không tồn tại phải trả đúng lỗi generic như E2/E3, không phải

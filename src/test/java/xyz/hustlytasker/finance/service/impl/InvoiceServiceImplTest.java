@@ -150,7 +150,7 @@ class InvoiceServiceImplTest {
     @Test
     void calculateInvoicePreview_totalDueIsSubtotal_noClampApplied() {
         when(taskRepository.countByIdInAndInvoiceStatus(List.of("t1"), InvoiceTaskStatus.INVOICED)).thenReturn(0L);
-        when(taskRepository.findAllById(List.of("t1"))).thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(300))));
+        when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID)).thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(300))));
         when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(
                 Client.builder().id(1).name("C").status("ACTIVE").depositBalance(BigDecimal.valueOf(50)).build()));
 
@@ -169,6 +169,7 @@ class InvoiceServiceImplTest {
     // msg#19-20 via calculateInvoicePreview — already-invoiced tasks reject before any computation.
     @Test
     void calculateInvoicePreview_taskAlreadyInvoiced_throws() {
+        when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID)).thenReturn(List.of(task("t1", 1, BigDecimal.TEN)));
         when(taskRepository.countByIdInAndInvoiceStatus(List.of("t1"), InvoiceTaskStatus.INVOICED)).thenReturn(1L);
 
         CreateInvoiceRequest req = CreateInvoiceRequest.builder().clientId(1).taskIds(List.of("t1"))
@@ -183,7 +184,7 @@ class InvoiceServiceImplTest {
     @Test
     void calculateInvoicePreview_clientMissing_defaultsBalanceToZero() {
         when(taskRepository.countByIdInAndInvoiceStatus(List.of("t1"), InvoiceTaskStatus.INVOICED)).thenReturn(0L);
-        when(taskRepository.findAllById(List.of("t1"))).thenReturn(List.of(task("t1", 1, BigDecimal.TEN)));
+        when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID)).thenReturn(List.of(task("t1", 1, BigDecimal.TEN)));
         when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.empty());
 
         CreateInvoiceRequest req = CreateInvoiceRequest.builder().clientId(1).taskIds(List.of("t1"))
@@ -199,7 +200,7 @@ class InvoiceServiceImplTest {
     @Test
     void calculateInvoicePreview_clientBelongsToDifferentProfile_neverLeaksBalance() {
         when(taskRepository.countByIdInAndInvoiceStatus(List.of("t1"), InvoiceTaskStatus.INVOICED)).thenReturn(0L);
-        when(taskRepository.findAllById(List.of("t1"))).thenReturn(List.of(task("t1", 1, BigDecimal.TEN)));
+        when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID)).thenReturn(List.of(task("t1", 1, BigDecimal.TEN)));
         // findByIdAndProfileId correctly returns empty for a client id that exists but under a different
         // profile — the fix is calling THIS method (scoped), not the unscoped findById the bug used.
         when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.empty());
@@ -211,6 +212,26 @@ class InvoiceServiceImplTest {
 
         assertEquals(0, BigDecimal.ZERO.compareTo(preview.getCurrentDepositBalance()));
         verify(clientRepository, never()).findById(anyInt());
+    }
+
+    // Audit 2026-09-12 (Medium): preview từng load task bằng findAllById trần — admin của BẤT KỲ workspace nào (kể
+    // cả workspace tự tạo) đọc được tiêu đề + giá task của tenant khác chỉ bằng taskId. Nay task phải thuộc workspace
+    // của đường dẫn, thiếu một id là 404 chung như id không tồn tại; và kiểm TRƯỚC câu đếm "đã lập hoá đơn" (không
+    // lọc workspace) để câu đó không thành oracle xuyên tenant.
+    @Test
+    void calculateInvoicePreview_taskFromAnotherWorkspace_isNotFoundAndNothingLeaks() {
+        when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1", "foreign"), WORKSPACE_ID))
+                .thenReturn(List.of(task("t1", 1, BigDecimal.TEN)));
+        when(taskRepository.findAllById(List.of("t1", "foreign")))
+                .thenReturn(List.of(task("t1", 1, BigDecimal.TEN), task("foreign", 9, BigDecimal.valueOf(999))));
+
+        CreateInvoiceRequest req = CreateInvoiceRequest.builder().clientId(1).taskIds(List.of("t1", "foreign"))
+                .billingProfileId("bp-1").requestedDepositDeduction(BigDecimal.ZERO).build();
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.calculateInvoicePreview(ADMIN_ID, WORKSPACE_ID, req));
+        assertEquals(ErrorCode.TASK_NOT_FOUND, ex.getErrorCode());
+        verify(taskRepository, never()).countByIdInAndInvoiceStatus(anyCollection(), any());
     }
 
     // ---- createInvoiceRecord ------------------------------------------------------------------------
