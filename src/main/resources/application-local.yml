@@ -15,7 +15,10 @@ resend:
   sender-name: ${EMAIL_SENDER_NAME:HustlyTasker}
 app:
   email:
-    mock: true
+    # Mặc định VẪN là true, cùng khuôn `app.review.mock` bên dưới: cả suite chạy profile này và không export
+    # EMAIL_MOCK, nên test không bao giờ gửi thư thật. Biến môi trường chỉ để một phiên chạy tay đặt
+    # EMAIL_MOCK=false mà gửi qua Resend thật — trước 2026-09-12 đây là hằng `true`, EMAIL_MOCK trong `.env` vô tác dụng.
+    mock: ${EMAIL_MOCK:true}
   jwt:
     # Dev-only key, KHÔNG dùng lại giá trị này cho bất kỳ môi trường nào ký thật.
     # Chỉ có hiệu lực khi profile=local; application-prod.yml không có default nên
