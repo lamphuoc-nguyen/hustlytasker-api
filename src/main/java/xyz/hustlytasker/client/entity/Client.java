@@ -136,6 +136,16 @@ public class Client {
     @Column(name = "\"sortOrder\"", nullable = false)
     private Integer sortOrder = 0;
 
+    /**
+     * V22 migration — whether the client can submit new task requests through their portal
+     * ({@code ClientTaskRequestService#submit}). {@code boolean DEFAULT true NOT NULL}; {@code @Builder.Default}
+     * matches the DB default for the same NOT NULL reason as {@link #tier}. Only write path is
+     * {@code ClientAdminService#setAcceptsRequests}.
+     */
+    @Builder.Default
+    @Column(name = "\"acceptsRequests\"", nullable = false)
+    private Boolean acceptsRequests = true;
+
     // CỐ Ý CHƯA MAP: aiScore, frictionIndex, workspaceId, createdAt — không diagram nào của F15 đọc chúng
     // (checklist §0/§1 "Answerable"). `workspaceId` đặc biệt: `Client` ở lại Profile-scoped, không phải
     // Workspace-scoped (đúng `BillingProfile`/`PricingRule` của F14), nên cột này không có lý do để map dù

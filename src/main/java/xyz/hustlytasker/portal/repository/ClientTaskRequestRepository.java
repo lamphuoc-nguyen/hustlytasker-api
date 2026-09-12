@@ -3,11 +3,14 @@ package xyz.hustlytasker.portal.repository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.portal.entity.ClientRequestStatus;
 import xyz.hustlytasker.portal.entity.ClientTaskRequest;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -23,4 +26,27 @@ public interface ClientTaskRequestRepository extends JpaRepository<ClientTaskReq
     // F10 msg#32/#45 — id + workspaceId + profileId, không bao giờ findById một mình: cùng khuôn IDOR
     // đứng của TaskRepository/WorkspaceMemberRepository trong toàn dự án.
     Optional<ClientTaskRequest> findByIdAndWorkspaceIdAndProfileId(String id, String workspaceId, String profileId);
+
+    // Trang "Requests" của portal — mọi yêu cầu trong phạm vi một ClientShareLink (profile + workspace ACTIVE + client/brand
+    // con), mới nhất trước. Top100 là trần của một trang xem lại, không phải phân trang: caller phải chặn tập rỗng trước
+    // khi gọi (IN () không hợp lệ ở một số provider).
+    List<ClientTaskRequest> findTop100ByProfileIdAndWorkspaceIdInAndClientIdInOrderByCreatedAtDesc(
+            String profileId, Collection<String> workspaceIds, Collection<Integer> clientIds);
+
+    // Trang "Files" của portal — id các Task sinh ra từ yêu cầu của khách trong phạm vi link (F10 accept ghi taskId). Không
+    // trần Top100 như trang Requests: file của một yêu cầu cũ không được biến mất chỉ vì khách đã gửi thêm 100 yêu cầu mới.
+    // Caller vẫn phải kiểm lại Task còn trong phạm vi (TaskRepository.findPortalTaskIdsByIdIn) — staff đổi client của Task
+    // sau khi duyệt thì yêu cầu ở lại đây nhưng file không còn là của khách này.
+    @Query("""
+            SELECT DISTINCT r.taskId FROM ClientTaskRequest r
+             WHERE r.profileId = :profileId
+               AND r.workspaceId IN :workspaceIds
+               AND r.clientId IN :clientIds
+               AND r.status = :status
+               AND r.taskId IS NOT NULL
+            """)
+    List<String> findRequestedTaskIds(@Param("profileId") String profileId,
+                                      @Param("workspaceIds") Collection<String> workspaceIds,
+                                      @Param("clientIds") Collection<Integer> clientIds,
+                                      @Param("status") ClientRequestStatus status);
 }

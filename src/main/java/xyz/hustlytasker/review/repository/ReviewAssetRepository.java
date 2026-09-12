@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 
 import java.time.LocalDateTime;
@@ -57,20 +58,6 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
     int casSetStatus(@Param("id") String id,
                      @Param("statusId") String statusId,
                      @Param("expectedRowVersion") int expectedRowVersion);
-
-    /**
-     * Tra theo taskId — không phải để phục vụ luồng upload (asset target ở đó tra theo
-     * folderId+name, xem {@link #findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull}), mà để trang
-     * review tự tìm lại asset của một task khi mở lại (xem {@code TaskReviewAssetResponse}).
-     * Một task có thể có nhiều asset (nhiều file khác tên trong cùng folder task) — mới nhất trước,
-     * caller lấy phần tử đầu làm "asset đang được xem xét".
-     *
-     * <p>Lọc kèm {@code workspaceId} (lấy từ chính Task mà {@code loadTaskForCaller} đã verify, không
-     * bao giờ từ tham số người gọi đưa lên): query trả về NHIỀU dòng nên taskId một mình là không đủ
-     * — xem {@code WorkspaceScopedRepositoryTest}.
-     */
-    List<ReviewAsset> findByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(
-            String workspaceId, String taskId);
 
     /**
      * Khớp với unique index {@code review_asset_name_per_folder} trên
@@ -150,16 +137,15 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
     int applyGuestDecisionStatus(@Param("id") String id, @Param("statusId") String statusId);
 
     /**
-     * F09 E3 — asset mà một token client portal với tới được. Thêm vào repository CỦA MODULE SỞ HỮU
-     * bảng, đúng khuôn {@code TaskRepository.findPortalTasksByWorkspaceIdIn} của F09 B7, dù caller duy
-     * nhất là {@code portal}.
+     * F09 E3 — asset SỐNG của một tập Task mà token client portal với tới được (caller đã lọc {@code taskIds} theo phạm vi
+     * link). Thêm vào repository CỦA MODULE SỞ HỮU bảng, đúng khuôn {@code TaskRepository.findPortalTasksByWorkspaceIdIn}
+     * của F09 B7, dù caller duy nhất là {@code portal}.
      *
-     * <p>⚠️ {@code ReviewAsset.clientId} là {@code text}, KHÔNG có FK (F09-11) — so sánh bằng CHUỖI với
-     * {@code clientIds}, KHÔNG {@code CAST(... AS integer)}: cột này không có ràng buộc nào đảm bảo mọi
-     * giá trị là số, và một hàng rác sẽ làm cả câu query ném lỗi SQL thay vì chỉ đơn giản không khớp.
+     * <p>Lọc theo {@code taskId}, KHÔNG theo {@code ReviewAsset.clientId}: không đường upload nào ghi cột đó, nên lọc
+     * theo nó chỉ khớp dữ liệu legacy.
      */
-    List<ReviewAsset> findByWorkspaceIdInAndClientIdInAndDeletedAtIsNull(
-            Collection<String> workspaceIds, Collection<String> clientIds);
+    List<ReviewAsset> findByWorkspaceIdInAndTaskIdInAndDeletedAtIsNull(
+            Collection<String> workspaceIds, Collection<String> taskIds);
 
     /**
      * F16 D9.3 / OPEN_ITEMS H18 — đếm asset đã soft-delete quá cửa sổ trash. Xem javadoc song sinh ở
@@ -335,6 +321,81 @@ public interface ReviewAssetRepository extends JpaRepository<ReviewAsset, String
                 @Param("expectedRowVersion") int expectedRowVersion,
                 @Param("folderId") String folderId,
                 @Param("now") LocalDateTime now);
+
+    // ── RV Giai đoạn H4/H5 · luật head ──────────────────────────────────────────────────────────────
+
+    /** H quy ước 2 — con trỏ head đọc scalar (không entity): caller vừa chạy {@code @Modifying}, entity trong tay có thể cũ. */
+    @Query("SELECT a.currentVersionId FROM ReviewAsset a WHERE a.id = :id")
+    String findCurrentVersionId(@Param("id") String id);
+
+    /** H5 gộp — asset có nằm trong board của link chia sẻ nào không (xoá cứng nguồn ⇒ {@code ShareLinkItem} CASCADE). */
+    @Query("SELECT CASE WHEN count(i) > 0 THEN true ELSE false END FROM ShareLinkItem i WHERE i.assetId = :assetId")
+    boolean isInAnyShareLink(@Param("assetId") String assetId);
+
+    /**
+     * H5 gộp — dời đăng ký nhận tin của khách từ nguồn sang đích, trừ email đã đăng ký ở đích (một email một đăng ký mỗi asset).
+     * Phần còn lại đi theo {@code GuestSubscription_assetId_fkey} CASCADE khi nguồn bị xoá cứng.
+     */
+    @CrossWorkspaceQuery("H5 gộp — GuestSubscription không có cột workspaceId; hai assetId đã kiểm cùng workspace dưới khoá cây")
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE GuestSubscription g SET g.assetId = :targetAssetId
+             WHERE g.assetId = :sourceAssetId
+               AND NOT EXISTS (SELECT 1 FROM GuestSubscription t WHERE t.assetId = :targetAssetId AND t.email = g.email)
+            """)
+    int moveGuestSubscriptions(@Param("sourceAssetId") String sourceAssetId, @Param("targetAssetId") String targetAssetId);
+
+    /** H5 gộp — CAS {@code rowVersion} của đích trước khi dời gì (client gửi bản đang xem ⇒ {@code 1317}). */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.updatedAt = :now, a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id AND a.workspaceId = :workspaceId AND a.deletedAt IS NULL
+               AND a.rowVersion = :expectedRowVersion
+            """)
+    int casTouch(@Param("workspaceId") String workspaceId,
+                 @Param("id") String id,
+                 @Param("expectedRowVersion") int expectedRowVersion,
+                 @Param("now") LocalDateTime now);
+
+    /**
+     * H5 gộp — xoá cứng asset nguồn SAU khi mọi version đã dời đi ({@code ReviewVersion_assetId_fkey} là CASCADE: sót một hàng
+     * là xoá nó theo). Hệ cũ xoá mềm ⇒ khôi phục ra một asset không có version nào.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM ReviewAsset a WHERE a.id = :id AND a.workspaceId = :workspaceId")
+    int hardDelete(@Param("workspaceId") String workspaceId, @Param("id") String id);
+
+    // ── RV Giai đoạn H3 · đổi tên asset ────────────────────────────────────────────────────────────
+
+    /** H3 — có asset SỐNG khác (trừ {@code excludeId}) mang {@code lower(name)} này trong thư mục không. {@code lower()} của Postgres, như index. */
+    @Query("""
+            SELECT CASE WHEN count(a) > 0 THEN true ELSE false END FROM ReviewAsset a
+             WHERE a.workspaceId = :workspaceId AND a.folderId = :folderId AND a.deletedAt IS NULL
+               AND lower(a.name) = :lowerName AND a.id <> :excludeId
+            """)
+    boolean existsLiveNameInFolder(@Param("workspaceId") String workspaceId,
+                                   @Param("folderId") String folderId,
+                                   @Param("lowerName") String lowerName,
+                                   @Param("excludeId") String excludeId);
+
+    /** H3 — đổi tên, CAS {@code rowVersion} trong WHERE (khuôn {@link #casMove}): bị di chuyển / đổi status giữa chừng cũng là 1317. */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ReviewAsset a
+               SET a.name = :name, a.updatedAt = :now, a.rowVersion = a.rowVersion + 1
+             WHERE a.id = :id AND a.workspaceId = :workspaceId AND a.deletedAt IS NULL
+               AND a.rowVersion = :expectedRowVersion
+            """)
+    int casRename(@Param("workspaceId") String workspaceId,
+                  @Param("id") String id,
+                  @Param("expectedRowVersion") int expectedRowVersion,
+                  @Param("name") String name,
+                  @Param("now") LocalDateTime now);
 
     /** G7 group — dời một mẻ asset sống sang thư mục vừa tạo, trong cùng transaction với việc tạo nó (§6: không nguyên tử). */
     @Transactional

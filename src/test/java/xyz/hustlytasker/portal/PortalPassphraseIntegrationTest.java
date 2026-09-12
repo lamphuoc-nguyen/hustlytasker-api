@@ -81,9 +81,15 @@ class PortalPassphraseIntegrationTest {
 
     // ---- fixtures ------------------------------------------------------------------------------
 
-    /** Mỗi test một IP riêng: cả hai limiter của /unlock key theo IP và file dùng chung một Redis (F08-13). */
+    /**
+     * Mỗi lời gọi một IP riêng: cả hai limiter của /unlock key theo IP và file dùng chung một Redis (F08-13). Bộ đếm, không ngẫu
+     * nhiên — bốc trùng IP mà test rate limit đã đốt cạn là đỏ giả 429 (`OPEN_ITEMS` N37).
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_IP = new java.util.concurrent.atomic.AtomicInteger();
+
     private static String isolatedIp() {
-        return "198.51.100." + (1 + new java.util.Random().nextInt(250));
+        int n = NEXT_IP.incrementAndGet();
+        return "198.51." + (100 + n / 250) + "." + (1 + n % 250);
     }
 
     private Profile newProfile() {

@@ -15,6 +15,7 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.ReorderClientsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -159,6 +160,22 @@ public class ClientController {
         }
         return ResponseEntity.ok(ApiResponse.success(
                 clientService.renameClient(userId, workspaceId, clientId, request)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/accepts-requests")
+    @Operation(summary = "Bật/tắt nhận yêu cầu công việc mới từ portal của một client — xem javadoc ClientService#setAcceptsRequests")
+    public ResponseEntity<ApiResponse<ClientResponse>> setAcceptsRequests(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody SetClientAcceptsRequestsRequest request
+    ) {
+        // Single-field edit, shares rename's limiter — same precedent as swapWithParent reusing move's.
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.setAcceptsRequests(userId, workspaceId, clientId, request)));
     }
 
     @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/swap-with-parent")

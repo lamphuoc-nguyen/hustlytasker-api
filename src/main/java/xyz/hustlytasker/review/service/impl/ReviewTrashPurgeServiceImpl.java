@@ -57,46 +57,62 @@ public class ReviewTrashPurgeServiceImpl implements ReviewTrashPurgeService {
 
         List<ReviewVersion> candidates = versionRepository.findPurgeCandidates(
                 cutoff, PageRequest.of(0, config.getBatchSize()));
+        List<String> candidateIds = candidates.stream().map(ReviewVersion::getId).toList();
 
-        long commentsAtRisk = candidates.isEmpty() ? 0L
-                : commentRepository.countByVersionIdIn(candidates.stream().map(ReviewVersion::getId).toList());
+        long commentsAtRisk = candidateIds.isEmpty() ? 0L : commentRepository.countByVersionIdIn(candidateIds);
         long heldByHeadGuard = versionRepository.countPurgeCandidatesHeldByHeadGuard(cutoff);
         long assetsPastWindow = assetRepository.countByDeletedAtIsNotNullAndDeletedAtBefore(cutoff);
         long foldersPastWindow = folderRepository.countByDeletedAtIsNotNullAndDeletedAtBefore(cutoff);
 
         if (mode == PurgeMode.DRY_RUN) {
+            long sharedR2Kept = candidateIds.isEmpty() ? 0L : versionRepository.countSharingR2KeyAmong(candidateIds);
+            long sharedMuxKept = candidateIds.isEmpty() ? 0L
+                    : versionRepository.countSharingMuxPlaybackAmong(candidateIds);
             logDryRun(config, candidates.size(), commentsAtRisk, heldByHeadGuard,
-                    assetsPastWindow, foldersPastWindow);
+                    assetsPastWindow, foldersPastWindow, sharedR2Kept, sharedMuxKept);
             return new PurgeReport(candidates.size(), commentsAtRisk, heldByHeadGuard,
-                    assetsPastWindow, foldersPastWindow, 0, 0);
+                    assetsPastWindow, foldersPastWindow, 0, 0, sharedR2Kept, sharedMuxKept, 0);
         }
 
         int deleted = 0;
         int externalFailures = 0;
+        int sharedR2Kept = 0;
+        int sharedMuxKept = 0;
+        int skippedRaced = 0;
         for (ReviewVersion candidate : candidates) {
             PurgedVersion purged;
             try {
                 // Transaction của riêng hàng này. Khi lời gọi trả về, nó đã COMMIT — đó chính là cái
                 // mốc "after commit" mà D9.1 yêu cầu, chứ không phải một quy ước đặt tên.
-                purged = worker.deleteOne(candidate.getId());
+                purged = worker.deleteOne(candidate.getId(), cutoff);
             } catch (RuntimeException e) {
                 log.error("F16 purge: không xoá được version {}", candidate.getId(), e);
                 continue;
             }
             if (purged == null) {
-                // Hàng biến mất giữa lúc quét và lúc xoá. Bình thường, không phải lỗi.
+                // RV H1: hàng biến mất, được khôi phục hoặc vừa thành head giữa lúc quét và lúc xoá.
+                skippedRaced++;
                 continue;
             }
             deleted++;
+            if (purged.r2KeyShared()) {
+                sharedR2Kept++;
+            }
+            if (purged.muxShared()) {
+                sharedMuxKept++;
+            }
             if (!cleanUpExternals(purged)) {
                 externalFailures++;
             }
         }
 
         log.warn("F16 purge (EXECUTE): đã xoá {} version, {} lượt dọn media sau commit thất bại "
-                        + "(cha đã được đánh orphanedFromPurge)", deleted, externalFailures);
+                        + "(cha đã được đánh orphanedFromPurge); giữ lại media dùng chung: {} object R2, {} Mux asset; "
+                        + "bỏ qua {} hàng đổi trạng thái sau lượt quét",
+                deleted, externalFailures, sharedR2Kept, sharedMuxKept, skippedRaced);
         return new PurgeReport(candidates.size(), commentsAtRisk, heldByHeadGuard,
-                assetsPastWindow, foldersPastWindow, deleted, externalFailures);
+                assetsPastWindow, foldersPastWindow, deleted, externalFailures,
+                sharedR2Kept, sharedMuxKept, skippedRaced);
     }
 
     /**
@@ -108,6 +124,9 @@ public class ReviewTrashPurgeServiceImpl implements ReviewTrashPurgeService {
      * <b>có ai đó biết chỗ</b> nhờ hai cột {@code orphanedFromPurge}. Một cái cần dọn tay, cái kia là
      * mất dữ liệu.
      *
+     * <p>RV H1: object còn hàng version khác dùng chung (bản copy H6) thì KHÔNG xoá — worker đã đếm tham chiếu
+     * trong transaction xoá.
+     *
      * <p>Đánh dấu CẢ asset lẫn folder: purge chạy theo version nên cả hai cha đều ở lại, và cả hai cột
      * đó tồn tại trong baseline từ hệ cũ mà <b>chưa dòng code nào từng ghi vào</b> — đây là lần đầu.
      *
@@ -115,13 +134,13 @@ public class ReviewTrashPurgeServiceImpl implements ReviewTrashPurgeService {
      */
     private boolean cleanUpExternals(PurgedVersion purged) {
         try {
-            if (purged.muxAssetId() != null) {
+            if (purged.deletesMuxAsset()) {
                 muxService.deleteAsset(purged.muxAssetId());
             }
-            if (purged.r2Key() != null) {
+            if (purged.deletesR2Object()) {
                 r2Storage.deleteObject(purged.r2Key());
             }
-            if (purged.thumbnailKey() != null) {
+            if (purged.deletesThumbnail()) {
                 r2Storage.deleteObject(purged.thumbnailKey());
             }
             return true;
@@ -154,13 +173,15 @@ public class ReviewTrashPurgeServiceImpl implements ReviewTrashPurgeService {
      * "chưa từng chạy" là hai chuyện khác nhau.
      */
     private void logDryRun(ReviewProperties.Purge config, int candidates, long commentsAtRisk,
-                           long heldByHeadGuard, long assetsPastWindow, long foldersPastWindow) {
+                           long heldByHeadGuard, long assetsPastWindow, long foldersPastWindow,
+                           long sharedR2Kept, long sharedMuxKept) {
         log.info("F16 purge (DRY-RUN, KHÔNG xoá gì — H16): {} version quá {} ngày sẽ bị xoá, "
                         + "kéo theo {} ReviewComment (mất mát đã chấp nhận, D9.2); "
                         + "{} version quá hạn được GIỮ LẠI vì vẫn là currentVersionId của asset; "
+                        + "RV H1: {} ứng viên dùng chung object R2 và {} dùng chung Mux với hàng khác (media giữ lại); "
                         + "ngoài tầm quét theo-version: {} ReviewAsset và {} ReviewFolder đã soft-delete "
                         + "quá hạn mà không sweep nào dọn (H18)",
                 candidates, config.getTrashRetentionDays(), commentsAtRisk,
-                heldByHeadGuard, assetsPastWindow, foldersPastWindow);
+                heldByHeadGuard, sharedR2Kept, sharedMuxKept, assetsPastWindow, foldersPastWindow);
     }
 }

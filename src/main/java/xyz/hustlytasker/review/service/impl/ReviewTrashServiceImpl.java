@@ -2,6 +2,7 @@ package xyz.hustlytasker.review.service.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
@@ -21,11 +22,13 @@ import xyz.hustlytasker.review.dto.response.ReviewTrashListResponse;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewFolder;
 import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.event.ReviewVersionReadyEvent;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.service.ReviewTrashService;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.util.ReviewAssetHeadPointer;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
 import xyz.hustlytasker.review.util.ReviewTrashCursor;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -37,10 +40,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -70,6 +75,10 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
     // bảng rule × path hàng "dung lượng × restore". deleteItems cố ý không gate: xoá là giải phóng.
     private final xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     private final xyz.hustlytasker.billing.service.QuotaService quotaService;
+    /** RV H4 — luật head (quy ước 2 của H). */
+    private final ReviewAssetHeadPointer headPointer;
+    /** RV H4 — khôi phục version đưa head TIẾN lên ⇒ bridge {@code Q-RV-20}. */
+    private final ApplicationEventPublisher eventPublisher;
 
     // ─────────────────────────────────────────────────────────────────────── E1 · deleteItems
 
@@ -134,6 +143,11 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                 : assetRepository.findByWorkspaceIdAndFolderIdInAndDeletedAtIsNull(workspaceId, folderIds);
         assetsInFolders.forEach(a -> assetIds.add(a.getId()));
 
+        // ── RV H4 (Q-RV-16) · version lẻ ───────────────────────────────────────────────────────────
+        // SAU khi gom subtree: version của một asset (chọn thẳng hoặc nằm trong thư mục được chọn) đi theo cha.
+        VersionPick pick = pickVersionsToTrash(workspaceId, request.getItems(), assetIds);
+        pick.wholeAssets().forEach(a -> assetIds.add(a.getId()));
+
         List<ReviewVersion> versions = assetIds.isEmpty()
                 ? List.of()
                 : versionRepository.findByWorkspaceIdAndAssetIdInAndDeletedAtIsNull(workspaceId, assetIds);
@@ -153,22 +167,93 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         // đường không mô tả cùng một cây theo hai chiều ngược nhau.
         int versionCount = versionIds.isEmpty() ? 0
                 : versionRepository.softDeleteBatch(workspaceId, versionIds, now, userId, batchId);
+        int looseVersionCount = pick.versionIds().isEmpty() ? 0
+                : versionRepository.softDeleteBatch(workspaceId, pick.versionIds(), now, userId, batchId);
         int assetCount = assetIds.isEmpty() ? 0
                 : assetRepository.softDeleteBatch(workspaceId, assetIds, now, userId, batchId);
         int folderCount = folderIds.isEmpty() ? 0
                 : folderRepository.softDeleteBatch(workspaceId, folderIds, now, userId, batchId);
 
-        decrementFolderCounters(assetIds, assetsInFolders, rootAssets, versions);
+        List<ReviewAsset> counterAssets = new ArrayList<>(rootAssets);
+        counterAssets.addAll(pick.wholeAssets());
+        decrementFolderCounters(assetIds, assetsInFolders, counterAssets, versions);
+        pick.bytesByFolder().forEach((folderId, bytes) -> folderRepository.addToCounters(folderId, 0, -bytes));
+        // Head nằm trong số version vừa xoá ⇒ trỏ lại TRƯỚC commit: trang khách đọc head, không được có khoảnh khắc asset
+        // trống. Head chỉ LÙI về bản đã từng hiện ra ⇒ không bridge (quy ước 2 của H).
+        pick.headAssetIds().forEach(assetId -> headPointer.repoint(workspaceId, assetId));
 
-        log.info("review.trash.deleted workspaceId={} batchId={} folders={} assets={} versions={} by={}",
-                workspaceId, batchId, folderCount, assetCount, versionCount, userId);
+        log.info("review.trash.deleted workspaceId={} batchId={} folders={} assets={} versions={} looseVersions={} by={}",
+                workspaceId, batchId, folderCount, assetCount, versionCount, looseVersionCount, userId);
 
         return DeleteReviewItemsResponse.builder()
                 .deleteBatchId(batchId)
                 .folders(folderCount)
                 .assets(assetCount)
-                .versions(versionCount)
+                .versions(versionCount + looseVersionCount)
                 .build();
+    }
+
+    /**
+     * RV H4 — tách các VERSION người dùng chọn thành ba nhóm, dưới khoá hàng asset (theo {@code assetId} tăng dần — thứ tự khoá
+     * cố định, quy ước 1 của H; cùng khoá mà upload F06 cầm khi cấp {@code versionNumber}):
+     * <ul>
+     *   <li>asset đi theo cha trong lượt này (chọn thẳng / trong thư mục được chọn) ⇒ bỏ qua;</li>
+     *   <li>chọn HẾT version sống của asset ⇒ xoá cả asset ({@code wholeAssets}) — không để lại asset rỗng;</li>
+     *   <li>còn lại ⇒ xoá lẻ ({@code versionIds}), trừ byte vào thư mục của asset, ghi nhận asset mất head.</li>
+     * </ul>
+     * Version đang chạy ({@link ReviewAssetHeadPointer#IN_FLIGHT}) ⇒ {@code 1330} cả lượt.
+     */
+    private VersionPick pickVersionsToTrash(String workspaceId, List<ReviewTrashItemRef> items, Set<String> assetIdsGoing) {
+        Set<String> requested = idsOfType(items, ReviewTrashItemType.VERSION);
+        if (requested.isEmpty()) {
+            return new VersionPick(List.of(), Set.of(), Map.of(), List.of());
+        }
+        Map<String, String> assetIdByVersionId = new HashMap<>();
+        for (Object[] row : versionRepository.findAssetIdsByWorkspaceIdAndIdIn(workspaceId, requested)) {
+            assetIdByVersionId.put((String) row[0], (String) row[1]);
+        }
+        if (assetIdByVersionId.size() != requested.size()) {
+            throw new AppException(ErrorCode.REVIEW_ACCESS_DENIED);
+        }
+
+        List<ReviewAsset> wholeAssets = new ArrayList<>();
+        Set<String> versionIds = new LinkedHashSet<>();
+        Map<String, Long> bytesByFolder = new HashMap<>();
+        List<String> headAssetIds = new ArrayList<>();
+        Set<String> lockOrder = new TreeSet<>(assetIdByVersionId.values());
+        lockOrder.removeAll(assetIdsGoing);
+        for (String assetId : lockOrder) {
+            ReviewAsset asset = assetRepository.findAndLockById(assetId).orElse(null);
+            if (asset == null || asset.getDeletedAt() != null) {
+                continue;   // asset đã ở thùng rác ⇒ version của nó đã đi theo asset
+            }
+            List<ReviewVersion> live = versionRepository
+                    .findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(workspaceId, assetId);
+            List<ReviewVersion> chosen = live.stream().filter(v -> assetIdByVersionId.containsKey(v.getId())).toList();
+            if (chosen.isEmpty()) {
+                continue;   // đã ở thùng rác — idempotent như P6
+            }
+            if (chosen.stream().anyMatch(v -> ReviewAssetHeadPointer.IN_FLIGHT.contains(v.getPipelineStatus()))) {
+                throw new AppException(ErrorCode.REVIEW_VERSION_BUSY);
+            }
+            if (chosen.size() == live.size()) {
+                wholeAssets.add(asset);
+                continue;
+            }
+            chosen.forEach(v -> versionIds.add(v.getId()));
+            bytesByFolder.merge(asset.getFolderId(),
+                    chosen.stream().mapToLong(v -> v.getSizeBytes() == null ? 0L : v.getSizeBytes()).sum(), Long::sum);
+            if (chosen.stream().anyMatch(v -> v.getId().equals(asset.getCurrentVersionId()))) {
+                headAssetIds.add(assetId);
+            }
+        }
+        return new VersionPick(wholeAssets, versionIds, bytesByFolder, headAssetIds);
+    }
+
+    private record VersionPick(List<ReviewAsset> wholeAssets,
+                               Set<String> versionIds,
+                               Map<String, Long> bytesByFolder,
+                               List<String> headAssetIds) {
     }
 
     /**
@@ -215,8 +300,7 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
      *
      * <p><b>Trừ cho MỌI asset vừa bị đóng dấu, kể cả asset nằm trong folder cũng đang bị xoá.</b> Bất
      * biến là "counter mô tả mục còn sống", và một folder trong thùng rác không có mục nào còn sống.
-     * Giai đoạn F phải CỘNG LẠI đối xứng khi khôi phục — kể cả khi asset được re-home sang folder khác,
-     * lúc đó cộng vào folder MỚI.
+     * Khôi phục CỘNG LẠI đối xứng ở {@link #restoreFolderCounters} (RV H4 — trước đó không cộng: N31).
      *
      * <p>{@code totalSizeBytes} trừ tổng {@code sizeBytes} của <b>mọi</b> version, không chỉ version hiện
      * hành: F06 cộng {@code sizeBytes} mỗi lần upload một version mới ({@code itemDelta=0, sizeDelta=+n}),
@@ -275,6 +359,7 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
 
         Set<String> requestedFolderIds = idsOfType(request.getItems(), ReviewTrashItemType.FOLDER);
         Set<String> requestedAssetIds = idsOfType(request.getItems(), ReviewTrashItemType.ASSET);
+        Set<String> requestedVersionIds = idsOfType(request.getItems(), ReviewTrashItemType.VERSION);
 
         // Cùng phép đối chiếu số lượng của deleteItems: "của workspace khác" và "id bịa" phải không
         // phân biệt được, và không khôi phục một phần rồi im lặng.
@@ -284,7 +369,11 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         List<ReviewAsset> pickedAssets = requestedAssetIds.isEmpty()
                 ? List.of()
                 : assetRepository.findByWorkspaceIdAndIdIn(workspaceId, requestedAssetIds);
-        if (pickedFolders.size() != requestedFolderIds.size() || pickedAssets.size() != requestedAssetIds.size()) {
+        List<ReviewVersion> pickedVersions = requestedVersionIds.isEmpty()
+                ? List.of()
+                : versionRepository.findByWorkspaceIdAndIdIn(workspaceId, requestedVersionIds);
+        if (pickedFolders.size() != requestedFolderIds.size() || pickedAssets.size() != requestedAssetIds.size()
+                || pickedVersions.size() != requestedVersionIds.size()) {
             throw new AppException(ErrorCode.REVIEW_ACCESS_DENIED);
         }
 
@@ -292,6 +381,7 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         Set<String> batchIds = new LinkedHashSet<>();
         Set<String> looseFolderIds = new LinkedHashSet<>();
         Set<String> looseAssetIds = new LinkedHashSet<>();
+        Set<String> looseVersionIds = new LinkedHashSet<>();
         for (ReviewFolder folder : pickedFolders) {
             if (folder.getDeletedAt() == null) {
                 continue;                                   // đã sống — bỏ qua, hợp đồng idempotent
@@ -310,6 +400,16 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                 looseAssetIds.add(asset.getId());
             } else {
                 batchIds.add(asset.getDeleteBatchId());
+            }
+        }
+        for (ReviewVersion version : pickedVersions) {
+            if (version.getDeletedAt() == null) {
+                continue;
+            }
+            if (version.getDeleteBatchId() == null) {
+                looseVersionIds.add(version.getId());
+            } else {
+                batchIds.add(version.getDeleteBatchId());
             }
         }
 
@@ -332,9 +432,30 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
             assets.addAll(assetRepository
                     .findByWorkspaceIdAndIdInAndDeletedAtIsNotNull(workspaceId, looseAssetIds));
         }
+        if (!looseVersionIds.isEmpty()) {
+            versions.addAll(versionRepository
+                    .findByWorkspaceIdAndIdInAndDeletedAtIsNotNull(workspaceId, looseVersionIds));
+        }
         if (folders.isEmpty() && assets.isEmpty() && versions.isEmpty()) {
             return RestoreReviewItemsResponse.builder()
                     .restored(List.of()).movedToRoot(List.of()).versions(0).build();
+        }
+
+        // ── RV H4 · version khôi phục LẺ cần asset của nó còn sống ─────────────────────────────────
+        // "Lẻ" = asset của version không nằm trong lượt này. Asset đó đang ở thùng rác (xoá ở lượt khác) ⇒ 1336: sống lại một
+        // version trong asset đã xoá là một hàng sống không ai nhìn thấy, và counter/head không có chỗ để cộng.
+        Set<String> restoredAssetIds = assets.stream().map(ReviewAsset::getId).collect(Collectors.toSet());
+        Set<String> looseVersionAssetIds = versions.stream()
+                .map(ReviewVersion::getAssetId)
+                .filter(assetId -> !restoredAssetIds.contains(assetId))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<String, ReviewAsset> looseVersionAssets = looseVersionAssetIds.isEmpty()
+                ? Map.of()
+                : assetRepository.findByWorkspaceIdAndIdIn(workspaceId, looseVersionAssetIds).stream()
+                        .collect(Collectors.toMap(ReviewAsset::getId, a -> a, (a, b) -> a, LinkedHashMap::new));
+        if (looseVersionAssets.size() != looseVersionAssetIds.size()
+                || looseVersionAssets.values().stream().anyMatch(a -> a.getDeletedAt() != null)) {
+            throw new AppException(ErrorCode.REVIEW_TRASH_VERSION_ASSET_DELETED);
         }
 
         Set<String> restoredFolderIds = folders.stream()
@@ -380,12 +501,37 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
             }
 
             reHome(workspaceId, root, foldersToReHome, assetsToReHome, folders, restoredFolderIds);
+            restoreFolderCounters(assets, assetsToReHome, root, versions, looseVersionAssets);
+
+            // RV H4: head của asset có version sống lại lẻ theo luật chung. Head TIẾN lên bản số lớn hơn = nội dung khách chưa
+            // thấy qua link đang cầm ⇒ bridge như ảnh/video READY (Q-RV-20). Gom sự kiện, phát SAU mọi @Modifying: câu bulk
+            // clearAutomatically chạy sau một publish sẽ xoá bản ghi event_publication chưa flush (bài học F17-1).
+            //
+            // RV-31: asset khôi phục NGUYÊN cũng chạy luật — video READY trong lúc asset nằm thùng rác không được trỏ head
+            // (applyReady, D-RV-4), nên đây là lượt nó lên head và khách phải mất link cũ. Ca thường head đã đúng luật ⇒ no-op.
+            // Hàng asset này vừa bị restoreBatch UPDATE nên transaction đã giữ khoá của nó.
+            Set<String> headAssetIds = assets.stream()
+                    .map(ReviewAsset::getId)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            headAssetIds.addAll(looseVersionAssets.keySet());
+            List<ReviewVersionReadyEvent> bridges = new ArrayList<>();
+            for (String assetId : headAssetIds) {
+                ReviewAssetHeadPointer.HeadChange change = headPointer.repoint(workspaceId, assetId);
+                if (change.forward()) {
+                    bridges.add(new ReviewVersionReadyEvent(workspaceId, assetId, change.toVersionId(), change.toUploaderId()));
+                }
+            }
+            bridges.forEach(eventPublisher::publishEvent);
 
             List<ReviewItemRef> restored = new ArrayList<>();
             folders.forEach(f -> restored.add(
                     ReviewItemRef.builder().type(ReviewTrashItemType.FOLDER).id(f.getId()).name(f.getName()).build()));
             assets.forEach(a -> restored.add(
                     ReviewItemRef.builder().type(ReviewTrashItemType.ASSET).id(a.getId()).name(a.getName()).build()));
+            versions.stream()
+                    .filter(v -> looseVersionAssets.containsKey(v.getAssetId()))
+                    .forEach(v -> restored.add(ReviewItemRef.builder()
+                            .type(ReviewTrashItemType.VERSION).id(v.getId()).name(v.getFileName()).build()));
 
             List<ReviewItemRef> movedToRoot = new ArrayList<>();
             foldersToReHome.forEach(f -> movedToRoot.add(
@@ -393,8 +539,8 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
             assetsToReHome.forEach(a -> movedToRoot.add(
                     ReviewItemRef.builder().type(ReviewTrashItemType.ASSET).id(a.getId()).name(a.getName()).build()));
 
-            log.info("review.trash.restored workspaceId={} folders={} assets={} versions={} movedToRoot={} by={}",
-                    workspaceId, folders.size(), assets.size(), restoredVersions, movedToRoot.size(), userId);
+            log.info("review.trash.restored workspaceId={} folders={} assets={} versions={} movedToRoot={} bridges={} by={}",
+                    workspaceId, folders.size(), assets.size(), restoredVersions, movedToRoot.size(), bridges.size(), userId);
 
             return RestoreReviewItemsResponse.builder()
                     .restored(restored).movedToRoot(movedToRoot).versions(restoredVersions).build();
@@ -405,6 +551,36 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
             // như nó: hỏng cả lượt, báo bằng mã riêng. Xem P6-21 cho phương án khôi-phục-một-phần.
             throw new AppException(ErrorCode.REVIEW_TRASH_RESTORE_NAME_CONFLICT);
         }
+    }
+
+    /**
+     * RV H4 — vá {@code N31}/{@code RV-25}: P6 trừ counter lúc xoá ({@link #decrementFolderCounters}) mà không cộng lại lúc
+     * khôi phục, nên mọi thư mục từng có mục khôi phục thiếu số vĩnh viễn (G né bằng cách tính sống ở API). Đối xứng: +1 mỗi
+     * asset sống lại vào thư mục CUỐI CÙNG của nó (gốc nếu vừa re-home), + byte các version sống lại của nó; version khôi phục
+     * lẻ chỉ cộng byte vào thư mục của asset.
+     */
+    private void restoreFolderCounters(List<ReviewAsset> assets,
+                                       List<ReviewAsset> assetsToReHome,
+                                       ReviewFolder root,
+                                       List<ReviewVersion> versions,
+                                       Map<String, ReviewAsset> looseVersionAssets) {
+        Map<String, Long> bytesByAssetId = new HashMap<>();
+        versions.forEach(v -> bytesByAssetId.merge(v.getAssetId(), v.getSizeBytes() == null ? 0L : v.getSizeBytes(), Long::sum));
+        Set<String> reHomed = assetsToReHome.stream().map(ReviewAsset::getId).collect(Collectors.toSet());
+
+        Map<String, int[]> itemsByFolder = new HashMap<>();
+        Map<String, long[]> bytesByFolder = new HashMap<>();
+        for (ReviewAsset asset : assets) {
+            String folderId = reHomed.contains(asset.getId()) ? root.getId() : asset.getFolderId();
+            itemsByFolder.computeIfAbsent(folderId, k -> new int[1])[0]++;
+            bytesByFolder.computeIfAbsent(folderId, k -> new long[1])[0] += bytesByAssetId.getOrDefault(asset.getId(), 0L);
+        }
+        for (ReviewAsset asset : looseVersionAssets.values()) {
+            bytesByFolder.computeIfAbsent(asset.getFolderId(), k -> new long[1])[0]
+                    += bytesByAssetId.getOrDefault(asset.getId(), 0L);
+        }
+        bytesByFolder.forEach((folderId, bytes) -> folderRepository.addToCounters(
+                folderId, itemsByFolder.getOrDefault(folderId, new int[1])[0], bytes[0]));
     }
 
     /**
@@ -514,21 +690,25 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
 
         List<ReviewFolder> folders;
         List<ReviewAsset> assets;
+        List<ReviewVersion> versions;
         if (cursor == null || cursor.isBlank()) {
             folders = folderRepository.findTrashFirstPage(workspaceId, fetch);
             assets = assetRepository.findTrashFirstPage(workspaceId, fetch);
+            versions = versionRepository.findTrashFirstPage(workspaceId, fetch);
         } else {
             ReviewTrashCursor.Position at = ReviewTrashCursor.decode(cursor);
             folders = folderRepository.findTrashAfter(workspaceId, at.deletedAt(), at.id(), fetch);
             assets = assetRepository.findTrashAfter(workspaceId, at.deletedAt(), at.id(), fetch);
+            versions = versionRepository.findTrashAfter(workspaceId, at.deletedAt(), at.id(), fetch);
         }
 
-        // ⚠️ Trộn HAI bảng thành MỘT thứ tự tổng. Mỗi bảng đã được DB sắp đúng và cắt ở pageSize+1, nên
+        // ⚠️ Trộn các bảng thành MỘT thứ tự tổng. Mỗi bảng đã được DB sắp đúng và cắt ở pageSize+1, nên
         // lấy pageSize phần tử đầu của phần trộn là ĐÚNG: mọi hàng bị bỏ lại đều đứng sau hàng cuối cùng
-        // được lấy, ở cả hai bảng. Đây là lý do phải fetch pageSize+1 từ TỪNG bảng chứ không chia đôi.
-        List<Row> merged = new ArrayList<>(folders.size() + assets.size());
-        folders.forEach(f -> merged.add(new Row(f.getDeletedAt(), f.getId(), f, null)));
-        assets.forEach(a -> merged.add(new Row(a.getDeletedAt(), a.getId(), null, a)));
+        // được lấy, ở mọi bảng. Đây là lý do phải fetch pageSize+1 từ TỪNG bảng chứ không chia đều.
+        List<Row> merged = new ArrayList<>(folders.size() + assets.size() + versions.size());
+        folders.forEach(f -> merged.add(new Row(f.getDeletedAt(), f.getId(), f, null, null)));
+        assets.forEach(a -> merged.add(new Row(a.getDeletedAt(), a.getId(), null, a, null)));
+        versions.forEach(v -> merged.add(new Row(v.getDeletedAt(), v.getId(), null, null, v)));
         merged.sort(Comparator.comparing(Row::deletedAt).thenComparing(Row::id).reversed());
 
         boolean hasMore = merged.size() > pageSize;
@@ -543,8 +723,8 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         return ReviewTrashListResponse.builder().items(items).nextCursor(nextCursor).build();
     }
 
-    /** Một dòng trước khi được ánh xạ sang DTO — đúng một trong hai trường entity có giá trị. */
-    private record Row(LocalDateTime deletedAt, String id, ReviewFolder folder, ReviewAsset asset) {
+    /** Một dòng trước khi được ánh xạ sang DTO — đúng một trong ba trường entity có giá trị. */
+    private record Row(LocalDateTime deletedAt, String id, ReviewFolder folder, ReviewAsset asset, ReviewVersion version) {
     }
 
     /**
@@ -552,8 +732,20 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
      *
      * <p>{@code parentAlive} nạp bằng MỘT câu cho cả trang (nạp mọi folder cha rồi tra map), không phải
      * một câu cho mỗi dòng — trang tối đa 100 dòng và N+1 ở đây là 100 round-trip cho một màn danh sách.
+     * Dòng VERSION (RV H4) nạp asset của nó bằng một câu nữa, rồi thư mục của asset vào cùng câu thư mục cha.
      */
     private List<ReviewTrashItemResponse> toResponses(String workspaceId, List<Row> page) {
+        Set<String> versionAssetIds = new HashSet<>();
+        page.forEach(row -> {
+            if (row.version() != null) {
+                versionAssetIds.add(row.version().getAssetId());
+            }
+        });
+        Map<String, ReviewAsset> versionAssets = versionAssetIds.isEmpty()
+                ? Map.of()
+                : assetRepository.findByWorkspaceIdAndIdIn(workspaceId, versionAssetIds).stream()
+                        .collect(Collectors.toMap(ReviewAsset::getId, a -> a));
+
         Set<String> parentIds = new HashSet<>();
         for (Row row : page) {
             if (row.folder() != null && row.folder().getParentId() != null) {
@@ -562,6 +754,7 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                 parentIds.add(row.asset().getFolderId());
             }
         }
+        versionAssets.values().forEach(a -> parentIds.add(a.getFolderId()));
         Map<String, ReviewFolder> parents = parentIds.isEmpty()
                 ? Map.of()
                 : folderRepository.findByWorkspaceIdAndIdIn(workspaceId, parentIds).stream()
@@ -583,7 +776,7 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                         .deletedById(folder.getDeletedById())
                         .deleteBatchId(folder.getDeleteBatchId())
                         .build());
-            } else {
+            } else if (row.asset() != null) {
                 ReviewAsset asset = row.asset();
                 ReviewFolder parent = parents.get(asset.getFolderId());
                 out.add(ReviewTrashItemResponse.builder()
@@ -596,6 +789,23 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                         .deletedAt(asset.getDeletedAt())
                         .deletedById(asset.getDeletedById())
                         .deleteBatchId(asset.getDeleteBatchId())
+                        .build());
+            } else {
+                ReviewVersion version = row.version();
+                ReviewAsset asset = versionAssets.get(version.getAssetId());
+                ReviewFolder folder = asset == null ? null : parents.get(asset.getFolderId());
+                out.add(ReviewTrashItemResponse.builder()
+                        .type(ReviewTrashItemType.VERSION)
+                        .id(version.getId())
+                        .name(version.getFileName())
+                        .parentId(version.getAssetId())
+                        .parentAlive(asset != null && asset.getDeletedAt() == null)
+                        .path(folder == null ? null : folder.getPath())
+                        .deletedAt(version.getDeletedAt())
+                        .deletedById(version.getDeletedById())
+                        .deleteBatchId(version.getDeleteBatchId())
+                        .assetId(version.getAssetId())
+                        .versionNumber(version.getVersionNumber())
                         .build());
             }
         }

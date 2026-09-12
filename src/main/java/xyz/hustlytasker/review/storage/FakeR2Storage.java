@@ -124,6 +124,13 @@ public class FakeR2Storage implements R2Storage {
     }
 
     @Override
+    public String presignGetObject(String key, Duration ttl, String downloadFileName) {
+        // Cùng tên tham số query mà S3 presigner đặt, để test đọc được disposition như trên URL thật.
+        return presignGetObject(key, ttl) + "&response-content-disposition=" + java.net.URLEncoder.encode(
+                ContentDispositions.attachment(downloadFileName), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    @Override
     public byte[] readHead(String key, int byteCount) {
         StoredBlob blob = objects.get(key);
         if (blob == null) {

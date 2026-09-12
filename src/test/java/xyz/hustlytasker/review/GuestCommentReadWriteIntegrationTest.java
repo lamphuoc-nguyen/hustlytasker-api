@@ -179,6 +179,33 @@ class GuestCommentReadWriteIntegrationTest {
         mockMvc.perform(guestGet(s.share(), "/versions/" + s.version().getId() + "/comments")).andExpect(status().isOk());
     }
 
+    /**
+     * RV J1: kế hoạch E2 — mọi đường ghi của khách qua {@code allowComments}, trừ reaction/raw. Bản E chỉ kiểm ở tạo comment và
+     * initiate ảnh; sửa/xoá lọt. Nhân viên tắt bình luận thì khách không sửa/xoá được nữa, nhưng vẫn đọc và thả reaction.
+     */
+    @Test
+    void turningCommentsOffStopsGuestEditsAndDeletesButNotReadingOrReactions() throws Exception {
+        Scene s = scene();
+        Guest me = guest(s.share());
+        String mineId = dataOf(guestComment(s, me, Map.of("body", "của tôi")).andExpect(status().isCreated()).andReturn())
+                .path("id").asString();
+        ShareLink share = shareLinkRepository.findById(s.share().getId()).orElseThrow();
+        share.setAllowComments(false);
+        shareLinkRepository.save(share);
+
+        mockMvc.perform(guestJson(patch(BASE + s.share().getSlug() + "/comments/" + mineId), Map.of("body", "sửa khi đã tắt"))
+                        .header("X-Guest-Token", me.token()))
+                .andExpect(jsonPath("$.code").value(1167));
+        mockMvc.perform(guestReq(delete(BASE + s.share().getSlug() + "/comments/" + mineId)).header("X-Guest-Token", me.token()))
+                .andExpect(jsonPath("$.code").value(1167));
+        reactAsGuest(s, me, mineId, "👍").andExpect(status().isOk());
+
+        JsonNode listed = dataOf(mockMvc.perform(guestGet(s.share(), "/versions/" + s.version().getId() + "/comments"))
+                .andExpect(status().isOk()).andReturn());
+        assertEquals(1, listed.size(), "xoá bị chặn — comment còn nguyên");
+        assertEquals("của tôi", listed.get(0).path("body").asString(), "sửa bị chặn — nội dung không đổi");
+    }
+
     @Test
     void everyNewGuestRouteFailsClosedOnRevokedExpiredAndLockedLinksAndOnVersionsOutsideTheLink() throws Exception {
         Scene s = scene();

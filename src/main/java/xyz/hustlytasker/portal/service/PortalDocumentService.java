@@ -18,6 +18,10 @@ import java.util.Set;
  * <p>"Tài liệu" ở đây LÀ {@code ReviewVersion} — dự án chỉ có video (F06 scope decision), không có upload
  * loại khác. Chỉ version {@code pipelineStatus=READY} mới xuất hiện; {@code showAllVersions=false} thì
  * mỗi asset chỉ hiện đúng bản hiện hành ({@code ReviewAsset.currentVersionId}).
+ *
+ * <p><b>Phạm vi = Task khách đã yêu cầu.</b> Chỉ asset của Task sinh ra từ {@code ClientTaskRequest} ACCEPTED trong
+ * phạm vi link, và Task đó vẫn còn thuộc client/workspace của link. Cả ba method dùng chung một phép lọc, nên id của file
+ * ngoài danh sách cũng không lấy được link hay zip.
  */
 public interface PortalDocumentService {
 
@@ -25,7 +29,8 @@ public interface PortalDocumentService {
     List<PortalDocumentResponse> listDocuments(ShareLinkScope scope);
 
     /**
-     * {@code downloadDocumentsViaToken(token, versionIds)} — trả presigned URL cho các version ĐÃ CHỌN.
+     * {@code downloadDocumentsViaToken(token, versionIds)} — trả presigned URL cho các version ĐÃ CHỌN, kèm
+     * {@code Content-Disposition: attachment} theo tên file (mở URL là tải, không phát video ngay trong tab).
      * Id ngoài phạm vi/không READY âm thầm vắng mặt khỏi kết quả (không phải lỗi) — đây là một batch
      * lookup nhiều id, không phải một tài nguyên đơn; từ chối cả yêu cầu vì một id lạ sẽ khiến ai đó dò
      * được id nào tồn tại bằng cách thử từng cái.

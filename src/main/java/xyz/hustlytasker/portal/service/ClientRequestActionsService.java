@@ -3,6 +3,7 @@ package xyz.hustlytasker.portal.service;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import xyz.hustlytasker.portal.dto.response.ClientRequestAcceptResponse;
+import xyz.hustlytasker.portal.dto.response.ClientRequestDetailResponse;
 import xyz.hustlytasker.portal.dto.response.ClientRequestSummaryResponse;
 
 /**
@@ -15,6 +16,9 @@ import xyz.hustlytasker.portal.dto.response.ClientRequestSummaryResponse;
 public interface ClientRequestActionsService {
 
     Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId, Pageable pageable);
+
+    /** Một yêu cầu kèm đủ trường intake — cùng guard ADMIN và tra id+workspaceId+profileId như accept/reject. */
+    ClientRequestDetailResponse get(String callerUserId, String workspaceId, String requestId);
 
     long unreadCount(String callerUserId, String workspaceId);
 

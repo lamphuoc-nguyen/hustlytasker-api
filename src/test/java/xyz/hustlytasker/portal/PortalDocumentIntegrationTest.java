@@ -14,8 +14,11 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.portal.entity.ClientRequestStatus;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
+import xyz.hustlytasker.portal.entity.ClientTaskRequest;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
+import xyz.hustlytasker.portal.repository.ClientTaskRequestRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewFolder;
@@ -27,6 +30,9 @@ import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -38,6 +44,7 @@ import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,7 +52,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** F09 E3 — tài liệu (ReviewVersion READY) + zip qua HTTP thật, FakeR2Storage làm kho R2 giả. */
+/**
+ * F09 E3 — tài liệu (ReviewVersion READY) + zip qua HTTP thật, FakeR2Storage làm kho R2 giả. Phạm vi là file của Task khách
+ * đã yêu cầu (ClientTaskRequest ACCEPTED → taskId), không phải mọi file của client.
+ */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
 @Testcontainers
@@ -71,6 +81,8 @@ class PortalDocumentIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ClientShareLinkRepository shareLinkRepository;
+    @Autowired private ClientTaskRequestRepository requestRepository;
+    @Autowired private TaskRepository taskRepository;
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private ReviewFolderRepository folderRepository;
@@ -81,8 +93,12 @@ class PortalDocumentIntegrationTest {
 
     private static final String BASE = "/api/v1/portal/share/";
 
+    /** Mỗi lời gọi một IP khác, không ngẫu nhiên — bốc trùng IP mà test rate limit đã đốt cạn là đỏ giả 429 (`OPEN_ITEMS` N37). */
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_IP = new java.util.concurrent.atomic.AtomicInteger();
+
     private static String isolatedIp() {
-        return "203.0.113." + (1 + new java.util.Random().nextInt(250));
+        int n = NEXT_IP.incrementAndGet();
+        return "203.0." + (113 + n / 250) + "." + (1 + n % 250);
     }
 
     private Integer newClient(String profileId) {
@@ -102,17 +118,21 @@ class PortalDocumentIntegrationTest {
         return raw;
     }
 
-    private record Fixture(Profile profile, Workspace workspace, Integer client, String token) {
+    private record Fixture(Profile profile, Workspace workspace, Integer client, String token, ReviewFolder folder) {
     }
 
     private Fixture newFixture() {
+        return newFixture(true);
+    }
+
+    private Fixture newFixture(boolean allowDownload) {
         Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
         Workspace ws = workspaceRepository.save(Workspace.builder()
                 .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
         Integer client = newClient(profile.getId());
-        String token = newLink(client, profile.getId(), true);
-        return new Fixture(profile, ws, client, token);
+        String token = newLink(client, profile.getId(), allowDownload);
+        return new Fixture(profile, ws, client, token, newFolder(ws.getId()));
     }
 
     private ReviewFolder newFolder(String workspaceId) {
@@ -125,28 +145,56 @@ class PortalDocumentIntegrationTest {
                 .build());
     }
 
-    /** Tạo asset + đúng 1 version READY, đã "up" nội dung giả lên FakeR2Storage. */
-    private ReviewAsset newReadyAsset(String workspaceId, Integer clientId, String folderId,
-                                       String fileName, byte[] content) {
+    private Task newTask(Fixture f, Integer clientId) {
+        return taskRepository.save(Task.builder()
+                .title("T_" + UUID.randomUUID())
+                .status(TaskStatusCatalog.REVIEW_A5)
+                .workspaceId(f.workspace().getId())
+                .clientId(clientId)
+                .build());
+    }
+
+    /** Task + yêu cầu ACCEPTED trỏ tới nó — đúng dấu vết F10 accept để lại. */
+    private Task newRequestedTask(Fixture f, Integer clientId) {
+        Task task = newTask(f, clientId);
+        requestRepository.save(ClientTaskRequest.builder()
+                .profileId(f.profile().getId())
+                .workspaceId(f.workspace().getId())
+                .clientId(clientId)
+                .title(task.getTitle())
+                .status(ClientRequestStatus.ACCEPTED)
+                .taskId(task.getId())
+                .build());
+        return task;
+    }
+
+    private ReviewAsset newReadyAsset(Fixture f, Task task, String fileName, byte[] content) {
+        return newReadyAsset(f, task, fileName, content, ReviewMediaKind.VIDEO);
+    }
+
+    /** Tạo asset gắn Task + đúng 1 version READY, đã "up" nội dung giả lên FakeR2Storage. */
+    private ReviewAsset newReadyAsset(Fixture f, Task task, String fileName, byte[] content, ReviewMediaKind kind) {
+        String workspaceId = f.workspace().getId();
+        String mimeType = kind == ReviewMediaKind.IMAGE ? "image/jpeg" : "video/mp4";
         ReviewAsset asset = assetRepository.save(ReviewAsset.builder()
-                .folderId(folderId)
+                .folderId(f.folder().getId())
                 .workspaceId(workspaceId)
-                .clientId(String.valueOf(clientId))
+                .taskId(task.getId())
                 .name(fileName)
-                .mediaKind(ReviewMediaKind.VIDEO)
+                .mediaKind(kind)
                 .createdById(UUID.randomUUID().toString())
                 .build());
 
         String r2Key = "review/" + asset.getId() + "/v1";
-        fakeR2Storage.putForTest(r2Key, content, "video/mp4");
+        fakeR2Storage.putForTest(r2Key, content, mimeType);
 
         ReviewVersion version = versionRepository.save(ReviewVersion.builder()
                 .assetId(asset.getId())
                 .versionNumber(1)
                 .workspaceId(workspaceId)
                 .fileName(fileName)
-                .mediaKind(ReviewMediaKind.VIDEO)
-                .mimeType("video/mp4")
+                .mediaKind(kind)
+                .mimeType(mimeType)
                 .sizeBytes((long) content.length)
                 .pipelineStatus(ReviewPipelineStatus.READY)
                 .reviewState(ReviewState.AWAITING_REVIEW)
@@ -161,40 +209,72 @@ class PortalDocumentIntegrationTest {
     }
 
     @Test
-    void listDocumentsReturnsOnlyReadyVersionsInScope() throws Exception {
+    void listDocumentsReturnsOnlyFilesOfTheClientsRequestedTasks() throws Exception {
         Fixture f = newFixture();
-        ReviewFolder folder = newFolder(f.workspace().getId());
-        newReadyAsset(f.workspace().getId(), f.client(), folder.getId(), "final-cut.mp4", "hello".getBytes());
+        Task requested = newRequestedTask(f, f.client());
+        newReadyAsset(f, requested, "final-cut.mp4", "hello".getBytes());
 
-        // Asset của client khác — không được xuất hiện.
+        // Task của chính client nhưng không đến từ yêu cầu nào — không được xuất hiện.
+        newReadyAsset(f, newTask(f, f.client()), "unrequested.mp4", "x".getBytes());
+
+        // Task đã yêu cầu nhưng của client khác — không được xuất hiện.
         Integer otherClient = newClient(f.profile().getId());
-        newReadyAsset(f.workspace().getId(), otherClient, folder.getId(), "foreign.mp4", "x".getBytes());
+        newReadyAsset(f, newRequestedTask(f, otherClient), "foreign.mp4", "x".getBytes());
 
         mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].fileName").value("final-cut.mp4"))
+                .andExpect(jsonPath("$.data[0].taskId").value(requested.getId()))
+                .andExpect(jsonPath("$.data[0].mediaKind").value("VIDEO"))
                 .andExpect(jsonPath("$.data[0].currentVersion").value(true))
+                .andExpect(jsonPath("$.data[0].previewUrl").doesNotExist())
                 // Không lộ khoá lưu trữ nội bộ.
                 .andExpect(jsonPath("$.data[0].r2Key").doesNotExist());
     }
 
     @Test
-    void allowDownloadFalseClosesListingLinksAndZipAlike() throws Exception {
-        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
-        Workspace ws = workspaceRepository.save(Workspace.builder()
-                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
-                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
-        Integer client = newClient(profile.getId());
-        String token = newLink(client, profile.getId(), false);
-        ReviewFolder folder = newFolder(ws.getId());
-        ReviewAsset asset = newReadyAsset(ws.getId(), client, folder.getId(), "a.mp4", "x".getBytes());
+    void aRequestedTaskMovedToAnotherClientTakesItsFilesWithIt() throws Exception {
+        Fixture f = newFixture();
+        Task requested = newRequestedTask(f, f.client());
+        ReviewAsset asset = newReadyAsset(f, requested, "moved.mp4", "x".getBytes());
 
-        mockMvc.perform(get(BASE + token + "/documents").header("X-Forwarded-For", isolatedIp()))
+        requested.setClientId(newClient(f.profile().getId()));
+        taskRepository.save(requested);
+
+        mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        mockMvc.perform(get(BASE + f.token() + "/documents/zip")
+                        .param("assetIds", asset.getId())
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1171));
+    }
+
+    @Test
+    void imagesCarryAPreviewUrl() throws Exception {
+        Fixture f = newFixture();
+        newReadyAsset(f, newRequestedTask(f, f.client()), "still.jpg", "jpeg".getBytes(), ReviewMediaKind.IMAGE);
+
+        mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].mediaKind").value("IMAGE"))
+                .andExpect(jsonPath("$.data[0].previewUrl").isNotEmpty());
+    }
+
+    @Test
+    void allowDownloadFalseClosesListingLinksAndZipAlike() throws Exception {
+        Fixture f = newFixture(false);
+        ReviewAsset asset = newReadyAsset(f, newRequestedTask(f, f.client()), "a.mp4", "x".getBytes());
+
+        mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(1171));
 
-        mockMvc.perform(get(BASE + token + "/documents/zip")
+        mockMvc.perform(get(BASE + f.token() + "/documents/zip")
                         .param("assetIds", asset.getId())
                         .header("X-Forwarded-For", isolatedIp()))
                 .andExpect(status().isNotFound())
@@ -204,27 +284,29 @@ class PortalDocumentIntegrationTest {
     @Test
     void downloadLinksSilentlyOmitVersionIdsOutsideScope() throws Exception {
         Fixture f = newFixture();
-        ReviewFolder folder = newFolder(f.workspace().getId());
-        ReviewAsset mine = newReadyAsset(f.workspace().getId(), f.client(), folder.getId(), "mine.mp4", "abc".getBytes());
+        ReviewAsset mine = newReadyAsset(f, newRequestedTask(f, f.client()), "mine.mp4", "abc".getBytes());
         String myVersionId = mine.getCurrentVersionId();
+        // Cùng client, nhưng Task không đến từ yêu cầu — id biết trước cũng không đổi được link.
+        ReviewAsset unrequested = newReadyAsset(f, newTask(f, f.client()), "unrequested.mp4", "x".getBytes());
 
         mockMvc.perform(get(BASE + f.token() + "/documents/download-links")
-                        .param("versionIds", myVersionId, UUID.randomUUID().toString())
+                        .param("versionIds", myVersionId, unrequested.getCurrentVersionId(), UUID.randomUUID().toString())
                         .header("X-Forwarded-For", isolatedIp()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].versionId").value(myVersionId))
-                .andExpect(jsonPath("$.data[0].url").isNotEmpty());
+                // attachment theo tên file — mở link là tải, không phát trong tab.
+                .andExpect(jsonPath("$.data[0].url").value(containsString("response-content-disposition")));
     }
 
     @Test
     void zipStreamsTheRequestedAssetsUncompressedAndByteIdentical() throws Exception {
         Fixture f = newFixture();
-        ReviewFolder folder = newFolder(f.workspace().getId());
+        Task task = newRequestedTask(f, f.client());
         byte[] contentA = "content of file A".getBytes();
         byte[] contentB = "content of file B, a bit longer".getBytes();
-        ReviewAsset assetA = newReadyAsset(f.workspace().getId(), f.client(), folder.getId(), "a.mp4", contentA);
-        ReviewAsset assetB = newReadyAsset(f.workspace().getId(), f.client(), folder.getId(), "b.mp4", contentB);
+        ReviewAsset assetA = newReadyAsset(f, task, "a.mp4", contentA);
+        ReviewAsset assetB = newReadyAsset(f, task, "b.mp4", contentB);
 
         byte[] zipBytes = mockMvc.perform(get(BASE + f.token() + "/documents/zip")
                         .param("assetIds", assetA.getId(), assetB.getId())
@@ -261,8 +343,7 @@ class PortalDocumentIntegrationTest {
         Fixture f = newFixture();
         // showAllVersions mặc định true (Builder.Default) trên newLink helper của test snapshot; ở đây
         // dùng lại token mặc định vì ClientShareLink.showAllVersions default = true.
-        ReviewFolder folder = newFolder(f.workspace().getId());
-        ReviewAsset asset = newReadyAsset(f.workspace().getId(), f.client(), folder.getId(), "v1.mp4", "old".getBytes());
+        ReviewAsset asset = newReadyAsset(f, newRequestedTask(f, f.client()), "v1.mp4", "old".getBytes());
 
         // Thêm version 2, READY, và trỏ currentVersionId sang nó — v1 vẫn còn nhưng không còn là hiện hành.
         ReviewVersion v2 = versionRepository.save(ReviewVersion.builder()

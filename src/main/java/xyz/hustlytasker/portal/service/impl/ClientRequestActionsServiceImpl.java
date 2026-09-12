@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.portal.dto.response.ClientRequestAcceptResponse;
+import xyz.hustlytasker.portal.dto.response.ClientRequestDetailResponse;
 import xyz.hustlytasker.portal.dto.response.ClientRequestSummaryResponse;
 import xyz.hustlytasker.portal.entity.ClientRequestStatus;
 import xyz.hustlytasker.portal.entity.ClientTaskRequest;
@@ -59,6 +60,16 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
 
         return requestRepository.findByWorkspaceIdAndStatusIn(workspaceId, UNRESOLVED, pageable)
                 .map(ClientRequestSummaryResponse::fromEntity);
+    }
+
+    @Override
+    public ClientRequestDetailResponse get(String callerUserId, String workspaceId, String requestId) {
+        // Cùng guard ADMIN với list(); đường đọc nên không đòi workspace ACTIVE (list() cũng không đòi).
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        // id + workspaceId + profileId như loadForAction — không bao giờ findById một mình.
+        return ClientRequestDetailResponse.fromEntity(loadForAction(workspaceId, workspace.getProfileId(), requestId));
     }
 
     @Override

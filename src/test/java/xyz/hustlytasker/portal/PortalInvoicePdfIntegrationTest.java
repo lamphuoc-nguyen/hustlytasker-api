@@ -93,8 +93,16 @@ class PortalInvoicePdfIntegrationTest {
 
     private static final String BASE = "/api/v1/portal/share/";
 
+    /**
+     * Mỗi lời gọi một IP KHÁC — không ngẫu nhiên. Test rate limit ở dưới đốt cạn trần 10/300s của một IP; bản cũ bốc ngẫu nhiên 1
+     * trong 250 IP nên thỉnh thoảng một test sau trong lớp bốc trúng đúng IP đó và nhận 429 (đỏ giả ở full suite 2026-09-11,
+     * {@code anInvoiceWithNoStoredFileFallsToTheRenderBranch}; `OPEN_ITEMS` N37).
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_IP = new java.util.concurrent.atomic.AtomicInteger();
+
     private static String isolatedIp() {
-        return "203.0.113." + (1 + new java.util.Random().nextInt(250));
+        int n = NEXT_IP.incrementAndGet();
+        return "203.0." + (113 + n / 250) + "." + (1 + n % 250);
     }
 
     private record Fixture(String token, Integer clientId, String workspaceId, String profileId) {

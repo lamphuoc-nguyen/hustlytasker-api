@@ -41,6 +41,13 @@ public interface R2Storage {
     /** URL để Mux kéo file về (sequence #35). TTL phải dài hơn thời gian Mux xếp hàng + tải. */
     String presignGetObject(String key, Duration ttl);
 
+    /**
+     * RV H3 — như {@link #presignGetObject(String, Duration)}, nhưng R2 trả kèm {@code Content-Disposition: attachment} với
+     * tên tải về ({@link ContentDispositions#attachment} — ASCII thay thế + {@code filename*} UTF-8). Dùng cho nút "tải" của
+     * nhân viên; đường xem/Mux kéo file vẫn dùng bản không disposition.
+     */
+    String presignGetObject(String key, Duration ttl, String downloadFileName);
+
     /** Range-request vài byte đầu cho MagicByteSniffer. Trả mảng rỗng nếu object không tồn tại. */
     byte[] readHead(String key, int byteCount);
 

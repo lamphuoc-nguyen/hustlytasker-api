@@ -130,6 +130,29 @@ public class GlobalExceptionHandler {
                         .build());
     }
 
+    /**
+     * 3c. Không route nào khớp — URL gõ sai, frontend gọi một endpoint mà bản API đang chạy chưa có (vd image chưa
+     * rebuild sau khi thêm endpoint), hay máy quét dò {@code /socket.io/}. Spring 6 ném {@code NoResourceFoundException}
+     * (resource handler tĩnh là chỗ cuối cùng thử khớp).
+     *
+     * <p><b>Trước handler này nó rơi xuống backstop {@code Exception} bên dưới</b> ⇒ 500 "Đã có lỗi xảy ra…" kèm traceId
+     * và một dòng ERROR đầy stacktrace: một route không tồn tại trông y hệt sự cố máy chủ, cả với người dùng lẫn người
+     * đọc log. Trả 404 {@code NOT_FOUND}, log {@code debug} — không phải lỗi server, và máy quét gọi liên tục sẽ làm
+     * ngập log nếu để {@code warn}.
+     */
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResourceFound(
+            org.springframework.web.servlet.resource.NoResourceFoundException ex, HttpServletRequest req) {
+        log.debug("Không có route cho {} {}", req.getMethod(), req.getRequestURI());
+
+        return ResponseEntity
+                .status(ErrorCode.NOT_FOUND.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(ErrorCode.NOT_FOUND.getCode())
+                        .message(ErrorCode.NOT_FOUND.getMessage())
+                        .build());
+    }
+
     // 4. Xử lý tất cả các lỗi Runtime chưa lường trước được (tránh lộ stacktrace cho user)
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGlobalException(Exception ex, HttpServletRequest req) {

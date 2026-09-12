@@ -4,11 +4,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.portal.dto.request.SubmitClientRequestRequest;
 import xyz.hustlytasker.portal.dto.response.PortalClientRequestResponse;
+import xyz.hustlytasker.portal.dto.response.PortalRequestSummaryResponse;
 import xyz.hustlytasker.portal.entity.ClientRequestStatus;
 import xyz.hustlytasker.portal.entity.ClientTaskRequest;
 import xyz.hustlytasker.portal.repository.ClientTaskRequestRepository;
@@ -16,6 +18,8 @@ import xyz.hustlytasker.portal.service.ClientTaskRequestService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
 import xyz.hustlytasker.portal.util.PortalTextSanitizer;
 import xyz.hustlytasker.portal.util.ProfileAdminNotifier;
+
+import java.util.List;
 
 /**
  * F09 D1. Xem javadoc {@link ClientTaskRequestService}.
@@ -29,6 +33,14 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
 
     private final ClientTaskRequestRepository requestRepository;
     private final ProfileAdminNotifier profileAdminNotifier;
+    private final ClientRepository clientRepository;
+
+    /** CRM "Receive requests" switch ({@code Client.acceptsRequests}); a missing row counts as off. */
+    private boolean acceptsRequests(Integer clientId) {
+        return clientRepository.findById(clientId)
+                .map(c -> Boolean.TRUE.equals(c.getAcceptsRequests()))
+                .orElse(false);
+    }
 
     @Override
     @Transactional
@@ -41,6 +53,11 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
         Integer clientId = request.getClientId() != null ? request.getClientId() : scope.rootClientId();
         if (!scope.coversClient(clientId)) {
             throw new AppException(ErrorCode.PORTAL_REQUEST_SCOPE_INVALID);
+        }
+        // Checked after the scope guard so an out-of-scope id can't probe another client's switch. The
+        // link's root client being off blocks every brand under it, not just the root itself.
+        if (!acceptsRequests(scope.rootClientId()) || !acceptsRequests(clientId)) {
+            throw new AppException(ErrorCode.PORTAL_REQUESTS_DISABLED);
         }
 
         String title = PortalTextSanitizer.sanitizeClientText(request.getTitle());
@@ -87,5 +104,22 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
                 saved.getId(), scope.profileId(), scope.shareLinkId());
 
         return PortalClientRequestResponse.builder().requestId(saved.getId()).success(true).build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PortalRequestSummaryResponse> listRequests(ShareLinkScope scope) {
+        // Phạm vi rỗng thì không gọi DB — cùng lý do PortalSnapshotServiceImpl.build: `IN ()` không hợp lệ ở một số provider.
+        if (scope.workspaceIds().isEmpty() || scope.clientIds().isEmpty()) {
+            return List.of();
+        }
+        // Lọc theo PHẠM VI của link, không theo viaShareLinkId: khách được phát link mới (link cũ bị thu hồi) vẫn phải thấy
+        // những gì mình đã gửi trước đó. Workspace ngoài danh sách ACTIVE rơi ra tự nhiên, cùng luật với snapshot.
+        return requestRepository
+                .findTop100ByProfileIdAndWorkspaceIdInAndClientIdInOrderByCreatedAtDesc(
+                        scope.profileId(), scope.workspaceIds(), scope.clientIds())
+                .stream()
+                .map(PortalRequestSummaryResponse::fromEntity)
+                .toList();
     }
 }

@@ -19,6 +19,10 @@ import lombok.Setter;
  *
  * <p><b>Không có trần dung lượng nghiệp vụ</b> — A5 chốt "no limit". Chỉ trần kỹ thuật của R2
  * (5TB/object, 10.000 part) được kiểm ở service.
+ *
+ * <p><b>Đích upload (RV H2, {@code Q-RV-15}):</b> chỉ C1 nhận {@link #folderId} HOẶC {@link #assetId}; gửi cả hai, kèm
+ * {@code taskId}, hoặc gửi trên C2 ⇒ 400 {@code 1327}. Không gửi đích nào ⇒ như F06 (gốc, hoặc thư mục task nếu có
+ * {@code taskId}).
  */
 @Getter
 @Setter
@@ -31,10 +35,22 @@ public class InitiateUploadRequest {
     private String workspaceId;
 
     /**
-     * Chỉ dùng cho C2 (task-upload). Ở C1 để null; truyền vào thì asset sẽ nằm trong
-     * {@code /Tasks/{taskId}} và {@code ReviewAsset.taskId} được gắn.
+     * Bắt buộc ở C2 (task-upload). Ở C1 thì tuỳ chọn: truyền vào thì asset nằm trong thư mục task và
+     * {@code ReviewAsset.taskId} được gắn — task phải thuộc workspace ({@code RV-27}).
      */
     private String taskId;
+
+    /**
+     * RV H2 — thả vào một thư mục sống của workspace: file trùng tên (không phân biệt hoa thường) với asset sống trong
+     * thư mục đó ⇒ version mới; không ⇒ asset mới mang tên file (giữ đuôi), {@code taskId} theo thư mục.
+     */
+    private String folderId;
+
+    /**
+     * RV H2 — up version mới thẳng vào asset này, KHÔNG tra tên (asset đổi tên / tên không đuôi vẫn nhận version).
+     * {@code mimeType} phải cùng loại video/ảnh với asset ⇒ không thì 409 {@code 1328}.
+     */
+    private String assetId;
 
     @NotBlank(message = "fileName không được để trống")
     private String fileName;

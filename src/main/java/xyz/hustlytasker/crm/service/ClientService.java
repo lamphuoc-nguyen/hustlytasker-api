@@ -3,6 +3,7 @@ package xyz.hustlytasker.crm.service;
 import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -131,4 +132,13 @@ public interface ClientService {
      */
     ClientResponse renameClient(String callerUserId, String workspaceId, Integer clientId,
                                  RenameClientRequest request);
+
+    /**
+     * Turns portal task requests on or off for {@code clientId} — every other field is untouched. Same
+     * IDOR order, write entitlement and ACTIVE guard as {@link #renameClient}. While off, the portal's
+     * submit endpoint rejects new requests for this client with {@code PORTAL_REQUESTS_DISABLED}; for a
+     * root client that covers every sub-client brand under its links too.
+     */
+    ClientResponse setAcceptsRequests(String callerUserId, String workspaceId, Integer clientId,
+                                      SetClientAcceptsRequestsRequest request);
 }

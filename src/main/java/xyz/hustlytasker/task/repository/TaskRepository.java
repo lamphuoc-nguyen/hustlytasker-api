@@ -362,6 +362,17 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                                           java.util.Collection<Integer> clientIds);
 
     /**
+     * Trang Files của portal — bản nhiều-id của {@link #findByIdAndWorkspaceIdInAndClientIdIn}: trong {@code ids} (Task sinh
+     * từ yêu cầu của khách), giữ lại id nào vẫn thuộc CẢ HAI chiều của {@code ShareLinkScope}. Chỉ trả id, không nạp entity.
+     * Caller chặn tập rỗng trước khi gọi.
+     */
+    @Query("SELECT t.id FROM Task t "
+            + "WHERE t.id IN :ids AND t.workspaceId IN :workspaceIds AND t.clientId IN :clientIds")
+    List<String> findPortalTaskIdsByIdIn(@Param("ids") java.util.Collection<String> ids,
+                                         @Param("workspaceIds") java.util.Collection<String> workspaceIds,
+                                         @Param("clientIds") java.util.Collection<Integer> clientIds);
+
+    /**
      * F13 msg#16/#17 — doanh thu ({@code SUM(value)}) theo {@code assigneeId} cho một cycle, dùng lại
      * cho CẢ HAI aggregate: {@code SALARY_COMPLETED} (msg#16, gọi với {@code Set.of(COMPLETED)}) và
      * {@code SALARY_PENDING} (msg#17, gọi với D2's mười status) — hai tập hợp thật sự khác nhau lần đầu

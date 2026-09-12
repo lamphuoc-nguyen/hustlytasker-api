@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.RateLimitService;
@@ -27,6 +28,7 @@ import xyz.hustlytasker.review.entity.ReviewState;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.entity.UploadSession;
 import xyz.hustlytasker.review.event.ReviewUploadCompletedEvent;
+import xyz.hustlytasker.review.event.ReviewVersionReadyEvent;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
@@ -125,12 +127,24 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         int partSizeBytes = properties.getUpload().getPartSizeBytes();
         int partsTotal = requireWithinTechnicalLimits(request.getSizeBytes(), partSizeBytes);
 
+        UploadTarget explicitTarget = requireTargetShape(request, taskHandoff);
         if (taskHandoff) {
             requireTaskHandoffAllowed(userId, request);
+        } else if (!isBlank(request.getTaskId())) {
+            requireTaskInWorkspace(request);
         }
 
-        ReviewFolder folder = resolveFolder(request, userId, taskHandoff);
-        AssetTarget target = resolveAssetTarget(folder, request, userId, mediaKind);
+        AssetTarget target = switch (explicitTarget) {
+            case FOLDER -> {
+                ReviewFolder folder = requireLiveTargetFolder(request);
+                // Thả vào thư mục task vẫn đồng bộ task: asset mới mang taskId của thư mục.
+                yield resolveAssetTarget(folder, ReviewExplorerServiceImpl.normalizeName(request.getFileName()),
+                        folder.getTaskId(), request, userId, mediaKind);
+            }
+            case ASSET -> new AssetTarget(lockLiveTargetAsset(request, mediaKind), false);
+            case NONE -> resolveAssetTarget(resolveFolder(request, userId, taskHandoff), request.getFileName(),
+                    request.getTaskId(), request, userId, mediaKind);
+        };
 
         ReviewVersion version = createVersion(target.asset(), request, mediaKind, userId);
         // r2Key cần versionId, mà versionId chỉ có sau khi insert — nên đây là hai bước, không phải
@@ -146,10 +160,12 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         // R5/A14: counter phi chuẩn hoá của folder. itemCount chỉ tăng khi có asset MỚI (version thứ 2
         // của cùng một file không phải một mục mới trong folder), còn totalSizeBytes tăng theo mọi
         // version vì mọi version đều thật sự chiếm chỗ trên R2.
-        folderRepository.addToCounters(folder.getId(), target.isNewAsset() ? 1 : 0, request.getSizeBytes());
+        // RV H2: byte cộng vào thư mục của asset đích (đích assetId có thể nằm ở bất kỳ đâu trong cây).
+        folderRepository.addToCounters(target.asset().getFolderId(), target.isNewAsset() ? 1 : 0, request.getSizeBytes());
 
-        AUDIT_LOG.info("event=REVIEW_UPLOAD_INITIATE userId={} workspaceId={} assetId={} versionId={} taskId={} parts={}",
-                userId, request.getWorkspaceId(), target.asset().getId(), version.getId(), request.getTaskId(), partsTotal);
+        AUDIT_LOG.info("event=REVIEW_UPLOAD_INITIATE userId={} workspaceId={} assetId={} versionId={} taskId={} parts={} target={}",
+                userId, request.getWorkspaceId(), target.asset().getId(), version.getId(), request.getTaskId(), partsTotal,
+                explicitTarget);
 
         return buildInitiateResponse(target.asset(), version, session, false);
     }
@@ -229,6 +245,56 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         }
     }
 
+    private enum UploadTarget { NONE, FOLDER, ASSET }
+
+    /** RV H2 — đích tường minh chỉ ở C1, đúng một cái, không kèm {@code taskId} (task đi theo thư mục / asset đích). */
+    private static UploadTarget requireTargetShape(InitiateUploadRequest request, boolean taskHandoff) {
+        boolean toFolder = !isBlank(request.getFolderId());
+        boolean toAsset = !isBlank(request.getAssetId());
+        if (!toFolder && !toAsset) {
+            return UploadTarget.NONE;
+        }
+        if ((toFolder && toAsset) || taskHandoff || !isBlank(request.getTaskId())) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_TARGET_INVALID);
+        }
+        return toFolder ? UploadTarget.FOLDER : UploadTarget.ASSET;
+    }
+
+    /**
+     * RV H2 ({@code RV-27}) — trước đây C1 nhận {@code taskId} bất kỳ: mọi thành viên gắn được asset và dựng được thư mục
+     * task cho một chuỗi không phải task, hoặc cho task của workspace khác. Một mã cho "không có" và "của workspace khác".
+     */
+    private void requireTaskInWorkspace(InitiateUploadRequest request) {
+        if (taskRepository.findByIdAndWorkspaceId(request.getTaskId(), request.getWorkspaceId()).isEmpty()) {
+            throw new AppException(ErrorCode.TASK_NOT_FOUND);
+        }
+    }
+
+    private ReviewFolder requireLiveTargetFolder(InitiateUploadRequest request) {
+        return folderRepository.findByIdAndDeletedAtIsNull(request.getFolderId())
+                .filter(f -> request.getWorkspaceId().equals(f.getWorkspaceId()))
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND));
+    }
+
+    /**
+     * RV H2 — khoá hàng asset TRƯỚC rồi mới kiểm: {@code findAndLockById} trả bản đang nằm trong persistence context nếu
+     * asset đã được nạp trước đó, nên "nạp → kiểm → khoá" sẽ kiểm trên {@code deletedAt} cũ. {@link #createVersion} khoá
+     * lại cùng hàng trong cùng transaction — không chờ, không vòng khoá.
+     */
+    private ReviewAsset lockLiveTargetAsset(InitiateUploadRequest request, ReviewMediaKind mediaKind) {
+        ReviewAsset asset = assetRepository.findAndLockById(request.getAssetId())
+                .filter(a -> a.getDeletedAt() == null && request.getWorkspaceId().equals(a.getWorkspaceId()))
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND));
+        if (asset.getMediaKind() != mediaKind) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_MEDIA_KIND_MISMATCH);
+        }
+        return asset;
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+
     private ReviewFolder resolveFolder(InitiateUploadRequest request, String userId, boolean taskHandoff) {
         ReviewFolder root = folderPathResolver.ensureRootFolder(request.getWorkspaceId(), userId);
         boolean intoTaskFolder = taskHandoff
@@ -250,19 +316,21 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      * và lần thử lại sẽ tìm thấy asset đã tồn tại.
      */
     private AssetTarget resolveAssetTarget(ReviewFolder folder,
+                                           String assetName,
+                                           String taskId,
                                            InitiateUploadRequest request,
                                            String userId,
                                            ReviewMediaKind mediaKind) {
         Optional<ReviewAsset> existing = assetRepository
-                .findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(folder.getId(), request.getFileName());
+                .findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(folder.getId(), assetName);
         if (existing.isPresent()) {
             return new AssetTarget(existing.get(), false);
         }
         ReviewAsset asset = ReviewAsset.builder()
                 .folderId(folder.getId())
                 .workspaceId(request.getWorkspaceId())
-                .taskId(request.getTaskId())
-                .name(request.getFileName())
+                .taskId(taskId)
+                .name(assetName)
                 .mediaKind(mediaKind)
                 .createdById(userId)
                 .build();
@@ -497,6 +565,19 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private void promoteToCurrentVersion(ReviewVersion version) {
         assetRepository.setCurrentVersion(version.getAssetId(), version.getId());
         assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
+
+        // RV H2 (Q-RV-20, chủ dự án chốt 2026-09-11): ảnh READY phát ReviewVersionReadyEvent y như video ở
+        // ReviewPipelineServiceImpl.applyReady — thu hồi link khách còn sống, task A5/A6/A7 về A2, báo manager. Bỏ D-RV-4
+        // (link cũ sống, khách thấy ngay bản chưa duyệt). Cùng ngoại lệ: version hoặc asset trong thùng rác thì không phát;
+        // asset không gắn task thì listener tự bỏ qua.
+        boolean trashed = version.getDeletedAt() != null
+                || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
+        if (trashed) {
+            log.warn("RV H2: ảnh {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task", version.getId());
+            return;
+        }
+        eventPublisher.publishEvent(new ReviewVersionReadyEvent(
+                version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId()));
     }
 
     // ================================================================================ D2 / D3
@@ -562,23 +643,18 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId) {
         var context = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
 
-        List<ReviewAsset> assets = assetRepository
-                .findByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtDesc(
-                        context.task().getWorkspaceId(), taskId);
-        if (assets.isEmpty()) {
+        // Version tạo gần nhất trên mọi asset của task, không theo asset mới nhất — lý do ở javadoc findLatestLiveForTask.
+        Optional<ReviewVersion> latest = versionRepository
+                .findLatestLiveForTask(context.task().getWorkspaceId(), taskId, Limit.of(1))
+                .stream().findFirst();
+        if (latest.isEmpty()) {
             return null;
         }
-        ReviewAsset asset = assets.get(0);
-
-        List<ReviewVersion> versions = versionRepository
-                .findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(
-                        asset.getWorkspaceId(), asset.getId());
-        if (versions.isEmpty()) {
-            // Không nên xảy ra (asset luôn được tạo cùng version đầu tiên), nhưng không có version thì
-            // không có gì để trả — không lộ nửa vời một assetId không có nội dung đứng sau nó.
+        ReviewVersion version = latest.get();
+        ReviewAsset asset = assetRepository.findById(version.getAssetId()).orElse(null);
+        if (asset == null) {
             return null;
         }
-        ReviewVersion version = versions.get(0);
 
         return TaskReviewAssetResponse.builder()
                 .assetId(asset.getId())

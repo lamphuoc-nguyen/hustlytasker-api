@@ -41,5 +41,6 @@ public class ClientResponse {
     private Integer inputQuality;
     private Integer paymentRating;
     private BigDecimal depositBalance;
+    private Boolean acceptsRequests;
     private List<ClientResponse> subsidiaries;
 }

@@ -44,6 +44,16 @@ public class ReviewCommentController {
         return ResponseEntity.ok(ApiResponse.success(reviewCommentService.listComments(userId, versionId)));
     }
 
+    @GetMapping("/api/v1/review/versions/{versionId}/client-comments")
+    @Operation(summary = "Comment của khách (từ link /r/) trên một version, cũ nhất trước — danh sách riêng với comment nội bộ. "
+            + "Nhân viên trả lời một comment của khách thì reply cũng công khai trên link.")
+    public ResponseEntity<ApiResponse<List<CommentResponse>>> listClientComments(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @PathVariable String versionId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(reviewCommentService.listClientComments(userId, versionId)));
+    }
+
     @PostMapping("/api/v1/review/versions/{versionId}/comments")
     @Operation(summary = "F07 msg#8-13: tạo comment mới — cần một trong body/annotation/attachments (1294); mốc thời gian "
             + "trong độ dài video (1295); parentId phải là comment gốc sống cùng version (1296); 409 nếu version chưa READY.")

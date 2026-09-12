@@ -48,21 +48,40 @@ import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.service.ClientRequestActionsService;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
+import xyz.hustlytasker.review.dto.request.AddReactionRequest;
+import xyz.hustlytasker.review.dto.request.CopyReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.CreateCommentRequest;
+import xyz.hustlytasker.review.dto.request.CreateReviewFolderBatchRequest;
+import xyz.hustlytasker.review.dto.request.CreateReviewFolderRequest;
 import xyz.hustlytasker.review.dto.request.CreateShareLinkRequest;
+import xyz.hustlytasker.review.dto.request.EditCommentRequest;
+import xyz.hustlytasker.review.dto.request.GroupReviewItemsRequest;
+import xyz.hustlytasker.review.dto.request.InitiateCommentAttachmentRequest;
 import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
+import xyz.hustlytasker.review.dto.request.MoveReviewItemsRequest;
+import xyz.hustlytasker.review.dto.request.RenameReviewAssetRequest;
+import xyz.hustlytasker.review.dto.request.RenameReviewFolderRequest;
 import xyz.hustlytasker.review.dto.request.RestoreReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.ReviewTrashItemRef;
 import xyz.hustlytasker.review.dto.request.ReviewTrashItemType;
+import xyz.hustlytasker.review.dto.request.SetAssetStatusRequest;
+import xyz.hustlytasker.review.dto.request.StackReviewAssetsRequest;
+import xyz.hustlytasker.review.dto.request.UpdateShareLinkRequest;
 import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewComment;
 import xyz.hustlytasker.review.entity.ReviewFolder;
 import xyz.hustlytasker.review.entity.ReviewMediaKind;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewState;
 import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.entity.ShareLink;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.repository.ReviewCommentRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.repository.ShareLinkRepository;
+import xyz.hustlytasker.review.service.ReviewAssetStatusService;
+import xyz.hustlytasker.review.service.ReviewExplorerService;
 import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.service.ReviewCommentService;
 import xyz.hustlytasker.review.service.ReviewTrashService;
@@ -160,6 +179,8 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired ReviewCommentService reviewCommentService;
     @Autowired TaskSyncService taskSyncService;
     @Autowired ReviewTrashService reviewTrashService;
+    @Autowired ReviewExplorerService reviewExplorerService;
+    @Autowired ReviewAssetStatusService reviewAssetStatusService;
     @Autowired ClientService clientService;
     @Autowired ShareLinkAdminService shareLinkAdminService;
     @Autowired SharesService sharesService;
@@ -182,6 +203,8 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired ReviewFolderRepository folderRepository;
     @Autowired ReviewAssetRepository assetRepository;
     @Autowired ReviewVersionRepository versionRepository;
+    @Autowired ReviewCommentRepository commentRepository;
+    @Autowired ShareLinkRepository reviewShareLinkRepository;
     @Autowired ClientRepository clientRepository;
     @Autowired ClientShareLinkRepository clientShareLinkRepository;
     @Autowired InvoiceRepository invoiceRepository;
@@ -250,6 +273,92 @@ class BillingGateRuleByPathIntegrationTest {
         ReviewAsset trashed = trash(t, folder, 10L);
         assertBilling(ErrorCode.BILLING_LOCKED, "review.restoreItems", () ->
                 reviewTrashService.restoreItems(o, restoreRequest(t, trashed)));
+    }
+
+    /**
+     * RV J1 ({@code OPEN_ITEMS} N36) — mọi đường ghi nhân viên RV thêm từ Giai đoạn C tới H, từng ô ❌ của bảng luật × đường đi
+     * J1. Cổng đứng sau bước tra IDOR/quyền của từng method, nên fixture phải vừa đủ để tới đó: ungroup kiểm "gốc / thư mục hệ
+     * thống" và stack tra asset nguồn TRƯỚC cổng; C1/C5 cần asset gắn task.
+     */
+    @Test
+    void writeLockBlocksEveryReviewWritePathAddedByRvWhenLocked() {
+        Tenant t = tenant("rp_rv");
+        Task task = newTask(t);
+        ReviewFolder folder = newFolder(t);
+        ReviewFolder child = newChildFolder(t, folder);
+        ReviewAsset asset = newAsset(t, folder, task.getId());
+        ReviewAsset other = newAsset(t, folder, null);
+        ReviewVersion version = newVersion(t, asset, 10L);
+        ReviewComment comment = newStaffComment(t, version);
+        ShareLink share = newReviewShareLink(t);
+        String o = t.owner.getId();
+
+        // G + H — File Explorer
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.createFolder", () ->
+                reviewExplorerService.createFolder(o, CreateReviewFolderRequest.builder().workspaceId(t.ws()).name("n").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.renameFolder", () ->
+                reviewExplorerService.renameFolder(o, child.getId(), RenameReviewFolderRequest.builder().name("m").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.moveItems", () ->
+                reviewExplorerService.moveItems(o, MoveReviewItemsRequest.builder().workspaceId(t.ws()).targetFolderId(child.getId())
+                        .items(List.of(MoveReviewItemsRequest.Item.builder().type(ReviewTrashItemType.ASSET).id(asset.getId()).build()))
+                        .build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.groupItems", () ->
+                reviewExplorerService.groupItems(o, GroupReviewItemsRequest.builder().workspaceId(t.ws())
+                        .assetIds(List.of(asset.getId(), other.getId())).name("g").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.ungroupFolder", () ->
+                reviewExplorerService.ungroupFolder(o, child.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.createFolderBatch", () ->
+                reviewExplorerService.createFolderBatch(o, CreateReviewFolderBatchRequest.builder().workspaceId(t.ws())
+                        .paths(List.of("a/b")).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.renameAsset", () ->
+                reviewExplorerService.renameAsset(o, asset.getId(), RenameReviewAssetRequest.builder().name("x").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.detachVersion", () ->
+                reviewExplorerService.detachVersion(o, version.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.stackAssets", () ->
+                reviewExplorerService.stackAssets(o, asset.getId(), StackReviewAssetsRequest.builder().sourceAssetId(other.getId()).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.copyItems", () ->
+                reviewExplorerService.copyItems(o, CopyReviewItemsRequest.builder().workspaceId(t.ws()).targetFolderId(child.getId())
+                        .items(List.of(CopyReviewItemsRequest.Item.builder().type(ReviewTrashItemType.ASSET).id(asset.getId()).build()))
+                        .build()));
+
+        // C3 — status asset
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.setAssetStatus", () ->
+                reviewAssetStatusService.setAssetStatus(o, asset.getId(),
+                        SetAssetStatusRequest.builder().statusId(TaskStatusCatalog.IN_PROGRESS).build()));
+
+        // C4 + D4–D6 — comment nhân viên
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.initiateAttachment", () ->
+                reviewCommentService.initiateAttachment(o, InitiateCommentAttachmentRequest.builder().workspaceId(t.ws())
+                        .fileName("a.png").mimeType("image/png").sizeBytes(10L).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.editComment", () ->
+                reviewCommentService.editComment(o, comment.getId(), EditCommentRequest.builder().body("x").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.deleteComment", () ->
+                reviewCommentService.deleteComment(o, comment.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.resolveComment", () ->
+                reviewCommentService.resolveComment(o, comment.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.reopenComment", () ->
+                reviewCommentService.reopenComment(o, comment.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.addReaction", () ->
+                reviewCommentService.addReaction(o, comment.getId(), AddReactionRequest.builder().emoji("👍").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.removeReaction", () ->
+                reviewCommentService.removeReaction(o, comment.getId(), "👍"));
+
+        // C5 + F — share link
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.getOrCreateClientBoardForAsset", () ->
+                sharesService.getOrCreateClientBoardForAsset(o, asset.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.createShareLink", () ->
+                sharesService.createShareLink(o, CreateShareLinkRequest.builder().workspaceId(t.ws())
+                        .assetIds(List.of(asset.getId())).build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.updateShareLink", () ->
+                sharesService.updateShareLink(o, share.getId(), UpdateShareLinkRequest.builder().name("x").build()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.setShareRevoked", () ->
+                sharesService.setShareRevoked(o, share.getId(), true));
+
+        // C1 + C2 — task sync
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.markFeedbackDone", () ->
+                taskSyncService.markFeedbackDone(o, asset.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.confirmTaskComplete", () ->
+                taskSyncService.confirmTaskComplete(o, task.getId()));
     }
 
     @Test
@@ -605,6 +714,23 @@ class BillingGateRuleByPathIntegrationTest {
         return versionRepository.saveAndFlush(ReviewVersion.builder().assetId(asset.getId()).versionNumber(1).workspaceId(t.ws())
                 .fileName("v1.mp4").mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4").sizeBytes(sizeBytes)
                 .pipelineStatus(ReviewPipelineStatus.READY).reviewState(ReviewState.AWAITING_REVIEW).uploaderId(t.owner.getId()).build());
+    }
+
+    /** Thư mục con thường (không {@code systemKey}) — ungroup từ chối gốc và thư mục hệ thống TRƯỚC cổng. */
+    private ReviewFolder newChildFolder(Tenant t, ReviewFolder parent) {
+        String name = "c_" + UUID.randomUUID();
+        return folderRepository.saveAndFlush(ReviewFolder.builder().workspaceId(t.ws()).parentId(parent.getId()).name(name)
+                .path(parent.getPath() + "/" + name).depth(parent.getDepth() + 1).createdById(t.owner.getId()).build());
+    }
+
+    private ReviewComment newStaffComment(Tenant t, ReviewVersion version) {
+        return commentRepository.saveAndFlush(ReviewComment.builder().versionId(version.getId()).body("c")
+                .authorId(t.owner.getId()).build());
+    }
+
+    private ShareLink newReviewShareLink(Tenant t) {
+        return reviewShareLinkRepository.saveAndFlush(ShareLink.builder().slug("rp-" + UUID.randomUUID()).workspaceId(t.ws())
+                .createdById(t.owner.getId()).build());
     }
 
     /** Một asset + version đã nằm trong thùng rác cùng một mẻ (deleteBatchId). */

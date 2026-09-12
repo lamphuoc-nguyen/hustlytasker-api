@@ -1,7 +1,10 @@
 package xyz.hustlytasker.review.repository;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -271,6 +274,26 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     List<ReviewVersion> findByWorkspaceIdAndAssetIdAndDeletedAtIsNullOrderByVersionNumberDesc(
             String workspaceId, String assetId);
 
+    /**
+     * {@code GET /tasks/{taskId}/review-asset} — version SỐNG tạo gần nhất trên MỌI asset sống của task (caller truyền
+     * {@code Limit.of(1)}).
+     *
+     * <p>Chọn theo version chứ KHÔNG "asset tạo gần nhất rồi version cao nhất của nó" (cách cũ, sửa 2026-09-12): một lượt
+     * upload bỏ dở trên file mới (đóng tab ⇒ nằm {@code UPLOADING} tới khi janitor F1 dọn, tới ~25h) che mất video vừa nộp
+     * xong nếu video đó thành version mới của một asset CŨ hơn cùng tên — thẻ Review video kẹt "Uploading…".
+     */
+    @Query("""
+            SELECT v FROM ReviewVersion v
+            WHERE v.workspaceId = :workspaceId AND v.deletedAt IS NULL
+              AND EXISTS (SELECT 1 FROM ReviewAsset a
+                          WHERE a.id = v.assetId AND a.workspaceId = :workspaceId
+                            AND a.taskId = :taskId AND a.deletedAt IS NULL)
+            ORDER BY v.createdAt DESC, v.id DESC
+            """)
+    List<ReviewVersion> findLatestLiveForTask(@Param("workspaceId") String workspaceId,
+                                              @Param("taskId") String taskId,
+                                              Limit limit);
+
     /** Janitor F2 (edge7): version kẹt ở UPLOADED quá lâu vì không ai gọi được driveCompletion. */
     @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
     List<ReviewVersion> findByPipelineStatusAndUpdatedAtBefore(ReviewPipelineStatus status, LocalDateTime before);
@@ -322,6 +345,58 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
             "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id)")
     long countPurgeCandidatesHeldByHeadGuard(@Param("cutoff") LocalDateTime cutoff);
+
+    // ── RV Giai đoạn H1 · purge đếm tham chiếu (RV-10) + kiểm lại dưới khoá (RV-26) ─────────────────────
+
+    /** H1 — khoá hàng version trước khi kiểm lại rồi xoá. Khuôn {@code ReviewAssetRepository.findAndLockById}. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT v FROM ReviewVersion v WHERE v.id = :id")
+    Optional<ReviewVersion> findAndLockById(@Param("id") String id);
+
+    /** H1 — vế head-guard của {@link #findPurgeCandidates}, kiểm lại cho đúng một hàng dưới khoá. */
+    @Query("SELECT CASE WHEN count(a) > 0 THEN true ELSE false END FROM ReviewAsset a WHERE a.currentVersionId = :versionId")
+    boolean isHeadOfAnyAsset(@Param("versionId") String versionId);
+
+    /**
+     * H1 — số hàng version KHÁC (sống hay trong thùng rác) còn trỏ tới cùng object R2. Từ copy H6, bản copy mang nguyên
+     * {@code r2Key} của nguồn ({@code reviews/{ws}/{asset}/{version}/…} — id của NGUỒN), nên không suy được chủ sở hữu từ
+     * key hay từ workspace.
+     */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    long countByR2KeyAndIdNot(String r2Key, String id);
+
+    /** H1 — như {@link #countByR2KeyAndIdNot}, cho thumbnail. */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    long countByThumbnailKeyAndIdNot(String thumbnailKey, String id);
+
+    /** H1 — như {@link #countByR2KeyAndIdNot}, cho Mux: bản copy chung {@code muxPlaybackId}, {@code muxAssetId} null. */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    long countByMuxPlaybackIdAndIdNot(String muxPlaybackId, String id);
+
+    /** H1 — người nhận {@code muxAssetId} khi hàng đang giữ nó bị purge: hàng cũ nhất cùng playback chưa giữ id nào. */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    Optional<ReviewVersion> findFirstByMuxPlaybackIdAndMuxAssetIdIsNullOrderByCreatedAtAscIdAsc(String muxPlaybackId);
+
+    /**
+     * H1 — chuyển {@code muxAssetId} sang hàng còn sống. Webhook Mux khớp version theo cột này
+     * ({@link #findByMuxAssetId}), và nó UNIQUE (V1:3189) ⇒ caller phải xoá + flush hàng cũ TRƯỚC.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE ReviewVersion v SET v.muxAssetId = :muxAssetId WHERE v.id = :id AND v.muxAssetId IS NULL")
+    int handOverMuxAsset(@Param("id") String id, @Param("muxAssetId") String muxAssetId);
+
+    /** H1 — dry-run: trong các ứng viên, bao nhiêu hàng còn hàng khác cùng {@code r2Key} (object sẽ được giữ lại). */
+    @CrossWorkspaceQuery("Cron purge quét toàn hệ thống — không có workspace nào để scope theo")
+    @Query("SELECT count(v) FROM ReviewVersion v WHERE v.id IN :ids AND v.r2Key IS NOT NULL " +
+            "AND EXISTS (SELECT 1 FROM ReviewVersion o WHERE o.r2Key = v.r2Key AND o.id <> v.id)")
+    long countSharingR2KeyAmong(@Param("ids") Collection<String> ids);
+
+    /** H1 — dry-run: như {@link #countSharingR2KeyAmong}, theo {@code muxPlaybackId}. */
+    @CrossWorkspaceQuery("Cron purge quét toàn hệ thống — không có workspace nào để scope theo")
+    @Query("SELECT count(v) FROM ReviewVersion v WHERE v.id IN :ids AND v.muxPlaybackId IS NOT NULL " +
+            "AND EXISTS (SELECT 1 FROM ReviewVersion o WHERE o.muxPlaybackId = v.muxPlaybackId AND o.id <> v.id)")
+    long countSharingMuxPlaybackAmong(@Param("ids") Collection<String> ids);
 
     // ── P6 Giai đoạn E · deleteItems ──────────────────────────────────────────────────────────────
 
@@ -417,4 +492,64 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     /** F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row. */
     @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
     long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    // ── RV Giai đoạn H4 · version trong thùng rác + luật head ─────────────────────────────────────────
+
+    /**
+     * H4 deleteItems — {@code [id, assetId]} của các version được chọn, lọc workspace. Projection chứ không entity: entity nạp
+     * TRƯỚC khoá hàng asset nằm lại persistence context, và câu đọc sau khoá trả lại đúng bản cũ đó ({@code pipelineStatus}
+     * trước khi upload kịp đổi) — kiểm {@code 1330} sẽ đọc sai.
+     */
+    @Query("SELECT v.id, v.assetId FROM ReviewVersion v WHERE v.workspaceId = :workspaceId AND v.id IN :ids")
+    List<Object[]> findAssetIdsByWorkspaceIdAndIdIn(@Param("workspaceId") String workspaceId,
+                                                    @Param("ids") Collection<String> ids);
+
+    /**
+     * H5 gộp — MỌI version của asset, kể cả trong thùng rác, số tăng dần. Gộp phải dời hết: {@code ReviewVersion_assetId_fkey}
+     * là CASCADE, sót một hàng là nó bị xoá cùng asset nguồn.
+     */
+    List<ReviewVersion> findByWorkspaceIdAndAssetIdOrderByVersionNumberAsc(String workspaceId, String assetId);
+
+    /** H5 — dời một version sang asset khác với số mới (tách giữ số, gộp đánh số tiếp sau số lớn nhất của đích). */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE ReviewVersion v SET v.assetId = :assetId, v.versionNumber = :versionNumber WHERE v.id = :id")
+    int moveToAsset(@Param("id") String id, @Param("assetId") String assetId, @Param("versionNumber") int versionNumber);
+
+    /** H4 restoreItems — version được chọn (sống hoặc trong thùng rác), lọc workspace. */
+    List<ReviewVersion> findByWorkspaceIdAndIdIn(String workspaceId, Collection<String> ids);
+
+    /** H quy ước 2 — ứng viên head: version SỐNG, READY, số lớn nhất. */
+    Optional<ReviewVersion> findFirstByWorkspaceIdAndAssetIdAndPipelineStatusAndDeletedAtIsNullOrderByVersionNumberDesc(
+            String workspaceId, String assetId, ReviewPipelineStatus pipelineStatus);
+
+    /** H quy ước 2 — số của head cũ (bất biến sau khi tạo, nên đọc scalar là đủ). */
+    @Query("SELECT v.versionNumber FROM ReviewVersion v WHERE v.id = :id")
+    Integer findVersionNumber(@Param("id") String id);
+
+    /**
+     * H4 listTrash — trang đầu phía version: chỉ version xoá LẺ, tức asset của nó còn sống. Version nằm trong asset đã xoá đi
+     * theo mục ASSET (khôi phục asset là khôi phục chúng). Khuôn {@code ReviewAssetRepository.findTrashFirstPage}.
+     */
+    @Query("""
+            SELECT v FROM ReviewVersion v
+            WHERE v.workspaceId = :workspaceId AND v.deletedAt IS NOT NULL
+              AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.id = v.assetId AND a.deletedAt IS NULL)
+            ORDER BY v.deletedAt DESC, v.id DESC
+            """)
+    List<ReviewVersion> findTrashFirstPage(@Param("workspaceId") String workspaceId, Limit limit);
+
+    /** H4 listTrash — trang sau, keyset theo con trỏ chung của ba nguồn. */
+    @Query("""
+            SELECT v FROM ReviewVersion v
+            WHERE v.workspaceId = :workspaceId AND v.deletedAt IS NOT NULL
+              AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.id = v.assetId AND a.deletedAt IS NULL)
+              AND (v.deletedAt < :cursorDeletedAt
+                   OR (v.deletedAt = :cursorDeletedAt AND v.id < :cursorId))
+            ORDER BY v.deletedAt DESC, v.id DESC
+            """)
+    List<ReviewVersion> findTrashAfter(@Param("workspaceId") String workspaceId,
+                                       @Param("cursorDeletedAt") LocalDateTime cursorDeletedAt,
+                                       @Param("cursorId") String cursorId,
+                                       Limit limit);
 }

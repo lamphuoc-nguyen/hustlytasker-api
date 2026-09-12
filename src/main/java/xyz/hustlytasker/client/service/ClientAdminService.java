@@ -102,4 +102,11 @@ public interface ClientAdminService {
      * của {@code crm.ClientService} TRƯỚC khi gọi.
      */
     void renameClient(Integer clientId, String newName);
+
+    /**
+     * Portal requests switch — writes {@code acceptsRequests} for one client, {@code updatedAt} stamped as
+     * {@code LocalDateTime.now()}. Same "pure write gate" boundary as {@link #renameClient}: access and
+     * ACTIVE checks are {@code crm.ClientService}'s job before calling.
+     */
+    void setAcceptsRequests(Integer clientId, boolean acceptsRequests);
 }

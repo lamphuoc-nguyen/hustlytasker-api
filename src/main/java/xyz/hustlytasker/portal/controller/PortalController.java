@@ -37,6 +37,7 @@ import xyz.hustlytasker.portal.dto.response.PortalDocumentLink;
 import xyz.hustlytasker.portal.dto.response.PortalDocumentResponse;
 import xyz.hustlytasker.portal.dto.response.PortalNotifySubscriptionResponse;
 import xyz.hustlytasker.portal.dto.response.PortalRatingResponse;
+import xyz.hustlytasker.portal.dto.response.PortalRequestSummaryResponse;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
 import xyz.hustlytasker.portal.dto.response.PortalUnsubscribePreviewResponse;
 import xyz.hustlytasker.portal.dto.response.UnlockPortalResponse;
@@ -305,6 +306,22 @@ public class PortalController {
         }
         ratingService.submitRating(scope, taskId, request);
         return ResponseEntity.ok(ApiResponse.success(PortalRatingResponse.builder().success(true).build()));
+    }
+
+    @GetMapping("/api/v1/portal/share/{token}/requests")
+    @Operation(summary = "Khách xem lại yêu cầu công việc đã gửi trong phạm vi link — mới nhất trước, tối đa 100, kèm trạng thái "
+            + "NEW/REVIEWING/ACCEPTED/REJECTED, ghi chú từ chối và taskId khi đã được duyệt.")
+    public ResponseEntity<ApiResponse<List<PortalRequestSummaryResponse>>> listClientRequests(
+            @PathVariable String token,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        String ip = IpUtil.extractClientIp(httpRequest);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
+        if (!rateLimitService.isPortalRequestListAllowed(ip)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(clientTaskRequestService.listRequests(scope)));
     }
 
     @PostMapping("/api/v1/portal/share/{token}/requests")

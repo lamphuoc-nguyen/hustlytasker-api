@@ -53,8 +53,32 @@ import java.util.List;
 @Builder
 public record PortalSnapshotResponse(
         List<PortalTask> tasks,
-        List<PortalInvoice> invoices
+        List<PortalInvoice> invoices,
+        /** msg#39 "period" picker of the new-request wizard — the link's ACTIVE workspaces, newest first. */
+        List<PortalPeriod> periods,
+        /** msg#39 "brand" picker — the link's own client first (parentId null), then its sub-clients. */
+        List<PortalBrand> brands
 ) {
+
+    /**
+     * A workspace a new request can be filed under. Name only — no cycle, member or marketplace fields: the
+     * client picks a label, and {@code workspaceId} is all {@code submitClientRequest} takes.
+     */
+    @Builder
+    public record PortalPeriod(
+            String id,
+            String name
+    ) {
+    }
+
+    /** A brand a request can be for: the link's client or one of its sub-clients. CRM-only fields stay out. */
+    @Builder
+    public record PortalBrand(
+            Integer id,
+            String name,
+            Integer parentId
+    ) {
+    }
 
     @Builder
     public record PortalTask(

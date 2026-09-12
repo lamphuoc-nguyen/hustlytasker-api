@@ -37,6 +37,7 @@ import xyz.hustlytasker.review.scheduler.ReviewTrashPurgeJanitor;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService.PurgeMode;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService.PurgeReport;
+import xyz.hustlytasker.review.service.impl.ReviewTrashPurgeWorker;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -57,6 +58,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 
@@ -114,6 +116,7 @@ class ReviewTrashPurgeIntegrationTest {
 
     @Autowired private ReviewTrashPurgeService purgeService;
     @Autowired private ReviewTrashPurgeJanitor janitor;
+    @Autowired private ReviewTrashPurgeWorker worker;
     @Autowired private ReviewVersionRepository versionRepository;
     @Autowired private ReviewAssetRepository assetRepository;
     @Autowired private ReviewFolderRepository folderRepository;
@@ -337,6 +340,98 @@ class ReviewTrashPurgeIntegrationTest {
                 "dọn sạch thì KHÔNG được đánh orphanedFromPurge — cờ đó chỉ dành cho lúc hỏng");
     }
 
+    // ================================================================ RV H1 — media dùng chung (RV-10)
+
+    /**
+     * Bản copy (RV H6) dùng chung object R2 và playback Mux với nguồn. Purge bản gốc mà xoá media thì bản copy còn
+     * sống thành "hàng trỏ tới media đã mất" — đúng chiều hỏng D9.1 cấm, và hệ cũ làm y như vậy.
+     */
+    @Test
+    void purgingTheOriginalWhileACopyStillSharesItsMediaKeepsTheMediaAndHandsTheMuxAssetToTheCopy() {
+        Fixture f = newPurgeableVersion();
+        String copyVersionId = newSharedCopy(f, null);
+
+        PurgeReport report = purgeService.purgeExpiredTrash(PurgeMode.EXECUTE);
+
+        assertEquals(1, report.deleted());
+        assertEquals(1, report.sharedR2Kept());
+        assertEquals(1, report.sharedMuxKept());
+        assertFalse(versionRepository.findById(f.versionId()).isPresent(), "bản gốc vẫn bị xoá cứng");
+        assertTrue(fakeR2Storage.exists(f.r2Key()), "object R2 còn bản copy dùng — không được xoá");
+        assertTrue(fakeR2Storage.exists(f.thumbnailKey()), "thumbnail còn bản copy dùng — không được xoá");
+        assertTrue(fakeMuxService.hasAsset(f.muxAssetId()), "Mux asset còn bản copy phát — không được xoá");
+        assertEquals(f.muxAssetId(), versionRepository.findById(copyVersionId).orElseThrow().getMuxAssetId(),
+                "bản copy phải nhận muxAssetId — webhook Mux khớp version theo cột này");
+        assertFalse(assetRepository.findById(f.assetId()).orElseThrow().getOrphanedFromPurge(),
+                "giữ media dùng chung là đường đúng, không phải dọn hỏng");
+    }
+
+    /** Tham chiếu cuối đi thì media đi theo — dù hàng nào đang giữ {@code muxAssetId} lúc đó. */
+    @Test
+    void purgingTheLastReferenceToSharedMediaDeletesIt() {
+        Fixture f = newPurgeableVersion();
+        newSharedCopy(f, LONG_AGO);
+
+        PurgeReport report = purgeService.purgeExpiredTrash(PurgeMode.EXECUTE);
+
+        assertEquals(2, report.deleted());
+        assertEquals(1, report.sharedR2Kept(), "hàng xoá trước giữ media, hàng xoá sau là tham chiếu cuối");
+        assertEquals(0, report.externalCleanupFailures());
+        assertFalse(fakeR2Storage.exists(f.r2Key()), "không còn ai dùng — object R2 phải được xoá");
+        assertFalse(fakeR2Storage.exists(f.thumbnailKey()), "thumbnail cũng vậy");
+        assertFalse(fakeMuxService.hasAsset(f.muxAssetId()), "Mux asset cũng vậy");
+    }
+
+    @Test
+    void theDryRunReportsSharedMediaItWouldKeepAndTouchesNothing() {
+        Fixture f = newPurgeableVersion();
+        String copyVersionId = newSharedCopy(f, null);
+
+        PurgeReport report = purgeService.purgeExpiredTrash(PurgeMode.DRY_RUN);
+
+        assertEquals(1, report.sharedR2Kept());
+        assertEquals(1, report.sharedMuxKept());
+        assertEquals(0, report.skippedRaced());
+        assertTrue(versionRepository.findById(f.versionId()).isPresent());
+        assertNull(versionRepository.findById(copyVersionId).orElseThrow().getMuxAssetId(),
+                "dry-run không được chuyển muxAssetId");
+    }
+
+    // ================================================================ RV H1 — kiểm lại dưới khoá (RV-26)
+
+    /**
+     * Lượt quét chạy NGOÀI transaction xoá. Gọi thẳng worker với một hàng đã được khôi phục — đúng trạng thái worker
+     * thấy khi một lượt P6 restore commit giữa lúc quét và lúc xoá. Không kiểm lại thì hàng người dùng vừa chọn giữ
+     * lại bị xoá cứng, kèm bình luận của nó.
+     */
+    @Test
+    void aVersionRestoredAfterTheScanIsNotDeleted() {
+        Fixture f = newPurgeableVersion();
+        ReviewVersion restored = versionRepository.findById(f.versionId()).orElseThrow();
+        restored.setDeletedAt(null);
+        versionRepository.saveAndFlush(restored);
+        em.clear();
+
+        assertNull(worker.deleteOne(f.versionId(), NOW.minusDays(TRASH_RETENTION_DAYS)));
+
+        assertTrue(versionRepository.findById(f.versionId()).isPresent(), "hàng vừa khôi phục phải còn");
+        assertTrue(commentRepository.findById(f.commentId()).isPresent(), "bình luận của nó cũng vậy");
+        assertTrue(fakeMuxService.hasAsset(f.muxAssetId()), "media không bị dọn");
+    }
+
+    /** Head-guard của lượt quét cũng phải được kiểm lại: không thì {@code ON DELETE SET NULL} âm thầm xoá head. */
+    @Test
+    void aVersionThatBecameHeadAfterTheScanIsNotDeleted() {
+        Fixture f = newPurgeableVersion();
+        assetRepository.setCurrentVersion(f.assetId(), f.versionId());
+        em.clear();
+
+        assertNull(worker.deleteOne(f.versionId(), NOW.minusDays(TRASH_RETENTION_DAYS)));
+
+        assertEquals(f.versionId(), assetRepository.findById(f.assetId()).orElseThrow().getCurrentVersionId(),
+                "con trỏ head phải nguyên vẹn");
+    }
+
     // ================================================================ hạ tầng test
 
     private Fixture newPurgeableVersion() {
@@ -371,6 +466,7 @@ class ReviewTrashPurgeIntegrationTest {
                 .createdById(owner.getId()).build());
 
         String muxAssetId = fakeMuxService.createAssetFromUrl("https://example.invalid/" + suffix, suffix);
+        String muxPlaybackId = "pb-" + suffix;
         String r2Key = "orig/" + suffix + ".mp4";
         String thumbnailKey = "thumb/" + suffix + ".jpg";
         fakeR2Storage.putForTest(r2Key, "video-bytes", "video/mp4");
@@ -381,7 +477,7 @@ class ReviewTrashPurgeIntegrationTest {
                 .fileName("v1.mp4").mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4")
                 .sizeBytes(1024L).pipelineStatus(ReviewPipelineStatus.READY)
                 .reviewState(ReviewState.AWAITING_REVIEW).uploaderId(owner.getId())
-                .muxAssetId(muxAssetId).r2Key(r2Key).thumbnailKey(thumbnailKey)
+                .muxAssetId(muxAssetId).muxPlaybackId(muxPlaybackId).r2Key(r2Key).thumbnailKey(thumbnailKey)
                 .deletedAt(deletedAt).build());
 
         ShareLink shareLink = shareLinkRepository.saveAndFlush(ShareLink.builder()
@@ -407,13 +503,33 @@ class ReviewTrashPurgeIntegrationTest {
                 .shareLinkId(shareLink.getId()).unsubscribeToken(UUID.randomUUID().toString()).build());
 
         em.clear();
-        return new Fixture(folder.getId(), asset.getId(), version.getId(), comment.getId(),
-                item.getId(), subscription.getId(), muxAssetId, r2Key, thumbnailKey);
+        return new Fixture(workspace.getId(), owner.getId(), folder.getId(), asset.getId(), version.getId(),
+                comment.getId(), item.getId(), subscription.getId(), muxAssetId, muxPlaybackId, r2Key, thumbnailKey);
     }
 
-    private record Fixture(String folderId, String assetId, String versionId, String commentId,
-                           String shareLinkItemId, String guestSubscriptionId,
-                           String muxAssetId, String r2Key, String thumbnailKey) {
+    private record Fixture(String workspaceId, String ownerId, String folderId, String assetId, String versionId,
+                           String commentId, String shareLinkItemId, String guestSubscriptionId,
+                           String muxAssetId, String muxPlaybackId, String r2Key, String thumbnailKey) {
+    }
+
+    /**
+     * Bản copy đúng khuôn RV H6: asset riêng cùng thư mục, version chung {@code r2Key}/{@code thumbnailKey}/
+     * {@code muxPlaybackId} với nguồn, {@code muxAssetId} null (cột UNIQUE). Không là head của asset nào.
+     */
+    private String newSharedCopy(Fixture source, LocalDateTime deletedAt) {
+        ReviewAsset copyAsset = assetRepository.saveAndFlush(ReviewAsset.builder()
+                .folderId(source.folderId()).workspaceId(source.workspaceId())
+                .name("Copy_" + UUID.randomUUID()).mediaKind(ReviewMediaKind.VIDEO)
+                .createdById(source.ownerId()).build());
+        ReviewVersion copy = versionRepository.saveAndFlush(ReviewVersion.builder()
+                .assetId(copyAsset.getId()).versionNumber(1).workspaceId(source.workspaceId())
+                .fileName("v1.mp4").mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4")
+                .sizeBytes(1024L).pipelineStatus(ReviewPipelineStatus.READY)
+                .reviewState(ReviewState.AWAITING_REVIEW).uploaderId(source.ownerId())
+                .r2Key(source.r2Key()).thumbnailKey(source.thumbnailKey()).muxPlaybackId(source.muxPlaybackId())
+                .deletedAt(deletedAt).build());
+        em.clear();
+        return copy.getId();
     }
 
     private void freezeAt(LocalDateTime utcMoment) {

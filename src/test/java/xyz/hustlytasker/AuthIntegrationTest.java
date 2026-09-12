@@ -4,6 +4,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpEntity;
@@ -57,6 +61,28 @@ public class AuthIntegrationTest {
         // Just verify context starts up successfully with DB + Redis
     }
 
+    /**
+     * Endpoint ném lỗi chỉ tồn tại trong test này. Endpoint tạm {@code /test-500} cũ trong WebAuthController đã bị gỡ
+     * (a779d4e); từ đó test chỉ "xanh" nhờ route không tồn tại rơi xuống backstop 500. Khi GlobalExceptionHandler
+     * trả 404 cho NoResourceFoundException thì test vỡ — nên test phải tự mang endpoint của mình.
+     * Nằm dưới {@code /api/auth/**} (permitAll) để không cần token.
+     */
+    @TestConfiguration
+    static class ThrowingEndpointConfig {
+        @Bean
+        ThrowingController throwingController() {
+            return new ThrowingController();
+        }
+    }
+
+    @RestController
+    static class ThrowingController {
+        @GetMapping("/api/auth/test-500")
+        ResponseEntity<Void> test500() {
+            throw new RuntimeException("Cố tình gây lỗi để test 500 Exception Handler");
+        }
+    }
+
     @Test
     void testGlobalExceptionHandler500() {
         String url = "http://localhost:" + port + "/api/auth/test-500";
@@ -69,6 +95,19 @@ public class AuthIntegrationTest {
             assertTrue(body.contains("\"traceId\":"));
             assertFalse(body.contains("Cố tình gây lỗi"));
             assertFalse(body.contains("Exception"));
+        }
+    }
+
+    @Test
+    void testUnknownRouteReturns404NotBackstop500() {
+        String url = "http://localhost:" + port + "/api/auth/no-such-route";
+        try {
+            restTemplate.getForEntity(url, String.class);
+            fail("Expected HttpClientErrorException.NotFound");
+        } catch (HttpClientErrorException.NotFound ex) {
+            String body = ex.getResponseBodyAsString();
+            assertTrue(body.contains("\"code\":404"));
+            assertFalse(body.contains("\"traceId\":"));
         }
     }
 

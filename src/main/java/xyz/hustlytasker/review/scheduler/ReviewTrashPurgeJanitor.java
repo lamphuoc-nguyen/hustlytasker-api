@@ -14,8 +14,8 @@ import xyz.hustlytasker.review.service.ReviewTrashPurgeService;
  * không đọc cấu hình, và {@code app.review.purge} <b>cố ý không có khoá nào</b> bật xoá thật. Đổi hằng
  * này thành {@code EXECUTE} là hành động phá huỷ nhất mà một dòng code trong dự án này có thể làm:
  * xoá vĩnh viễn trên <b>ba hệ thống</b> (DB + Mux + R2), với cascade sang {@code ReviewComment} —
- * <b>lịch sử bình luận của khách hàng</b> — {@code ShareLinkItem} và {@code GuestSubscription}, ba bảng
- * class diagram không vẽ.
+ * <b>lịch sử bình luận của khách hàng</b>, bảng class diagram không vẽ. ({@code ShareLinkItem}/
+ * {@code GuestSubscription} treo vào asset chứ không vào version nên không bị cuốn theo — sửa ở RV H1.)
  *
  * <p>Việc bật đó có mục riêng, trigger riêng: {@code OPEN_ITEMS.md} <b>H16</b>. Điều kiện ghi ở đó là
  * "sau khi log dry-run đã cho số thật qua vài lượt", không phải "khi thấy tiện". Và
