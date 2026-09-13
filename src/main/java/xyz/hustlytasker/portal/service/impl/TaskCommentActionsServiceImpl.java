@@ -34,6 +34,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -78,6 +79,7 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
     private final NotificationRepository notificationRepository;
     private final RateLimitService rateLimitService;
     private final Clock clock;
+    private final EntitlementsService entitlementsService;
 
     @Override
     @Transactional(readOnly = true)
@@ -112,7 +114,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
     public StaffCommentResponse create(String userId, String taskId, CreateTaskCommentRequest request) {
         checkRateLimit(userId);
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
-        taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): comment task phía nhân viên (tạo/sửa/xoá/reaction/giao/đóng/mở) là đường GHI chưa
+        // qua khoá ghi theo gói — comment review (ReviewCommentServiceImpl) đã gate từ F17 F, còn đây thì chưa.
+        entitlementsService.assertWriteAllowed(taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId()).getProfileId());
 
         String body = PortalTextSanitizer.sanitizeClientText(request.getBody());
         if (body == null) {
@@ -149,7 +153,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         checkRateLimit(userId);
         TaskComment comment = loadLiveComment(commentId);
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, comment.getTaskId(), WorkspaceRole.MEMBER);
-        taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): comment task phía nhân viên (tạo/sửa/xoá/reaction/giao/đóng/mở) là đường GHI chưa
+        // qua khoá ghi theo gói — comment review (ReviewCommentServiceImpl) đã gate từ F17 F, còn đây thì chưa.
+        entitlementsService.assertWriteAllowed(taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId()).getProfileId());
 
         if (!userId.equals(comment.getAuthorUserId())) {
             throw new AppException(ErrorCode.TASK_ACCESS_DENIED);
@@ -175,7 +181,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         checkRateLimit(userId);
         TaskComment comment = loadLiveComment(commentId);
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, comment.getTaskId(), WorkspaceRole.MEMBER);
-        taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): comment task phía nhân viên (tạo/sửa/xoá/reaction/giao/đóng/mở) là đường GHI chưa
+        // qua khoá ghi theo gói — comment review (ReviewCommentServiceImpl) đã gate từ F17 F, còn đây thì chưa.
+        entitlementsService.assertWriteAllowed(taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId()).getProfileId());
 
         boolean isAuthor = userId.equals(comment.getAuthorUserId());
         if (!isAuthor && !ctx.isAdmin()) {
@@ -195,7 +203,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         checkRateLimit(userId);
         TaskComment comment = loadLiveComment(commentId);
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, comment.getTaskId(), WorkspaceRole.MEMBER);
-        taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): comment task phía nhân viên (tạo/sửa/xoá/reaction/giao/đóng/mở) là đường GHI chưa
+        // qua khoá ghi theo gói — comment review (ReviewCommentServiceImpl) đã gate từ F17 F, còn đây thì chưa.
+        entitlementsService.assertWriteAllowed(taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId()).getProfileId());
 
         boolean added = reactionRepository.findByCommentIdAndUserIdAndEmoji(commentId, userId, emoji)
                 .map(existing -> {
@@ -224,7 +234,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         checkRateLimit(userId);
         TaskComment comment = loadLiveComment(commentId);
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, comment.getTaskId(), WorkspaceRole.MEMBER);
-        taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): comment task phía nhân viên (tạo/sửa/xoá/reaction/giao/đóng/mở) là đường GHI chưa
+        // qua khoá ghi theo gói — comment review (ReviewCommentServiceImpl) đã gate từ F17 F, còn đây thì chưa.
+        entitlementsService.assertWriteAllowed(taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId()).getProfileId());
 
         if (assigneeUserId == null) {
             // Hai cạnh "bỏ giao việc" ở §4 gộp làm một: xoá cả nhóm resolve luôn an toàn ngay cả khi
@@ -263,7 +275,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         checkRateLimit(userId);
         TaskComment comment = loadLiveComment(commentId);
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, comment.getTaskId(), WorkspaceRole.MEMBER);
-        taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): comment task phía nhân viên (tạo/sửa/xoá/reaction/giao/đóng/mở) là đường GHI chưa
+        // qua khoá ghi theo gói — comment review (ReviewCommentServiceImpl) đã gate từ F17 F, còn đây thì chưa.
+        entitlementsService.assertWriteAllowed(taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId()).getProfileId());
 
         if (comment.getActionAssignedToId() == null) {
             throw new AppException(ErrorCode.PORTAL_TASK_COMMENT_ACTION_NOT_OPEN);
@@ -290,7 +304,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         checkRateLimit(userId);
         TaskComment comment = loadLiveComment(commentId);
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, comment.getTaskId(), WorkspaceRole.MEMBER);
-        taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): comment task phía nhân viên (tạo/sửa/xoá/reaction/giao/đóng/mở) là đường GHI chưa
+        // qua khoá ghi theo gói — comment review (ReviewCommentServiceImpl) đã gate từ F17 F, còn đây thì chưa.
+        entitlementsService.assertWriteAllowed(taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId()).getProfileId());
 
         if (comment.getActionResolvedAt() == null) {
             throw new AppException(ErrorCode.PORTAL_TASK_COMMENT_ACTION_NOT_RESOLVED);
@@ -309,6 +325,7 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
     @Transactional
     public void markRead(String userId, String taskId) {
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
+        // markRead: sổ "đã đọc" của chính người dùng — không gate theo gói (cùng lý lẽ user settings ở bảng rule × path).
         taskAccessGuard.loadActiveWorkspace(ctx.task().getWorkspaceId());
 
         TaskCommentReadState state = readStateRepository.findByUserIdAndTaskId(userId, taskId)

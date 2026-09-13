@@ -524,7 +524,8 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                                 "taskId", task.getId(),
                                 "fileName", fileName,
                                 "mimeType", "video/mp4",
-                                "sizeBytes", 1024L))))
+                                // AF A1.1: complete so kích thước thật với số khai — khai đúng số byte sẽ PUT lên R2 giả.
+                                "sizeBytes", (long) mp4Bytes().length))))
                 .andExpect(status().isCreated())
                 .andReturn();
         JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");
@@ -557,7 +558,8 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                                 "taskId", task.getId(),
                                 "fileName", fileName,
                                 "mimeType", "image/png",
-                                "sizeBytes", 512L))))
+                                // AF A1.1: complete so kích thước thật với số khai — khai đúng số byte sẽ PUT lên R2 giả.
+                                "sizeBytes", (long) pngBytes().length))))
                 .andExpect(status().isCreated())
                 .andReturn();
         JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");

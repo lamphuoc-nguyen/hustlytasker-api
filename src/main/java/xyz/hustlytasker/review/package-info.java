@@ -40,6 +40,9 @@
                 "auth::service",
                 // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
                 "billing::service",
+                // AF C2 (2026-09-13, N45 (2)): MediaService.renderPreview — preview ảnh dùng CHUNG semaphore ImageMagick với avatar/logo
+                // (RAM là một). `media` chỉ phụ thuộc `common::exception` nên cạnh này không đóng vòng nào.
+                "media::service",
                 // F17 D5 (2026-09-09): sổ cái webhook nay thuộc module `webhook`; `review` đọc/ghi qua hai
                 // NamedInterface này y hệt trước, chỉ đổi package import.
                 "webhook::entity",

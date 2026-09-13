@@ -64,6 +64,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -360,10 +361,19 @@ class ReviewCommentIntegrationTest {
         String commentId = dataOf(created).path("id").asString();
         assertEquals(commentId, attachmentRepository.findById(attachmentId).orElseThrow().getCommentId());
 
+        // AF A1.4 (D-AF-2, OPEN_ITEMS N43 (1)): claim copy server-side sang key cuối rồi xoá key staging — vé PUT còn
+        // hạn (1 giờ) không còn chạm được bản đang phục vụ. Trước bản vá, PUT lại lên cùng key là tráo ảnh mọi người đang xem.
+        String servedKey = attachmentRepository.findById(attachmentId).orElseThrow().getR2Key();
+        assertNotEquals(key, servedKey, "key phục vụ phải khác key mà vé PUT trỏ vào");
+        assertTrue(fakeR2Storage.exists(servedKey));
+        assertFalse(fakeR2Storage.exists(key), "key staging phải bị xoá — không để lại bản thứ hai tính tiền");
+        fakeR2Storage.putForTest(key, pngOf(9999), "image/png");
+        assertEquals(2048, fakeR2Storage.headObject(servedKey).orElseThrow().sizeBytes(), "PUT lại lên key cũ không đổi bản phục vụ");
+
         mockMvc.perform(get("/api/v1/review/comment-attachments/" + attachmentId + "/raw")
                         .header("Authorization", bearerFor(s.admin())))
                 .andExpect(status().isFound())
-                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString(key)));
+                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString(servedKey)));
 
         // Q-RV-8: gắn lần hai ⇒ 1300 và không có comment nửa chừng nào được tạo.
         int before = reload(s.version()).getCommentCount();
@@ -438,7 +448,9 @@ class ReviewCommentIntegrationTest {
         fakeR2Storage.putForTest(claimedKey, pngOf(64), "image/png");
         postComment(s.version(), s.editor(), Map.of("body", "x", "attachments", List.of(attachmentInput(claimed, "keep.png", "image/png"))))
                 .andExpect(status().isCreated());
-        // Object đã gắn nhưng CŨ: phải giữ.
+        // Object đã gắn nhưng CŨ: phải giữ — cả key cuối (AF A1.4) lẫn một key staging còn sót cùng attachmentId.
+        String servedKey = attachmentRepository.findById(claimed).orElseThrow().getR2Key();
+        fakeR2Storage.putForTest(servedKey, pngOf(64), "image/png", old);
         fakeR2Storage.putForTest(claimedKey, pngOf(64), "image/png", old);
 
         String orphanOldKey = attachmentKey(s, s.editor(), UUID.randomUUID().toString(), "orphan.png");
@@ -451,6 +463,7 @@ class ReviewCommentIntegrationTest {
         assertEquals(1, janitor.sweepOrphansNow());
         assertFalse(fakeR2Storage.exists(orphanOldKey));
         assertTrue(fakeR2Storage.exists(claimedKey));
+        assertTrue(fakeR2Storage.exists(servedKey), "key cuối của ảnh đã gắn không bao giờ bị dọn");
         assertTrue(fakeR2Storage.exists(orphanFreshKey));
         assertTrue(fakeR2Storage.exists("review-attach/garbage"));
         assertEquals(0, janitor.sweepOrphansNow(), "lượt hai không còn gì để dọn");

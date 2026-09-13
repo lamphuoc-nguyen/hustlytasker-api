@@ -31,6 +31,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -53,6 +54,8 @@ import static org.mockito.Mockito.*;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TaskMarketplaceServiceImplTest {
 
+    @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
+
     private static final String WORKSPACE_ID = "ws-1";
     private static final String TASK_ID = "task-1";
     private static final String EDITOR_ID = "editor-1";
@@ -74,7 +77,7 @@ class TaskMarketplaceServiceImplTest {
     void setUp() {
         clock = Clock.fixed(FIXED_NOW.atZone(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
         service = new TaskMarketplaceServiceImpl(taskRepository, workspaceMemberRepository, monthlyRankQuery,
-                rateLimitService, taskAccessGuard, taskAdminNotifier, clock);
+                rateLimitService, taskAccessGuard, taskAdminNotifier, clock, entitlementsService);
 
         when(rateLimitService.isTaskClaimAllowed(anyString())).thenReturn(true);
         when(monthlyRankQuery.latestRankFor(anyString(), anyString()))

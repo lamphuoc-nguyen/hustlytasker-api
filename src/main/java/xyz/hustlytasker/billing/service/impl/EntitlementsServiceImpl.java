@@ -19,6 +19,8 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 
 @Service
 @RequiredArgsConstructor
@@ -87,5 +89,26 @@ public class EntitlementsServiceImpl implements EntitlementsService {
             throw new AppException(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN);
         }
         return ent;
+    }
+
+    private static final String STAFF_LOCK_ATTR = EntitlementsServiceImpl.class.getName() + ".staffLocked.";
+
+    /** AF A3 — xem javadoc interface. Memo theo request: một request gọi guard 2–3 lần thì chỉ tính entitlements một lần. */
+    @Override
+    @Transactional(readOnly = true)
+    public void assertStaffAccessAllowed(String profileId) {
+        RequestAttributes attrs = RequestContextHolder.getRequestAttributes();
+        String key = STAFF_LOCK_ATTR + profileId;
+        Boolean locked = attrs == null ? null : (Boolean) attrs.getAttribute(key, RequestAttributes.SCOPE_REQUEST);
+        if (locked == null) {
+            Entitlements ent = getEntitlements(profileId);
+            locked = ent.enforced() && ent.isLocked();
+            if (attrs != null) {
+                attrs.setAttribute(key, locked, RequestAttributes.SCOPE_REQUEST);
+            }
+        }
+        if (locked) {
+            throw new AppException(ErrorCode.BILLING_LOCKED);
+        }
     }
 }

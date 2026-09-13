@@ -9,6 +9,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 /**
  * Guard chung cho mọi endpoint của F06. Tái dùng {@code WorkspaceAccessService.verifyAccess} đã có
@@ -36,6 +37,7 @@ public class ReviewAccessGuard {
 
     private final WorkspaceAccessService workspaceAccessService;
     private final WorkspaceRepository workspaceRepository;
+    private final EntitlementsService entitlementsService;
 
     /** Đường vào theo workspaceId — dùng cho initiate. */
     public Workspace requireActiveWorkspaceAccess(String userId, String workspaceId, WorkspaceRole minRole) {
@@ -54,7 +56,27 @@ public class ReviewAccessGuard {
      */
     public void requireSessionAccess(String userId, String workspaceId) {
         try {
-            workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+            workspaceAccessService.verifyAccessIgnoringLock(userId, workspaceId, WorkspaceRole.MEMBER);
+        } catch (AppException e) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND);
+        }
+        assertStaffAccess(workspaceId);
+    }
+
+    /**
+     * AF C5 (OPEN_ITEMS N45 (3)) — phiên upload thuộc về NGƯỜI up, không phải "mọi thành viên workspace": trước bản vá một MEMBER
+     * complete/abort được upload của đồng nghiệp, và abort xoá object R2 ⇒ phá lượt upload đang chạy. Luồng hệ cũ
+     * ({@code upload-service.ts:405/548/677/728}): người up hoặc workspace ADMIN, ở cả resume, complete, abort, poll.
+     * {@code uploaderId} gán lúc initiate từ phiên đăng nhập và không đường nào ghi lại. Không phải người up cũng không phải
+     * ADMIN ⇒ đúng mã che của {@link #requireSessionAccess} — phân biệt "không phải của bạn" với "không tồn tại" là lộ id thật.
+     */
+    public void requireOwnSessionAccess(String userId, String workspaceId, String uploaderId) {
+        requireSessionAccess(userId, workspaceId);
+        if (userId.equals(uploaderId)) {
+            return;
+        }
+        try {
+            workspaceAccessService.verifyAccessIgnoringLock(userId, workspaceId, WorkspaceRole.ADMIN);
         } catch (AppException e) {
             throw new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND);
         }
@@ -63,10 +85,20 @@ public class ReviewAccessGuard {
     /** Đường vào theo versionId (phát vé xem). Cùng lý lẽ như trên, mã khác vì tài nguyên khác. */
     public void requireVersionAccess(String userId, String workspaceId) {
         try {
-            workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+            workspaceAccessService.verifyAccessIgnoringLock(userId, workspaceId, WorkspaceRole.MEMBER);
         } catch (AppException e) {
             throw new AppException(ErrorCode.REVIEW_ACCESS_DENIED);
         }
+        assertStaffAccess(workspaceId);
+    }
+
+    /**
+     * AF A3 (N44 (4), D-AF-4): hai method trên nuốt MỌI AppException của verifyAccess thành mã "không tồn tại" (che IDOR), nên
+     * khoá LOCKED phải hỏi SAU vòng try — member thật nhận 1271, người ngoài vẫn nhận mã che. Cùng luật bỏ qua khi workspace không
+     * có dòng như WorkspaceAccessServiceImpl.
+     */
+    private void assertStaffAccess(String workspaceId) {
+        workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).ifPresent(entitlementsService::assertStaffAccessAllowed);
     }
 
     /**

@@ -72,6 +72,7 @@ public class WorkspaceController {
 
     @PostMapping("/{workspaceId}/rollover")
     @Operation(summary = "Tạo Workspace tháng kế tiếp từ Workspace nguồn (tên dạng 'Tháng M/YYYY'), yêu cầu tối thiểu ADMIN. " +
+            "Workspace mới nhận mọi OWNER của nguồn, người gọi giữ đúng role nguồn (AF B3/N46). " +
             "Copy Task chưa hoàn tất phụ thuộc F04, hiện tasksCopied luôn = 0.")
     public ResponseEntity<ApiResponse<RolloverResponse>> rollover(
             @PathVariable String workspaceId,

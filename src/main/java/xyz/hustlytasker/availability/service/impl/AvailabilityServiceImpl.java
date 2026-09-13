@@ -19,6 +19,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -34,6 +35,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     private final WorkspaceAccessService workspaceAccessService;
     private final WorkspaceRepository workspaceRepository;
     private final java.time.Clock clock;
+    private final EntitlementsService entitlementsService;
 
     @Override
     @Transactional(readOnly = true)
@@ -89,6 +91,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     @Transactional
     public void saveMyDailyAvailability(String workspaceId, String userId, xyz.hustlytasker.availability.dto.request.SaveDailyAvailabilityRequest request) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        assertWriteAllowedFor(workspaceId);
 
         // Trước đây ném `IllegalArgumentException` ⇒ không có handler ⇒ **500**. Đây là một lời từ
         // chối nghiệp vụ bình thường, client sửa được, nên nó phải là 400 có mã.
@@ -141,6 +144,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     @Transactional
     public void upsertScheduleRule(String workspaceId, String userId, xyz.hustlytasker.availability.dto.request.UpsertScheduleRuleRequest request) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        assertWriteAllowedFor(workspaceId);
 
         ScheduleRule rule = scheduleRuleRepository
                 .findByWorkspaceIdAndUserIdAndDayOfWeek(workspaceId, userId, request.dayOfWeek())
@@ -168,6 +172,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     @Transactional
     public void createBatchScheduleExceptions(String workspaceId, String userId, List<xyz.hustlytasker.availability.dto.request.BatchScheduleExceptionRequest> requests) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        assertWriteAllowedFor(workspaceId);
 
         // Một lượt nạp cho cả lô, không phải mỗi phần tử một lượt.
         String profileId = profileIdOf(workspaceId);
@@ -212,6 +217,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     @Transactional
     public void deleteScheduleRule(String workspaceId, String userId, String ruleId) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        assertWriteAllowedFor(workspaceId);
         if (scheduleRuleRepository.deleteByIdAndWorkspaceIdAndUserId(ruleId, workspaceId, userId) == 0) {
             throw new AppException(ErrorCode.SCHEDULE_RULE_NOT_FOUND);
         }
@@ -222,6 +228,7 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     @Transactional
     public void deleteScheduleException(String workspaceId, String userId, String exceptionId) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        assertWriteAllowedFor(workspaceId);
         if (scheduleExceptionRepository.deleteByIdAndWorkspaceIdAndUserId(exceptionId, workspaceId, userId) == 0) {
             throw new AppException(ErrorCode.SCHEDULE_EXCEPTION_NOT_FOUND);
         }
@@ -245,6 +252,17 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
      *       dòng trước khi so ngày-trong-tuần và giờ, vì hai dòng có thể ở hai múi giờ khác nhau.</li>
      * </ul>
      */
+    /**
+     * AF A2.3 (OPEN_ITEMS N44 (3)): năm đường ghi lịch rảnh/bận chưa qua khoá ghi theo gói (GRACE chỉ-đọc / LOCKED). Xoá
+     * rule/exception cũng là SỬA lịch, không phải "giải phóng tài nguyên" như removeMember, nên gate cả năm. Đứng SAU verifyAccess.
+     */
+    private void assertWriteAllowedFor(String workspaceId) {
+        String profileId = workspaceRepository.findById(workspaceId)
+                .map(xyz.hustlytasker.tenant.entity.Workspace::getProfileId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        entitlementsService.assertWriteAllowed(profileId);
+    }
+
     @Override
     @Transactional(readOnly = true)
     public boolean isAvailable(String workspaceId, String userId, LocalDateTime time) {

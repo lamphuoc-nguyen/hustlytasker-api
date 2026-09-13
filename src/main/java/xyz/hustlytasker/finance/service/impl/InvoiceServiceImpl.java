@@ -104,9 +104,16 @@ public class InvoiceServiceImpl implements InvoiceService {
     public InvoicePreviewResponse calculateInvoicePreview(String callerUserId, String workspaceId,
                                                             CreateInvoiceRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Audit 2026-09-12: load task CHỈ trong workspace của đường dẫn — bản cũ findAllById trần trả tiêu đề + giá task
+        // của tenant khác cho admin của bất kỳ workspace nào. Id ngoài workspace = "không tìm thấy", như id không tồn tại.
+        // Đứng TRƯỚC rejectIfAnyAlreadyInvoiced: câu đếm đó không lọc workspace, để trước là oracle "task lạ đã lập
+        // hoá đơn chưa".
+        List<Task> tasks = taskRepository.findAllByIdInAndWorkspaceId(request.getTaskIds(), workspaceId);
+        if (tasks.size() != request.getTaskIds().stream().distinct().count()) {
+            throw new AppException(ErrorCode.TASK_NOT_FOUND);
+        }
         rejectIfAnyAlreadyInvoiced(request.getTaskIds());
 
-        List<Task> tasks = taskRepository.findAllById(request.getTaskIds());
         BigDecimal subtotal = subtotalOf(tasks);
         // Giai đoạn D — scope theo profileId, KHÔNG clientRepository.findById(id) trần: bản gốc rò rỉ
         // depositBalance của một client thuộc profile/workspace KHÁC cho bất kỳ admin nào đoán đúng một
@@ -226,8 +233,9 @@ public class InvoiceServiceImpl implements InvoiceService {
     }
 
     @Override
+    /** AF A3 allowlist (Q-AF-7 = (b)): danh sách hoá đơn là dữ liệu người dùng cần lấy về khi gói LOCKED — IgnoringLock. */
     public List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         return invoiceRepository.findByWorkspaceIdAndClientIdOrderByIssueDateDesc(workspaceId, clientId).stream()
                 .map(InvoiceServiceImpl::toResponse)
                 .toList();

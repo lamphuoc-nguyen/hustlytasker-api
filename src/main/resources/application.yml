@@ -206,6 +206,16 @@ app:
     purge:
       trash-retention-days: ${REVIEW_PURGE_TRASH_RETENTION_DAYS:30}
       batch-size: ${REVIEW_PURGE_BATCH_SIZE:200}
+    # --- AF C2/C4 · Preview ảnh cho link khách tắt tải (OPEN_ITEMS N45 (2), Q-AF-4 = (a)) ---
+    # CẢNH BÁO INDENT: `preview:` là con của `review:` (4 space), NGANG HÀNG với `purge:`.
+    preview:
+      # Nguồn nặng hơn ⇒ khách nhận 1342 "không xem trước được" (số hệ cũ IMAGE_MAX_BYTES = 100 MB).
+      max-source-bytes: ${REVIEW_PREVIEW_MAX_SOURCE_BYTES:104857600}
+      max-edge: ${REVIEW_PREVIEW_MAX_EDGE:1600}
+      # Executor preview 1 thread; tràn hàng ⇒ bỏ lượt nộp, janitor 10 phút nhặt lại (trạng thái nằm ở cột DB).
+      queue-capacity: ${REVIEW_PREVIEW_QUEUE_CAPACITY:500}
+      janitor-batch-size: ${REVIEW_PREVIEW_JANITOR_BATCH_SIZE:100}
+      janitor-min-age-minutes: ${REVIEW_PREVIEW_JANITOR_MIN_AGE_MINUTES:5}
   # --- F12 · Notifications ---
   # CẢNH BÁO INDENT: `notification:` là con của `app:` (2 space), NGANG HÀNG với `review:` ở trên.
   notification:

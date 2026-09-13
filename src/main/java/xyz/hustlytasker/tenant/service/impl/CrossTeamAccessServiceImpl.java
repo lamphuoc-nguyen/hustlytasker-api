@@ -15,12 +15,15 @@ import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileAccessRequest;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.ProfileStatus;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRequestRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.util.ProfileMemberGuard;
+import xyz.hustlytasker.tenant.util.WorkspaceMemberGuard;
 
 import java.util.List;
 import java.util.Optional;
@@ -38,6 +41,8 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     private final ProfileAccessService profileAccessService;
     private final ProfileMemberGuard profileMemberGuard;
     private final ProfileQuotaPort profileQuotaPort;
+    private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final WorkspaceMemberGuard workspaceMemberGuard;
 
     @Override
     @Transactional
@@ -155,9 +160,18 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
         profileMemberGuard.ensureCanActOn(callerAccess, access);
         profileMemberGuard.ensureNotLastOwner(access);
 
+        // Audit 2026-09-12: thu hồi phải kéo theo mọi WorkspaceMember của user trong profile này — guard workspace
+        // chỉ đọc WorkspaceMember, nên bản cũ (chỉ xoá ProfileAccess) để người bị thu hồi vẫn vào mọi workspace, không
+        // thời hạn. Người đó đang là OWNER duy nhất của một workspace ⇒ chặn cả lượt (1116) thay vì để lại workspace
+        // 0 OWNER — trạng thái chỉ sửa tay được trong DB; phải chuyển quyền sở hữu trước.
+        List<WorkspaceMember> memberships = workspaceMemberRepository.findByUserIdInProfile(targetUserId, profileId);
+        memberships.forEach(workspaceMemberGuard::ensureNotLastOwner);
+        workspaceMemberRepository.deleteAll(memberships);
+
         profileAccessRepository.delete(access);
 
-        AUDIT_LOG.info("event=CROSS_TEAM_REMOVED userId={} profileId={} by callerId={}", targetUserId, profileId, callerId);
+        AUDIT_LOG.info("event=CROSS_TEAM_REMOVED userId={} profileId={} workspaceMembershipsRemoved={} by callerId={}",
+                targetUserId, profileId, memberships.size(), callerId);
     }
 
     @Override

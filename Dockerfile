@@ -32,5 +32,11 @@ RUN addgroup -S spring && adduser -S spring -G spring
 COPY --from=build /app/target/*.jar app.jar
 RUN mkdir -p logs && chown -R spring:spring /app
 USER spring
+# 2026-09-11 — đây là image PROD. Không có dòng này thì chạy container mà quên SPRING_PROFILES_ACTIVE sẽ rơi về
+# profile `local` (mặc định của application.yml, dành cho dev và cả suite test): JWT secret dev-only ai đọc repo
+# cũng biết, email/integration/review/media/billing đều là bản giả. Với `prod`, thiếu biến bắt buộc là boot
+# fail-fast kèm tên biến. docker-compose.local.yml đặt SPRING_PROFILES_ACTIVE=local tường minh nên vẫn chạy như cũ
+# (environment của container thắng ENV của image). Ghim bởi ProdProfileSafeDefaultsTest.
+ENV SPRING_PROFILES_ACTIVE=prod
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]

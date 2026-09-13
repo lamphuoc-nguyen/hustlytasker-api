@@ -423,6 +423,14 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     long countByIdInAndInvoiceStatus(Collection<String> ids, InvoiceTaskStatus status);
 
     /**
+     * F14 D8 {@code calculateInvoicePreview} — load task theo {@code taskIds} admin chọn, CHỈ trong workspace của
+     * đường dẫn. Audit 2026-09-12: bản cũ dùng {@code findAllById} trần nên admin của bất kỳ workspace nào đọc được
+     * tiêu đề + giá task của tenant khác chỉ bằng id. Id lọt ra ngoài workspace đơn giản là không có trong kết quả —
+     * caller so số lượng để trả "không tìm thấy".
+     */
+    List<Task> findAllByIdInAndWorkspaceId(Collection<String> ids, String workspaceId);
+
+    /**
      * F14 msg#23 — claim nguyên tử {@code UNBILLED -> INVOICED} + gán {@code invoiceId}, chỉ những task
      * ĐANG {@code UNBILLED}. Số dòng trả về LÀ race guard msg#24-25: {@code claimed != taskIds.size()}
      * nghĩa là một invoice khác đã claim mất một phần tập này giữa lúc msg#19 pre-check chạy và transaction

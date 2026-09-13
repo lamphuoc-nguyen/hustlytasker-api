@@ -30,4 +30,16 @@ public interface MediaService {
      * @return URL công khai của ảnh đã xử lý
      */
     String storeImage(ImageVariant variant, String ownerId, MultipartFile file);
+
+    /**
+     * AF C2 (OPEN_ITEMS N45 (2), Q-AF-4 = (a)) — bản preview của một ảnh review: thu vừa {@code maxEdge}×{@code maxEdge} (không
+     * phóng to), tự xoay theo EXIF, bỏ metadata (kể cả GPS), webp. <b>Không chạy trên thread request</b>: caller là executor riêng
+     * của module {@code review}. Làm việc trên FILE (nguồn đã stream từ R2 ra đĩa) — không nạp ảnh vào heap — và dùng CHUNG
+     * semaphore với {@link #storeImage}: RAM của VPS là một, hai đường không được cộng dồn bộ nhớ đỉnh.
+     *
+     * @param source ảnh gốc trên đĩa
+     * @param target file đích (được ghi đè)
+     * @return không bao giờ ném cho lỗi xử lý ảnh — mọi nhánh được phân loại, xem {@link ImagePreviewOutcome}
+     */
+    ImagePreviewOutcome renderPreview(java.nio.file.Path source, java.nio.file.Path target, int maxEdge);
 }

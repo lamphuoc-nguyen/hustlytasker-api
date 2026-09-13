@@ -163,6 +163,9 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         if (workspace.getHardDeleteAfter() != null && workspace.getHardDeleteAfter().isBefore(LocalDateTime.now())) {
             throw new AppException(ErrorCode.WORKSPACE_RESTORE_WINDOW_EXPIRED);
         }
+        // AF A2.3 (OPEN_ITEMS N44 (3)): khôi phục là đường GHI (đưa dữ liệu trở lại tập ACTIVE) — GRACE chỉ-đọc không được
+        // làm; lỗ lách hạn mức qua thùng rác đã đóng riêng ở QuotaServiceImpl.workspaceIds (A1.5), đây chỉ là khoá ghi.
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
 
         // F02-1: V4 cố ý cho phép tái dùng tên của 1 workspace đang nằm trong thùng rác (partial
         // unique index loại SOFT_DELETED ra), nhưng restore đẩy dòng cũ TRỞ LẠI tập ACTIVE — nơi
@@ -199,6 +202,9 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         if (source.getStatus() != WorkspaceStatus.ACTIVE) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
+        // AF A2.3 (OPEN_ITEMS N44 (3)): rollover TẠO workspace mới — đường ghi nặng nhất của module mà chưa qua khoá ghi;
+        // createWorkspace đã gate từ F17 E, rollover thì không. Đứng sau kiểm quyền/ACTIVE, trước mọi ghi.
+        profileQuotaPort.assertWriteAllowed(source.getProfileId());
 
         // E2 fix: nguồn sự thật là cột cycleMonth/cycleYear có cấu trúc (V4 migration), không parse lại
         // tên hiển thị ở đây nữa — D1/migration đã chịu trách nhiệm ghi 2 cột này khi tên khớp pattern.
@@ -215,9 +221,21 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
         }
 
-        // E4: user hiện tại đang là OWNER của tối đa 10 workspace ACTIVE trong Profile này.
-        // F02-3: guard này giờ nằm ở WorkspaceLimitGuard, dùng chung với D1 createWorkspace.
-        workspaceLimitGuard.ensureCanOwnAnother(userId, source.getProfileId());
+        // E4 + AF B3 (OPEN_ITEMS N46 (4), D-AF-5): workspace mới nhận MỌI OWNER của nguồn, người gọi giữ đúng role nguồn của mình.
+        // Trước bản vá người gọi (tối thiểu ADMIN) thành OWNER DUY NHẤT — OWNER cũ mất quyền sở hữu tháng sau, một đường chiếm quyền
+        // vòng qua yêu cầu Profile ADMIN của createWorkspace. Trần 10 workspace sở hữu (F02-3, WorkspaceLimitGuard) kiểm cho TỪNG
+        // OWNER sẽ được chép; ADMIN không tính vào trần.
+        WorkspaceRole callerRole = workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId)
+                .map(WorkspaceMember::getRole)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        List<String> ownerIds = workspaceMemberRepository.findByWorkspaceIdAndRoleIn(workspaceId, List.of(WorkspaceRole.OWNER)).stream()
+                .map(WorkspaceMember::getUserId)
+                .distinct()
+                .sorted()
+                .toList();
+        for (String ownerId : ownerIds) {
+            workspaceLimitGuard.ensureCanOwnAnother(ownerId, source.getProfileId());
+        }
 
         Workspace newWorkspace;
         try {
@@ -236,11 +254,20 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
         }
 
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(userId)
-                .workspaceId(newWorkspace.getId())
-                .role(WorkspaceRole.OWNER)
-                .build());
+        for (String ownerId : ownerIds) {
+            workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(ownerId)
+                    .workspaceId(newWorkspace.getId())
+                    .role(WorkspaceRole.OWNER)
+                    .build());
+        }
+        if (!ownerIds.contains(userId)) {
+            workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(userId)
+                    .workspaceId(newWorkspace.getId())
+                    .role(callerRole)
+                    .build());
+        }
 
         // E5: copy Task chưa hoàn tất phụ thuộc F04 (Task lifecycle) bằng cách publish WorkspaceRolledOverEvent
         xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent event = new xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent(source.getId(), newWorkspace.getId(), userId);
@@ -371,6 +398,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
+        // Audit 2026-09-12: ADMIN không hạ role được một OWNER (1338).
+        workspaceMemberGuard.ensureCanActOn(loadCallerMember(callerId, workspaceId), target);
 
         // D3: chỉ cần chặn khi thật sự hạ role khỏi OWNER — giữ nguyên/thăng lên OWNER không cần guard.
         if (newRole != WorkspaceRole.OWNER) {
@@ -388,16 +417,25 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     @Transactional
     public void removeMember(String callerId, String workspaceId, String targetUserId) {
         // D2: ADMIN+, hard-delete WorkspaceMember (khác soft-delete/trash của Workspace ở F02).
-        workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
+        // AF A3: gỡ/rời thành viên là "giải phóng" — cố ý để mở kể cả khi LOCKED (cùng luật với khoá ghi, bảng rule × path F17).
+        workspaceAccessService.verifyAccessIgnoringLock(callerId, workspaceId, WorkspaceRole.ADMIN);
 
         WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
 
+        // Audit 2026-09-12: ADMIN không gỡ được một OWNER (1338) — nửa sau của chuỗi chiếm quyền workspace.
+        workspaceMemberGuard.ensureCanActOn(loadCallerMember(callerId, workspaceId), target);
         workspaceMemberGuard.ensureNotLastOwner(target);
 
         workspaceMemberRepository.delete(target);
 
         AUDIT_LOG.info("event=MEMBER_REMOVED userId={} workspaceId={} by callerId={}", targetUserId, workspaceId, callerId);
+    }
+
+    // verifyAccess đã chứng minh caller là member; đọc lại hàng để có role cho guard hạng (verifyAccess trả void).
+    private WorkspaceMember loadCallerMember(String callerId, String workspaceId) {
+        return workspaceMemberRepository.findByUserIdAndWorkspaceId(callerId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
     }
 
     @Override
@@ -418,7 +456,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     @Override
     public MarketplaceStatusResponse getMarketplaceStatus(String userId, String workspaceId) {
         // B1: bất kỳ thành viên nào (MEMBER trở lên) cũng xem được, giống getMembers.
-        workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        workspaceAccessService.verifyAccessIgnoringLock(userId, workspaceId, WorkspaceRole.MEMBER);
 
         Workspace workspace = loadActiveWorkspace(workspaceId);
 

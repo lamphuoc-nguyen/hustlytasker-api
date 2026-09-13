@@ -47,6 +47,7 @@ public class FakePaymentGateway implements PaymentGateway {
     public static final String WEBHOOK_SECRET = "fake-webhook-secret";
 
     private final WebhookSignatureVerifier verifier;
+    private final boolean webhooksEnabled;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final Map<String, GatewaySubscriptionSnapshot> subscriptions = new ConcurrentHashMap<>();
@@ -56,9 +57,14 @@ public class FakePaymentGateway implements PaymentGateway {
     public FakePaymentGateway(BillingProperties properties, ObjectMapper objectMapper, Clock clock) {
         this.verifier = new WebhookSignatureVerifier(WEBHOOK_SECRET,
                 properties.getPaddle().getWebhookToleranceSeconds(), clock);
+        this.webhooksEnabled = properties.isFakeWebhooksEnabled();
         this.objectMapper = objectMapper;
         this.clock = clock;
         log.warn("F17: app.billing.mock=true — FakePaymentGateway đang chạy, KHÔNG có tiền thật đi qua đây.");
+        if (!webhooksEnabled) {
+            log.error("F17: app.billing.fake-webhooks-enabled=false — FakePaymentGateway TỪ CHỐI mọi webhook. Không thuê "
+                    + "bao nào được kích hoạt cho tới khi đặt BILLING_MOCK=false cùng PADDLE_*.");
+        }
     }
 
     @Override
@@ -75,7 +81,9 @@ public class FakePaymentGateway implements PaymentGateway {
 
     @Override
     public boolean isWebhookSignatureValid(String rawBody, String signatureHeader) {
-        return verifier.isValid(rawBody, signatureHeader);
+        // Chặn TRƯỚC verifier: ở prod, một chữ ký ĐÚNG với secret hằng số chính là thứ phải từ chối
+        // (xem BillingProperties#isFakeWebhooksEnabled).
+        return webhooksEnabled && verifier.isValid(rawBody, signatureHeader);
     }
 
     /** Test dùng để dựng header hợp lệ cho một body; ký lúc "bây giờ" theo {@code Clock} của app. */

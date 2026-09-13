@@ -17,7 +17,6 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
-import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
@@ -51,6 +50,18 @@ public class QuotaServiceImpl implements QuotaService {
             return;
         }
         if (seatsUsed(poolProfileIds(profileId)) + 1 > ent.seatLimit()) {
+            throw new AppException(ErrorCode.BILLING_SEAT_CAP_EXCEEDED);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertSeatsWithinLimit(String profileId) {
+        Entitlements ent = entitlementsService.getEntitlements(profileId);
+        if (!ent.enforced() || ent.seatLimit() == null) {
+            return;
+        }
+        if (seatsUsed(poolProfileIds(profileId)) > ent.seatLimit()) {
             throw new AppException(ErrorCode.BILLING_SEAT_CAP_EXCEEDED);
         }
     }
@@ -117,10 +128,15 @@ public class QuotaServiceImpl implements QuotaService {
                 .orElse(List.of(profileId));
     }
 
+    /**
+     * AF A1.5 (D-AF-3, OPEN_ITEMS N43 (2)): MỌI workspace chưa xoá cứng — ACTIVE, SUSPENDED (profile trong thùng rác) và
+     * SOFT_DELETED. Chỉ đếm ACTIVE là lỗ lách: bỏ workspace vào thùng rác ⇒ toàn bộ byte/hoá đơn của nó "biến mất" khỏi usage,
+     * upload/lập hoá đơn tiếp ở workspace khác, rồi khôi phục ({@code restoreWorkspace}/{@code restoreProfile} không qua cổng
+     * quota). Byte trong thùng rác vẫn nằm trên R2 thật và hoá đơn đã phát hành vẫn là hoá đơn của tháng đó.
+     */
     private List<String> workspaceIds(List<String> profileIds) {
-        return profileIds.stream()
-                .flatMap(pid -> workspaceRepository.findByProfileIdAndStatus(pid, WorkspaceStatus.ACTIVE).stream())
-                .map(Workspace::getId).toList();
+        return profileIds.isEmpty() ? List.of()
+                : workspaceRepository.findByProfileIdIn(profileIds).stream().map(Workspace::getId).toList();
     }
 
     /** Ghế = User duy nhất trên mọi profile trong pool, trừ role CLIENT (§2.4-A.5). */

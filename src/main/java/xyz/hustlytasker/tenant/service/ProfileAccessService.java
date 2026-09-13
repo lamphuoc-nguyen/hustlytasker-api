@@ -25,6 +25,12 @@ public interface ProfileAccessService {
     void verifyAccess(String userId, String profileId, ProfileRole minRole);
 
     /**
+     * AF A3 (N44 (4), D-AF-4): như {@link #verifyAccess} (quyền + profile ACTIVE) nhưng KHÔNG hỏi khoá LOCKED theo gói. Dành cho
+     * module billing — trang gói/thanh toán là đường duy nhất để mở khoá — và cho allowlist Q-AF-7 = (b).
+     */
+    void verifyAccessIgnoringLock(String userId, String profileId, ProfileRole minRole);
+
+    /**
      * Như {@link #verifyAccess} nhưng <b>bỏ qua</b> cổng status — chỉ kiểm ProfileAccess + role.
      *
      * <p>Đúng ba caller, cả ba là các thao tác của chính thùng rác Profile (P6 Giai đoạn C):

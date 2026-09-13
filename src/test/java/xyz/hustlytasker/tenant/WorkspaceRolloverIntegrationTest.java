@@ -99,7 +99,8 @@ public class WorkspaceRolloverIntegrationTest {
         return ws;
     }
 
-    // E1 + E2 + E7: ADMIN triggers rollover -> next-month Workspace created, OWNER membership granted, tasksCopied=0 (F04 stub).
+    // E1 + E2 + E7: ADMIN triggers rollover -> next-month Workspace created, tasksCopied=0 (F04 stub). AF B3: the caller keeps its
+    // source role (ADMIN) on the new workspace — no longer granted OWNER; see rollover_byAWorkspaceAdmin_copiesEverySourceOwner….
     @Test
     void rollover_asAdmin_createsNextMonthWorkspace() throws Exception {
         User admin = newUser("e_ok_" + UUID.randomUUID());
@@ -129,7 +130,7 @@ public class WorkspaceRolloverIntegrationTest {
                 .andExpect(jsonPath("$.data.newWorkspaceName").value("Tháng 2/2026"))
                 .andReturn();
         String secondWorkspaceId = first.getResponse().getContentAsString().split("\"newWorkspaceId\":\"")[1].split("\"")[0];
-        // rollover already granted admin OWNER membership on the second workspace — no need to add another.
+        // AF B3: rollover carried admin over as ADMIN (its source role) — still enough to roll the second workspace over.
 
         mockMvc.perform(post("/api/v1/workspaces/" + secondWorkspaceId + "/rollover")
                         .with(csrf())
@@ -198,6 +199,58 @@ public class WorkspaceRolloverIntegrationTest {
                         .header("Authorization", bearerFor(owner)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1108));
+    }
+
+    // AF B3 (OPEN_ITEMS N46 (4), D-AF-5): trước bản vá, ADMIN rollover ra workspace tháng sau với CHÍNH MÌNH là OWNER duy nhất —
+    // OWNER cũ không được chép sang, tức một đường chiếm quyền sở hữu vòng qua yêu cầu Profile ADMIN của createWorkspace. Nay mọi
+    // OWNER nguồn được chép, người gọi giữ đúng role nguồn của mình.
+    @Test
+    void rollover_byAWorkspaceAdmin_copiesEverySourceOwnerAndKeepsTheCallerAsAdmin() throws Exception {
+        User owner1 = newUser("b3_owner1_" + UUID.randomUUID());
+        User owner2 = newUser("b3_owner2_" + UUID.randomUUID());
+        User admin = newUser("b3_admin_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("B3Profile").build());
+        Workspace source = newSourceWorkspace("Tháng 3/2026", profile.getId(), owner1, WorkspaceRole.OWNER);
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner2.getId()).workspaceId(source.getId()).role(WorkspaceRole.OWNER).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(source.getId()).role(WorkspaceRole.ADMIN).build());
+
+        var result = mockMvc.perform(post("/api/v1/workspaces/" + source.getId() + "/rollover")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String newWorkspaceId = result.getResponse().getContentAsString().split("\"newWorkspaceId\":\"")[1].split("\"")[0];
+
+        java.util.Map<String, WorkspaceRole> roles = workspaceMemberRepository.findByWorkspaceId(newWorkspaceId).stream()
+                .collect(java.util.stream.Collectors.toMap(WorkspaceMember::getUserId, WorkspaceMember::getRole));
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Map.of(
+                owner1.getId(), WorkspaceRole.OWNER,
+                owner2.getId(), WorkspaceRole.OWNER,
+                admin.getId(), WorkspaceRole.ADMIN), roles);
+    }
+
+    // AF B3 (D-AF-5): trần 10 workspace sở hữu kiểm cho TỪNG OWNER được chép, không chỉ người gọi — chép một OWNER đã chạm trần là
+    // lách đúng luật F02-3.
+    @Test
+    void rollover_isRejectedWhenACopiedOwnerIsAlreadyAtTheOwnershipLimit() throws Exception {
+        User owner = newUser("b3_limit_owner_" + UUID.randomUUID());
+        User admin = newUser("b3_limit_admin_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("B3LimitProfile").build());
+        Workspace source = newSourceWorkspace("Tháng 1/2026", profile.getId(), owner, WorkspaceRole.OWNER);
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(source.getId()).role(WorkspaceRole.ADMIN).build());
+        for (int i = 0; i < 9; i++) {
+            Workspace extra = workspaceRepository.save(Workspace.builder().name("Extra " + i).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+            workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(extra.getId()).role(WorkspaceRole.OWNER).build());
+        }
+
+        mockMvc.perform(post("/api/v1/workspaces/" + source.getId() + "/rollover")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1108));
+
+        org.junit.jupiter.api.Assertions.assertTrue(workspaceRepository.findByProfileIdAndStatus(profile.getId(), WorkspaceStatus.ACTIVE)
+                .stream().noneMatch(w -> w.getName().equals("Tháng 2/2026")));
     }
 
     // F02-2: verifyAccess chỉ query WorkspaceMember (vẫn tồn tại nguyên vẹn sau soft-delete) và

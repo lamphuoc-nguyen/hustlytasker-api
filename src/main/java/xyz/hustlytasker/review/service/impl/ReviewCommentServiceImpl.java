@@ -60,6 +60,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import xyz.hustlytasker.billing.service.QuotaService;
 
 /**
  * F07 C1c (sequence #1-13) + F08 C1 (khách) + RV C4 (resolve) + RV D (nhân viên: sửa/xoá/reaction/ảnh) + RV E (khách: đọc,
@@ -112,6 +113,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     private final ReviewAccessGuard accessGuard;
     // F17 F: bình luận cố ý miễn phí mọi gói (§2.5), nhưng GRACE/LOCKED vẫn là chỉ-đọc — bảng rule × path hàng "comment".
     private final EntitlementsService entitlementsService;
+    private final QuotaService quotaService;
     private final GuestShareGateService guestShareGateService;
     private final GuestSessionService guestSessionService;
     private final GuestWriteContextResolver guestWriteContextResolver;
@@ -316,6 +318,8 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     public InitiateCommentAttachmentResponse initiateAttachment(String userId, InitiateCommentAttachmentRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(userId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        // AF A1.8 (N29 = (a)): ảnh đính kèm cũng là byte trên R2 của gói — cùng cổng trần với initiateUpload (số khai; claim kiểm lại số thật).
+        quotaService.assertCanStore(workspace.getProfileId(), request.getSizeBytes());
         if (!rateLimitService.isCommentAttachmentInitiateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
@@ -336,7 +340,9 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         ReviewComment comment = commentRepository.findByIdAndDeletedAtIsNull(attachment.getCommentId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
         loadVersionForCaller(userId, comment.getVersionId());
-        return r2Storage.presignGetObject(attachment.getR2Key(), ATTACHMENT_GET_TTL);
+        // AF C1 (3): /raw là presign inline ⇒ ép kiểu phục vụ bằng mime chuẩn đã lưu lúc gắn, không tin kiểu R2 lưu từ PUT.
+        return r2Storage.presignViewObject(attachment.getR2Key(), ATTACHMENT_GET_TTL,
+                xyz.hustlytasker.review.storage.ReviewMediaTypes.servedContentType(attachment.getMimeType()));
     }
 
     // ================================================================================ F08 C1 + RV E2 (khách tạo)
@@ -496,7 +502,9 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
                 .orElseThrow(() -> new AppException(ErrorCode.GUEST_VERSION_NOT_IN_SHARE));
         // Ảnh của comment nội bộ không bao giờ rời khỏi /r/ — cùng mã với "không có".
         loadPublicGuestComment(share, attachment.getCommentId(), null);
-        return r2Storage.presignGetObject(attachment.getR2Key(), ATTACHMENT_GET_TTL);
+        // AF C1 (3): /raw là presign inline ⇒ ép kiểu phục vụ bằng mime chuẩn đã lưu lúc gắn, không tin kiểu R2 lưu từ PUT.
+        return r2Storage.presignViewObject(attachment.getR2Key(), ATTACHMENT_GET_TTL,
+                xyz.hustlytasker.review.storage.ReviewMediaTypes.servedContentType(attachment.getMimeType()));
     }
 
     // ================================================================================ Chung — nhân viên
@@ -676,6 +684,10 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         }
         Set<String> seen = new LinkedHashSet<>();
         List<CommentAttachment> out = new ArrayList<>();
+        // AF A1.8: ảnh của nhân viên kiểm trần bằng SỐ THẬT ở claim (initiate chỉ có số khai). Khách qua link /r/ cố ý không
+        // nhận BILLING_* (lộ trạng thái thanh toán của studio) — byte của họ vẫn được đếm vào usage của studio.
+        String quotaProfileId = ownerSegment.startsWith(GUEST_KEY_OWNER_PREFIX) ? null
+                : accessGuard.requireActiveWorkspace(workspaceId).getProfileId();
         for (CommentAttachmentInput input : inputs) {
             String attachmentId = input.getAttachmentId().trim();
             if (!seen.add(attachmentId)) {
@@ -688,21 +700,32 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
             if (mime == null) {
                 throw new AppException(ErrorCode.REVIEW_ATTACHMENT_NOT_IMAGE);
             }
+            // Kiểm "đã gắn" TRƯỚC khi hỏi R2: từ AF A1.4 key staging bị xoá ngay lúc gắn, nên hỏi R2 trước sẽ trả
+            // NOT_UPLOADED cho một ảnh thật ra đã gắn xong — 1300 là câu trả lời đúng hơn.
+            if (attachmentRepository.existsById(attachmentId)) {
+                throw new AppException(ErrorCode.REVIEW_ATTACHMENT_ALREADY_CLAIMED);
+            }
             String key = attachmentKey(workspaceId, ownerSegment, attachmentId, input.getFileName());
             R2Storage.StoredObject stored = r2Storage.headObject(key)
                     .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ATTACHMENT_NOT_UPLOADED));
             if (stored.sizeBytes() > MAX_ATTACHMENT_BYTES) {
                 throw new AppException(ErrorCode.REVIEW_ATTACHMENT_TOO_LARGE);
             }
+            if (quotaProfileId != null) {
+                quotaService.assertCanStore(quotaProfileId, stored.sizeBytes());
+            }
             if (!MagicByteSniffer.looksLike(r2Storage.readHead(key, MagicByteSniffer.BYTES_NEEDED), ReviewMediaKind.IMAGE)) {
                 throw new AppException(ErrorCode.REVIEW_ATTACHMENT_NOT_IMAGE);
             }
-            if (attachmentRepository.existsById(attachmentId)) {
-                throw new AppException(ErrorCode.REVIEW_ATTACHMENT_ALREADY_CLAIMED);
-            }
+            // AF A1.4 (D-AF-2, OPEN_ITEMS N43 (1)): vé PUT sống 1 giờ — PUT lại lên key staging sau khi gắn là tráo ảnh mọi người
+            // đang xem. Copy server-side sang key cuối rồi xoá staging; janitor D6 vẫn đọc attachmentId ở đoạn thứ 4 của key cuối.
+            // Transaction comment rollback sau bước này ⇒ key cuối mồ côi (id không có trong bảng) và janitor dọn nó sau 24 giờ.
+            String servedKey = key.substring(0, key.lastIndexOf('/') + 1) + "final/" + key.substring(key.lastIndexOf('/') + 1);
+            r2Storage.copyObject(key, servedKey);
+            r2Storage.deleteObject(key);
             out.add(CommentAttachment.builder()
                     .id(attachmentId)
-                    .r2Key(key)
+                    .r2Key(servedKey)
                     .fileName(input.getFileName().trim())
                     .mimeType(mime)
                     .sizeBytes(stored.sizeBytes())

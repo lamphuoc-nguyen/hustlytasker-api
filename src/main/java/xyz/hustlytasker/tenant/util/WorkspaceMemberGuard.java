@@ -19,6 +19,20 @@ public class WorkspaceMemberGuard {
 
     private final WorkspaceMemberRepository workspaceMemberRepository;
 
+    /**
+     * Audit 2026-09-12: đối xứng cấp Workspace của {@link ProfileMemberGuard#ensureCanActOn} — chặn caller đổi role
+     * hoặc gỡ thành viên có quyền CAO HƠN HẲN mình (điển hình: ADMIN đụng OWNER). Trước bản vá, D1/D2 chỉ đòi caller
+     * ADMIN+ nên một ADMIN hạ/gỡ được OWNER khi workspace có từ hai OWNER.
+     *
+     * <p>"Cao hơn hẳn", không phải "cao hơn hoặc bằng" — cùng lý do bên Profile: OWNER phải còn thao tác được lên
+     * OWNER khác, nếu không {@link #ensureNotLastOwner} thành code chết.
+     */
+    public void ensureCanActOn(WorkspaceMember caller, WorkspaceMember target) {
+        if (target.getRole().outranks(caller.getRole())) {
+            throw new AppException(ErrorCode.WORKSPACE_TARGET_OUTRANKS_CALLER);
+        }
+    }
+
     public void ensureNotLastOwner(WorkspaceMember member) {
         if (member.getRole() != WorkspaceRole.OWNER) {
             return;

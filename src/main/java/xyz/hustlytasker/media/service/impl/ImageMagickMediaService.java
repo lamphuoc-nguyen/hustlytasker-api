@@ -6,6 +6,7 @@ import org.springframework.web.multipart.MultipartFile;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.media.MediaProperties;
+import xyz.hustlytasker.media.service.ImagePreviewOutcome;
 import xyz.hustlytasker.media.service.ImageVariant;
 import xyz.hustlytasker.media.service.MediaService;
 import xyz.hustlytasker.media.service.PublicImageStorage;
@@ -243,6 +244,118 @@ public class ImageMagickMediaService implements MediaService {
         }
         command.add("webp:" + output.toAbsolutePath());
         return command;
+    }
+
+    // ================================================================================ AF C2 — preview ảnh review
+
+    /** Chất lượng webp của preview — số hệ cũ ({@code image-preview.ts:13}, {@code PREVIEW_QUALITY = 78}). */
+    static final int PREVIEW_QUALITY = 78;
+
+    @Override
+    public ImagePreviewOutcome renderPreview(Path source, Path target, int maxEdge) {
+        if (exceedsPixelCap(source)) {
+            return ImagePreviewOutcome.TOO_LARGE;
+        }
+        boolean acquired;
+        try {
+            acquired = processingSlots.tryAcquire(properties.getProcessTimeoutSeconds(), TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ImagePreviewOutcome.BUSY;
+        }
+        if (!acquired) {
+            return ImagePreviewOutcome.BUSY;
+        }
+        Path processLog = null;
+        try {
+            processLog = Files.createTempFile("media-preview-log-", ".txt");
+            Process process;
+            try {
+                // Output ra FILE chứ không đọc stdout: readAllBytes() chặn tới khi tiến trình đóng stream, nên timeout của
+                // waitFor() phía sau không bao giờ có tác dụng với một tiến trình treo.
+                process = new ProcessBuilder(buildPreviewCommand(source, target, maxEdge))
+                        .redirectErrorStream(true)
+                        .redirectOutput(processLog.toFile())
+                        .start();
+            } catch (IOException e) {
+                log.warn("media.preview_tool_unavailable binary={} error={}", properties.getImageMagickBinary(), e.getMessage());
+                return ImagePreviewOutcome.TOOL_UNAVAILABLE;
+            }
+            if (!process.waitFor(properties.getProcessTimeoutSeconds(), TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                log.warn("media.preview_timeout seconds={}", properties.getProcessTimeoutSeconds());
+                return ImagePreviewOutcome.UNPROCESSABLE;
+            }
+            if (process.exitValue() != 0 || !Files.exists(target) || Files.size(target) == 0) {
+                log.warn("media.preview_failed exit={} out={}", process.exitValue(), truncate(Files.readString(processLog)));
+                return ImagePreviewOutcome.UNPROCESSABLE;
+            }
+            return ImagePreviewOutcome.RENDERED;
+        } catch (IOException e) {
+            log.warn("media.preview_io_error", e);
+            return ImagePreviewOutcome.UNPROCESSABLE;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ImagePreviewOutcome.BUSY;
+        } finally {
+            processingSlots.release();
+            deleteQuietly(processLog);
+        }
+    }
+
+    /** Như {@link #rejectDecompressionBomb} nhưng đọc header từ FILE — ảnh review có thể nặng hàng chục MB, không nạp vào heap. */
+    private boolean exceedsPixelCap(Path source) {
+        try (ImageInputStream in = ImageIO.createImageInputStream(source.toFile())) {
+            if (in == null) {
+                return false;
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
+            if (!readers.hasNext()) {
+                return false;
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(in);
+                long pixels = (long) reader.getWidth(0) * reader.getHeight(0);
+                if (pixels > properties.getMaxPixels()) {
+                    log.warn("media.preview_rejected_oversize pixels={} limit={}", pixels, properties.getMaxPixels());
+                    return true;
+                }
+                return false;
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException e) {
+            // HEIC/AVIF không có plugin ImageIO ⇒ để ImageMagick tự quyết, timeout là lưới cuối (cùng lý do javadoc trên).
+            return false;
+        }
+    }
+
+    /**
+     * Package-private cho unit test, cùng lý do {@link #buildCommand}. Khác lệnh avatar ở ba chỗ có chủ đích:
+     * <ul>
+     *   <li>{@code -limit memory/map/thread} TRƯỚC input: ảnh review 45 MP là chuyện thường; ImageMagick tràn ra cache đĩa
+     *       thay vì chiếm RAM của VPS.</li>
+     *   <li>{@code -define jpeg:size=} TRƯỚC input: libjpeg giải mã thẳng ở cỡ gấp đôi đích (DCT scaling) — JPEG 45 MP không
+     *       bao giờ nở ra bitmap đủ cỡ.</li>
+     *   <li>{@code fit inside} + {@code >} (không cắt, không phóng to) — số hệ cũ: 1600 cạnh dài, webp 78.</li>
+     * </ul>
+     */
+    List<String> buildPreviewCommand(Path input, Path output, int maxEdge) {
+        String edge = maxEdge + "x" + maxEdge;
+        String decodeHint = (maxEdge * 2) + "x" + (maxEdge * 2);
+        return List.of(
+                properties.getImageMagickBinary(),
+                "-limit", "memory", "256MiB",
+                "-limit", "map", "512MiB",
+                "-limit", "thread", "1",
+                "-define", "jpeg:size=" + decodeHint,
+                input.toAbsolutePath() + "[0]",
+                "-auto-orient",
+                "-resize", edge + ">",
+                "-strip",
+                "-quality", String.valueOf(PREVIEW_QUALITY),
+                "webp:" + output.toAbsolutePath());
     }
 
     private void deleteQuietly(Path path) {

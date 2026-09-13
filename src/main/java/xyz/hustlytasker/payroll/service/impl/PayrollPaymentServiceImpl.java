@@ -14,9 +14,13 @@ import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
 import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
 import xyz.hustlytasker.portal.audit.AuditLogService;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -33,6 +37,9 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
     private final PayrollLockRepository payrollLockRepository;
     private final AuditLogService auditLogService;
     private final Clock clock;
+    private final EntitlementsService entitlementsService;
+    private final ProfileAccessService profileAccessService;
+    private final WorkspaceMemberRepository workspaceMemberRepository;
 
     @Override
     @Transactional
@@ -42,6 +49,13 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
 
         // msg#35
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF B2 (OPEN_ITEMS N46 (a)): ĐỌC bảng lương vốn đòi Profile ADMIN (PayrollQueryServiceImpl) mà GHI chỉ đòi Workspace ADMIN —
+        // một ADMIN workspace tự đánh dấu dòng lương của mình PAID. Nay ghi cùng trục với đọc. Đứng sau guard workspace (chống dò id).
+        profileAccessService.verifyAccess(callerUserId, workspace.getProfileId(), ProfileRole.ADMIN);
+        // AF A2.2 (OPEN_ITEMS N44 (2)(3)): trước bản vá chỉ calculate có gate — xác nhận/hoàn thanh toán lương là đường GHI
+        // của tính năng PAYROLL_FULL, cùng khuôn PayrollBonusServiceImpl.calculate (khoá ghi rồi tới gate tính năng).
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
         // msg#36 — "phải unlock qua Hoàn tác bonus trước".
@@ -50,6 +64,11 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
         // msg#37 — D4: the only cross-field money validation in the whole feature.
         if (request.getTotalAmount().compareTo(request.getBaseSalary().add(request.getBonus())) != 0) {
             throw new AppException(ErrorCode.PAYROLL_AMOUNT_INVALID);
+        }
+
+        // AF B2 (OPEN_ITEMS N46 (3)): người nhận phải là thành viên workspace — trước bản vá một userId bất kỳ ghi được dòng PAID.
+        if (!workspaceMemberRepository.existsByUserIdAndWorkspaceId(request.getUserId(), workspaceId)) {
+            throw new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND);
         }
 
         // msg#38 — upsert by unique key (userId, month, year, workspaceId).
@@ -94,6 +113,12 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
 
         // msg#43 — "PayrollLock của cycle THẬT", resolved from the workspace, not a client-supplied month/year.
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF B2 (OPEN_ITEMS N46 (a)): cùng luật confirm — hoàn thanh toán là ghi bảng lương, đòi Profile ADMIN.
+        profileAccessService.verifyAccess(callerUserId, workspace.getProfileId(), ProfileRole.ADMIN);
+        // AF A2.2 (OPEN_ITEMS N44 (2)(3)): trước bản vá chỉ calculate có gate — xác nhận/hoàn thanh toán lương là đường GHI
+        // của tính năng PAYROLL_FULL, cùng khuôn PayrollBonusServiceImpl.calculate (khoá ghi rồi tới gate tính năng).
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
         // msg#44 — "chống gian lận inflate bonus".

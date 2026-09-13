@@ -43,7 +43,9 @@
         "tenant::repository",
         "tenant::service",
         "auth::security",
-        "auth::service"
+        "auth::service",
+        // AF A2.3 (2026-09-13): EntitlementsService.assertWriteAllowed trên năm đường ghi lịch — khoá ghi theo gói.
+        "billing::service"
     }
 )
 package xyz.hustlytasker.availability;

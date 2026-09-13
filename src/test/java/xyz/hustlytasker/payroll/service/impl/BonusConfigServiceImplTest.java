@@ -16,6 +16,7 @@ import xyz.hustlytasker.payroll.repository.BonusConfigRepository;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -34,6 +35,8 @@ import static org.mockito.Mockito.*;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class BonusConfigServiceImplTest {
 
+    @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
+
     private static final String PROFILE_ID = "profile-1";
     private static final String CALLER_ID = "caller-1";
 
@@ -45,7 +48,7 @@ class BonusConfigServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new BonusConfigServiceImpl(profileAccessService, bonusConfigRepository, auditLogService);
+        service = new BonusConfigServiceImpl(profileAccessService, bonusConfigRepository, auditLogService, entitlementsService);
     }
 
     @Test

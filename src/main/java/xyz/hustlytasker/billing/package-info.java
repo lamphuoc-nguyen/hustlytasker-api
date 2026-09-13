@@ -5,6 +5,7 @@
 // MODULE NÀY SỞ HỮU 7 BẢNG, tất cả tạo ở V17__billing_subscription.sql (không bảng nào có trong baseline):
 //   Plan, PlanSubscription, PlanSubscriptionMember, SubscriptionEvent, GatewayTransaction,
 //   PlanRedemptionCode, PlanCodeRedemption
+//   + PlanTrialGrant (V24, AF A1.7 2026-09-13 — "user này đã dùng thử", khoá chính userId, không FK sang Profile)
 // Thêm bảng mới thì thêm vào danh sách này TRONG CÙNG LƯỢT (bài học F08-11: ModulithTest kiểm
 // allowedDependencies, không kiểm comment — danh sách này là thứ người ta tra để biết bảng thuộc về ai).
 //

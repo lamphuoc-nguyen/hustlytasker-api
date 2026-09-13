@@ -52,7 +52,7 @@ public class PayrollController {
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/payroll/bonus")
-    @Operation(summary = "Cluster 2 msg#8-29: tính thưởng top-N + khoá sổ cycle hiện tại (yêu cầu workspace ADMIN)")
+    @Operation(summary = "Cluster 2 msg#8-29: tính thưởng top-N + khoá sổ cycle hiện tại (yêu cầu workspace ADMIN + Profile ADMIN — AF B2/N46)")
     public ResponseEntity<ApiResponse<List<MonthlyBonusResponse>>> calculateMonthlyBonus(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId

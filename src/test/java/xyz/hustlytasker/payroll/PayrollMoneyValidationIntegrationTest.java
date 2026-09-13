@@ -72,6 +72,7 @@ class PayrollMoneyValidationIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private PayrollRepository payrollRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
     @Autowired private ObjectMapper objectMapper;
 
     private String bearerFor(User user) {
@@ -94,6 +95,13 @@ class PayrollMoneyValidationIntegrationTest {
         User editor = userRepository.save(User.builder()
                 .username("f13_money_editor_" + UUID.randomUUID()).email("f13moneyeditor@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
+        // AF B5 (OPEN_ITEMS N46): confirm nay đòi (a) Profile ADMIN và (3) người nhận là thành viên workspace. Fixture cũ chỉ cấp
+        // Workspace ADMIN và trả lương cho một user ngoài workspace — cả hai là thứ luật cũ cho qua. Luật mới ghim ở
+        // ProfileLevelWriteRoleIntegrationTest; lớp này vẫn chỉ đo kiểm tiền.
+        profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
+                .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
         return new Fixture(ws.getId(), bearerFor(admin), editor.getId());
     }
 

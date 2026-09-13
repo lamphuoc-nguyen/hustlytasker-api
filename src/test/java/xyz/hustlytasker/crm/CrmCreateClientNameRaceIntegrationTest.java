@@ -85,6 +85,7 @@ class CrmCreateClientNameRaceIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private ClientRepository clientRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
@@ -105,6 +106,12 @@ class CrmCreateClientNameRaceIntegrationTest {
                 .userId(adminA.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(adminB.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        // AF B5 (OPEN_ITEMS N46 (a)): tạo client nay đòi Profile ADMIN — fixture cũ chỉ cấp Workspace ADMIN nên cả hai lượt 403 và
+        // test đua không còn đua gì. Cấp ProfileRole.ADMIN cho cả hai; luật mới ghim ở ProfileLevelWriteRoleIntegrationTest.
+        for (User admin : java.util.List.of(adminA, adminB)) {
+            profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
+                    .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
+        }
 
         String sameName = "Racing Client " + UUID.randomUUID();
         String body = "{\"name\":\"" + sameName + "\"}";

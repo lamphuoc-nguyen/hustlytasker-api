@@ -141,7 +141,9 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     @Override
     @Transactional(readOnly = true)
     public ReviewTreeResponse getTree(String callerUserId, String workspaceId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        // AF A3 allowlist (Q-AF-7 = (b)): duyệt cây để tìm file mà tải về khi gói LOCKED — IgnoringLock. Mọi đường ghi của
+        // explorer vẫn qua assertWriteAllowed nên LOCKED không ghi được gì.
+        workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.MEMBER);
         List<ReviewFolder> rows = folderRepository.findByWorkspaceIdAndDeletedAtIsNullOrderByNameAsc(
                 workspaceId, Limit.of(TREE_CAP + 1));
         if (rows.size() > TREE_CAP) {
@@ -274,7 +276,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                 throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
             }
             // Vào theo workspaceId ⇒ lỗi của tầng workspace (ReviewAccessGuard tầng 1), không phải 1314.
-            workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+            workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.MEMBER); // AF A3 allowlist (b)
             container = folderRepository.findBySystemKey(ReviewFolderPathResolver.rootSystemKey(workspaceId))
                     .filter(f -> f.getDeletedAt() == null)
                     .orElse(null);
@@ -636,7 +638,9 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
 
     private void requireMemberOrNotFound(String callerUserId, String workspaceId) {
         try {
-            workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+            // AF A3 allowlist (b): link tải / danh sách version là đường lấy dữ liệu về khi LOCKED — IgnoringLock; đường ghi
+            // dùng helper này vẫn chết ở assertWriteAllowed.
+            workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.MEMBER);
         } catch (AppException e) {
             throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
         }
@@ -1044,6 +1048,9 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                     .audioCodec(head.getAudioCodec())
                     .r2Key(head.getR2Key())
                     .thumbnailKey(head.getThumbnailKey())
+                    // AF C2: preview (hoặc kết luận "không sinh được") dùng chung như thumbnail — cùng byte nguồn, purge đếm tham chiếu.
+                    .previewKey(head.getPreviewKey())
+                    .previewFailedAt(head.getPreviewFailedAt())
                     .thumbTime(head.getThumbTime())
                     .muxPlaybackId(head.getMuxPlaybackId())
                     // muxAssetId UNIQUE — ở lại bản gốc; purge chuyển giao khi bản gốc đi (H1).
@@ -1106,7 +1113,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
             if (isBlank(workspaceId)) {
                 throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
             }
-            workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+            workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.MEMBER); // AF A3 allowlist (b)
             ws = workspaceId;
             container = folderRepository.findBySystemKey(ReviewFolderPathResolver.rootSystemKey(workspaceId))
                     .filter(f -> f.getDeletedAt() == null)
@@ -1334,7 +1341,8 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         ReviewFolder folder = folderRepository.findByIdAndDeletedAtIsNull(folderId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND));
         try {
-            workspaceAccessService.verifyAccess(callerUserId, folder.getWorkspaceId(), WorkspaceRole.MEMBER);
+            // AF A3 allowlist (b): thư mục con / manifest theo folderId — cùng lý lẽ requireMemberOrNotFound.
+            workspaceAccessService.verifyAccessIgnoringLock(callerUserId, folder.getWorkspaceId(), WorkspaceRole.MEMBER);
         } catch (AppException e) {
             throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
         }

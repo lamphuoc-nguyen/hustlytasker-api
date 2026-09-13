@@ -16,6 +16,7 @@ import xyz.hustlytasker.availability.repository.ScheduleExceptionRepository;
 import xyz.hustlytasker.availability.repository.ScheduleRuleRepository;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -32,6 +33,9 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class AvailabilityServiceImplTest {
+
+    @Mock
+    private EntitlementsService entitlementsService; // AF A2.3: khoá ghi theo gói trên năm đường ghi lịch
 
     @Mock
     private ScheduleRuleRepository scheduleRuleRepository;

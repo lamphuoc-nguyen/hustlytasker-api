@@ -59,7 +59,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * atomic {@code claimUnbilledTasksForInvoice} inside the transaction." Same shape as F13's
  * {@code PayrollBonusCalculationRaceIntegrationTest}: N simultaneous {@code createInvoiceRecord} calls for
  * the SAME task set must produce exactly one winner (200) and every loser must fail with
- * {@code FINANCE_CONCURRENT_INVOICE} (1205/409), never a duplicated claim or a partially-applied invoice.
+ * {@code FINANCE_CONCURRENT_INVOICE} (1205/409) — or, when it arrives after the winner already committed,
+ * {@code FINANCE_TASK_ALREADY_INVOICED} (1204/400) from the pre-check — never a duplicated claim or a
+ * partially-applied invoice.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
@@ -140,20 +142,21 @@ class FinanceInvoiceCreateRaceIntegrationTest {
         ExecutorService pool = Executors.newFixedThreadPool(concurrency);
         CountDownLatch startingGate = new CountDownLatch(1);
         try {
-            List<Future<Integer>> futures = bearers.stream()
+            List<Future<String>> futures = bearers.stream()
                     .map(bearer -> pool.submit(() -> {
                         startingGate.await();
                         MockHttpServletRequestBuilder req = post("/api/v1/workspaces/" + ws.getId() + "/finance/invoices")
                                 .with(csrf()).header("Authorization", bearer)
                                 .contentType(MediaType.APPLICATION_JSON).content(body);
                         MvcResult result = mockMvc.perform(req).andReturn();
-                        return result.getResponse().getStatus();
+                        Integer code = com.jayway.jsonpath.JsonPath.read(result.getResponse().getContentAsString(), "$.code");
+                        return result.getResponse().getStatus() + "/" + code;
                     }))
                     .collect(Collectors.toList());
 
             startingGate.countDown();
 
-            List<Integer> statuses = futures.stream().map(f -> {
+            List<String> outcomes = futures.stream().map(f -> {
                 try {
                     return f.get(20, TimeUnit.SECONDS);
                 } catch (Exception e) {
@@ -161,13 +164,21 @@ class FinanceInvoiceCreateRaceIntegrationTest {
                 }
             }).collect(Collectors.toList());
 
-            long successCount = statuses.stream().filter(s -> s == 200).count();
-            long conflictCount = statuses.stream().filter(s -> s == 409).count();
+            long successCount = outcomes.stream().filter(o -> o.startsWith("200/")).count();
+            // Người thua có HAI cách thua hợp lệ, tuỳ lúc request tới so với lúc người thắng commit (sửa 2026-09-11,
+            // CI dev `e0f4f1d` đỏ với [200, 409, 400, 400, 409]):
+            //  - tới pre-check TRƯỚC khi người thắng commit ⇒ thua ở claim nguyên tử ⇒ FINANCE_CONCURRENT_INVOICE 409/1205;
+            //  - tới SAU khi người thắng đã commit ⇒ pre-check `rejectIfAnyAlreadyInvoiced` chặn luôn ⇒
+            //    FINANCE_TASK_ALREADY_INVOICED 400/1204.
+            // Máy dev đủ nhanh để cả 4 luôn rơi vào nhánh đầu; runner CI 2 vCPU thì không. Thứ test này ghim là
+            // "không có 200 thứ hai và không lỗi lạ", không phải thời điểm các thread tới.
+            long lostRaceCount = outcomes.stream().filter(o -> o.equals("409/1205") || o.equals("400/1204")).count();
 
             assertEquals(1, successCount,
-                    "đúng 1 request tạo invoice thành công dù " + concurrency + " admin cùng bấm. Kết quả thật: " + statuses);
-            assertEquals(concurrency - 1, conflictCount,
-                    "tất cả request còn lại phải thua race (FINANCE_CONCURRENT_INVOICE/409), không phải 200 thứ hai");
+                    "đúng 1 request tạo invoice thành công dù " + concurrency + " admin cùng bấm. Kết quả thật: " + outcomes);
+            assertEquals(concurrency - 1, lostRaceCount,
+                    "mọi request còn lại phải thua race bằng 409/1205 hoặc 400/1204 — không 200 thứ hai, không lỗi lạ. "
+                            + "Kết quả thật: " + outcomes);
         } finally {
             pool.shutdown();
         }

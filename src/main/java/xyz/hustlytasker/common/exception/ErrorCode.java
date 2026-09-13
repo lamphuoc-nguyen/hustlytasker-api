@@ -930,7 +930,26 @@ public enum ErrorCode {
     // 403 not 404: the caller already holds a valid, in-scope token (the scope guard runs first), so there's
     // no token-probing concern — same reasoning as the PORTAL_PASSPHRASE_* exception to uniform failure.
     // 1337, không phải 1327 như trên nhánh gốc: RV Giai đoạn H đã lấy 1327–1336 (lúc merge 2026-09-12).
-    PORTAL_REQUESTS_DISABLED(1337, "Khách hàng này hiện không nhận yêu cầu mới", HttpStatus.FORBIDDEN);
+    PORTAL_REQUESTS_DISABLED(1337, "Khách hàng này hiện không nhận yêu cầu mới", HttpStatus.FORBIDDEN),
+
+    // Audit 2026-09-12: đối xứng cấp Workspace của PROFILE_TARGET_OUTRANKS_CALLER (1124) — workspace ADMIN hạ role
+    // hoặc gỡ một OWNER. Caller đã chứng minh ADMIN+ trên workspace có thật nên lộ lý do là hợp lệ, không phải IDOR.
+    WORKSPACE_TARGET_OUTRANKS_CALLER(1338, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN),
+
+    // AF A1.1 (OPEN_ITEMS N43 (1), D-AF-1): complete so kích thước thật trên R2 với sizeBytes đã khai ở initiate — quota
+    // "đặt chỗ" theo số khai, presigned PUT không ký Content-Length, nên đây là chỗ duy nhất kiểm lời hứa ấy. 400 chứ không
+    // 409: phiên không "đổi trạng thái", mà chính dữ liệu client gửi lên sai; object đã bị xoá, version FAILED, phải tải lại.
+    REVIEW_UPLOAD_SIZE_MISMATCH(1339, "Kích thước tệp trên kho không khớp số đã khai báo — upload bị huỷ, hãy tải lại", HttpStatus.BAD_REQUEST),
+
+    // AF A1.7 (OPEN_ITEMS N43 (4), Q-AF-5 = (a)): dùng thử một lần cho mỗi NGƯỜI (user OWNER), không phải mỗi profile —
+    // đối xứng 1269 (profile này đã có thuê bao). 400 như 1269.
+    BILLING_TRIAL_ALREADY_USED(1340, "Tài khoản của bạn đã dùng thử một lần rồi — mỗi người chỉ được dùng thử một gói", HttpStatus.BAD_REQUEST),
+
+    // AF C3 (OPEN_ITEMS N45 (2), Q-AF-4 = (a)): link khách TẮT tải chỉ được nhận bản preview của ảnh, không bao giờ bản gốc. 409 như
+    // 1152 ("có thật, chưa tới lúc"): 1341 = preview đang được tạo, thử lại sau vài giây; 1342 = không tạo được (quá trần 100 MB /
+    // số điểm ảnh, hoặc ảnh hỏng) — studio muốn khách xem thì bật tải cho link.
+    REVIEW_PREVIEW_PENDING(1341, "Ảnh đang được chuẩn bị bản xem trước — vui lòng thử lại sau ít giây", HttpStatus.CONFLICT),
+    REVIEW_PREVIEW_UNAVAILABLE(1342, "Ảnh quá lớn hoặc không xử lý được để xem trước — hãy nhờ studio bật tải xuống cho link này", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;

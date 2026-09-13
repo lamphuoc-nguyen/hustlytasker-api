@@ -18,4 +18,13 @@ public interface EntitlementsService {
 
     /** Gate tính năng theo {@code Plan.features}; ném {@code BILLING_FEATURE_NOT_IN_PLAN} / {@code BILLING_LOCKED}. */
     Entitlements requireFeature(String profileId, String feature);
+
+    /**
+     * AF A3 (OPEN_ITEMS N44 (4), D-AF-4, chốt 2026-09-12): LOCKED khoá app phía nhân viên — ném {@code BILLING_LOCKED} khi đã
+     * cưỡng chế và profile LOCKED, kể cả đường ĐỌC; GRACE vẫn đọc được. Gọi từ 4 guard truy cập nhân viên ({@code
+     * WorkspaceAccessService}, {@code ProfileAccessService}, {@code TaskAccessGuard}, {@code ReviewAccessGuard} qua
+     * WorkspaceAccessService) nên có thể chạy nhiều lần một request: kết quả được nhớ theo request (RequestContextHolder), ngoài
+     * request (test gọi service thẳng, cron) thì tính mỗi lần. Cổng khách/link /r/ không đi qua các guard này nên không bị.
+     */
+    void assertStaffAccessAllowed(String profileId);
 }

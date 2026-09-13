@@ -12,8 +12,11 @@ import xyz.hustlytasker.finance.repository.BillingProfileRepository;
 import xyz.hustlytasker.finance.service.BillingProfileService;
 import xyz.hustlytasker.finance.util.FinanceProfileResolver;
 import xyz.hustlytasker.portal.audit.AuditLogService;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.util.List;
 
@@ -38,6 +41,8 @@ public class BillingProfileServiceImpl implements BillingProfileService {
     private final FinanceProfileResolver financeProfileResolver;
     private final BillingProfileRepository billingProfileRepository;
     private final AuditLogService auditLogService;
+    private final EntitlementsService entitlementsService;
+    private final ProfileAccessService profileAccessService;
 
     @Override
     public List<BillingProfileResponse> getBillingProfiles(String callerUserId, String workspaceId) {
@@ -53,6 +58,9 @@ public class BillingProfileServiceImpl implements BillingProfileService {
                                                          BillingProfileRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        // AF B2 (OPEN_ITEMS N46 (a)): số tài khoản in lên MỌI hoá đơn của profile — ghi đòi Profile ADMIN, đọc giữ Workspace ADMIN.
+        profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        entitlementsService.assertWriteAllowed(profileId); // AF A2.3 (OPEN_ITEMS N44 (3)): CRUD hồ sơ thanh toán là đường ghi
 
         BillingProfile profile = BillingProfile.builder()
                 .profileName(request.getProfileName())
@@ -75,6 +83,9 @@ public class BillingProfileServiceImpl implements BillingProfileService {
                                                          String billingProfileId, BillingProfileRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        // AF B2 (OPEN_ITEMS N46 (a)): số tài khoản in lên MỌI hoá đơn của profile — ghi đòi Profile ADMIN, đọc giữ Workspace ADMIN.
+        profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        entitlementsService.assertWriteAllowed(profileId); // AF A2.3 (OPEN_ITEMS N44 (3)): CRUD hồ sơ thanh toán là đường ghi
         BillingProfile profile = loadScopedOrThrow(billingProfileId, profileId);
 
         profile.setProfileName(request.getProfileName());
@@ -94,6 +105,9 @@ public class BillingProfileServiceImpl implements BillingProfileService {
     public void deleteBillingProfile(String callerUserId, String workspaceId, String billingProfileId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
+        // AF B2 (OPEN_ITEMS N46 (a)): số tài khoản in lên MỌI hoá đơn của profile — ghi đòi Profile ADMIN, đọc giữ Workspace ADMIN.
+        profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        entitlementsService.assertWriteAllowed(profileId); // AF A2.3 (OPEN_ITEMS N44 (3)): CRUD hồ sơ thanh toán là đường ghi
         BillingProfile profile = loadScopedOrThrow(billingProfileId, profileId);
         // Invoice.billingSnapshot đã đông cứng lúc phát hành (A6) — xoá BillingProfile không đụng hoá đơn
         // nào đã tạo, không có FK nào tham chiếu ngược từ Invoice sang bảng này.

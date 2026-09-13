@@ -19,6 +19,7 @@ import xyz.hustlytasker.review.service.GuestShareGateService;
 import xyz.hustlytasker.review.service.ReviewPlaybackService;
 import xyz.hustlytasker.review.util.GuestShareVersionResolver;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.storage.ReviewMediaTypes;
 
 @Service
 @RequiredArgsConstructor
@@ -33,6 +34,7 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
     private final GuestShareVersionResolver guestShareVersionResolver;
     private final R2Storage r2Storage;
     private final java.time.Clock clock;
+    private final ReviewImagePreviewGenerator previewGenerator;
 
     /** RV E3/E4 — cùng TTL với {@code /raw} của ảnh đính kèm: đủ cho một lượt mở/tải, ngắn để link lộ ra không sống lâu. */
     private static final java.time.Duration SIGNED_URL_TTL = java.time.Duration.ofMinutes(15);
@@ -113,15 +115,55 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
         return response;
     }
 
+    /**
+     * AF C3 (OPEN_ITEMS N45 (2), chốt 2026-09-12). Trước bản vá hàm này không đọc cờ tải nào: link TẮT tải vẫn đưa khách presign
+     * bản GỐC, nên "chặn tải" với ảnh chỉ là UI. Nay: khách tải được đúng bản này (D-AF-10, cùng điều kiện
+     * {@link #issueGuestDownloadUrl}) ⇒ bản gốc như cũ; ngược lại ⇒ bản preview ~1600px webp. Chưa có preview ⇒ 1341 (và nộp
+     * việc sinh — lười ở lượt xem đầu như hệ cũ, nhưng không chặn request); không sinh được ⇒ 1342. <b>Không nhánh nào rơi về
+     * bản gốc.</b> Nhân viên ({@link #issueViewUrl}) giữ bản gốc.
+     */
     @Override
     @Transactional(readOnly = true)
     public SignedUrlResponse issueGuestViewUrl(String slug, String unlockToken, String versionId) {
         ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
         ReviewVersion version = guestShareVersionResolver.resolve(share, versionId).version();
-        SignedUrlResponse response = signedImageUrl(version);
-        AUDIT_LOG.info("event=REVIEW_GUEST_VIEW_URL shareLinkId={} workspaceId={} versionId={}",
-                share.getId(), version.getWorkspaceId(), versionId);
+        boolean original = guestMayDownload(share, version);
+        SignedUrlResponse response = original ? signedImageUrl(version) : signedPreviewUrl(version);
+        AUDIT_LOG.info("event=REVIEW_GUEST_VIEW_URL shareLinkId={} workspaceId={} versionId={} original={}",
+                share.getId(), version.getWorkspaceId(), versionId, original);
         return response;
+    }
+
+    /** D-AF-10 — đúng cặp cờ {@link #issueGuestDownloadUrl} kiểm: xem bản gốc là tải bản gốc. */
+    private static boolean guestMayDownload(ShareLink share, ReviewVersion version) {
+        return share.isAllowDownload()
+                && (!share.isDownloadOnlyWhenApproved() || version.getReviewState() == ReviewState.APPROVED);
+    }
+
+    private SignedUrlResponse signedPreviewUrl(ReviewVersion version) {
+        if (version.getMediaKind() != ReviewMediaKind.IMAGE) {
+            throw new AppException(ErrorCode.REVIEW_VIEW_URL_NOT_IMAGE);
+        }
+        if (version.getPipelineStatus() != ReviewPipelineStatus.READY || version.getR2Key() == null) {
+            throw new AppException(ErrorCode.REVIEW_VERSION_NOT_READY);
+        }
+        if (version.getPreviewKey() != null) {
+            return SignedUrlResponse.builder()
+                    .versionId(version.getId())
+                    .fileName(version.getFileName())
+                    .mimeType(ReviewImagePreviewGenerator.PREVIEW_CONTENT_TYPE)
+                    .url(r2Storage.presignViewObject(version.getPreviewKey(), SIGNED_URL_TTL,
+                            ReviewImagePreviewGenerator.PREVIEW_CONTENT_TYPE))
+                    .expiresAt(java.time.LocalDateTime.now(clock).plus(SIGNED_URL_TTL))
+                    .build();
+        }
+        if (version.getPreviewFailedAt() != null) {
+            throw new AppException(ErrorCode.REVIEW_PREVIEW_UNAVAILABLE);
+        }
+        // Nộp thẳng, không afterCommit: exception bên dưới rollback transaction chỉ-đọc này nên afterCommit sẽ không bao giờ chạy,
+        // còn hàng version đã commit từ trước — không có gì chưa commit để thread preview đọc nhầm.
+        previewGenerator.submit(version.getId());
+        throw new AppException(ErrorCode.REVIEW_PREVIEW_PENDING);
     }
 
     @Override
@@ -155,12 +197,14 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
         return signedUrl(version);
     }
 
+    /** AF C1 (3): mọi presign ở đây là inline (không disposition) ⇒ ép kiểu phục vụ, xem {@link ReviewMediaTypes}. */
     private SignedUrlResponse signedUrl(ReviewVersion version) {
         return SignedUrlResponse.builder()
                 .versionId(version.getId())
                 .fileName(version.getFileName())
                 .mimeType(version.getMimeType())
-                .url(r2Storage.presignGetObject(version.getR2Key(), SIGNED_URL_TTL))
+                .url(r2Storage.presignViewObject(version.getR2Key(), SIGNED_URL_TTL,
+                        ReviewMediaTypes.servedContentType(version.getMimeType())))
                 .expiresAt(java.time.LocalDateTime.now(clock).plus(SIGNED_URL_TTL))
                 .build();
     }

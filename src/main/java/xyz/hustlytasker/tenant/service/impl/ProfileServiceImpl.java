@@ -325,6 +325,10 @@ public class ProfileServiceImpl implements ProfileService {
                 && profile.getHardDeleteAfter().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.PROFILE_RESTORE_WINDOW_EXPIRED);
         }
+        // AF A2.3 (OPEN_ITEMS N44 (3)): khôi phục Profile là đường GHI — GRACE chỉ-đọc không được làm. N49 / Q-AF-6 = (a) (chốt
+        // 2026-09-13): profile LOCKED vì CHƯA TỪNG có gói vẫn khôi phục được — nó không mua gói được khi còn trong thùng rác
+        // (billing đòi profile sống), chặn luôn là vòng khoá không lối ra. LOCKED vì gói hết hạn thì vẫn khoá như mọi đường ghi.
+        profileQuotaPort.assertWriteAllowedUnlessNeverSubscribed(profileId);
 
         // Không có guard trùng tên nào ở cấp Profile — bảng `Profile` không có unique index trên `name`
         // và không endpoint nào từ chối hai Profile trùng tên, kể cả createProfile. Thêm một guard ở

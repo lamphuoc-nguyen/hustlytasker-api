@@ -44,6 +44,31 @@ import xyz.hustlytasker.finance.repository.InvoiceRepository;
 import xyz.hustlytasker.finance.service.InvoiceService;
 import xyz.hustlytasker.finance.service.PaymentService;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
+import xyz.hustlytasker.analytics.service.AnalyticsService;
+import xyz.hustlytasker.analytics.service.LeaderboardService;
+import xyz.hustlytasker.availability.dto.request.BatchScheduleExceptionRequest;
+import xyz.hustlytasker.availability.dto.request.SaveDailyAvailabilityRequest;
+import xyz.hustlytasker.availability.dto.request.UpsertScheduleRuleRequest;
+import xyz.hustlytasker.availability.entity.ScheduleExceptionType;
+import xyz.hustlytasker.availability.service.AvailabilityService;
+import xyz.hustlytasker.finance.dto.request.BillingProfileRequest;
+import xyz.hustlytasker.finance.service.BillingProfileService;
+import xyz.hustlytasker.integration.service.IntegrationService;
+import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
+import xyz.hustlytasker.payroll.dto.request.UpdateBonusConfigRequest;
+import xyz.hustlytasker.payroll.service.BonusConfigService;
+import xyz.hustlytasker.payroll.service.PayrollPaymentService;
+import xyz.hustlytasker.payroll.service.PayrollQueryService;
+import xyz.hustlytasker.portal.dto.request.CreateTaskCommentRequest;
+import xyz.hustlytasker.portal.dto.request.EditTaskCommentRequest;
+import xyz.hustlytasker.portal.entity.TaskComment;
+import xyz.hustlytasker.portal.repository.TaskCommentRepository;
+import xyz.hustlytasker.portal.service.TaskCommentActionsService;
+import xyz.hustlytasker.task.dto.request.CreateTagRequest;
+import xyz.hustlytasker.task.dto.request.SetTaskTagsRequest;
+import xyz.hustlytasker.task.dto.request.UpdateTagRequest;
+import xyz.hustlytasker.task.service.TagService;
+import xyz.hustlytasker.task.service.TaskMarketplaceService;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.service.ClientRequestActionsService;
@@ -121,10 +146,17 @@ import xyz.hustlytasker.tenant.service.WorkspaceService;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.review.entity.CommentAttachment;
+import xyz.hustlytasker.review.repository.CommentAttachmentRepository;
+import xyz.hustlytasker.finance.dto.request.GenerateInvoicePdfRequest;
+import xyz.hustlytasker.finance.service.InvoicePdfService;
+import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.data.domain.PageRequest;
 import java.util.Map;
 import java.util.UUID;
 
@@ -192,6 +224,24 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired ProfileService profileService;
     @Autowired WorkspaceService workspaceService;
     @Autowired WorkspaceInvitationService workspaceInvitationService;
+    // AF Giai đoạn A2 (2026-09-13)
+    @Autowired AnalyticsService analyticsService;
+    @Autowired LeaderboardService leaderboardService;
+    @Autowired PayrollPaymentService payrollPaymentService;
+    @Autowired PayrollQueryService payrollQueryService;
+    @Autowired BonusConfigService bonusConfigService;
+    @Autowired TagService tagService;
+    @Autowired TaskMarketplaceService taskMarketplaceService;
+    @Autowired TaskCommentActionsService taskCommentActionsService;
+    @Autowired BillingProfileService billingProfileService;
+    @Autowired AvailabilityService availabilityService;
+    @Autowired IntegrationService integrationService;
+    @Autowired TaskCommentRepository taskCommentRepository;
+    // AF Giai đoạn A1.8 / A3 (2026-09-13)
+    @Autowired CommentAttachmentRepository commentAttachmentRepository;
+    @Autowired InvoicePdfService invoicePdfService;
+    @Autowired WorkspaceAccessService workspaceAccessService;
+    @Autowired ProfileAccessService profileAccessService;
 
     @Autowired UserRepository userRepository;
     @Autowired ProfileRepository profileRepository;
@@ -610,6 +660,342 @@ class BillingGateRuleByPathIntegrationTest {
     }
 
     // =====================================================================================================
+    // AF Giai đoạn A1 (OPEN_ITEMS N43 (2)(3)) — lách hạn mức bằng đường đi hợp lệ
+    // =====================================================================================================
+
+    /**
+     * D-AF-3 — usage chỉ đếm workspace ACTIVE ⇒ bỏ workspace vào thùng rác là "giải phóng" toàn bộ byte và hoá đơn của nó,
+     * upload/lập hoá đơn tiếp ở workspace khác, rồi khôi phục ({@code restoreWorkspace}/{@code restoreProfile} không qua cổng
+     * quota nào). Byte trong thùng rác vẫn nằm trên R2 thật, nên usage đếm MỌI workspace chưa xoá cứng.
+     */
+    @Test
+    void storageAndInvoiceUsageStillCountAWorkspaceSittingInTheTrash() {
+        Tenant t = tenant("rp_trashws");
+        PlanSubscription s = seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        s = subscriptionRepository.findById(s.getId()).orElseThrow();
+        s.setOverrideStorageBytes(10L);
+        s.setOverrideNote("10 byte để test");
+        subscriptionRepository.save(s);
+        Workspace live = secondWorkspace(t);
+        String o = t.owner.getId();
+
+        // 8 byte + 5 hoá đơn SENT nằm ở workspace t; workspace ấy vào thùng rác.
+        newVersion(t, newAsset(t, newFolder(t), null), 8L);
+        Client client = newClient(t, "trash");
+        for (int i = 0; i < 5; i++) {
+            newInvoice(t, client, InvoiceStatus.SENT, LocalDateTime.now());
+        }
+        Workspace trashed = workspaceRepository.findById(t.ws()).orElseThrow();
+        trashed.setStatus(WorkspaceStatus.SOFT_DELETED);
+        trashed.setDeletedAt(LocalDateTime.now());
+        trashed.setHardDeleteAfter(LocalDateTime.now().plusDays(30));
+        workspaceRepository.save(trashed);
+
+        assertEquals(8L, quotaService.getUsage(t.profile.getId()).storageUsedBytes(), "byte của workspace trong thùng rác vẫn tính");
+        assertEquals(5L, quotaService.getUsage(t.profile.getId()).invoicesThisMonth());
+        assertBilling(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED, "review.initiateUpload × byte của workspace trong thùng rác", () ->
+                reviewUploadService.initiateUpload(o, InitiateUploadRequest.builder().workspaceId(live.getId()).fileName("clip.mp4")
+                        .mimeType("video/mp4").sizeBytes(5L).build(), "k-" + UUID.randomUUID(), false));
+        assertBilling(ErrorCode.BILLING_INVOICE_QUOTA_EXCEEDED, "finance.createInvoiceRecord × hoá đơn của workspace trong thùng rác", () ->
+                invoiceService.createInvoiceRecord(o, live.getId(), invoiceRequest(client.getId())));
+
+        // SUSPENDED (profile trong thùng rác, C11) cũng là "chưa xoá cứng".
+        trashed.setStatus(WorkspaceStatus.SUSPENDED);
+        workspaceRepository.save(trashed);
+        assertEquals(8L, quotaService.getUsage(t.profile.getId()).storageUsedBytes());
+    }
+
+    /**
+     * N43 (3) — {@code addPoolMember} chỉ kiểm số slot pool, không đếm lại GHẾ: gắn một profile đông người vào pool là cộng
+     * thêm ghế không qua cổng nào. Agency = 15 ghế; owner (1) + 15 USER của profile được gắn = 16.
+     */
+    @Test
+    void addingAProfileToThePoolRecountsSeatsAcrossTheWholePool() {
+        Tenant t = tenant("rp_poolseats");
+        seed(t.profile, PlanCode.AGENCY, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        Profile crowded = ownedProfile(t.owner);
+        List<ProfileAccess> staff = new java.util.ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+            staff.add(profileAccessRepository.save(ProfileAccess.builder().userId(newUser("seat" + i).getId())
+                    .profileId(crowded.getId()).role(ProfileRole.USER).build()));
+        }
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, "billing.addPoolMember × ghế cả pool sau khi gắn", () ->
+                subscriptionService.addPoolMember(o, t.profile.getId(), crowded.getId()));
+        assertTrue(memberRepository.findByProfileId(crowded.getId()).isEmpty(), "gắn phải rollback cùng lỗi");
+
+        // 14 + owner = 15 ⇒ vừa trần, đi qua.
+        profileAccessRepository.delete(staff.get(0));
+        assertNotBilling("billing.addPoolMember vừa trần ghế", () -> subscriptionService.addPoolMember(o, t.profile.getId(), crowded.getId()));
+        assertTrue(memberRepository.findByProfileId(crowded.getId()).isPresent());
+    }
+
+    // =====================================================================================================
+    // AF Giai đoạn A2 (OPEN_ITEMS N44 (1)(2)(3)) — cổng tính năng + khoá ghi phủ chưa đủ
+    // =====================================================================================================
+
+    /** N44 (1): chỉ AnalyticsCallerGuard (Tracking/Presence) gate ANALYTICS — 5 endpoint KPI + 2 endpoint bảng vàng mở cho Studio. */
+    @Test
+    void analyticsFeatureGatesEveryKpiAndLeaderboardPathOnStudio() {
+        Tenant t = tenant("rp_analytics");
+        seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        String o = t.owner.getId();
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getAnalyticsData", () -> analyticsService.getAnalyticsData(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getUserErrorDetails", () -> analyticsService.getUserErrorDetails(o, t.ws(), o));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.removeErrorLog", () ->
+                analyticsService.removeErrorLog(o, t.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getUserPerformanceScore", () -> analyticsService.getUserPerformanceScore(o, t.ws(), o));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getStaffErrorLogsDetail", () -> analyticsService.getStaffErrorLogsDetail(o, t.ws(), o));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "leaderboard.getLeaderboard", () -> leaderboardService.getLeaderboard(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "leaderboard.refresh", () -> leaderboardService.refresh(o, t.ws()));
+
+        // Agency có ANALYTICS ⇒ cùng các đường đi qua gate (lỗi khác, nếu có, không phải BILLING_*).
+        Tenant a = tenant("rp_analytics_agency");
+        seed(a.profile, PlanCode.AGENCY, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        String ao = a.owner.getId();
+        assertNotBilling("analytics.getAnalyticsData × Agency", () -> analyticsService.getAnalyticsData(ao, a.ws()));
+        assertNotBilling("leaderboard.getLeaderboard × Agency", () -> leaderboardService.getLeaderboard(ao, a.ws()));
+    }
+
+    /**
+     * N44 (2): PAYROLL_FULL chỉ gate calculate. Mọi gói trả phí đều có PAYROLL_FULL nên gate tính năng chỉ nổ khi LOCKED (1271);
+     * GRACE: đường ĐỌC (bảng lương, trạng thái khoá kỳ, cấu hình thưởng) vẫn qua — D6 — còn đường GHI ⇒ 1270.
+     */
+    @Test
+    void payrollFullGatesEveryPayrollPathAndWritesAlsoHonourTheWriteLock() {
+        Tenant locked = tenant("rp_payroll_locked");
+        String lo = locked.owner.getId();
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getPayrollData", () -> payrollQueryService.getPayrollData(lo, locked.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getLockStatus", () -> payrollBonusService.getLockStatus(lo, locked.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.revertBonus", () -> payrollBonusService.revert(lo, locked.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.confirmPayment", () -> payrollPaymentService.confirm(lo, locked.ws(), confirmPayment(lo)));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.revertPayment", () -> payrollPaymentService.revert(lo, locked.ws(), lo));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getBonusConfig", () -> bonusConfigService.getBonusConfig(lo, locked.profile.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.updateBonusConfig", () ->
+                bonusConfigService.updateBonusConfig(lo, locked.profile.getId(), bonusConfig()));
+
+        Tenant grace = tenant("rp_payroll_grace");
+        seed(grace.profile, PlanCode.STUDIO, SubscriptionStatus.EXPIRED, LocalDateTime.now().minusDays(1));
+        String go = grace.owner.getId();
+        assertNotBilling("payroll.getPayrollData × GRACE", () -> payrollQueryService.getPayrollData(go, grace.ws()));
+        assertNotBilling("payroll.getLockStatus × GRACE", () -> payrollBonusService.getLockStatus(go, grace.ws()));
+        assertNotBilling("payroll.getBonusConfig × GRACE", () -> bonusConfigService.getBonusConfig(go, grace.profile.getId()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.revertBonus × GRACE", () -> payrollBonusService.revert(go, grace.ws()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.confirmPayment × GRACE", () -> payrollPaymentService.confirm(go, grace.ws(), confirmPayment(go)));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.revertPayment × GRACE", () -> payrollPaymentService.revert(go, grace.ws(), go));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.updateBonusConfig × GRACE", () ->
+                bonusConfigService.updateBonusConfig(go, grace.profile.getId(), bonusConfig()));
+    }
+
+    /**
+     * N44 (3): các đường GHI chưa có assertWriteAllowed — GRACE (chỉ-đọc, 1270) là trạng thái phân biệt được "có gate ghi"
+     * với "chỉ có gate tính năng", nên mỗi ô chạy ở GRACE. Fixture vừa đủ để tới guard: gate đứng SAU kiểm quyền/IDOR của
+     * từng method và TRƯỚC tra id chi tiết, nên id bịa đi qua được tới cổng.
+     */
+    @Test
+    void writeLockBlocksEveryWritePathTheAuditFoundWhenGraced() {
+        Tenant t = tenant("rp_af_grace");
+        seed(t.profile, PlanCode.AGENCY, SubscriptionStatus.EXPIRED, LocalDateTime.now().minusDays(1));
+        Task task = newTask(t);
+        TaskComment comment = newStaffTaskComment(t, task);
+        Workspace trashed = secondWorkspace(t);
+        trashed.setStatus(WorkspaceStatus.SOFT_DELETED);
+        trashed.setDeletedAt(LocalDateTime.now());
+        trashed.setHardDeleteAfter(LocalDateTime.now().plusDays(30));
+        workspaceRepository.save(trashed);
+        String o = t.owner.getId();
+        String fake = UUID.randomUUID().toString();
+
+        // tenant
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.rollover", () -> workspaceService.rollover(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.restoreWorkspace", () -> workspaceService.restoreWorkspace(o, trashed.getId()));
+        User invitee = newUser("rp_af_invitee");
+        WorkspaceInvitation inv = newInvitation(t, invitee);
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.acceptInvitation", () -> workspaceInvitationService.acceptInvitation(invitee.getId(), inv.getId()));
+        assertEquals(InvitationStatus.PENDING, workspaceInvitationRepository.findById(inv.getId()).orElseThrow().getStatus(),
+                "CAS ACCEPTED phải rollback cùng transaction khi khoá ghi ném");
+
+        // task: tag (4) + marketplace (2)
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.createTag", () -> tagService.createTag(o, t.ws(), CreateTagRequest.builder().name("t").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.updateTag", () -> tagService.updateTag(o, t.ws(), fake, UpdateTagRequest.builder().name("u").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.deleteTag", () -> tagService.deleteTag(o, t.ws(), fake));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.setTaskTags", () ->
+                tagService.setTaskTags(o, task.getId(), SetTaskTagsRequest.builder().tagCategoryIds(List.of()).build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.claimTask", () -> taskMarketplaceService.claimTask(o, task.getId(), 0));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "task.returnTask", () -> taskMarketplaceService.returnTask(o, task.getId(), 0));
+
+        // portal: comment task nhân viên (7) + từ chối yêu cầu
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.taskComment.create", () ->
+                taskCommentActionsService.create(o, task.getId(), CreateTaskCommentRequest.builder().body("hi").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.taskComment.edit", () ->
+                taskCommentActionsService.edit(o, comment.getId(), EditTaskCommentRequest.builder().body("x").build()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.taskComment.delete", () -> taskCommentActionsService.delete(o, comment.getId()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.taskComment.toggleReaction", () -> taskCommentActionsService.toggleReaction(o, comment.getId(), "👍"));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.taskComment.assign", () -> taskCommentActionsService.assign(o, comment.getId(), o));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.taskComment.resolve", () -> taskCommentActionsService.resolve(o, comment.getId()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.taskComment.reopen", () -> taskCommentActionsService.reopen(o, comment.getId()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.reject", () -> clientRequestActionsService.reject(o, t.ws(), fake, "no"));
+
+        // finance: billing profile CRUD
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "finance.createBillingProfile", () -> billingProfileService.createBillingProfile(o, t.ws(), billingProfile()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "finance.updateBillingProfile", () -> billingProfileService.updateBillingProfile(o, t.ws(), fake, billingProfile()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "finance.deleteBillingProfile", () -> billingProfileService.deleteBillingProfile(o, t.ws(), fake));
+
+        // availability (5)
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "availability.saveMyDailyAvailability", () ->
+                availabilityService.saveMyDailyAvailability(t.ws(), o, new SaveDailyAvailabilityRequest(LocalDateTime.now(), Map.of())));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "availability.upsertScheduleRule", () ->
+                availabilityService.upsertScheduleRule(t.ws(), o, new UpsertScheduleRuleRequest(1, "09:00", "17:00", "UTC", true)));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "availability.createBatchScheduleExceptions", () ->
+                availabilityService.createBatchScheduleExceptions(t.ws(), o, List.of(
+                        new BatchScheduleExceptionRequest(LocalDateTime.now(), "09:00", "10:00", ScheduleExceptionType.BLOCK, null))));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "availability.deleteScheduleRule", () -> availabilityService.deleteScheduleRule(t.ws(), o, fake));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "availability.deleteScheduleException", () -> availabilityService.deleteScheduleException(t.ws(), o, fake));
+
+        // integration
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "integration.beginConnect", () -> integrationService.beginConnect(t.ws(), o, "google"));
+
+        // tenant: khôi phục Profile — làm CUỐI vì nó đưa chính profile của tenant vào thùng rác
+        Profile p = profileRepository.findById(t.profile.getId()).orElseThrow();
+        p.setStatus(ProfileStatus.SOFT_DELETED);
+        p.setDeletedAt(LocalDateTime.now());
+        p.setHardDeleteAfter(LocalDateTime.now().plusDays(30));
+        profileRepository.save(p);
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.restoreProfile", () -> profileService.restoreProfile(o, t.profile.getId()));
+        assertEquals(ProfileStatus.SOFT_DELETED, profileRepository.findById(t.profile.getId()).orElseThrow().getStatus(), "chặn TRƯỚC khi gỡ dấu");
+    }
+
+    /** N44 (3) đuôi: acceptInvitation ở profile LOCKED phải nói "gói đã khoá" (1271) — kiểm khoá TRƯỚC kiểm ghế. */
+    @Test
+    void acceptInvitationChecksTheWriteLockBeforeTheSeatCap() {
+        Tenant t = tenant("rp_accept_locked");
+        User invitee = newUser("rp_accept_invitee");
+        WorkspaceInvitation inv = newInvitation(t, invitee);
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.acceptInvitation × LOCKED", () ->
+                workspaceInvitationService.acceptInvitation(invitee.getId(), inv.getId()));
+        assertTrue(profileAccessRepository.findByUserIdAndProfileId(invitee.getId(), t.profile.getId()).isEmpty());
+        assertTrue(workspaceMemberRepository.findByUserIdAndWorkspaceId(invitee.getId(), t.ws()).isEmpty());
+    }
+
+    // =====================================================================================================
+    // AF A1.8 (N29 = (a), chốt 2026-09-13) — ảnh đính kèm comment tính vào trần dung lượng
+    // =====================================================================================================
+
+    @Test
+    void commentAttachmentBytesCountTowardStorageAndInitiateAttachmentIsGated() {
+        Tenant t = tenant("rp_attach_quota");
+        PlanSubscription s = seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        s = subscriptionRepository.findById(s.getId()).orElseThrow();
+        s.setOverrideStorageBytes(10L);
+        s.setOverrideNote("10 byte để test");
+        subscriptionRepository.save(s);
+        ReviewVersion version = newVersion(t, newAsset(t, newFolder(t), null), 0L);
+        ReviewComment comment = newStaffComment(t, version);
+        commentAttachmentRepository.saveAndFlush(CommentAttachment.builder().id(UUID.randomUUID().toString()).commentId(comment.getId())
+                .r2Key("review-attach/" + t.ws() + "/" + t.owner.getId() + "/x/final/a.png").fileName("a.png").mimeType("image/png")
+                .sizeBytes(8L).createdAt(LocalDateTime.now()).build());
+        String o = t.owner.getId();
+
+        assertEquals(8L, quotaService.getUsage(t.profile.getId()).storageUsedBytes(), "byte ảnh đính kèm phải nằm trong usage");
+        assertBilling(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED, "review.initiateAttachment × dung lượng", () ->
+                reviewCommentService.initiateAttachment(o, InitiateCommentAttachmentRequest.builder().workspaceId(t.ws())
+                        .fileName("b.png").mimeType("image/png").sizeBytes(5L).build()));
+        assertNotBilling("review.initiateAttachment trong trần", () ->
+                reviewCommentService.initiateAttachment(o, InitiateCommentAttachmentRequest.builder().workspaceId(t.ws())
+                        .fileName("c.png").mimeType("image/png").sizeBytes(2L).build()));
+    }
+
+    // =====================================================================================================
+    // AF N49 (Q-AF-6 = (a), chốt 2026-09-13) — khôi phục profile LOCKED-vì-chưa-từng-có-gói phải đi qua
+    // =====================================================================================================
+
+    @Test
+    void restoreProfileIsBlockedByGraceAndExpiredLockButNotByNeverHavingSubscribed() {
+        Tenant never = tenant("rp_restore_never");
+        trashProfile(never.profile.getId());
+        assertNotBilling("tenant.restoreProfile × LOCKED không gói", () -> profileService.restoreProfile(never.owner.getId(), never.profile.getId()));
+        assertEquals(ProfileStatus.ACTIVE, profileRepository.findById(never.profile.getId()).orElseThrow().getStatus());
+
+        Tenant expired = tenant("rp_restore_expired");
+        seed(expired.profile, PlanCode.STUDIO, SubscriptionStatus.EXPIRED, LocalDateTime.now().minusDays(40)); // qua 30 ngày GRACE ⇒ LOCKED có gói
+        trashProfile(expired.profile.getId());
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.restoreProfile × LOCKED có gói hết hạn", () ->
+                profileService.restoreProfile(expired.owner.getId(), expired.profile.getId()));
+        assertEquals(ProfileStatus.SOFT_DELETED, profileRepository.findById(expired.profile.getId()).orElseThrow().getStatus());
+    }
+
+    // =====================================================================================================
+    // AF A3 (N44 (4), D-AF-4, Q-AF-7 = (b)) — LOCKED khoá app phía nhân viên, trừ allowlist; cổng khách/link /r/ vẫn chạy
+    // =====================================================================================================
+
+    /**
+     * Một tenant KHÔNG có gói ⇒ LOCKED. Mọi đường ĐỌC của nhân viên đi qua 4 guard (WorkspaceAccessService, ProfileAccessService,
+     * TaskAccessGuard, ReviewAccessGuard) ⇒ 1271; allowlist (b): trang gói/thanh toán, landing + danh sách workspace (để tới
+     * được billing), cây/thư mục/manifest/link tải review và danh sách + PDF hoá đơn (để lấy dữ liệu về), lời mời của tôi.
+     * Trước bản vá LOCKED chỉ chặn GHI — mọi ô "1271" dưới đây đỏ.
+     */
+    @Test
+    void lockedProfileBlocksEveryStaffReadExceptTheAllowlist() {
+        Tenant t = tenant("rp_locked_reads");
+        Task task = newTask(t);
+        ReviewFolder folder = newFolder(t);
+        ReviewVersion version = newVersion(t, newAsset(t, folder, task.getId()), 10L);
+        Client client = newClient(t, "locked");
+        String o = t.owner.getId();
+        PageRequest page = PageRequest.of(0, 10);
+
+        // bốn guard
+        assertBilling(ErrorCode.BILLING_LOCKED, "guard.WorkspaceAccessService.verifyAccess", () -> workspaceAccessService.verifyAccess(o, t.ws(), WorkspaceRole.MEMBER));
+        assertBilling(ErrorCode.BILLING_LOCKED, "guard.ProfileAccessService.verifyAccess", () -> profileAccessService.verifyAccess(o, t.profile.getId(), ProfileRole.USER));
+        assertNotBilling("guard.WorkspaceAccessService.verifyAccessIgnoringLock", () -> workspaceAccessService.verifyAccessIgnoringLock(o, t.ws(), WorkspaceRole.MEMBER));
+        assertNotBilling("guard.ProfileAccessService.verifyAccessIgnoringLock", () -> profileAccessService.verifyAccessIgnoringLock(o, t.profile.getId(), ProfileRole.USER));
+
+        // đường đọc nhân viên ⇒ 1271
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.getTasks", () -> taskService.getTasks(o, t.ws(), null, null, page));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.getCancelledTasks", () -> taskService.getCancelledTasks(o, t.ws(), page));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.getTask", () -> taskService.getTask(o, task.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.getMarketplaceTasks", () -> taskMarketplaceService.getMarketplaceTasks(o, t.ws(), page));
+        assertBilling(ErrorCode.BILLING_LOCKED, "task.getTagsForUser", () -> tagService.getTagsForUser(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "review.listComments", () -> reviewCommentService.listComments(o, version.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "crm.getClients", () -> clientService.getClients(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "finance.getUnbilledTasks", () -> invoiceService.getUnbilledTasks(o, t.ws(), client.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "availability.getMyAvailabilityWeek", () ->
+                availabilityService.getMyAvailabilityWeek(t.ws(), o, LocalDateTime.now(), LocalDateTime.now().plusDays(7)));
+        assertBilling(ErrorCode.BILLING_LOCKED, "integration.getIntegrations", () -> integrationService.getIntegrations(t.ws(), o));
+        assertBilling(ErrorCode.BILLING_LOCKED, "portal.getTaskActivityFeed", () -> taskCommentActionsService.getTaskActivityFeed(o, task.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.getMembers", () -> workspaceService.getMembers(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.getProfileSettings", () -> profileService.getProfileSettings(o, t.profile.getId()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.getProfileMembers", () -> profileService.getProfileMembers(o, t.profile.getId()));
+
+        // allowlist (b) ⇒ không BILLING_*
+        assertNotBilling("billing.getEntitlements", () -> subscriptionService.getEntitlements(o, t.profile.getId()));
+        assertNotBilling("billing.getUsage", () -> subscriptionService.getUsage(o, t.profile.getId()));
+        assertNotBilling("tenant.getLanding", () -> workspaceService.getLanding(o, t.profile.getId()));
+        assertNotBilling("tenant.getProfileWorkspaces", () -> profileService.getProfileWorkspaces(o, t.profile.getId()));
+        assertNotBilling("tenant.getMyPendingInvitations", () -> workspaceInvitationService.getMyPendingInvitations(o));
+        assertNotBilling("review.getTree", () -> reviewExplorerService.getTree(o, t.ws()));
+        assertNotBilling("review.getChildren(root)", () -> reviewExplorerService.getChildren(o, "root", t.ws(), null, null, null, 0));
+        assertNotBilling("review.getChildren(folder)", () -> reviewExplorerService.getChildren(o, folder.getId(), null, null, null, null, 0));
+        assertNotBilling("review.getFolderManifest", () -> reviewExplorerService.getFolderManifest(o, "root", t.ws()));
+        assertNotBilling("review.issueVersionDownloadUrl", () -> reviewExplorerService.issueVersionDownloadUrl(o, version.getId()));
+        assertNotBilling("finance.getClientInvoices", () -> invoiceService.getClientInvoices(o, t.ws(), client.getId()));
+        assertNotBilling("finance.generateInvoicePDF", () -> invoicePdfService.generateInvoicePDF(o, GenerateInvoicePdfRequest.builder()
+                .workspaceId(t.ws()).invoiceNumber("INV-1").issueDate(LocalDateTime.now()).dueDate(LocalDateTime.now())
+                .subtotal(BigDecimal.TEN).totalDue(BigDecimal.TEN).currency("$").build()));
+
+        // Gói còn sống ⇒ cùng các đường đọc đi qua (guard không chặn nhầm người trả tiền).
+        Tenant paid = tenant("rp_paid_reads");
+        seed(paid.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        String po = paid.owner.getId();
+        assertNotBilling("task.getTasks × ACTIVE", () -> taskService.getTasks(po, paid.ws(), null, null, page));
+        assertNotBilling("tenant.getProfileSettings × ACTIVE", () -> profileService.getProfileSettings(po, paid.profile.getId()));
+        // GRACE (chỉ-đọc) vẫn ĐỌC được — khoá app chỉ dành cho LOCKED.
+        Tenant grace = tenant("rp_grace_reads");
+        seed(grace.profile, PlanCode.STUDIO, SubscriptionStatus.EXPIRED, LocalDateTime.now().minusDays(1));
+        assertNotBilling("task.getTasks × GRACE", () -> taskService.getTasks(grace.owner.getId(), grace.ws(), null, null, page));
+    }
+
+    // =====================================================================================================
     // Trước enforcement-start: MỌI hàng cho qua
     // =====================================================================================================
 
@@ -755,6 +1141,47 @@ class BillingGateRuleByPathIntegrationTest {
 
     private static InitiateUploadRequest uploadRequest(Tenant t, long sizeBytes) {
         return InitiateUploadRequest.builder().workspaceId(t.ws()).fileName("clip.mp4").mimeType("video/mp4").sizeBytes(sizeBytes).build();
+    }
+
+    /** Workspace ACTIVE thứ hai cùng profile, owner là OWNER — cho các ô "workspace A vào thùng rác, ghi tiếp ở workspace B". */
+    private Workspace secondWorkspace(Tenant t) {
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("WS2_" + UUID.randomUUID())
+                .profileId(t.profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(t.owner.getId()).workspaceId(ws.getId()).role(WorkspaceRole.OWNER).build());
+        return ws;
+    }
+
+    /** Comment task phía nhân viên do owner viết — fixture cho edit/delete/reaction/assign/resolve/reopen tới được cổng. */
+    private TaskComment newStaffTaskComment(Tenant t, Task task) {
+        return taskCommentRepository.saveAndFlush(TaskComment.builder().taskId(task.getId()).authorType("STAFF")
+                .authorUserId(t.owner.getId()).body("c").createdAt(LocalDateTime.now()).build());
+    }
+
+    private WorkspaceInvitation newInvitation(Tenant t, User invitee) {
+        return workspaceInvitationRepository.save(WorkspaceInvitation.builder()
+                .workspaceId(t.ws()).invitedUserId(invitee.getId()).invitedById(t.owner.getId()).role(WorkspaceRole.MEMBER)
+                .token(UUID.randomUUID().toString()).status(InvitationStatus.PENDING).expiresAt(LocalDateTime.now().plusDays(1)).build());
+    }
+
+    private static ConfirmPaymentRequest confirmPayment(String userId) {
+        return ConfirmPaymentRequest.builder().userId(userId).baseSalary(BigDecimal.ONE).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.ONE).build();
+    }
+
+    private static UpdateBonusConfigRequest bonusConfig() {
+        return UpdateBonusConfigRequest.builder().top1Enabled(true).top1Percent(BigDecimal.TEN)
+                .top2Enabled(false).top2Percent(BigDecimal.ZERO).top3Enabled(false).top3Percent(BigDecimal.ZERO).build();
+    }
+
+    private static BillingProfileRequest billingProfile() {
+        return BillingProfileRequest.builder().profileName("Studio").beneficiaryName("B").bankName("K").accountNumber("1").build();
+    }
+
+    private void trashProfile(String profileId) {
+        Profile p = profileRepository.findById(profileId).orElseThrow();
+        p.setStatus(ProfileStatus.SOFT_DELETED);
+        p.setDeletedAt(LocalDateTime.now());
+        p.setHardDeleteAfter(LocalDateTime.now().plusDays(30));
+        profileRepository.save(p);
     }
 
     private Client newClient(Tenant t, String name) {

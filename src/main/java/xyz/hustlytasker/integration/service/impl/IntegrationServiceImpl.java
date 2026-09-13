@@ -18,6 +18,8 @@ import xyz.hustlytasker.integration.service.IntegrationService;
 import xyz.hustlytasker.integration.service.TokenEncryptionService;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -41,6 +43,8 @@ public class IntegrationServiceImpl implements IntegrationService {
     private final GoogleOAuthClient googleOAuthClient;
     private final DropboxOAuthClient dropboxOAuthClient;
     private final Clock clock;
+    private final WorkspaceRepository workspaceRepository;
+    private final EntitlementsService entitlementsService;
 
     @Override
     @Transactional(readOnly = true)
@@ -109,6 +113,9 @@ public class IntegrationServiceImpl implements IntegrationService {
     @Transactional(readOnly = true)
     public ConnectResponse beginConnect(String workspaceId, String userId, String provider) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        // AF A2.3 (OPEN_ITEMS N44 (3)): kết nối cloud là đường GHI (tạo IntegrationToken) — gate ở đây, nơi người dùng bấm;
+        // callback OAuth gate lại nhưng trả kết quả lỗi thay vì ném (đó là redirect từ Google/Dropbox, không phải API call).
+        assertWriteAllowedFor(workspaceId);
         String state = stateSigner.sign(workspaceId, userId);
         if (GOOGLE.equals(provider)) {
             return new ConnectResponse(googleOAuthClient.buildAuthorizationUrl(state));
@@ -143,6 +150,13 @@ public class IntegrationServiceImpl implements IntegrationService {
      * javadoc {@link DropboxOAuthClient}) — chỉ tồn tại trong nội bộ lớp này để {@link #handleOAuthCallback}
      * có một kiểu trả về duy nhất, không phải chọn "provider nào là chuẩn" hay dispatch bằng {@code instanceof}.
      */
+    private void assertWriteAllowedFor(String workspaceId) {
+        String profileId = workspaceRepository.findById(workspaceId)
+                .map(xyz.hustlytasker.tenant.entity.Workspace::getProfileId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        entitlementsService.assertWriteAllowed(profileId);
+    }
+
     private record TokenFields(String accessToken, String refreshToken, LocalDateTime expiresAt, String accountEmail) {}
 
     /**
@@ -182,7 +196,12 @@ public class IntegrationServiceImpl implements IntegrationService {
             return OAuthCallbackResult.error(provider);
         }
         workspaceAccessService.verifyAccess(authenticatedUserId, workspaceId, WorkspaceRole.MEMBER);
-
+        try {
+            assertWriteAllowedFor(workspaceId); // AF A2.3: gói rơi vào GRACE/LOCKED giữa beginConnect và callback
+        } catch (AppException e) {
+            log.info("P2: từ chối lưu token {} — khoá ghi theo gói ({})", provider, e.getErrorCode());
+            return OAuthCallbackResult.error(provider);
+        }
         TokenFields fields;
         try {
             fields = exchangeCode.apply(code);

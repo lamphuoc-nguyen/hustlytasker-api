@@ -170,6 +170,9 @@ class ReviewPipelineIntegrationTest {
         return versionRepository.findById(versionId).orElseThrow();
     }
 
+    /** Magic bytes của zip ("PK") + chữ — 16 byte; dùng chung cho sizeBytes khai báo và nội dung PUT (AF A1.1). */
+    private static final String TROJAN_ZIP = "PK not a video";
+
     private static byte[] mp4Bytes() {
         byte[] head = new byte[64];
         System.arraycopy("ftyp".getBytes(StandardCharsets.US_ASCII), 0, head, 4, 4);
@@ -188,7 +191,8 @@ class ReviewPipelineIntegrationTest {
                                 "workspaceId", workspace.getId(),
                                 "fileName", fileName,
                                 "mimeType", "video/mp4",
-                                "sizeBytes", 1024L))))
+                                // AF A1.1: complete so kích thước thật với số khai — khai đúng số byte sẽ PUT lên R2 giả.
+                                "sizeBytes", (long) mp4Bytes().length))))
                 .andExpect(status().isCreated())
                 .andReturn();
         JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");
@@ -256,14 +260,15 @@ class ReviewPipelineIntegrationTest {
                                 "workspaceId", workspace.getId(),
                                 "fileName", "trojan.mp4",
                                 "mimeType", "video/mp4",
-                                "sizeBytes", 1024L))))
+                                // AF A1.1: complete so kích thước thật với số khai — khai đúng số byte sẽ PUT lên R2 giả.
+                                "sizeBytes", (long) TROJAN_ZIP.getBytes(java.nio.charset.StandardCharsets.UTF_8).length))))
                 .andExpect(status().isCreated()).andReturn();
         JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");
         String versionId = data.path("versionId").asString();
 
         // Client khai video/mp4, nhưng thứ thật sự nằm trên R2 là một file zip.
         ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
-        fakeR2Storage.putForTest(version.getR2Key(), "PK not a video", "video/mp4");
+        fakeR2Storage.putForTest(version.getR2Key(), TROJAN_ZIP, "video/mp4");
 
         mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
                         .with(csrf())

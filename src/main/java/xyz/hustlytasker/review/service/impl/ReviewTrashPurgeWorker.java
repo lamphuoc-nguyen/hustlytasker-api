@@ -87,12 +87,15 @@ public class ReviewTrashPurgeWorker {
                 && versionRepository.countByThumbnailKeyAndIdNot(version.getThumbnailKey(), version.getId()) > 0;
         boolean muxShared = version.getMuxPlaybackId() != null
                 && versionRepository.countByMuxPlaybackIdAndIdNot(version.getMuxPlaybackId(), version.getId()) > 0;
+        // AF C2: bản copy H6 chép nguyên previewKey của nguồn ⇒ cùng luật đếm tham chiếu với thumbnail.
+        boolean previewKeyShared = version.getPreviewKey() != null
+                && versionRepository.countByPreviewKeyAndIdNot(version.getPreviewKey(), version.getId()) > 0;
 
         // Chụp lại TRƯỚC khi xoá — sau lệnh delete thì không còn nguồn nào đọc ra các khoá này nữa.
         PurgedVersion purged = new PurgedVersion(
                 version.getId(), version.getAssetId(), folderId,
-                version.getMuxAssetId(), version.getR2Key(), version.getThumbnailKey(),
-                r2KeyShared, thumbnailKeyShared, muxShared);
+                version.getMuxAssetId(), version.getR2Key(), version.getThumbnailKey(), version.getPreviewKey(),
+                r2KeyShared, thumbnailKeyShared, previewKeyShared, muxShared);
 
         AUDIT_LOG.info("event=REVIEW_VERSION_PURGED versionId={} assetId={} workspaceId={} deletedAt={} "
                         + "r2KeyShared={} muxShared={}",
@@ -123,6 +126,8 @@ public class ReviewTrashPurgeWorker {
      * @param thumbnailKey       null nếu chưa từng sinh thumbnail
      * @param r2KeyShared        còn hàng version khác trỏ tới {@code r2Key} ⇒ không xoá object
      * @param thumbnailKeyShared còn hàng version khác trỏ tới {@code thumbnailKey} ⇒ không xoá object
+     * @param previewKey         AF C2 — preview ảnh cho link khách tắt tải; null nếu chưa sinh / không phải ảnh
+     * @param previewKeyShared   còn hàng version khác trỏ tới {@code previewKey} ⇒ không xoá object
      * @param muxShared          còn hàng version khác cùng {@code muxPlaybackId} ⇒ không xoá Mux asset
      *                           ({@code muxAssetId} đã được chuyển cho hàng đó)
      */
@@ -132,9 +137,15 @@ public class ReviewTrashPurgeWorker {
                                 String muxAssetId,
                                 String r2Key,
                                 String thumbnailKey,
+                                String previewKey,
                                 boolean r2KeyShared,
                                 boolean thumbnailKeyShared,
+                                boolean previewKeyShared,
                                 boolean muxShared) {
+
+        boolean deletesPreview() {
+            return previewKey != null && !previewKeyShared;
+        }
 
         boolean deletesMuxAsset() {
             return muxAssetId != null && !muxShared;

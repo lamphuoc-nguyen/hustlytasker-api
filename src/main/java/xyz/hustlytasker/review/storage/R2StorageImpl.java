@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
@@ -19,6 +20,7 @@ import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.UploadPartCopyRequest;
 import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
@@ -202,6 +204,19 @@ public class R2StorageImpl implements R2Storage {
     }
 
     @Override
+    public String presignViewObject(String key, Duration ttl, String responseContentType) {
+        // response-content-type nằm TRONG chữ ký, như disposition ở trên: client không đổi được kiểu phục vụ mà không làm hỏng URL.
+        return presigner.presignGetObject(GetObjectPresignRequest.builder()
+                .signatureDuration(ttl)
+                .getObjectRequest(GetObjectRequest.builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .responseContentType(responseContentType)
+                        .build())
+                .build()).url().toString();
+    }
+
+    @Override
     public byte[] readHead(String key, int byteCount) {
         try {
             // Range-request: chỉ vài chục byte đầu rời R2, không tải cả file về VPS.
@@ -226,6 +241,51 @@ public class R2StorageImpl implements R2Storage {
         s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
     }
 
+    /** Trần một lệnh {@code CopyObject} của S3 (R2 tương thích): 5 GiB. Trên đó phải chép theo dải bằng {@code UploadPartCopy}. */
+    private static final long COPY_OBJECT_MAX_BYTES = 5L * 1024 * 1024 * 1024;
+    /** Dải mỗi part khi chép multipart — 1 GiB ⇒ tối đa ~5000 part cho object 5 TB, dưới trần 10 000 part. */
+    private static final long COPY_PART_BYTES = 1L * 1024 * 1024 * 1024;
+
+    /**
+     * AF A1.3 — ⚠️ chưa chạy trên R2 thật (bài học Paddle 2026-09-10: test stub không thay được sandbox). Kiểm khi có bucket:
+     * (1) object nhỏ đi {@code CopyObject}; (2) object > 5 GiB đi {@code UploadPartCopy} — R2 hỗ trợ cả hai theo tài liệu S3 API.
+     */
+    @Override
+    public void copyObject(String sourceKey, String targetKey) {
+        StoredObject source = headObject(sourceKey)
+                .orElseThrow(() -> new IllegalStateException("R2: không có object nguồn " + sourceKey));
+        if (source.sizeBytes() <= COPY_OBJECT_MAX_BYTES) {
+            s3.copyObject(CopyObjectRequest.builder()
+                    .sourceBucket(bucket).sourceKey(sourceKey)
+                    .destinationBucket(bucket).destinationKey(targetKey)
+                    .build());
+            return;
+        }
+        String uploadId = s3.createMultipartUpload(CreateMultipartUploadRequest.builder()
+                .bucket(bucket).key(targetKey).contentType(source.contentType()).build()).uploadId();
+        try {
+            List<CompletedPart> parts = new ArrayList<>();
+            int partNumber = 1;
+            for (long start = 0; start < source.sizeBytes(); start += COPY_PART_BYTES, partNumber++) {
+                long end = Math.min(start + COPY_PART_BYTES, source.sizeBytes()) - 1;
+                var copied = s3.uploadPartCopy(UploadPartCopyRequest.builder()
+                        .sourceBucket(bucket).sourceKey(sourceKey)
+                        .destinationBucket(bucket).destinationKey(targetKey)
+                        .uploadId(uploadId).partNumber(partNumber)
+                        .copySourceRange("bytes=" + start + "-" + end)
+                        .build());
+                parts.add(CompletedPart.builder().partNumber(partNumber).eTag(copied.copyPartResult().eTag()).build());
+            }
+            s3.completeMultipartUpload(CompleteMultipartUploadRequest.builder()
+                    .bucket(bucket).key(targetKey).uploadId(uploadId)
+                    .multipartUpload(CompletedMultipartUpload.builder().parts(parts).build())
+                    .build());
+        } catch (RuntimeException e) {
+            abortMultipartUpload(targetKey, uploadId);
+            throw e;
+        }
+    }
+
     @Override
     public List<ListedObject> listObjects(String prefix) {
         List<ListedObject> out = new java.util.ArrayList<>();
@@ -237,6 +297,13 @@ public class R2StorageImpl implements R2Storage {
                 .contents()
                 .forEach(o -> out.add(new ListedObject(o.key(), o.size() == null ? 0L : o.size(), o.lastModified())));
         return out;
+    }
+
+    @Override
+    public void putObject(String key, java.nio.file.Path file, String contentType) {
+        // RequestBody.fromFile đọc từ đĩa theo luồng — preview chỉ vài trăm KB nhưng không có lý do nạp nó vào heap.
+        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+                software.amazon.awssdk.core.sync.RequestBody.fromFile(file));
     }
 
     @Override

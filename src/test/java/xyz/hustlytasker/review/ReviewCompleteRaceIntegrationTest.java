@@ -116,7 +116,8 @@ class ReviewCompleteRaceIntegrationTest {
                                 "workspaceId", workspace.getId(),
                                 "fileName", "race.png",
                                 "mimeType", "image/png",
-                                "sizeBytes", 512L))))
+                                // AF A1.1: complete so kích thước thật với số khai — khai đúng số byte sẽ PUT lên R2 giả.
+                                "sizeBytes", 32L))))
                 .andExpect(status().isCreated()).andReturn();
         JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");
         String versionId = data.path("versionId").asString();

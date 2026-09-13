@@ -38,6 +38,7 @@ import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.billing.config.BillingProperties;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -80,6 +81,7 @@ class PortalDocumentIntegrationTest {
     private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
+    @Autowired private BillingProperties billingProperties;
     @Autowired private ClientShareLinkRepository shareLinkRepository;
     @Autowired private ClientTaskRequestRepository requestRepository;
     @Autowired private TaskRepository taskRepository;
@@ -206,6 +208,23 @@ class PortalDocumentIntegrationTest {
 
         assetRepository.setCurrentVersion(asset.getId(), version.getId());
         return assetRepository.findById(asset.getId()).orElseThrow();
+    }
+
+    /** AF A3 (N44 (4)): cổng khách không đi qua guard nhân viên — profile LOCKED (không gói, cưỡng chế bật) vẫn trả 200. */
+    @Test
+    void theClientPortalKeepsWorkingWhileTheStudioIsLocked() throws Exception {
+        String original = billingProperties.getEnforcementStart();
+        billingProperties.setEnforcementStart("2000-01-01T00:00:00");
+        try {
+            Fixture f = newFixture();
+            Task requested = newRequestedTask(f, f.client());
+            newReadyAsset(f, requested, "final-cut.mp4", "hello".getBytes());
+            mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.length()").value(1));
+        } finally {
+            billingProperties.setEnforcementStart(original);
+        }
     }
 
     @Test

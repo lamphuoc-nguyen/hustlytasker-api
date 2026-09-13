@@ -68,6 +68,7 @@ import java.util.UUID;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -359,9 +360,12 @@ class GuestCommentReadWriteIntegrationTest {
                 .andReturn()).path("id").asString();
         assertEquals(commentId, attachmentRepository.findById(attachmentId).orElseThrow().getCommentId());
 
+        // AF A1.4: từ khi gắn, ảnh được phục vụ từ key cuối (…/final/…), không còn ở key mà vé PUT trỏ vào.
+        String servedKey = attachmentRepository.findById(attachmentId).orElseThrow().getR2Key();
+        assertNotEquals(key, servedKey);
         mockMvc.perform(guestGet(s.share(), "/comment-attachments/" + attachmentId + "/raw"))
                 .andExpect(status().isFound())
-                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString(key)));
+                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString(servedKey)));
 
         // Ảnh của comment nội bộ: 1164, như không tồn tại.
         ReviewComment internal = staffComment(s, s.admin(), null);
@@ -371,6 +375,42 @@ class GuestCommentReadWriteIntegrationTest {
                 .fileName("secret.png").mimeType("image/png").sizeBytes(10L).createdAt(LocalDateTime.now()).build());
         mockMvc.perform(guestGet(s.share(), "/comment-attachments/" + internalImage.getId() + "/raw"))
                 .andExpect(jsonPath("$.code").value(1164));
+    }
+
+    /**
+     * AF C1 (3), N45 (1) — presigner không ký {@code Content-Type} lúc PUT, nên R2 lưu kiểu client tự đặt: một file mở đầu bằng
+     * magic PNG (qua sniff) mà PUT kèm {@code text/html} vẫn chạy như trang HTML trên domain R2. Chốt thật nằm lúc PHỤC VỤ: mọi
+     * URL xem ảnh (nhân viên, ảnh đính kèm của nhân viên và khách) ép {@code response-content-type} = mime chuẩn hoá đã lưu;
+     * mime ngoài allowlist (hàng cũ trước bản vá) ⇒ {@code application/octet-stream}, không bao giờ để trình duyệt tự hiểu.
+     */
+    @Test
+    void everyImageViewUrlForcesTheServedContentType() throws Exception {
+        Scene s = scene();
+        // Ảnh đính kèm trước: comment của khách gắn vào v1 (video head) — tạo version ảnh head trước thì v1 rời link.
+        Guest me = guest(s.share());
+        String commentId = dataOf(guestComment(s, me, Map.of("body", "ảnh"))
+                .andExpect(status().isCreated()).andReturn()).path("id").asString();
+        CommentAttachment image = attachmentRepository.save(CommentAttachment.builder()
+                .id(UUID.randomUUID().toString()).commentId(commentId)
+                .r2Key("review-attach/" + s.workspace().getId() + "/guest-" + me.sessionId() + "/x/final/shot.png")
+                .fileName("shot.png").mimeType("image/png").sizeBytes(10L).createdAt(LocalDateTime.now()).build());
+        mockMvc.perform(guestGet(s.share(), "/comment-attachments/" + image.getId() + "/raw"))
+                .andExpect(status().isFound())
+                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString("response-content-type=image%2Fpng")));
+        mockMvc.perform(get("/api/v1/review/comment-attachments/" + image.getId() + "/raw").header("Authorization", bearerFor(s.admin())))
+                .andExpect(status().isFound())
+                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString("response-content-type=image%2Fpng")));
+
+        ReviewVersion png = newVersion(s, ReviewMediaKind.IMAGE, "still.png", "image/png", 2, true);
+        mockMvc.perform(get("/api/v1/review/versions/" + png.getId() + "/view-url").header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url").value(org.hamcrest.Matchers.containsString("response-content-type=image%2Fpng")));
+
+        ReviewVersion legacySvg = newVersion(s, ReviewMediaKind.IMAGE, "old.svg", "image/svg+xml", 3, true);
+        mockMvc.perform(get("/api/v1/review/versions/" + legacySvg.getId() + "/view-url").header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url")
+                        .value(org.hamcrest.Matchers.containsString("response-content-type=application%2Foctet-stream")));
     }
 
     // ================================================================================ E3/E4
@@ -407,6 +447,13 @@ class GuestCommentReadWriteIntegrationTest {
     void viewUrlServesImagesToGuestsAndStaffButNeverVideos() throws Exception {
         Scene s = scene();
         ReviewVersion image = newVersion(s, ReviewMediaKind.IMAGE, "still.png", "image/png", 2, true);
+        // AF C3 (N45 (2)) — viết lại có lý do: bản cũ của test này ghim khách nhận BẢN GỐC trên link TẮT tải (scene() đặt
+        // allowDownload=false) — đúng lỗ N45 (2). Nay bản gốc chỉ khi khách tải được đúng bản đó (D-AF-10), nên link ở đây bật
+        // tải và không đòi duyệt; nhánh tắt tải ⇒ preview/1341/1342 được ghim ở nhóm test AF C3 bên dưới.
+        ShareLink downloadable = shareLinkRepository.findById(s.share().getId()).orElseThrow();
+        downloadable.setAllowDownload(true);
+        downloadable.setDownloadOnlyWhenApproved(false);
+        shareLinkRepository.save(downloadable);
 
         mockMvc.perform(guestGet(s.share(), "/versions/" + image.getId() + "/view-url"))
                 .andExpect(status().isOk())
@@ -426,6 +473,100 @@ class GuestCommentReadWriteIntegrationTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1307));
         mockMvc.perform(get("/api/v1/review/versions/" + s.version().getId() + "/view-url").header("Authorization", bearerFor(s.editor())))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1307));
+    }
+
+    // ================================================================================ AF C3 (N45 (2))
+
+    /**
+     * N45 (2) — trước bản vá {@code issueGuestViewUrl} không đọc {@code allowDownload}: link TẮT tải vẫn đưa khách presign bản
+     * GỐC, "chặn tải" với ảnh chỉ là UI. Chốt 2026-09-12: khách chỉ nhận bản preview; chưa có preview ⇒ 1341 và KHÔNG BAO GIỜ
+     * rơi về bản gốc. Nhân viên vẫn xem gốc.
+     */
+    @Test
+    void aGuestOnADownloadDisabledLinkNeverReceivesTheOriginalImage() throws Exception {
+        Scene s = scene();
+        ReviewVersion image = newVersion(s, ReviewMediaKind.IMAGE, "still.png", "image/png", 2, true);
+
+        mockMvc.perform(guestGet(s.share(), "/versions/" + image.getId() + "/view-url"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1341))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(image.getR2Key()))));
+        mockMvc.perform(get("/api/v1/review/versions/" + image.getId() + "/view-url").header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url").value(org.hamcrest.Matchers.containsString(image.getR2Key())));
+    }
+
+    /**
+     * D-AF-10 — bản gốc chỉ khi khách TẢI được đúng bản đó, cùng điều kiện {@code issueGuestDownloadUrl}: link bật tải nhưng
+     * "chỉ tải khi đã duyệt" (mặc định {@code true}) mà bản CHƯA duyệt thì xem bản gốc chính là tải trước khi duyệt — đúng lỗ hệ
+     * cũ ghi ở {@code image-preview.ts:3} (cả hai cờ).
+     */
+    @Test
+    void theGuestSeesTheOriginalOnlyWhenTheSameGuestCouldDownloadIt() throws Exception {
+        Scene s = scene();
+        ReviewVersion image = newVersion(s, ReviewMediaKind.IMAGE, "still.png", "image/png", 2, true);
+        ShareLink share = shareLinkRepository.findById(s.share().getId()).orElseThrow();
+        share.setAllowDownload(true);
+        shareLinkRepository.save(share);
+        String path = "/versions/" + image.getId() + "/view-url";
+
+        mockMvc.perform(guestGet(s.share(), path))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1341));
+
+        ReviewVersion approved = reload(image);
+        approved.setReviewState(ReviewState.APPROVED);
+        versionRepository.save(approved);
+        mockMvc.perform(guestGet(s.share(), path))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url").value(org.hamcrest.Matchers.containsString(image.getR2Key())));
+
+        approved = reload(image);
+        approved.setReviewState(ReviewState.AWAITING_REVIEW);
+        versionRepository.save(approved);
+        share = shareLinkRepository.findById(s.share().getId()).orElseThrow();
+        share.setDownloadOnlyWhenApproved(false);
+        shareLinkRepository.save(share);
+        mockMvc.perform(guestGet(s.share(), path))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url").value(org.hamcrest.Matchers.containsString(image.getR2Key())));
+    }
+
+    /** AF C3 — có preview ⇒ khách tắt tải nhận đúng object preview, kiểu phục vụ {@code image/webp}, không một ký tự nào của r2Key. */
+    @Test
+    void aGuestOnADownloadDisabledLinkIsServedThePreviewAsWebp() throws Exception {
+        Scene s = scene();
+        ReviewVersion image = newVersion(s, ReviewMediaKind.IMAGE, "still.png", "image/png", 2, true);
+        String previewKey = "reviews/" + s.workspace().getId() + "/previews/" + image.getId() + ".webp";
+        fakeR2Storage.putForTest(previewKey, "webp", "image/webp");
+        ReviewVersion withPreview = reload(image);
+        withPreview.setPreviewKey(previewKey);
+        versionRepository.save(withPreview);
+
+        mockMvc.perform(guestGet(s.share(), "/versions/" + image.getId() + "/view-url"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mimeType").value("image/webp"))
+                .andExpect(jsonPath("$.data.url").value(org.hamcrest.Matchers.containsString(previewKey)))
+                .andExpect(jsonPath("$.data.url").value(org.hamcrest.Matchers.containsString("response-content-type=image%2Fwebp")))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(image.getR2Key()))));
+    }
+
+    /** AF C3 — ảnh vượt trần/hỏng (Q-AF-4: khách thấy báo lỗi) ⇒ 1342, vẫn không rơi về bản gốc. */
+    @Test
+    void aPreviewThatCannotBeMadeTellsTheGuestInsteadOfFallingBackToTheOriginal() throws Exception {
+        Scene s = scene();
+        ReviewVersion image = newVersion(s, ReviewMediaKind.IMAGE, "huge.tif", "image/tiff", 2, true);
+        ReviewVersion failed = reload(image);
+        failed.setPreviewFailedAt(LocalDateTime.now());
+        versionRepository.save(failed);
+
+        mockMvc.perform(guestGet(s.share(), "/versions/" + image.getId() + "/view-url"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1342))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(image.getR2Key()))));
     }
 
     // ================================================================================ E6

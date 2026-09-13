@@ -24,6 +24,7 @@ import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -51,6 +52,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
     // A9: Clock.systemDefaultZone() bean (ClockConfig) — làm "now" tiêm được, test dùng Clock.fixed(...)
     // thay vì Thread.sleep cho cửa sổ 10 phút (F4).
     private final Clock clock;
+    private final EntitlementsService entitlementsService;
 
     @Override
     @Transactional(readOnly = true)
@@ -64,6 +66,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         }
 
         Workspace workspace = taskAccessGuard.loadActiveWorkspace(workspaceId);
+        // AF A3 (N44 (4)): đường đọc này kiểm member thẳng (không qua WorkspaceAccessService) nên tự hỏi khoá LOCKED.
+        entitlementsService.assertStaffAccessAllowed(workspace.getProfileId());
 
         // C1 (message #14): marketplaceOpen=false ⇒ danh sách RỖNG, không phải lỗi.
         if (!Boolean.TRUE.equals(workspace.getMarketplaceOpen())) {
@@ -93,6 +97,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         // note 1: check marketplaceOpen TRONG transaction (đọc lại đây, không phải giá trị đã đọc
         // trước khi mở transaction) — chống TOCTOU giữa lúc đọc và lúc CAS ghi.
         Workspace workspace = taskAccessGuard.loadActiveWorkspace(task.getWorkspaceId());
+        // AF A2.3 (OPEN_ITEMS N44 (3)): nhận việc từ chợ là đường GHI (đổi assignee) — cùng khoá ghi với assignTask.
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
         if (!Boolean.TRUE.equals(workspace.getMarketplaceOpen())) {
             throw new AppException(ErrorCode.TASK_MARKETPLACE_CLOSED);
         }
@@ -155,6 +161,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
 
         // Thêm ngoài diagram, cùng lý do B2/D1: workspace phải ACTIVE.
         Workspace workspace = taskAccessGuard.loadActiveWorkspace(task.getWorkspaceId());
+        // AF A2.3: trả việc về chợ cũng là đường GHI — cùng khoá ghi với unassignTask.
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
         // E1: caller phải LÀ assignee hiện tại — đây không phải đường của admin (admin đã có C2/unassign).
         if (!callerUserId.equals(task.getAssigneeId())) {

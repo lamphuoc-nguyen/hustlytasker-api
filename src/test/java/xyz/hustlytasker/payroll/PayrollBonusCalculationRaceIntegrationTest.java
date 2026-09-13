@@ -91,6 +91,7 @@ class PayrollBonusCalculationRaceIntegrationTest {
     @Autowired private PayrollLockRepository payrollLockRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
     @Autowired private MonthlyBonusRepository monthlyBonusRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
@@ -118,6 +119,10 @@ class PayrollBonusCalculationRaceIntegrationTest {
                     .role(UserRole.USER).sessionVersion(0).build());
             workspaceMemberRepository.save(WorkspaceMember.builder()
                     .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+            // AF B5 (OPEN_ITEMS N46 (a)): tính thưởng nay đòi Profile ADMIN — fixture cũ chỉ Workspace ADMIN nên cả 5 lượt 403, không
+            // còn cuộc đua nào để đo. Luật mới ghim ở ProfileLevelWriteRoleIntegrationTest.
+            profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
+                    .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
             return bearerFor(admin);
         }).collect(Collectors.toList());
 

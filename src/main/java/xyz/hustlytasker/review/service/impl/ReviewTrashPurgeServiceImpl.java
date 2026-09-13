@@ -143,6 +143,9 @@ public class ReviewTrashPurgeServiceImpl implements ReviewTrashPurgeService {
             if (purged.deletesThumbnail()) {
                 r2Storage.deleteObject(purged.thumbnailKey());
             }
+            if (purged.deletesPreview()) {
+                r2Storage.deleteObject(purged.previewKey());
+            }
             return true;
         } catch (RuntimeException e) {
             log.error("F16 purge: hàng version {} đã xoá xong nhưng dọn Mux/R2 hỏng — media mồ côi "

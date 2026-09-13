@@ -131,6 +131,12 @@ public class FakeR2Storage implements R2Storage {
     }
 
     @Override
+    public String presignViewObject(String key, Duration ttl, String responseContentType) {
+        return presignGetObject(key, ttl) + "&response-content-type=" + java.net.URLEncoder.encode(
+                responseContentType, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    @Override
     public byte[] readHead(String key, int byteCount) {
         StoredBlob blob = objects.get(key);
         if (blob == null) {
@@ -145,6 +151,15 @@ public class FakeR2Storage implements R2Storage {
     }
 
     @Override
+    public void copyObject(String sourceKey, String targetKey) {
+        StoredBlob source = objects.get(sourceKey);
+        if (source == null) {
+            throw new IllegalStateException("FakeR2Storage: không có object nguồn " + sourceKey);
+        }
+        objects.put(targetKey, new StoredBlob(source.content(), source.contentType(), Instant.now()));
+    }
+
+    @Override
     public List<ListedObject> listObjects(String prefix) {
         List<ListedObject> out = new ArrayList<>();
         objects.forEach((key, blob) -> {
@@ -153,6 +168,21 @@ public class FakeR2Storage implements R2Storage {
             }
         });
         return out;
+    }
+
+    @Override
+    public void putObject(String key, java.nio.file.Path file, String contentType) {
+        try {
+            objects.put(key, new StoredBlob(java.nio.file.Files.readAllBytes(file), contentType, Instant.now()));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** Test-only: kiểu đã lưu của object (null nếu không có) — kiểm preview được ghi đúng {@code image/webp}. */
+    public String contentTypeOf(String key) {
+        StoredBlob blob = objects.get(key);
+        return blob == null ? null : blob.contentType();
     }
 
     @Override

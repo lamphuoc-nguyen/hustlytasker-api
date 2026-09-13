@@ -369,6 +369,57 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
     long countByThumbnailKeyAndIdNot(String thumbnailKey, String id);
 
+    /** AF C2 — như {@link #countByThumbnailKeyAndIdNot}, cho preview ảnh: bản copy H6 chép nguyên {@code previewKey} của nguồn. */
+    @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
+    long countByPreviewKeyAndIdNot(String previewKey, String id);
+
+    /**
+     * AF C2 (N45 (2)) — gắn preview vừa sinh. Chỉ khi CHƯA có kết luận nào (cả hai cột preview NULL): hai lượt sinh cùng version
+     * (lượt nộp lúc complete + janitor/lượt xem) ghi cùng một key theo versionId, lượt thua thấy 0 dòng và không đụng gì.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.previewKey = :previewKey
+             WHERE v.id = :id
+               AND v.previewKey IS NULL
+               AND v.previewFailedAt IS NULL
+            """)
+    int casPreviewReady(@Param("id") String id, @Param("previewKey") String previewKey);
+
+    /** AF C2 — kết luận VĨNH VIỄN không sinh được preview; cùng điều kiện loại trừ với {@link #casPreviewReady}. */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            UPDATE ReviewVersion v
+               SET v.previewFailedAt = :failedAt
+             WHERE v.id = :id
+               AND v.previewKey IS NULL
+               AND v.previewFailedAt IS NULL
+            """)
+    int casPreviewFailed(@Param("id") String id, @Param("failedAt") LocalDateTime failedAt);
+
+    /**
+     * AF C4 — ứng viên của {@code ReviewPreviewJanitor}: ảnh READY còn sống chưa có kết luận preview, READY trước
+     * {@code readyBefore} (hoặc không có mốc — dữ liệu import). Cũ nhất trước. Dùng index V25 {@code ReviewVersion_previewPending_idx}.
+     */
+    @CrossWorkspaceQuery("AF C4 — sweep preview toàn hệ thống, không thuộc workspace nào")
+    @Query("""
+            SELECT v.id FROM ReviewVersion v
+             WHERE v.mediaKind = :image
+               AND v.pipelineStatus = :ready
+               AND v.previewKey IS NULL
+               AND v.previewFailedAt IS NULL
+               AND v.deletedAt IS NULL
+               AND (v.readyAt IS NULL OR v.readyAt < :readyBefore)
+             ORDER BY v.readyAt ASC NULLS FIRST, v.id ASC
+            """)
+    List<String> findPreviewCandidateIds(@Param("image") xyz.hustlytasker.review.entity.ReviewMediaKind image,
+                                         @Param("ready") ReviewPipelineStatus ready,
+                                         @Param("readyBefore") LocalDateTime readyBefore,
+                                         Limit limit);
+
     /** H1 — như {@link #countByR2KeyAndIdNot}, cho Mux: bản copy chung {@code muxPlaybackId}, {@code muxAssetId} null. */
     @CrossWorkspaceQuery("H1 — đếm tham chiếu media: không suy chủ sở hữu object từ key hay workspace")
     long countByMuxPlaybackIdAndIdNot(String muxPlaybackId, String id);
@@ -492,6 +543,16 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     /** F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row. */
     @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
     long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /**
+     * AF A1.3 (D-AF-2) — trỏ {@code r2Key} sang key cuối sau khi complete copy object khỏi key staging. Câu UPDATE riêng
+     * thay vì {@code save(version)}: entity đã bị {@code clearAutomatically} của {@code casClaimUploaded} tách khỏi
+     * persistence context, {@code save} lúc này là merge cả bản cũ — kéo {@code pipelineStatus} về UPLOADING.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE ReviewVersion v SET v.r2Key = :r2Key WHERE v.id = :id")
+    int updateR2Key(@Param("id") String id, @Param("r2Key") String r2Key);
 
     // ── RV Giai đoạn H4 · version trong thùng rác + luật head ─────────────────────────────────────────
 
