@@ -18,8 +18,9 @@
 //      với bất biến RIÊNG và hẹp hơn: chỉ ảnh NHỎ ĐÃ XỬ LÝ (sau webp thường vài chục KB), không
 //      bao giờ là file gốc của người dùng.
 //
-// Phụ thuộc: chỉ `common::*`. Không module nào phụ thuộc ngược vào `media` ngoài `user` và `tenant`
-// (khai `media::service`), nên không vòng nào tồn tại và không vòng nào có thể hình thành.
+// Phụ thuộc: chỉ `common::*`. Không module nào phụ thuộc ngược vào `media` ngoài `user`, `tenant` và — từ AF C2
+// (2026-09-13) — `review` (khai `media::service`, cho preview ảnh dùng chung semaphore), nên không vòng nào tồn tại và không
+// vòng nào có thể hình thành.
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 "common::exception"

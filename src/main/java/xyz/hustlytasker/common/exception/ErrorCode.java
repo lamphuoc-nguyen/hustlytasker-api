@@ -943,7 +943,13 @@ public enum ErrorCode {
 
     // AF A1.7 (OPEN_ITEMS N43 (4), Q-AF-5 = (a)): dùng thử một lần cho mỗi NGƯỜI (user OWNER), không phải mỗi profile —
     // đối xứng 1269 (profile này đã có thuê bao). 400 như 1269.
-    BILLING_TRIAL_ALREADY_USED(1340, "Tài khoản của bạn đã dùng thử một lần rồi — mỗi người chỉ được dùng thử một gói", HttpStatus.BAD_REQUEST);
+    BILLING_TRIAL_ALREADY_USED(1340, "Tài khoản của bạn đã dùng thử một lần rồi — mỗi người chỉ được dùng thử một gói", HttpStatus.BAD_REQUEST),
+
+    // AF C3 (OPEN_ITEMS N45 (2), Q-AF-4 = (a)): link khách TẮT tải chỉ được nhận bản preview của ảnh, không bao giờ bản gốc. 409 như
+    // 1152 ("có thật, chưa tới lúc"): 1341 = preview đang được tạo, thử lại sau vài giây; 1342 = không tạo được (quá trần 100 MB /
+    // số điểm ảnh, hoặc ảnh hỏng) — studio muốn khách xem thì bật tải cho link.
+    REVIEW_PREVIEW_PENDING(1341, "Ảnh đang được chuẩn bị bản xem trước — vui lòng thử lại sau ít giây", HttpStatus.CONFLICT),
+    REVIEW_PREVIEW_UNAVAILABLE(1342, "Ảnh quá lớn hoặc không xử lý được để xem trước — hãy nhờ studio bật tải xuống cho link này", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;

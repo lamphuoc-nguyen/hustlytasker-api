@@ -30,7 +30,11 @@ public interface ReviewPlaybackService {
      */
     xyz.hustlytasker.review.dto.response.SignedUrlResponse issueViewUrl(String userId, String versionId);
 
-    /** RV E4 — bản khách của {@link #issueViewUrl}: cổng {@code requireShare} + {@code GuestShareVersionResolver}. */
+    /**
+     * RV E4 — bản khách của {@link #issueViewUrl}: cổng {@code requireShare} + {@code GuestShareVersionResolver}. AF C3 (N45 (2)):
+     * bản gốc chỉ khi khách tải được đúng bản đó; ngược lại preview webp — chưa có ⇒ 1341, không tạo được ⇒ 1342, không bao giờ
+     * rơi về bản gốc.
+     */
     xyz.hustlytasker.review.dto.response.SignedUrlResponse issueGuestViewUrl(String slug, String unlockToken, String versionId);
 
     /**

@@ -96,8 +96,10 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
                 .map(v -> PortalDocumentLink.builder()
                         .versionId(v.getId())
                         // attachment theo tên file: trình duyệt lưu file thay vì mở video ngay trong tab.
+                        // AF C1 (3): nhánh không tên file là presign inline ⇒ ép kiểu phục vụ (xem ReviewMediaTypes).
                         .url(v.getFileName() == null
-                                ? r2Storage.presignGetObject(v.getR2Key(), DOWNLOAD_LINK_TTL)
+                                ? r2Storage.presignViewObject(v.getR2Key(), DOWNLOAD_LINK_TTL,
+                                        xyz.hustlytasker.review.storage.ReviewMediaTypes.servedContentType(v.getMimeType()))
                                 : r2Storage.presignGetObject(v.getR2Key(), DOWNLOAD_LINK_TTL, v.getFileName()))
                         .build())
                 .toList();
@@ -206,7 +208,9 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
         // Ảnh: xem trước bằng chính bản gốc — allowDownload đã mở nên khách vốn tải được file này. Video không có poster ở
         // đây: thumbnail Mux cần vé ký của `review.media`, NamedInterface đó chưa mở cho `portal`.
         String previewUrl = current && mediaKind == ReviewMediaKind.IMAGE && v.getR2Key() != null
-                ? r2Storage.presignGetObject(v.getR2Key(), DOWNLOAD_LINK_TTL)
+                // AF C1 (3): xem trước inline ⇒ ép kiểu phục vụ, không tin kiểu R2 lưu từ PUT của client.
+                ? r2Storage.presignViewObject(v.getR2Key(), DOWNLOAD_LINK_TTL,
+                        xyz.hustlytasker.review.storage.ReviewMediaTypes.servedContentType(v.getMimeType()))
                 : null;
         return PortalDocumentResponse.builder()
                 .versionId(v.getId())

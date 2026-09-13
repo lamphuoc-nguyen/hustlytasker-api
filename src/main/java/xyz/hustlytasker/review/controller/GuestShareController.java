@@ -426,7 +426,10 @@ public class GuestShareController {
     }
 
     @GetMapping("/api/v1/review/share/{slug}/versions/{versionId}/view-url")
-    @Operation(summary = "RV E4 (Q-RV-11): URL xem ảnh gốc (ký 15 phút) — chỉ ảnh; video dùng vé playback (1307).")
+    @Operation(summary = "RV E4 (Q-RV-11) + AF C3 (N45 (2)): URL xem ảnh (ký 15 phút) — chỉ ảnh; video dùng vé playback (1307). "
+            + "Khách tải được bản này (allowDownload và, nếu bật 'chỉ tải khi đã duyệt', bản đã APPROVED) ⇒ bản gốc; ngược lại ⇒ "
+            + "bản preview ~1600px `image/webp`. Chưa có preview ⇒ 409/1341 (thử lại sau vài giây); không tạo được preview "
+            + "(ảnh quá lớn/hỏng) ⇒ 409/1342. Không bao giờ trả bản gốc khi link không cho tải.")
     public ResponseEntity<ApiResponse<SignedUrlResponse>> guestViewUrl(
             @PathVariable String slug,
             @PathVariable String versionId,

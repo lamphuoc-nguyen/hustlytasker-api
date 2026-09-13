@@ -35,6 +35,26 @@ public class ReviewProperties {
     private Share share = new Share();
     private Webhook webhook = new Webhook();
     private Purge purge = new Purge();
+    private Preview preview = new Preview();
+
+    /**
+     * AF C2/C4 (OPEN_ITEMS N45 (2), Q-AF-4 = (a)) — preview ảnh cho link khách tắt tải. Mọi con số là chính sách vận hành nên
+     * cấu hình được (cùng lý do {@link Webhook}).
+     */
+    @Getter
+    @Setter
+    public static class Preview {
+        /** Nguồn nặng hơn ngần này ⇒ kết luận vĩnh viễn "không xem trước được" (khách nhận 1342). Số hệ cũ: IMAGE_MAX_BYTES 100 MB. */
+        private long maxSourceBytes = 100L * 1024 * 1024;
+        /** Cạnh dài tối đa của preview — số hệ cũ ({@code PREVIEW_MAX_DIM}). */
+        private int maxEdge = 1600;
+        /** Trần hàng đợi của executor preview (1 thread). Tràn ⇒ bỏ lượt nộp, janitor nhặt lại — trạng thái thật nằm ở cột DB. */
+        private int queueCapacity = 500;
+        /** Số ứng viên tối đa janitor nộp mỗi lượt 10 phút. */
+        private int janitorBatchSize = 100;
+        /** Ảnh READY chưa đủ ngần này phút thì janitor bỏ qua — lượt nộp lúc complete có thể đang chạy. */
+        private int janitorMinAgeMinutes = 5;
+    }
 
     @Getter
     @Setter

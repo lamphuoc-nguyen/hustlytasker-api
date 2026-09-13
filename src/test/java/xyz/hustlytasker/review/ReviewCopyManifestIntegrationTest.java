@@ -116,7 +116,10 @@ class ReviewCopyManifestIntegrationTest {
         ReviewAsset b = asset(s, day1, "b.mp4", ReviewMediaKind.VIDEO);
         headVersion(s, b, ReviewPipelineStatus.PROCESSING);
         ReviewAsset c = asset(s, s.root(), "c.png", ReviewMediaKind.IMAGE);
-        headVersion(s, c, ReviewPipelineStatus.READY);
+        ReviewVersion cHead = headVersion(s, c, ReviewPipelineStatus.READY);
+        // AF C2: preview ảnh dùng chung như thumbnail — bản copy không được mất preview (khách tắt tải sẽ nhận 1341 mãi).
+        cHead.setPreviewKey("reviews/" + s.workspace().getId() + "/previews/" + cHead.getId() + ".webp");
+        cHead = versionRepository.saveAndFlush(cHead);
 
         JsonNode data = dataOf(copy(s, null, item("FOLDER", footage.getId()), item("ASSET", c.getId()))
                 .andExpect(status().isCreated()));
@@ -152,8 +155,10 @@ class ReviewCopyManifestIntegrationTest {
         assertEquals(0, readyPublicationsFor(aCopyHead.getId()), "copy không lật task / không thu hồi link");
         assertEquals(aHead.getId(), assetRepository.findById(a.getId()).orElseThrow().getCurrentVersionId(), "nguồn nguyên vẹn");
 
-        assertEquals("c (2).png", assetRepository.findById(copyOf.get(c.getId())).orElseThrow().getName(),
-                "tệp cấp đỉnh ⇒ ' (2)' TRƯỚC đuôi");
+        ReviewAsset cCopy = assetRepository.findById(copyOf.get(c.getId())).orElseThrow();
+        assertEquals("c (2).png", cCopy.getName(), "tệp cấp đỉnh ⇒ ' (2)' TRƯỚC đuôi");
+        assertEquals(cHead.getPreviewKey(), versionRepository.findById(cCopy.getCurrentVersionId()).orElseThrow().getPreviewKey(),
+                "AF C2: bản copy dùng chung preview của nguồn");
         assertEquals(1, folderRepository.findById(dayCopy.getId()).orElseThrow().getItemCount());
     }
 

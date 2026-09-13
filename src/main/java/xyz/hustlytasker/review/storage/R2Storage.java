@@ -9,11 +9,17 @@ import java.util.Optional;
  *
  * <p><b>Bất biến kiến trúc phải giữ:</b> không method nào ở đây nhận hay trả nội dung file lớn. Tất
  * cả đều là "ký một cái URL rồi đưa cho người khác" — browser PUT thẳng lên R2, Mux GET thẳng từ R2.
- * Byte không bao giờ đi qua VPS 2GB. Ngoại lệ duy nhất là {@link #readHead(String, int)}: đọc đúng
- * vài chục byte đầu để sniff magic-bytes, dùng range-request, không tải cả file.
+ * Byte không bao giờ đi qua VPS 2GB, trừ đúng các ngoại lệ đã cân RAM/CPU và ghi lý do:
+ * <ul>
+ *   <li>{@link #readHead(String, int)} — vài chục byte đầu để sniff magic-bytes, range-request.</li>
+ *   <li>{@link #openObjectStream(String)} — stream (không nạp vào heap) cho zip tải về (F09 E3) và cho preview ảnh review
+ *       (AF C2, N45 (2): stream ra file tạm rồi thu nhỏ, một thread, trần byte nguồn).</li>
+ *   <li>{@link #putObject(String, java.nio.file.Path, String)} — chỉ ghi ảnh ĐÃ XỬ LÝ nhỏ do server tạo (preview webp vài
+ *       trăm KB), không bao giờ là file người dùng.</li>
+ * </ul>
  *
- * <p>Bất kỳ method mới nào làm file đi qua server (proxy upload, tự transcode, tự tạo thumbnail) đều
- * phá bất biến này — phải cân lại RAM/CPU trước khi thêm.
+ * <p>Bất kỳ method mới nào khác làm file đi qua server (proxy upload, tự transcode) đều phá bất biến này — phải cân lại
+ * RAM/CPU và thêm vào danh sách trên trước khi thêm.
  */
 public interface R2Storage {
 
@@ -48,6 +54,14 @@ public interface R2Storage {
      */
     String presignGetObject(String key, Duration ttl, String downloadFileName);
 
+    /**
+     * AF C1 (OPEN_ITEMS N45 (1)) — presign GET để XEM inline, R2 trả {@code Content-Type} = {@code responseContentType} bất kể
+     * kiểu đã lưu. Presigner không ký Content-Type của PUT nên kiểu lưu là do client đặt; ép ở đây là chốt duy nhất chặn một
+     * polyglot (magic byte ảnh + thân HTML) chạy như trang web trên domain R2. Caller truyền
+     * {@code ReviewMediaTypes.servedContentType(mime)}, không bao giờ truyền thẳng mime client khai.
+     */
+    String presignViewObject(String key, Duration ttl, String responseContentType);
+
     /** Range-request vài byte đầu cho MagicByteSniffer. Trả mảng rỗng nếu object không tồn tại. */
     byte[] readHead(String key, int byteCount);
 
@@ -68,11 +82,18 @@ public interface R2Storage {
      * bất biến "bytes never touch VPS" mà javadoc class này đặt ra. Gộp nhiều object R2 thành một file
      * zip streaming bắt buộc phải đi qua một tiến trình nào đó đọc từng byte — không có cách nào server
      * "ký một URL rồi đưa cho người khác" làm hộ việc nén nhiều file thành một. Ngoại lệ này CHỈ được
-     * dùng cho đường zip; mọi đường tải-một-file khác vẫn phải dùng {@link #presignGetObject}.
+     * dùng cho đường zip và cho preview ảnh review (AF C2 — thu nhỏ bắt buộc phải có byte; phương án Cloudflare/client đã loại
+     * ở Q-AF-4); mọi đường tải-một-file khác vẫn phải dùng {@link #presignGetObject}.
      *
      * <p>Caller phải đóng stream trả về (try-with-resources) — không thứ gì ở đây tự dọn giúp.
      */
     java.io.InputStream openObjectStream(String key);
+
+    /**
+     * AF C2 (N45 (2)) — ghi một ảnh ĐÃ XỬ LÝ do server tạo (preview webp) lên key {@code key}. Không bao giờ dùng cho file người
+     * dùng: những file đó đi presigned PUT. Ghi đè nếu key đã có (sinh lại cùng một preview là idempotent).
+     */
+    void putObject(String key, java.nio.file.Path file, String contentType);
 
     /**
      * RV D6 — liệt kê object dưới một tiền tố (phân trang bên trong, trả trọn). Chỉ metadata (key, size, mốc sửa), không

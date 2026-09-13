@@ -36,7 +36,9 @@ import xyz.hustlytasker.review.repository.UploadSessionRepository;
 import xyz.hustlytasker.review.service.ReviewUploadService;
 import xyz.hustlytasker.review.storage.R2Storage;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.util.MagicByteSniffer;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
+import xyz.hustlytasker.review.storage.ReviewMediaTypes;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
@@ -87,6 +89,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final EntitlementsService entitlementsService;
     private final QuotaService quotaService;
     private final WorkspaceRepository workspaceRepository;
+    private final ReviewImagePreviewGenerator previewGenerator;
 
     // ================================================================================ C1 / C2
 
@@ -123,7 +126,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         entitlementsService.assertWriteAllowed(billingProfileId);
         quotaService.assertCanStore(billingProfileId, request.getSizeBytes());
 
-        ReviewMediaKind mediaKind = resolveMediaKind(request.getMimeType());
+        ResolvedMedia media = resolveMedia(request.getMimeType());
+        ReviewMediaKind mediaKind = media.kind();
         int partSizeBytes = properties.getUpload().getPartSizeBytes();
         int partsTotal = requireWithinTechnicalLimits(request.getSizeBytes(), partSizeBytes);
 
@@ -146,7 +150,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                     request.getTaskId(), request, userId, mediaKind);
         };
 
-        ReviewVersion version = createVersion(target.asset(), request, mediaKind, userId);
+        ReviewVersion version = createVersion(target.asset(), request, media, userId);
         // r2Key cần versionId, mà versionId chỉ có sau khi insert — nên đây là hai bước, không phải
         // một. Ghi lại tường minh bằng saveAndFlush thay vì trông vào dirty-checking: bên dưới có
         // @Modifying(clearAutomatically = true), và một thay đổi chưa flush sẽ biến mất không dấu vết
@@ -177,7 +181,9 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private InitiateUploadResponse resign(UploadSession session, String userId) {
         ReviewVersion version = versionRepository.findById(session.getVersionId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
-        accessGuard.requireSessionAccess(userId, version.getWorkspaceId());
+        // AF C5: scopedKey đã hoá theo userId nên chỉ chính người up tới được đây — guard chung vẫn đi đúng một đường với
+        // complete/abort/poll để luật "phiên thuộc về người up" không phụ thuộc cách băm key.
+        accessGuard.requireOwnSessionAccess(userId, version.getWorkspaceId(), version.getUploaderId());
         // Cùng lý do như completeUpload: ký lại URL là mở lại cánh cửa ghi nội dung mới, không phải
         // một thao tác đọc.
         accessGuard.requireActiveWorkspace(version.getWorkspaceId());
@@ -198,13 +204,18 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         return buildInitiateResponse(asset, version, session, true);
     }
 
-    private ReviewMediaKind resolveMediaKind(String mimeType) {
+    /**
+     * AF C1 (D-AF-11): ảnh phải thuộc allowlist {@link ReviewMediaTypes} — trước bản vá mọi tiền tố {@code image/} vào như ảnh,
+     * kể cả {@code image/svg+xml}. Mime ảnh lưu dạng chuẩn ({@code image/jpg} ⇒ {@code image/jpeg}); video giữ nguyên mime khai.
+     */
+    private ResolvedMedia resolveMedia(String mimeType) {
         String normalized = mimeType.toLowerCase(Locale.ROOT);
         if (normalized.startsWith("video/")) {
-            return ReviewMediaKind.VIDEO;
+            return new ResolvedMedia(ReviewMediaKind.VIDEO, mimeType);
         }
-        if (normalized.startsWith("image/")) {
-            return ReviewMediaKind.IMAGE;
+        String image = ReviewMediaTypes.canonicalImageMime(mimeType);
+        if (image != null) {
+            return new ResolvedMedia(ReviewMediaKind.IMAGE, image);
         }
         // A4 nhận MỌI ĐỊNH DẠNG video, nhưng "mọi định dạng" vẫn phải là video. mimeType do client
         // khai nên đây mới chỉ là bộ lọc thô; bộ lọc thật là magic-byte sniff sau khi file đã lên R2.
@@ -353,7 +364,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      */
     private ReviewVersion createVersion(ReviewAsset asset,
                                         InitiateUploadRequest request,
-                                        ReviewMediaKind mediaKind,
+                                        ResolvedMedia media,
                                         String userId) {
         assetRepository.findAndLockById(asset.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID));
@@ -364,8 +375,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .versionNumber(versionNumber)
                 .workspaceId(request.getWorkspaceId())
                 .fileName(request.getFileName())
-                .mediaKind(mediaKind)
-                .mimeType(request.getMimeType())
+                .mediaKind(media.kind())
+                .mimeType(media.mimeType())
                 .sizeBytes(request.getSizeBytes())
                 .pipelineStatus(ReviewPipelineStatus.UPLOADING)
                 .reviewState(ReviewState.DRAFT)
@@ -382,7 +393,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                                         String scopedKey) {
         boolean multipart = partsTotal > 1;
         String uploadId = multipart
-                ? r2Storage.createMultipartUpload(r2Key, request.getMimeType())
+                ? r2Storage.createMultipartUpload(r2Key, version.getMimeType())
                 : R2Storage.SINGLE_PART_UPLOAD_ID;
 
         UploadSession session = UploadSession.builder()
@@ -460,8 +471,15 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         }
     }
 
+    /** AF C1 — ném từ {@link #requireStoredBytesAreAnImage}; cùng lý do {@code noRollbackFor} với {@link SizeMismatchException}. */
+    static final class NotAnImageException extends AppException {
+        NotAnImageException() {
+            super(ErrorCode.REVIEW_UNSUPPORTED_MEDIA);
+        }
+    }
+
     @Override
-    @Transactional(noRollbackFor = SizeMismatchException.class)
+    @Transactional(noRollbackFor = {SizeMismatchException.class, NotAnImageException.class})
     public UploadStatusResponse completeUpload(String userId, String uploadSessionId, CompleteUploadRequest request) {
         Loaded loaded = loadForCaller(userId, uploadSessionId);
         UploadSession session = loaded.session();
@@ -492,6 +510,9 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         R2Storage.StoredObject stored = finalizeOnR2(session, version, request);
         requireStoredSizeMatchesDeclaration(session, version, stored);
         promoteToFinalKey(session, version);
+        if (version.getMediaKind() == ReviewMediaKind.IMAGE) {
+            requireStoredBytesAreAnImage(session, version);
+        }
 
         LocalDateTime now = LocalDateTime.now(clock);
         uploadSessionRepository.markCompleted(session.getId(), now);
@@ -584,6 +605,35 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         return stagingKey.substring(0, slash + 1) + "final/" + stagingKey.substring(slash + 1);
     }
 
+    /**
+     * AF C1 (OPEN_ITEMS N45 (1)). Video có người gác cổng thật ở {@code dispatchToMux} (sniff rồi mới giao Mux); ảnh vào READY
+     * ngay trong request này nên trước bản vá không qua sniff nào — khai {@code image/png} rồi PUT SVG có script là thành ảnh.
+     * Sniff trên KEY CUỐI, sau {@link #promoteToFinalKey}: sniff key staging thì một PUT lại (link còn hạn 24 giờ) lọt vào giữa
+     * sniff và copy. Sai ⇒ xoá object, đóng phiên, FAILED, ném {@link NotAnImageException} (commit, không rollback — cùng lý do
+     * {@link #requireStoredSizeMatchesDeclaration}). R2 lỗi khi đọc ⇒ trả claim + 502 như bước copy (hạn chế N50 giữ nguyên).
+     */
+    private void requireStoredBytesAreAnImage(UploadSession session, ReviewVersion version) {
+        byte[] head;
+        try {
+            head = r2Storage.readHead(version.getR2Key(), MagicByteSniffer.BYTES_NEEDED);
+        } catch (RuntimeException e) {
+            versionRepository.revertFinalizeClaim(version.getId());
+            log.error("AF C1: đọc đầu file lỗi cho versionId={} key={}", version.getId(), version.getR2Key(), e);
+            throw new AppException(ErrorCode.REVIEW_UPSTREAM_ERROR);
+        }
+        if (MagicByteSniffer.looksLike(head, ReviewMediaKind.IMAGE)) {
+            return;
+        }
+        log.warn("AF C1: versionId={} key={} khai ảnh nhưng nội dung không phải ảnh raster — xoá object, đánh FAILED",
+                version.getId(), version.getR2Key());
+        r2Storage.deleteObject(version.getR2Key());
+        uploadSessionRepository.markAborted(session.getId(), LocalDateTime.now(clock));
+        versionRepository.casFailed(version.getId(), "Nội dung file không phải ảnh hợp lệ");
+        AUDIT_LOG.info("event=REVIEW_VERSION_REJECTED_MAGIC_BYTES userId={} workspaceId={} versionId={} mimeType={}",
+                version.getUploaderId(), version.getWorkspaceId(), version.getId(), version.getMimeType());
+        throw new NotAnImageException();
+    }
+
     private List<R2Storage.UploadedPart> toUploadedParts(UploadSession session, CompleteUploadRequest request) {
         List<CompleteUploadRequest.Part> parts = request.getParts();
         // Multipart không complete được nếu thiếu etag — server không tự biết được vì byte không đi
@@ -608,6 +658,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
             }
             promoteToCurrentVersion(version);
+            // AF C2 (N45 (2)): preview cho link khách tắt tải — sinh sau commit trên executor riêng; hỏng/mất thì ReviewPreviewJanitor.
+            previewGenerator.submitAfterCommit(version.getId());
             return;
         }
         if (versionRepository.casStartProcessing(version.getId(), now) == 0) {
@@ -746,11 +798,15 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
         ReviewVersion version = versionRepository.findById(session.getVersionId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND));
-        accessGuard.requireSessionAccess(userId, version.getWorkspaceId());
+        // AF C5 (N45 (3)): complete/abort/poll chỉ người up hoặc workspace ADMIN — xem ReviewAccessGuard.requireOwnSessionAccess.
+        accessGuard.requireOwnSessionAccess(userId, version.getWorkspaceId(), version.getUploaderId());
         return new Loaded(session, version);
     }
 
     private record Loaded(UploadSession session, ReviewVersion version) {}
+
+    /** AF C1 — loại media + mime sẽ lưu (ảnh: dạng chuẩn của allowlist). */
+    private record ResolvedMedia(ReviewMediaKind kind, String mimeType) {}
 
     private record AssetTarget(ReviewAsset asset, boolean isNewAsset) {}
 }

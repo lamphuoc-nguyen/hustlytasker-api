@@ -204,6 +204,19 @@ public class R2StorageImpl implements R2Storage {
     }
 
     @Override
+    public String presignViewObject(String key, Duration ttl, String responseContentType) {
+        // response-content-type nằm TRONG chữ ký, như disposition ở trên: client không đổi được kiểu phục vụ mà không làm hỏng URL.
+        return presigner.presignGetObject(GetObjectPresignRequest.builder()
+                .signatureDuration(ttl)
+                .getObjectRequest(GetObjectRequest.builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .responseContentType(responseContentType)
+                        .build())
+                .build()).url().toString();
+    }
+
+    @Override
     public byte[] readHead(String key, int byteCount) {
         try {
             // Range-request: chỉ vài chục byte đầu rời R2, không tải cả file về VPS.
@@ -284,6 +297,13 @@ public class R2StorageImpl implements R2Storage {
                 .contents()
                 .forEach(o -> out.add(new ListedObject(o.key(), o.size() == null ? 0L : o.size(), o.lastModified())));
         return out;
+    }
+
+    @Override
+    public void putObject(String key, java.nio.file.Path file, String contentType) {
+        // RequestBody.fromFile đọc từ đĩa theo luồng — preview chỉ vài trăm KB nhưng không có lý do nạp nó vào heap.
+        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+                software.amazon.awssdk.core.sync.RequestBody.fromFile(file));
     }
 
     @Override

@@ -181,6 +181,52 @@ class ImageMagickMediaServiceTest {
         assertEquals("1500x500", command.get(command.indexOf("-extent") + 1));
     }
 
+    // ─────────────────────────────────────────── preview ảnh review (AF C2, N45 (2))
+
+    /** Số hệ cũ (1600 cạnh dài, không phóng to, webp 78) + hai giới hạn bộ nhớ phải đứng TRƯỚC input mới áp cho bước đọc ảnh. */
+    @Test
+    void buildsPreviewCommand_insideFitWithoutEnlargement_andMemoryLimitsBeforeInput() {
+        List<String> command = service(50_000_000L).buildPreviewCommand(Path.of("/tmp/in"), Path.of("/tmp/out"), 1600);
+
+        int input = -1;
+        for (int i = 0; i < command.size(); i++) {
+            if (command.get(i).endsWith("[0]")) {
+                input = i;
+            }
+        }
+        assertTrue(input > 0, "chi doc frame dau");
+        assertTrue(command.indexOf("-limit") > 0 && command.indexOf("-limit") < input, "-limit phai dung truoc input");
+        assertTrue(command.indexOf("jpeg:size=3200x3200") > 0 && command.indexOf("jpeg:size=3200x3200") < input,
+                "goi y giai ma JPEG phai dung truoc input moi co tac dung");
+        assertTrue(command.indexOf("-auto-orient") > input && command.indexOf("-auto-orient") < command.indexOf("-resize"));
+        assertEquals("1600x1600>", command.get(command.indexOf("-resize") + 1), "fit inside, khong phong to");
+        assertTrue(!command.contains("-extent") && !command.contains("-gravity"), "preview KHONG duoc cat");
+        assertTrue(command.contains("-strip"), "bo EXIF (ke ca GPS) truoc khi dua khach");
+        assertEquals("78", command.get(command.indexOf("-quality") + 1));
+        assertTrue(command.get(command.size() - 1).startsWith("webp:"));
+    }
+
+    @Test
+    void previewRejectsAPixelBombFromTheFileHeader_beforeCallingImageMagick(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path source = dir.resolve("big.png");
+        java.nio.file.Files.write(source, pngOf(200, 200));
+        assertEquals(xyz.hustlytasker.media.service.ImagePreviewOutcome.TOO_LARGE,
+                service(100L).renderPreview(source, dir.resolve("out.webp"), 1600));
+    }
+
+    /** Thiếu binary là lỗi TẠM (janitor thử lại sau khi image được sửa), không được kết luận ảnh "không xem trước được". */
+    @Test
+    void previewWithoutImageMagickIsATransientFailure(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path source = dir.resolve("ok.png");
+        java.nio.file.Files.write(source, pngOf(10, 10));
+        MediaProperties props = new MediaProperties();
+        props.setImageMagickBinary("magick-missing-" + java.util.UUID.randomUUID());
+        xyz.hustlytasker.media.service.ImagePreviewOutcome outcome =
+                new ImageMagickMediaService(props, NOOP_STORAGE).renderPreview(source, dir.resolve("out.webp"), 1600);
+        assertEquals(xyz.hustlytasker.media.service.ImagePreviewOutcome.TOOL_UNAVAILABLE, outcome);
+        assertTrue(!outcome.isPermanentFailure());
+    }
+
     /** Bốn biến thể có bốn bộ tham số KHÁC nhau — ghim để không ai "thống nhất" chúng lại. */
     @Test
     void theFourVariantsHaveGenuinelyDifferentSpecs() {

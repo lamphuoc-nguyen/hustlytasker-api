@@ -382,6 +382,41 @@ class ReviewTrashPurgeIntegrationTest {
         assertFalse(fakeMuxService.hasAsset(f.muxAssetId()), "Mux asset cũng vậy");
     }
 
+    /**
+     * AF C2 — preview ảnh ({@code previewKey}) dùng chung với bản copy H6 như thumbnail: purge bản gốc giữ object, tham chiếu cuối
+     * đi thì object đi theo. Thiếu đếm tham chiếu thì khách của bản copy nhận URL tới object đã mất; thiếu xoá thì preview mồ côi
+     * tính tiền mãi.
+     */
+    @Test
+    void aPreviewSharedWithACopyIsKeptUntilItsLastReferenceIsPurged() {
+        Fixture f = newPurgeableVersion();
+        String previewKey = "reviews/" + f.workspaceId() + "/previews/" + f.versionId() + ".webp";
+        fakeR2Storage.putForTest(previewKey, "webp-bytes", "image/webp");
+        ReviewVersion original = versionRepository.findById(f.versionId()).orElseThrow();
+        original.setPreviewKey(previewKey);
+        versionRepository.saveAndFlush(original);
+        String copyVersionId = newSharedCopy(f, null);
+        ReviewVersion copy = versionRepository.findById(copyVersionId).orElseThrow();
+        copy.setPreviewKey(previewKey);
+        versionRepository.saveAndFlush(copy);
+        em.clear();
+
+        purgeService.purgeExpiredTrash(PurgeMode.EXECUTE);
+
+        assertFalse(versionRepository.findById(f.versionId()).isPresent());
+        assertTrue(fakeR2Storage.exists(previewKey), "preview còn bản copy dùng — không được xoá");
+
+        copy = versionRepository.findById(copyVersionId).orElseThrow();
+        copy.setDeletedAt(LONG_AGO);
+        versionRepository.saveAndFlush(copy);
+        em.clear();
+
+        purgeService.purgeExpiredTrash(PurgeMode.EXECUTE);
+
+        assertFalse(versionRepository.findById(copyVersionId).isPresent());
+        assertFalse(fakeR2Storage.exists(previewKey), "tham chiếu cuối đi ⇒ preview phải được xoá");
+    }
+
     @Test
     void theDryRunReportsSharedMediaItWouldKeepAndTouchesNothing() {
         Fixture f = newPurgeableVersion();

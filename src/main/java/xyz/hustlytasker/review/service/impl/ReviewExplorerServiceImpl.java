@@ -1048,6 +1048,9 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                     .audioCodec(head.getAudioCodec())
                     .r2Key(head.getR2Key())
                     .thumbnailKey(head.getThumbnailKey())
+                    // AF C2: preview (hoặc kết luận "không sinh được") dùng chung như thumbnail — cùng byte nguồn, purge đếm tham chiếu.
+                    .previewKey(head.getPreviewKey())
+                    .previewFailedAt(head.getPreviewFailedAt())
                     .thumbTime(head.getThumbTime())
                     .muxPlaybackId(head.getMuxPlaybackId())
                     // muxAssetId UNIQUE — ở lại bản gốc; purge chuyển giao khi bản gốc đi (H1).

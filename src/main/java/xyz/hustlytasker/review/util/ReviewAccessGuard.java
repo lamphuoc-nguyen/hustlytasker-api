@@ -63,6 +63,25 @@ public class ReviewAccessGuard {
         assertStaffAccess(workspaceId);
     }
 
+    /**
+     * AF C5 (OPEN_ITEMS N45 (3)) — phiên upload thuộc về NGƯỜI up, không phải "mọi thành viên workspace": trước bản vá một MEMBER
+     * complete/abort được upload của đồng nghiệp, và abort xoá object R2 ⇒ phá lượt upload đang chạy. Luồng hệ cũ
+     * ({@code upload-service.ts:405/548/677/728}): người up hoặc workspace ADMIN, ở cả resume, complete, abort, poll.
+     * {@code uploaderId} gán lúc initiate từ phiên đăng nhập và không đường nào ghi lại. Không phải người up cũng không phải
+     * ADMIN ⇒ đúng mã che của {@link #requireSessionAccess} — phân biệt "không phải của bạn" với "không tồn tại" là lộ id thật.
+     */
+    public void requireOwnSessionAccess(String userId, String workspaceId, String uploaderId) {
+        requireSessionAccess(userId, workspaceId);
+        if (userId.equals(uploaderId)) {
+            return;
+        }
+        try {
+            workspaceAccessService.verifyAccessIgnoringLock(userId, workspaceId, WorkspaceRole.ADMIN);
+        } catch (AppException e) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_SESSION_NOT_FOUND);
+        }
+    }
+
     /** Đường vào theo versionId (phát vé xem). Cùng lý lẽ như trên, mã khác vì tài nguyên khác. */
     public void requireVersionAccess(String userId, String workspaceId) {
         try {

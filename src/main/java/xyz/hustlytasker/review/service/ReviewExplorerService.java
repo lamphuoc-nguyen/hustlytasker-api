@@ -84,7 +84,7 @@ public interface ReviewExplorerService {
 
     /**
      * RV H6 ({@code Q-RV-14}, {@code Q-RV-21}) — copy thư mục/asset vào thư mục đích, DÙNG CHUNG media: bản copy trỏ cùng
-     * {@code r2Key}/{@code thumbnailKey}/{@code muxPlaybackId} với head READY của nguồn, {@code muxAssetId} null (UNIQUE). Không
+     * {@code r2Key}/{@code thumbnailKey}/{@code previewKey} (AF C2)/{@code muxPlaybackId} với head READY của nguồn, {@code muxAssetId} null (UNIQUE). Không
      * byte nào nhân bản; hạn mức vẫn tính theo từng hàng version. Purge đếm tham chiếu từ H1 nên xoá bản gốc không làm hỏng bản
      * copy. Không gắn task, không phát {@code ReviewVersionReadyEvent}, không chép comment/share. Một transaction.
      */

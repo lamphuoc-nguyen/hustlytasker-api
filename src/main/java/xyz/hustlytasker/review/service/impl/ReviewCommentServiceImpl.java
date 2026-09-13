@@ -340,7 +340,9 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         ReviewComment comment = commentRepository.findByIdAndDeletedAtIsNull(attachment.getCommentId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
         loadVersionForCaller(userId, comment.getVersionId());
-        return r2Storage.presignGetObject(attachment.getR2Key(), ATTACHMENT_GET_TTL);
+        // AF C1 (3): /raw là presign inline ⇒ ép kiểu phục vụ bằng mime chuẩn đã lưu lúc gắn, không tin kiểu R2 lưu từ PUT.
+        return r2Storage.presignViewObject(attachment.getR2Key(), ATTACHMENT_GET_TTL,
+                xyz.hustlytasker.review.storage.ReviewMediaTypes.servedContentType(attachment.getMimeType()));
     }
 
     // ================================================================================ F08 C1 + RV E2 (khách tạo)
@@ -500,7 +502,9 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
                 .orElseThrow(() -> new AppException(ErrorCode.GUEST_VERSION_NOT_IN_SHARE));
         // Ảnh của comment nội bộ không bao giờ rời khỏi /r/ — cùng mã với "không có".
         loadPublicGuestComment(share, attachment.getCommentId(), null);
-        return r2Storage.presignGetObject(attachment.getR2Key(), ATTACHMENT_GET_TTL);
+        // AF C1 (3): /raw là presign inline ⇒ ép kiểu phục vụ bằng mime chuẩn đã lưu lúc gắn, không tin kiểu R2 lưu từ PUT.
+        return r2Storage.presignViewObject(attachment.getR2Key(), ATTACHMENT_GET_TTL,
+                xyz.hustlytasker.review.storage.ReviewMediaTypes.servedContentType(attachment.getMimeType()));
     }
 
     // ================================================================================ Chung — nhân viên

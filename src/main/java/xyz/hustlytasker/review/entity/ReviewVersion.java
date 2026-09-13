@@ -134,6 +134,14 @@ public class ReviewVersion extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"thumbnailKey\"", columnDefinition = "text")
     private String thumbnailKey;
 
+    /** AF C2 (N45 (2), V25) — preview ~1600px (webp) cho link khách tắt tải. Chỉ ảnh; bản copy H6 dùng chung. */
+    @Column(name = "\"previewKey\"", columnDefinition = "text")
+    private String previewKey;
+
+    /** AF C2 (V25) — server đã kết luận VĨNH VIỄN không sinh được preview (quá trần / không đọc được). Loại trừ {@code previewKey}. */
+    @Column(name = "\"previewFailedAt\"")
+    private LocalDateTime previewFailedAt;
+
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.NAMED_ENUM)
     @Column(name = "\"reviewState\"", nullable = false)
