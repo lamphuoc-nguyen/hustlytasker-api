@@ -221,9 +221,21 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
         }
 
-        // E4: user hiện tại đang là OWNER của tối đa 10 workspace ACTIVE trong Profile này.
-        // F02-3: guard này giờ nằm ở WorkspaceLimitGuard, dùng chung với D1 createWorkspace.
-        workspaceLimitGuard.ensureCanOwnAnother(userId, source.getProfileId());
+        // E4 + AF B3 (OPEN_ITEMS N46 (4), D-AF-5): workspace mới nhận MỌI OWNER của nguồn, người gọi giữ đúng role nguồn của mình.
+        // Trước bản vá người gọi (tối thiểu ADMIN) thành OWNER DUY NHẤT — OWNER cũ mất quyền sở hữu tháng sau, một đường chiếm quyền
+        // vòng qua yêu cầu Profile ADMIN của createWorkspace. Trần 10 workspace sở hữu (F02-3, WorkspaceLimitGuard) kiểm cho TỪNG
+        // OWNER sẽ được chép; ADMIN không tính vào trần.
+        WorkspaceRole callerRole = workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId)
+                .map(WorkspaceMember::getRole)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        List<String> ownerIds = workspaceMemberRepository.findByWorkspaceIdAndRoleIn(workspaceId, List.of(WorkspaceRole.OWNER)).stream()
+                .map(WorkspaceMember::getUserId)
+                .distinct()
+                .sorted()
+                .toList();
+        for (String ownerId : ownerIds) {
+            workspaceLimitGuard.ensureCanOwnAnother(ownerId, source.getProfileId());
+        }
 
         Workspace newWorkspace;
         try {
@@ -242,11 +254,20 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
         }
 
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(userId)
-                .workspaceId(newWorkspace.getId())
-                .role(WorkspaceRole.OWNER)
-                .build());
+        for (String ownerId : ownerIds) {
+            workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(ownerId)
+                    .workspaceId(newWorkspace.getId())
+                    .role(WorkspaceRole.OWNER)
+                    .build());
+        }
+        if (!ownerIds.contains(userId)) {
+            workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(userId)
+                    .workspaceId(newWorkspace.getId())
+                    .role(callerRole)
+                    .build());
+        }
 
         // E5: copy Task chưa hoàn tất phụ thuộc F04 (Task lifecycle) bằng cách publish WorkspaceRolledOverEvent
         xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent event = new xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent(source.getId(), newWorkspace.getId(), userId);

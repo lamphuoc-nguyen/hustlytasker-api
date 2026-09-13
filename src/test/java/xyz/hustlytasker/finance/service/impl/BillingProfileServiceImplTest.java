@@ -52,7 +52,9 @@ class BillingProfileServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new BillingProfileServiceImpl(workspaceAccessService, financeProfileResolver,
-                billingProfileRepository, auditLogService, entitlementsService);
+                billingProfileRepository, auditLogService, entitlementsService,
+                // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
+                mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class));
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(billingProfileRepository.save(any(BillingProfile.class))).thenAnswer(inv -> {
             BillingProfile p = inv.getArgument(0);

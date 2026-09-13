@@ -83,6 +83,7 @@ class CrmClientLifecycleIntegrationTest {
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private ClientRepository clientRepository;
     @Autowired private InvoiceRepository invoiceRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
@@ -102,6 +103,10 @@ class CrmClientLifecycleIntegrationTest {
                 .role(UserRole.USER).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        // AF B5 (OPEN_ITEMS N46 (a)): ghi CRM nay đòi Profile ADMIN. Fixture cũ chỉ cấp Workspace ADMIN — đúng hình dạng luật cũ cho
+        // qua (403 sau bản vá). Cấp ProfileRole.ADMIN như accept lời mời role ADMIN vẫn cấp; luật mới ghim ở ProfileLevelWriteRoleIntegrationTest.
+        profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
+                .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
         return new Fixture(ws, profile, admin);
     }
 

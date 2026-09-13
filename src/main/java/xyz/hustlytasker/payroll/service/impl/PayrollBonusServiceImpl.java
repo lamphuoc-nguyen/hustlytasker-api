@@ -24,8 +24,10 @@ import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.math.BigDecimal;
@@ -79,6 +81,7 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
     private final AuditLogService auditLogService;
     private final Clock clock;
     private final EntitlementsService entitlementsService;
+    private final ProfileAccessService profileAccessService;
 
     @Override
     @Transactional
@@ -88,6 +91,8 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
 
         // msg#13
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF B2 (OPEN_ITEMS N46 (a)): tính thưởng + khoá kỳ là ghi bảng lương — cùng trục Profile ADMIN với đường đọc bảng lương.
+        profileAccessService.verifyAccess(callerUserId, workspace.getProfileId(), ProfileRole.ADMIN);
         // F17 E: tính lương đủ theo kỳ = PAYROLL_FULL (mọi gói trả phí; GRACE/LOCKED không được chốt lương).
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
@@ -205,6 +210,8 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         // Reproducing a one-off response shape would be a NEW convention, not a faithful translation.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF B2 (OPEN_ITEMS N46 (a)): hoàn thưởng/mở khoá kỳ — cùng luật Profile ADMIN với calculate.
+        profileAccessService.verifyAccess(callerUserId, workspace.getProfileId(), ProfileRole.ADMIN);
         // AF A2.2 (OPEN_ITEMS N44 (2)(3)): hoàn thưởng/mở khoá kỳ là đường GHI của PAYROLL_FULL — cùng khuôn calculate.
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");

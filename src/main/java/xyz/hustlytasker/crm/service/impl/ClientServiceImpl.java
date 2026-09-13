@@ -25,10 +25,12 @@ import xyz.hustlytasker.crm.entity.Project;
 import xyz.hustlytasker.crm.repository.ProjectRepository;
 import xyz.hustlytasker.crm.service.ClientService;
 import xyz.hustlytasker.portal.audit.AuditLogService;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.text.Normalizer;
@@ -103,6 +105,7 @@ public class ClientServiceImpl implements ClientService {
      */
     private final Clock clock;
     private final EntitlementsService entitlementsService;
+    private final ProfileAccessService profileAccessService;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
@@ -131,6 +134,7 @@ public class ClientServiceImpl implements ClientService {
         // cùng lý do IDOR đã ghi ở getClients.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
         // F17 E: khoá ghi theo gói.
         entitlementsService.assertWriteAllowed(profileId);
 
@@ -166,6 +170,7 @@ public class ClientServiceImpl implements ClientService {
         // D8 — cùng thứ tự IDOR đã lập cho getClients/createClient.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
 
         Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
@@ -204,6 +209,7 @@ public class ClientServiceImpl implements ClientService {
         // D9 — cùng thứ tự IDOR.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
         // F17 F: khôi phục là đường GHI — khoá theo gói (ô "restore client" của bảng rule × path).
         entitlementsService.assertWriteAllowed(profileId);
 
@@ -339,6 +345,7 @@ public class ClientServiceImpl implements ClientService {
         // D10 — cùng thứ tự IDOR.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
 
         Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
@@ -429,6 +436,7 @@ public class ClientServiceImpl implements ClientService {
         // Cùng thứ tự IDOR đã lập cho mọi method khác của module này.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
         // F17 F: khoá ghi theo gói (ô "move client").
         entitlementsService.assertWriteAllowed(profileId);
 
@@ -499,6 +507,7 @@ public class ClientServiceImpl implements ClientService {
     public List<ClientResponse> reorderClients(String callerUserId, String workspaceId, List<Integer> orderedIds) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
         // F17 F: khoá ghi theo gói (ô "reorder client").
         entitlementsService.assertWriteAllowed(profileId);
 
@@ -533,6 +542,7 @@ public class ClientServiceImpl implements ClientService {
     public ClientResponse swapWithParent(String callerUserId, String workspaceId, Integer clientId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
         // F17 F: khoá ghi theo gói (ô "swap with parent").
         entitlementsService.assertWriteAllowed(profileId);
 
@@ -600,6 +610,7 @@ public class ClientServiceImpl implements ClientService {
         // Cùng thứ tự IDOR đã lập cho mọi method khác của module này.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
         // F17 F: khoá ghi theo gói (ô "rename client").
         entitlementsService.assertWriteAllowed(profileId);
 
@@ -641,9 +652,10 @@ public class ClientServiceImpl implements ClientService {
     @Transactional(propagation = Propagation.REQUIRED)
     public ClientResponse setAcceptsRequests(String callerUserId, String workspaceId, Integer clientId,
                                              SetClientAcceptsRequestsRequest request) {
-        // Same IDOR order and plan write lock as renameClient.
+        // Same IDOR order, profile-admin rule and plan write lock as renameClient.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
         entitlementsService.assertWriteAllowed(profileId);
 
         Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
@@ -669,6 +681,15 @@ public class ClientServiceImpl implements ClientService {
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
+
+    /**
+     * AF B2 (OPEN_ITEMS N46 (a), chốt 2026-09-12): cây client là của CẢ profile — mọi workspace dùng chung — nên mọi đường GHI đòi
+     * Profile ADMIN, không chỉ ADMIN của một workspace. Đứng SAU {@code verifyAccess} workspace (chống dò id: người ngoài nhận 1103
+     * trước khi tới đây) và TRƯỚC khoá ghi theo gói. Đọc giữ Workspace ADMIN — người lập hoá đơn phải chọn được client.
+     */
+    private void requireProfileAdmin(String callerUserId, String profileId) {
+        profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+    }
 
     // D8 — BFS từng cấp bằng method đọc đã có sẵn (findByProfileIdAndParentIdAndStatus), không method mới.
     // Chấp nhận N+1 truy vấn cho cây sâu (residual risk đã ghi ở checklist Giai đoạn F) — hành động admin,

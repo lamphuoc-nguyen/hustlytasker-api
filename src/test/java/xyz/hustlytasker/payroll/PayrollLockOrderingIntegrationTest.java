@@ -81,6 +81,7 @@ class PayrollLockOrderingIntegrationTest {
     @Autowired private PayrollLockRepository payrollLockRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
     @Autowired private MonthlyBonusRepository monthlyBonusRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
 
     @Test
     void calculate_everyMonthlyRankRowBackfillsThisCyclesLockId_andRecalculationRepointsToNewLock() {
@@ -93,6 +94,10 @@ class PayrollLockOrderingIntegrationTest {
                 .role(UserRole.USER).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        // AF B5 (OPEN_ITEMS N46 (a)): tính thưởng nay đòi Profile ADMIN — fixture cũ chỉ cấp Workspace ADMIN (luật cũ). Luật mới ghim
+        // ở ProfileLevelWriteRoleIntegrationTest.
+        profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
+                .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
 
         User editor1 = userRepository.save(User.builder()
                 .username("f13_order_e1_" + UUID.randomUUID()).email("f13e1@example.com")

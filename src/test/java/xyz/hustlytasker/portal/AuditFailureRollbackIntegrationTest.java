@@ -111,6 +111,7 @@ class AuditFailureRollbackIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private UserRepository userRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
 
     private record Fixture(String workspaceId, String profileId, String adminId, String editorId) {
     }
@@ -129,6 +130,13 @@ class AuditFailureRollbackIntegrationTest {
         User editor = userRepository.save(User.builder()
                 .username("p7f1_editor_" + UUID.randomUUID()).email("p7f1ed_" + UUID.randomUUID() + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
+        // AF B5 (OPEN_ITEMS N46): ghi lương nay đòi (a) Profile ADMIN và confirm đòi (3) người nhận là thành viên workspace — fixture
+        // cũ chỉ cấp Workspace ADMIN và editor ngoài workspace, nên cả ba test dừng ở guard (AppException) trước khi tới cổng audit
+        // mà lớp này đo. Luật mới ghim ở ProfileLevelWriteRoleIntegrationTest.
+        profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
+                .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
         return new Fixture(ws.getId(), profile.getId(), admin.getId(), editor.getId());
     }
 
