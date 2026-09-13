@@ -22,7 +22,11 @@
         // 10 lượt/60s). Cùng cạnh mà `task` và `analytics` đã khai cho chính lớp đó.
         "auth::service",
         "task::dto-request",
-        "task::service"
+        "task::service",
+        // AF A2.3 (2026-09-13): khoá ghi theo gói trên beginConnect/callback — cần Workspace.profileId (tenant::repository)
+        // và EntitlementsService (billing::service). deleteIntegration/revoke cố ý để mở: đó là giải phóng, không phải ghi mới.
+        "tenant::repository",
+        "billing::service"
     }
 )
 package xyz.hustlytasker.integration;

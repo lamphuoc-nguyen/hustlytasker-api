@@ -163,6 +163,9 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         if (workspace.getHardDeleteAfter() != null && workspace.getHardDeleteAfter().isBefore(LocalDateTime.now())) {
             throw new AppException(ErrorCode.WORKSPACE_RESTORE_WINDOW_EXPIRED);
         }
+        // AF A2.3 (OPEN_ITEMS N44 (3)): khôi phục là đường GHI (đưa dữ liệu trở lại tập ACTIVE) — GRACE chỉ-đọc không được
+        // làm; lỗ lách hạn mức qua thùng rác đã đóng riêng ở QuotaServiceImpl.workspaceIds (A1.5), đây chỉ là khoá ghi.
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
 
         // F02-1: V4 cố ý cho phép tái dùng tên của 1 workspace đang nằm trong thùng rác (partial
         // unique index loại SOFT_DELETED ra), nhưng restore đẩy dòng cũ TRỞ LẠI tập ACTIVE — nơi
@@ -199,6 +202,9 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         if (source.getStatus() != WorkspaceStatus.ACTIVE) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
+        // AF A2.3 (OPEN_ITEMS N44 (3)): rollover TẠO workspace mới — đường ghi nặng nhất của module mà chưa qua khoá ghi;
+        // createWorkspace đã gate từ F17 E, rollover thì không. Đứng sau kiểm quyền/ACTIVE, trước mọi ghi.
+        profileQuotaPort.assertWriteAllowed(source.getProfileId());
 
         // E2 fix: nguồn sự thật là cột cycleMonth/cycleYear có cấu trúc (V4 migration), không parse lại
         // tên hiển thị ở đây nữa — D1/migration đã chịu trách nhiệm ghi 2 cột này khi tên khớp pattern.
@@ -390,7 +396,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     @Transactional
     public void removeMember(String callerId, String workspaceId, String targetUserId) {
         // D2: ADMIN+, hard-delete WorkspaceMember (khác soft-delete/trash của Workspace ở F02).
-        workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
+        // AF A3: gỡ/rời thành viên là "giải phóng" — cố ý để mở kể cả khi LOCKED (cùng luật với khoá ghi, bảng rule × path F17).
+        workspaceAccessService.verifyAccessIgnoringLock(callerId, workspaceId, WorkspaceRole.ADMIN);
 
         WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
@@ -428,7 +435,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     @Override
     public MarketplaceStatusResponse getMarketplaceStatus(String userId, String workspaceId) {
         // B1: bất kỳ thành viên nào (MEMBER trở lên) cũng xem được, giống getMembers.
-        workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        workspaceAccessService.verifyAccessIgnoringLock(userId, workspaceId, WorkspaceRole.MEMBER);
 
         Workspace workspace = loadActiveWorkspace(workspaceId);
 

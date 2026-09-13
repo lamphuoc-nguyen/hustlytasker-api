@@ -21,6 +21,8 @@ import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
 import java.math.BigDecimal;
 import java.text.Collator;
@@ -72,6 +74,8 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     private final RateLimitService rateLimitService;
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
+    private final WorkspaceRepository workspaceRepository;
+    private final EntitlementsService entitlementsService;
 
     /**
      * {@code C1}. Guard {@code MEMBER} — bảng vàng hiển thị cho MỌI thành viên, không riêng ADMIN
@@ -81,6 +85,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     @Transactional(readOnly = true)
     public List<LeaderboardEntryResponse> getLeaderboard(String callerUserId, String workspaceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        requireAnalyticsFeature(workspaceId);
 
         List<LeaderboardEntryResponse> cached = readCache(workspaceId);
         if (cached != null) {
@@ -108,6 +113,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     @Override
     public void refresh(String callerUserId, String workspaceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        requireAnalyticsFeature(workspaceId);
         if (!rateLimitService.isLeaderboardRefreshAllowed(workspaceId)) {
             throw new AppException(ErrorCode.LEADERBOARD_REFRESH_COOLDOWN);
         }
@@ -225,5 +231,16 @@ public class LeaderboardServiceImpl implements LeaderboardService {
 
     private String cacheKey(String workspaceId) {
         return CACHE_KEY_PREFIX + workspaceId;
+    }
+
+    /**
+     * AF A2.1 (OPEN_ITEMS N44 (1)): bảng vàng nằm trong cụm {@code ANALYTICS} của bảng giá (Agency+) — trước bản vá Studio
+     * đọc/refresh tự do. Cùng khuôn {@code AnalyticsServiceImpl.requireAnalyticsFeature}: đứng SAU verifyAccess.
+     */
+    private void requireAnalyticsFeature(String workspaceId) {
+        String profileId = workspaceRepository.findById(workspaceId)
+                .map(xyz.hustlytasker.tenant.entity.Workspace::getProfileId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        entitlementsService.requireFeature(profileId, "ANALYTICS");
     }
 }

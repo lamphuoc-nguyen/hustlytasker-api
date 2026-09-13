@@ -17,6 +17,7 @@ import xyz.hustlytasker.finance.util.FinanceProfileResolver;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.util.List;
 import java.util.Optional;
@@ -35,6 +36,8 @@ import static org.mockito.Mockito.*;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class BillingProfileServiceImplTest {
 
+    @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
+
     private static final String WORKSPACE_ID = "ws-1";
     private static final String ADMIN_ID = "admin-1";
     private static final String PROFILE_ID = "profile-1";
@@ -49,7 +52,7 @@ class BillingProfileServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new BillingProfileServiceImpl(workspaceAccessService, financeProfileResolver,
-                billingProfileRepository, auditLogService);
+                billingProfileRepository, auditLogService, entitlementsService);
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(billingProfileRepository.save(any(BillingProfile.class))).thenAnswer(inv -> {
             BillingProfile p = inv.getArgument(0);

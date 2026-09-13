@@ -145,6 +145,15 @@ public class FakeR2Storage implements R2Storage {
     }
 
     @Override
+    public void copyObject(String sourceKey, String targetKey) {
+        StoredBlob source = objects.get(sourceKey);
+        if (source == null) {
+            throw new IllegalStateException("FakeR2Storage: không có object nguồn " + sourceKey);
+        }
+        objects.put(targetKey, new StoredBlob(source.content(), source.contentType(), Instant.now()));
+    }
+
+    @Override
     public List<ListedObject> listObjects(String prefix) {
         List<ListedObject> out = new ArrayList<>();
         objects.forEach((key, blob) -> {

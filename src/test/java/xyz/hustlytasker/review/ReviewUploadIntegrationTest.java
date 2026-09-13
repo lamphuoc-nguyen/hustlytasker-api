@@ -54,6 +54,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -524,7 +525,8 @@ class ReviewUploadIntegrationTest {
                                 "taskId", task.getId(),
                                 "fileName", fileName,
                                 "mimeType", "video/mp4",
-                                "sizeBytes", 1024L))))
+                                // AF A1.1: complete so kích thước thật với số khai — khai đúng số byte browserUploads sẽ PUT.
+                                "sizeBytes", (long) mp4Bytes().length))))
                 .andExpect(status().isCreated())
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
@@ -773,7 +775,7 @@ class ReviewUploadIntegrationTest {
         User editor = newUser("image");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
 
-        JsonNode data = initiate(editor, initiateBody(workspace, "thumb.png", "image/png", 512L),
+        JsonNode data = initiate(editor, initiateBody(workspace, "thumb.png", "image/png", (long) pngBytes().length),
                 UUID.randomUUID().toString());
         browserUploads(data.path("versionId").asString(), pngBytes());
 
@@ -802,7 +804,7 @@ class ReviewUploadIntegrationTest {
         User editor = newUser("dup");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
 
-        JsonNode data = initiate(editor, initiateBody(workspace, "once.png", "image/png", 512L),
+        JsonNode data = initiate(editor, initiateBody(workspace, "once.png", "image/png", (long) pngBytes().length),
                 UUID.randomUUID().toString());
         browserUploads(data.path("versionId").asString(), pngBytes());
         String completeUrl = "/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete";
@@ -877,6 +879,116 @@ class ReviewUploadIntegrationTest {
 
         // Bỏ sót bước này nghĩa là mỗi lần người dùng bấm huỷ lại để lại một file trả tiền hàng tháng.
         assertTrue(!fakeR2Storage.exists(r2Key));
+    }
+
+    // ---- AF A1 (OPEN_ITEMS N43 (1)): kích thước thật ở complete + key cuối bất biến -------------------
+
+    /**
+     * D-AF-1 — quota "đặt chỗ" theo {@code sizeBytes} client khai ở initiate, còn presigned PUT không ký
+     * {@code Content-Length}. Trước bản vá, complete chỉ hỏi object CÓ TỒN TẠI: khai 1 byte, PUT 5 GB là qua
+     * cổng trần. Giờ complete so kích thước thật với số đã khai; lệch ⇒ xoá object, version FAILED (ghi bền
+     * dù request trả lỗi), phiên đóng, mã 1339.
+     */
+    @Test
+    void completeRejectsAnObjectWhoseRealSizeDiffersFromTheDeclaredOne() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User cheater = newUser("size");
+        addMember(workspace, cheater, WorkspaceRole.MEMBER);
+
+        // Khai 1 byte (qua cổng quota), PUT 64 byte.
+        JsonNode data = initiate(cheater, initiateBody(workspace, "cheat.png", "image/png", 1L),
+                UUID.randomUUID().toString());
+        String versionId = data.path("versionId").asString();
+        browserUploads(versionId, pngBytes());
+        String stagingKey = versionRepository.findById(versionId).orElseThrow().getR2Key();
+        String completeUrl = "/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete";
+
+        mockMvc.perform(post(completeUrl)
+                        .with(csrf())
+                        .header("Authorization", bearerFor(cheater))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parts\":[]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1339));
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        assertEquals(ReviewPipelineStatus.FAILED, version.getPipelineStatus(),
+                "FAILED phải được ghi bền — request trả lỗi không được rollback nó về UPLOADING");
+        assertFalse(fakeR2Storage.exists(stagingKey), "object lệch kích thước không được ở lại R2 (tính tiền hằng tháng)");
+        assertNotNull(uploadSessionRepository.findByVersionId(versionId).orElseThrow().getAbortedAt());
+
+        // Không có "thử vận may" lần hai trên cùng phiên.
+        browserUploads(versionId, pngBytes());
+        mockMvc.perform(post(completeUrl)
+                        .with(csrf())
+                        .header("Authorization", bearerFor(cheater))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parts\":[]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1146));
+    }
+
+    /** Biến thể multipart: kích thước so SAU khi R2 ghép part — object ghép ra 0 byte trong khi khai 40 MB. */
+    @Test
+    void multipartCompleteChecksTheAssembledSizeAgainstTheDeclarationToo() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("mpsize");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+
+        JsonNode data = initiate(editor, initiateBody(workspace, "big.mp4", "video/mp4", 40L * 1024 * 1024),
+                UUID.randomUUID().toString());
+        assertEquals(2, data.path("partsTotal").asInt());
+        String versionId = data.path("versionId").asString();
+        // Không PUT gì cả: FakeR2Storage ghép ra một object rỗng, đúng hình dạng "part ngắn hơn khai".
+
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parts\":[{\"partNumber\":1,\"etag\":\"e1\"},{\"partNumber\":2,\"etag\":\"e2\"}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1339));
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        assertEquals(ReviewPipelineStatus.FAILED, version.getPipelineStatus());
+        assertFalse(fakeR2Storage.exists(version.getR2Key()));
+    }
+
+    /**
+     * D-AF-2 — link PUT sống 24 giờ, nên sau khi version READY kẻ giữ link vẫn PUT lại được lên cùng key và
+     * TRÁO nội dung khách đang xem. Complete copy server-side sang key cuối (byte không đi qua VPS) rồi xoá key
+     * staging; {@code ReviewVersion.r2Key} trỏ vào key cuối — Mux, link tải, link khách đều đọc từ đó.
+     */
+    @Test
+    void afterCompleteTheServedObjectLivesOnAFinalKeyTheUploadUrlCannotReach() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("finalkey");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+
+        JsonNode data = initiate(editor, initiateBody(workspace, "shot.png", "image/png", (long) pngBytes().length),
+                UUID.randomUUID().toString());
+        String versionId = data.path("versionId").asString();
+        String stagingKey = versionRepository.findById(versionId).orElseThrow().getR2Key();
+        browserUploads(versionId, pngBytes());
+
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parts\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pipelineStatus").value("READY"));
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        assertNotEquals(stagingKey, version.getR2Key(), "key phục vụ phải khác key mà link PUT trỏ vào");
+        assertEquals(stagingKey, uploadSessionRepository.findByVersionId(versionId).orElseThrow().getR2Key(),
+                "phiên upload vẫn nhớ key staging — janitor dọn theo nó");
+        assertTrue(fakeR2Storage.exists(version.getR2Key()));
+        assertFalse(fakeR2Storage.exists(stagingKey), "key staging phải bị xoá — không để lại bản thứ hai tính tiền");
+
+        // Kẻ giữ link PUT còn hạn ghi lại lên key cũ: bản đang phục vụ không đổi một byte.
+        fakeR2Storage.putForTest(stagingKey, new byte[4096], "image/png");
+        assertEquals(pngBytes().length, fakeR2Storage.headObject(version.getR2Key()).orElseThrow().sizeBytes());
     }
 
     // ---- IDOR ------------------------------------------------------------------------------------

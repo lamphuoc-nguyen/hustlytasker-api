@@ -17,6 +17,7 @@ import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -33,6 +34,7 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
     private final PayrollLockRepository payrollLockRepository;
     private final AuditLogService auditLogService;
     private final Clock clock;
+    private final EntitlementsService entitlementsService;
 
     @Override
     @Transactional
@@ -42,6 +44,10 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
 
         // msg#35
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF A2.2 (OPEN_ITEMS N44 (2)(3)): trước bản vá chỉ calculate có gate — xác nhận/hoàn thanh toán lương là đường GHI
+        // của tính năng PAYROLL_FULL, cùng khuôn PayrollBonusServiceImpl.calculate (khoá ghi rồi tới gate tính năng).
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
         // msg#36 — "phải unlock qua Hoàn tác bonus trước".
@@ -94,6 +100,10 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
 
         // msg#43 — "PayrollLock của cycle THẬT", resolved from the workspace, not a client-supplied month/year.
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF A2.2 (OPEN_ITEMS N44 (2)(3)): trước bản vá chỉ calculate có gate — xác nhận/hoàn thanh toán lương là đường GHI
+        // của tính năng PAYROLL_FULL, cùng khuôn PayrollBonusServiceImpl.calculate (khoá ghi rồi tới gate tính năng).
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
         // msg#44 — "chống gian lận inflate bonus".

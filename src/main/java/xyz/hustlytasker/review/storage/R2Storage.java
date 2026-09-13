@@ -55,6 +55,15 @@ public interface R2Storage {
     void deleteObject(String key);
 
     /**
+     * AF A1.3 (D-AF-2, OPEN_ITEMS N43 (1)) — copy <b>server-side</b> {@code sourceKey} → {@code targetKey} trong cùng bucket
+     * (S3 {@code CopyObject}; trên 5 GiB là {@code UploadPartCopy} theo dải). Vẫn trong bất biến của class: R2 tự chép, không
+     * byte nào qua VPS. Dùng ở bước complete/claim để đưa object từ key staging (thứ link PUT còn hạn trỏ vào) sang key cuối
+     * bất biến — sau đó PUT lại lên key staging không còn đổi được bản đang phục vụ. Nguồn không tồn tại ⇒ ném
+     * {@code RuntimeException} (caller đã {@code headObject} trước đó nên đây là sự cố, không phải trạng thái bình thường).
+     */
+    void copyObject(String sourceKey, String targetKey);
+
+    /**
      * F09 E3 ({@code DownloadZipRoute}, "archiver store mode from R2") — <b>NGOẠI LỆ DUY NHẤT</b> của
      * bất biến "bytes never touch VPS" mà javadoc class này đặt ra. Gộp nhiều object R2 thành một file
      * zip streaming bắt buộc phải đi qua một tiến trình nào đó đọc từng byte — không có cách nào server

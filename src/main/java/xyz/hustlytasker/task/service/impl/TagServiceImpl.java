@@ -21,6 +21,7 @@ import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -48,6 +49,7 @@ public class TagServiceImpl implements TagService {
     private final TaskRepository taskRepository;
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceAccessService workspaceAccessService;
+    private final EntitlementsService entitlementsService;
 
     @Override
     public List<TagCategoryResponse> getTagsForUser(String userId, String workspaceId) {
@@ -74,6 +76,7 @@ public class TagServiceImpl implements TagService {
     @Transactional
     public TagCategoryResponse createTag(String userId, String workspaceId, CreateTagRequest request) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
+        assertWriteAllowedFor(workspaceId);
 
         String profileId = resolveProfileId(workspaceId);
         String trimmed = trimOrThrow(request.getName());
@@ -103,6 +106,7 @@ public class TagServiceImpl implements TagService {
     public TagCategoryResponse updateTag(String userId, String workspaceId, String tagId,
                                          UpdateTagRequest request) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
+        assertWriteAllowedFor(workspaceId);
 
         // ⚠️ Hệ cũ chỉ kiểm RỖNG ở đường sửa — không trần 30 ký tự, không guard trùng tên
         // (`tag-actions.ts:100-102`). Bất đối xứng đó được giữ nguyên có chủ đích; thêm hai guard
@@ -118,6 +122,7 @@ public class TagServiceImpl implements TagService {
     @Transactional
     public void deleteTag(String userId, String workspaceId, String tagId) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
+        assertWriteAllowedFor(workspaceId);
 
         TagCategory tag = loadOwnedTag(userId, tagId);
         // KHÔNG xoá tay TaskTag: FK `TaskTag_tagCategoryId_fkey` là ON DELETE CASCADE
@@ -155,6 +160,7 @@ public class TagServiceImpl implements TagService {
     @Transactional
     public List<TagCategoryResponse> setTaskTags(String userId, String taskId, SetTaskTagsRequest request) {
         Task task = loadTaskWithAccess(userId, taskId, WorkspaceRole.ADMIN);
+        assertWriteAllowedFor(task.getWorkspaceId());
 
         List<String> requestedIds = request.getTagCategoryIds() == null
                 ? List.of()
@@ -217,6 +223,17 @@ public class TagServiceImpl implements TagService {
      * workspace không có trục tenant nào để verify, nên nó bị coi như không tồn tại — trả cùng lỗi
      * với id bịa, đúng pattern IDOR-generic của F04 (không tiết lộ task có tồn tại hay không).
      */
+    /**
+     * AF A2.3 (OPEN_ITEMS N44 (3)): bốn đường ghi tag (tạo/sửa/xoá danh mục, gắn tag lên task) chưa qua khoá ghi theo gói.
+     * Đứng SAU verifyAccess (người ngoài workspace nhận lỗi quyền, không phải trạng thái gói của người khác).
+     */
+    private void assertWriteAllowedFor(String workspaceId) {
+        String profileId = workspaceRepository.findById(workspaceId)
+                .map(xyz.hustlytasker.tenant.entity.Workspace::getProfileId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        entitlementsService.assertWriteAllowed(profileId);
+    }
+
     private Task loadTaskWithAccess(String userId, String taskId, WorkspaceRole minRole) {
         Task task = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));

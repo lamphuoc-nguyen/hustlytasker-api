@@ -286,7 +286,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     @Override
     @Transactional
     public void revokeInvitation(String callerId, String workspaceId, String invitationId) {
-        workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
+        // AF A3: thu hồi lời mời là "giải phóng" — mở kể cả khi LOCKED (cùng luật removeMember).
+        workspaceAccessService.verifyAccessIgnoringLock(callerId, workspaceId, WorkspaceRole.ADMIN);
 
         // Ưu tiên 2: lọc workspaceId ngay trong query (findByIdAndWorkspaceId) thay vì fetch-rồi-filter
         // bằng Java như trước — cùng khuôn probe pattern IDOR với TaskRepository.
@@ -343,6 +344,9 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
+        // AF A2.3 (OPEN_ITEMS N44 (3)): nhận lời mời là đường GHI (thêm member + ProfileAccess) — kiểm KHOÁ TRƯỚC kiểm GHẾ:
+        // profile LOCKED trước đây ném lỗi ghế (hoặc cho qua khi không có trần) thay vì nói thẳng "gói đã khoá".
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
         boolean callerIsClient = profileAccessRepository.findByUserIdAndProfileId(callerId, workspace.getProfileId())
                 .map(pa -> pa.getRole() == ProfileRole.CLIENT)
                 .orElse(false);

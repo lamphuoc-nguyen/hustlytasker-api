@@ -477,6 +477,31 @@ class BillingLifecycleIntegrationTest {
     // hết hạn (cron b) + GRACE → LOCKED
     // =====================================================================================================
 
+    /**
+     * AF A1.7 (OPEN_ITEMS N43 (4), Q-AF-5 = (a) chốt 2026-09-13): trial "một lần" tính theo NGƯỜI bấm (user OWNER), không
+     * theo profile — trước bản vá tạo profile mới là có 14 ngày mới. Người khác vẫn được thử trên profile của họ.
+     */
+    @Test
+    void aUserGetsExactlyOneTrialAcrossEveryProfileTheyOwn() throws Exception {
+        Owner o = owner("lc_trial_once");
+        mockMvc.perform(post(base(o) + "/trial").with(csrf()).header("Authorization", o.bearer).contentType("application/json")
+                        .content(json(Map.of("planCode", "STUDIO", "billingInterval", "MONTH"))))
+                .andExpect(status().isOk());
+
+        Profile second = newProfile();
+        grant(o.user, second, ProfileRole.OWNER);
+        mockMvc.perform(post("/api/v1/profiles/" + second.getId() + "/billing/trial").with(csrf())
+                        .header("Authorization", o.bearer).contentType("application/json")
+                        .content(json(Map.of("planCode", "AGENCY", "billingInterval", "MONTH"))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1340));
+        assertTrue(subscriptionRepository.findByOwnerProfileId(second.getId()).isEmpty(), "không có thuê bao nào được tạo nửa chừng");
+
+        Owner other = owner("lc_trial_other");
+        mockMvc.perform(post(base(other) + "/trial").with(csrf()).header("Authorization", other.bearer).contentType("application/json")
+                        .content(json(Map.of("planCode", "STUDIO", "billingInterval", "MONTH"))))
+                .andExpect(status().isOk());
+    }
+
     @Test
     void trialExpiryGoesToExpiredWithGraceThenReadOnlyThenLocked() throws Exception {
         Owner o = owner("lc_trial");

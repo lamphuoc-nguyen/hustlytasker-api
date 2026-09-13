@@ -10,6 +10,7 @@ import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 @Repository
@@ -21,6 +22,9 @@ public interface WorkspaceRepository extends JpaRepository<Workspace, String> {
 
     // F2: quét workspace đã hết cửa sổ khôi phục 30 ngày để hard-delete.
     List<Workspace> findByStatusAndHardDeleteAfterBefore(WorkspaceStatus status, LocalDateTime time);
+
+    /** AF A1.5 (D-AF-3): mọi workspace CHƯA XOÁ CỨNG của các profile (ACTIVE + SUSPENDED + SOFT_DELETED) — hard-delete xoá hàng. */
+    List<Workspace> findByProfileIdIn(Collection<String> profileIds);
 
     /**
      * P6 `C11` (2026-09-05) — cascade trạng thái khi Profile vào/ra thùng rác.

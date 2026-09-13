@@ -12,6 +12,7 @@ import xyz.hustlytasker.payroll.service.BonusConfigService;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.math.BigDecimal;
 
@@ -36,10 +37,13 @@ public class BonusConfigServiceImpl implements BonusConfigService {
     private final ProfileAccessService profileAccessService;
     private final BonusConfigRepository bonusConfigRepository;
     private final AuditLogService auditLogService;
+    private final EntitlementsService entitlementsService;
 
     @Override
     public BonusConfigResponse getBonusConfig(String callerUserId, String profileId) {
         profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        // AF A2.2 (OPEN_ITEMS N44 (2)): cấu hình thưởng thuộc PAYROLL_FULL — đọc ⇒ chỉ gate tính năng.
+        entitlementsService.requireFeature(profileId, "PAYROLL_FULL");
         return bonusConfigRepository.findByProfileId(profileId)
                 .map(BonusConfigResponse::fromEntity)
                 // D9 promoted finding: absence is the common case — default shape, not a 404.
@@ -56,6 +60,9 @@ public class BonusConfigServiceImpl implements BonusConfigService {
     public BonusConfigResponse updateBonusConfig(String callerUserId, String profileId,
                                                   UpdateBonusConfigRequest request) {
         profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        // AF A2.2 (OPEN_ITEMS N44 (2)(3)): sửa cấu hình thưởng là đường GHI của PAYROLL_FULL.
+        entitlementsService.assertWriteAllowed(profileId);
+        entitlementsService.requireFeature(profileId, "PAYROLL_FULL");
 
         BonusConfig config = bonusConfigRepository.findByProfileId(profileId)
                 .orElseGet(() -> BonusConfig.builder().profileId(profileId).build());

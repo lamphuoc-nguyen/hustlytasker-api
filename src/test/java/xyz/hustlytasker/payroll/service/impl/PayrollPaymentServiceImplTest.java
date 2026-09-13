@@ -21,6 +21,7 @@ import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -43,6 +44,8 @@ import static org.mockito.Mockito.*;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class PayrollPaymentServiceImplTest {
 
+    @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
+
     private static final String WORKSPACE_ID = "ws-1";
     private static final String ADMIN_ID = "admin-1";
     private static final String EDITOR_ID = "editor-1";
@@ -60,7 +63,7 @@ class PayrollPaymentServiceImplTest {
     void setUp() {
         Clock clock = Clock.fixed(Instant.parse("2026-08-30T10:00:00Z"), ZoneId.systemDefault());
         service = new PayrollPaymentServiceImpl(workspaceAccessService, payrollCycleResolver, payrollRepository,
-                payrollLockRepository, auditLogService, clock);
+                payrollLockRepository, auditLogService, clock, entitlementsService);
 
         workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();

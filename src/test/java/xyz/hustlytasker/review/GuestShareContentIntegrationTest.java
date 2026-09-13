@@ -39,6 +39,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.billing.config.BillingProperties;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -85,6 +86,7 @@ class GuestShareContentIntegrationTest {
     private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
+    @Autowired private BillingProperties billingProperties;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private ProfileRepository profileRepository;
@@ -153,6 +155,24 @@ class GuestShareContentIntegrationTest {
     }
 
     // ================================================================================ B6
+
+    /**
+     * AF A3 (N44 (4) chốt 2026-09-12: LOCKED khoá app nhân viên nhưng link /r/ VẪN chạy). Profile không có gói + cưỡng chế
+     * đang bật ⇒ nhân viên bị 1271, còn khách qua slug vẫn 200 — guest không đi qua 4 guard nhân viên.
+     */
+    @Test
+    void aGuestLinkKeepsWorkingWhileTheStudioIsLocked() throws Exception {
+        String original = billingProperties.getEnforcementStart();
+        billingProperties.setEnforcementStart("2000-01-01T00:00:00");
+        try {
+            Scene scene = newScene(false, null);
+            mockMvc.perform(get(BASE + scene.share().getSlug() + "/content").header("X-Forwarded-For", guestIp()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.assets.length()").value(1));
+        } finally {
+            billingProperties.setEnforcementStart(original);
+        }
+    }
 
     @Test
     void contentShowsOnlyTheHeadVersionWhenTheLinkDoesNotShowAllVersions() throws Exception {

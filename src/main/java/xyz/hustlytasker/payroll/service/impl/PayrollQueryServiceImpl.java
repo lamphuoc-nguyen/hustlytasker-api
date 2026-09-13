@@ -26,6 +26,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -51,6 +52,7 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
     private final MonthlyBonusRepository monthlyBonusRepository;
     private final PayrollRepository payrollRepository;
     private final PayrollLockRepository payrollLockRepository;
+    private final EntitlementsService entitlementsService;
 
     @Override
     public PayrollDataResponse getPayrollData(String callerUserId, String workspaceId) {
@@ -72,10 +74,15 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
         String profileId;
         try {
             profileId = payrollCycleResolver.resolveProfileId(workspace);
-            profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+            // AF A3: IgnoringLock trong vòng try (mọi lỗi ở đây bị đổi thành WORKSPACE_ACCESS_DENIED) — khoá LOCKED do
+            // requireFeature ngay dưới trả về đúng 1271.
+            profileAccessService.verifyAccessIgnoringLock(callerUserId, profileId, ProfileRole.ADMIN);
         } catch (AppException e) {
             throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
         }
+        // AF A2.2 (OPEN_ITEMS N44 (2)): bảng lương là màn của PAYROLL_FULL — đứng NGOÀI try/catch ở trên để mã BILLING_*
+        // không bị đổi thành WORKSPACE_ACCESS_DENIED; đọc ⇒ chỉ gate tính năng (GRACE vẫn xem được — D6).
+        entitlementsService.requireFeature(profileId, "PAYROLL_FULL");
 
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 

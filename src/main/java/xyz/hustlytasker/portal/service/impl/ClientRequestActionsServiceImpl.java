@@ -140,6 +140,9 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         }
 
         Workspace workspace = loadActiveWorkspaceForAdmin(callerUserId, workspaceId);
+        // AF A2.3 (OPEN_ITEMS N44 (3)): từ chối yêu cầu là quyết định GHI lên request (status/note/reviewedBy) — accept đã
+        // gate từ F17 E, reject thì chưa. Không gate CLIENT_INTAKE ở đây: từ chối không tiêu tính năng nào.
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
         ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
 
         // msg#47 — cùng guard "đã ACCEPTED" như accept(), không phải "đã REJECTED" (§1/§4).

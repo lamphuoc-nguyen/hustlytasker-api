@@ -934,7 +934,16 @@ public enum ErrorCode {
 
     // Audit 2026-09-12: đối xứng cấp Workspace của PROFILE_TARGET_OUTRANKS_CALLER (1124) — workspace ADMIN hạ role
     // hoặc gỡ một OWNER. Caller đã chứng minh ADMIN+ trên workspace có thật nên lộ lý do là hợp lệ, không phải IDOR.
-    WORKSPACE_TARGET_OUTRANKS_CALLER(1338, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN);
+    WORKSPACE_TARGET_OUTRANKS_CALLER(1338, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN),
+
+    // AF A1.1 (OPEN_ITEMS N43 (1), D-AF-1): complete so kích thước thật trên R2 với sizeBytes đã khai ở initiate — quota
+    // "đặt chỗ" theo số khai, presigned PUT không ký Content-Length, nên đây là chỗ duy nhất kiểm lời hứa ấy. 400 chứ không
+    // 409: phiên không "đổi trạng thái", mà chính dữ liệu client gửi lên sai; object đã bị xoá, version FAILED, phải tải lại.
+    REVIEW_UPLOAD_SIZE_MISMATCH(1339, "Kích thước tệp trên kho không khớp số đã khai báo — upload bị huỷ, hãy tải lại", HttpStatus.BAD_REQUEST),
+
+    // AF A1.7 (OPEN_ITEMS N43 (4), Q-AF-5 = (a)): dùng thử một lần cho mỗi NGƯỜI (user OWNER), không phải mỗi profile —
+    // đối xứng 1269 (profile này đã có thuê bao). 400 như 1269.
+    BILLING_TRIAL_ALREADY_USED(1340, "Tài khoản của bạn đã dùng thử một lần rồi — mỗi người chỉ được dùng thử một gói", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

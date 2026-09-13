@@ -53,7 +53,8 @@ class InvoicePdfServiceImplTest {
     @Test
     void generateInvoicePDF_notAdmin_throwsAndNeverRenders() {
         doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
-                .when(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
+                // AF A3 allowlist (Q-AF-7 = (b)): PDF hoá đơn là đường lấy dữ liệu về khi LOCKED — guard đổi sang IgnoringLock.
+                .when(workspaceAccessService).verifyAccessIgnoringLock(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
 
         assertThrows(AppException.class, () -> service.generateInvoicePDF(ADMIN_ID, baseRequest().build()));
         verifyNoInteractions(invoicePdfRenderer);

@@ -27,6 +27,7 @@ import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.util.List;
 
@@ -45,6 +46,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class PayrollQueryServiceImplTest {
+
+    @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
 
     private static final String WORKSPACE_ID = "ws-1";
     private static final String CALLER_ID = "caller-1";
@@ -67,7 +70,7 @@ class PayrollQueryServiceImplTest {
     void setUp() {
         service = new PayrollQueryServiceImpl(payrollCycleResolver, profileAccessService, workspaceMemberRepository,
                 userRepository, taskRepository, errorLogRepository, monthlyRankRepository, monthlyBonusRepository,
-                payrollRepository, payrollLockRepository);
+                payrollRepository, payrollLockRepository, entitlementsService);
 
         workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();
@@ -93,7 +96,8 @@ class PayrollQueryServiceImplTest {
     void getPayrollData_notProfileAdmin_normalizedToWorkspaceAccessDenied() {
         when(payrollCycleResolver.resolveProfileId(workspace)).thenReturn("profile-1");
         doThrow(new AppException(ErrorCode.PROFILE_ACCESS_DENIED))
-                .when(profileAccessService).verifyAccess(CALLER_ID, "profile-1", ProfileRole.ADMIN);
+                // AF A3 allowlist (Q-AF-7 = (b)): guard trong vòng try đổi sang IgnoringLock; khoá LOCKED do requireFeature phía sau trả 1271.
+                .when(profileAccessService).verifyAccessIgnoringLock(CALLER_ID, "profile-1", ProfileRole.ADMIN);
 
         AppException ex = assertThrows(AppException.class, () -> service.getPayrollData(CALLER_ID, WORKSPACE_ID));
         assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, ex.getErrorCode());

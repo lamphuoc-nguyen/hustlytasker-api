@@ -233,8 +233,9 @@ public class InvoiceServiceImpl implements InvoiceService {
     }
 
     @Override
+    /** AF A3 allowlist (Q-AF-7 = (b)): danh sách hoá đơn là dữ liệu người dùng cần lấy về khi gói LOCKED — IgnoringLock. */
     public List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         return invoiceRepository.findByWorkspaceIdAndClientIdOrderByIssueDateDesc(workspaceId, clientId).stream()
                 .map(InvoiceServiceImpl::toResponse)
                 .toList();

@@ -10,6 +10,7 @@ import xyz.hustlytasker.tenant.entity.ProfileStatus;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
+import xyz.hustlytasker.tenant.quota.ProfileQuotaPort;
 
 @Service
 @RequiredArgsConstructor
@@ -17,9 +18,17 @@ public class ProfileAccessServiceImpl implements ProfileAccessService {
 
     private final ProfileAccessRepository profileAccessRepository;
     private final ProfileRepository profileRepository;
+    private final ProfileQuotaPort profileQuotaPort;
 
+    /** AF A3 (N44 (4), D-AF-4): quyền + ACTIVE trước, khoá LOCKED theo gói sau — xem {@code WorkspaceAccessServiceImpl}. */
     @Override
     public void verifyAccess(String userId, String profileId, ProfileRole minRole) {
+        verifyAccessIgnoringLock(userId, profileId, minRole);
+        profileQuotaPort.assertStaffAccessAllowed(profileId);
+    }
+
+    @Override
+    public void verifyAccessIgnoringLock(String userId, String profileId, ProfileRole minRole) {
         verifyAccessAllowingTrashed(userId, profileId, minRole);
 
         // P6 C8 — THỨ TỰ là hợp đồng, không phải tình cờ: quyền trước, status sau. Đảo lại sẽ để

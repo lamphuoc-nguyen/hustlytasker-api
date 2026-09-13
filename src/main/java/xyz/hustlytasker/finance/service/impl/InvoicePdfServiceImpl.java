@@ -27,9 +27,10 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
     private final InvoicePdfRenderer invoicePdfRenderer;
 
     @Override
+    /** AF A3 allowlist (Q-AF-7 = (b)): PDF hoá đơn là dữ liệu cần lấy về khi gói LOCKED — IgnoringLock. */
     public byte[] generateInvoicePDF(String callerUserId, GenerateInvoicePdfRequest request) {
         // msg#32-33 — verifyFinanceAccess(workspaceId), resolve về cùng WorkspaceAccessService (§0).
-        workspaceAccessService.verifyAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.ADMIN);
+        workspaceAccessService.verifyAccessIgnoringLock(callerUserId, request.getWorkspaceId(), WorkspaceRole.ADMIN);
 
         InvoicePdfData data = InvoicePdfData.builder()
                 .invoiceNumber(request.getInvoiceNumber())

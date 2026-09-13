@@ -45,6 +45,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import xyz.hustlytasker.billing.repository.PlanTrialGrantRepository;
 
 /**
  * Nửa NGƯỜI DÙNG của máy trạng thái §4. Hai nơi đổi {@code status} không qua webhook — {@link #startTrial} và
@@ -72,6 +73,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     private final PaymentGateway gateway;
     private final Clock clock;
     private final xyz.hustlytasker.billing.service.QuotaService quotaService;
+    private final PlanTrialGrantRepository trialGrantRepository;
 
     @Value("${app.base-url:http://localhost:8080}")
     private String baseUrl;
@@ -81,28 +83,28 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional(readOnly = true)
     public EntitlementsResponse getEntitlements(String userId, String profileId) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.USER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.USER);
         return EntitlementsResponse.from(entitlementsService.getEntitlements(profileId));
     }
 
     @Override
     @Transactional(readOnly = true)
     public xyz.hustlytasker.billing.dto.response.UsageResponse getUsage(String userId, String profileId) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.USER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.USER);
         return quotaService.getUsage(profileId);
     }
 
     @Override
     @Transactional(readOnly = true)
     public SubscriptionResponse getOwnedSubscription(String userId, String profileId) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         return SubscriptionResponse.from(loadOwned(profileId));
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<SubscriptionEventResponse> listEvents(String userId, String profileId, int limit) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         // G1 (F): kẹp cả hai đầu — limit ≤ 0 làm PageRequest.of ném IllegalArgumentException ⇒ 500 thay vì 400.
         return eventRepository.findByProfileIdOrderByOccurredAtDesc(profileId, PageRequest.of(0, Math.max(1, Math.min(limit, 100))))
                 .stream().map(SubscriptionEventResponse::from).toList();
@@ -111,18 +113,26 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional(readOnly = true)
     public Optional<String> customerPortalUrl(String userId, String profileId) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         PlanSubscription s = loadOwned(profileId);
         return s.getPaddleCustomerId() == null ? Optional.empty() : gateway.customerPortalUrl(s.getPaddleCustomerId());
     }
+
+    // Mọi verifyAccess của module này là biến thể IgnoringLock (AF A3, D-AF-4): LOCKED khoá app nhân viên nhưng trang gói /
+    // thanh toán phải MỞ — đó là đường duy nhất để mở khoá. Quyền (OWNER/USER) vẫn kiểm y như cũ.
 
     // ---- dùng thử / checkout ------------------------------------------------------------------------------
 
     @Override
     @Transactional
     public SubscriptionResponse startTrial(String userId, String profileId, StartTrialRequest request) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         ensureNoSubscription(profileId);
+        // AF A1.7 (N43 (4), Q-AF-5 = (a)): một lần cho mỗi NGƯỞI — kiểm sớm cho lỗi đẹp, còn PK "userId" (V24) mới là hàng rào thật
+        // (hai request song song ⇒ đúng một INSERT thắng, cái thua nhận cùng mã 1340 ở saveAndFlush bên dưới).
+        if (trialGrantRepository.existsById(userId)) {
+            throw new AppException(ErrorCode.BILLING_TRIAL_ALREADY_USED);
+        }
         Plan plan = loadPlan(request.planCode());
         LocalDateTime now = LocalDateTime.now(clock);
         PlanSubscription s = subscriptionRepository.save(PlanSubscription.builder()
@@ -130,6 +140,11 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                 .status(SubscriptionStatus.TRIALING).billingInterval(request.billingInterval())
                 .trialEndsAt(now.plusDays(plan.getTrialDays()))
                 .build());
+        // INSERT … ON CONFLICT DO NOTHING (không phải save(): id tự gán ⇒ merge ⇒ UPDATE, không nổ PK). 0 dòng ⇒ người thua cuộc đua
+        // hoặc pre-check bị lách; AppException rollback cả PlanSubscription vừa tạo.
+        if (trialGrantRepository.insertIfAbsent(userId, profileId, s.getId(), now) == 0) {
+            throw new AppException(ErrorCode.BILLING_TRIAL_ALREADY_USED);
+        }
         memberRepository.save(PlanSubscriptionMember.builder().subscriptionId(s.getId()).profileId(profileId).addedAt(now).build());
         recordEvent(s, "trial_started", null, SubscriptionStatus.TRIALING, SubscriptionEventSource.USER, null, now);
         audit(profileId, userId, "billing.trial_started", s.getId());
@@ -139,7 +154,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public CheckoutResponse createCheckout(String userId, String profileId, CheckoutRequest request) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         Plan plan = loadPlan(request.planCode());
         assertSeatsWithinCap(plan, request.extraSeatsOrZero());
         LocalDateTime now = LocalDateTime.now(clock);
@@ -189,7 +204,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public SubscriptionResponse changePlan(String userId, String profileId, CheckoutRequest request) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         PlanSubscription s = loadOwned(profileId);
         if (s.getPaddleSubscriptionId() == null || s.getStatus() != SubscriptionStatus.ACTIVE) {
             throw new AppException(ErrorCode.BILLING_INVALID_PLAN_CHANGE);
@@ -239,7 +254,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public SubscriptionResponse cancel(String userId, String profileId) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         PlanSubscription s = loadOwned(profileId);
         LocalDateTime now = LocalDateTime.now(clock);
         if (s.getPaddleSubscriptionId() != null) {
@@ -274,7 +289,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public SubscriptionResponse redeemCode(String userId, String profileId, String rawCode) {
-        profileAccessService.verifyAccess(userId, profileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
         String code = rawCode == null ? "" : rawCode.trim().toUpperCase();
         LocalDateTime now = LocalDateTime.now(clock);
         // Một mã lỗi cho mọi lý do (không tồn tại / thu hồi / hết hạn nhập / hết lượt) — chặn dò code.
@@ -336,8 +351,8 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public void addPoolMember(String userId, String ownerProfileId, String memberProfileId) {
-        profileAccessService.verifyAccess(userId, ownerProfileId, ProfileRole.OWNER);
-        profileAccessService.verifyAccess(userId, memberProfileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, ownerProfileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, memberProfileId, ProfileRole.OWNER);
         PlanSubscription s = loadOwned(ownerProfileId);
         Plan plan = loadPlan(s.getPlanCode());
         if (memberRepository.existsByProfileId(memberProfileId) || subscriptionRepository.findByOwnerProfileId(memberProfileId).isPresent()) {
@@ -348,13 +363,16 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         }
         memberRepository.save(PlanSubscriptionMember.builder()
                 .subscriptionId(s.getId()).profileId(memberProfileId).addedAt(LocalDateTime.now(clock)).build());
+        // AF A1.6 (OPEN_ITEMS N43 (3)): slot pool không phải ghế — gắn một profile đông người là cộng thêm ghế không qua cổng
+        // nào. Đếm lại ghế của cả pool SAU khi gắn (cùng transaction, Hibernate flush INSERT trước query); vượt ⇒ rollback.
+        quotaService.assertSeatsWithinLimit(ownerProfileId);
         audit(ownerProfileId, userId, "billing.pool_member_added", memberProfileId);
     }
 
     @Override
     @Transactional
     public void removePoolMember(String userId, String ownerProfileId, String memberProfileId) {
-        profileAccessService.verifyAccess(userId, ownerProfileId, ProfileRole.OWNER);
+        profileAccessService.verifyAccessIgnoringLock(userId, ownerProfileId, ProfileRole.OWNER);
         PlanSubscription s = loadOwned(ownerProfileId);
         if (ownerProfileId.equals(memberProfileId)) {
             throw new AppException(ErrorCode.BAD_REQUEST); // chủ gói không tự rời pool của mình — huỷ gói thay vì thế

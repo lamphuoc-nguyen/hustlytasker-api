@@ -26,6 +26,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.text.Collator;
 import java.util.ArrayList;
@@ -83,6 +84,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceAccessService workspaceAccessService;
     private final AuditLogService auditLogService;
+    private final EntitlementsService entitlementsService;
 
     /**
      * {@code D3}/{@code D5}. Guard {@code ADMIN} (msg#15/#18) — <b>một cổng, không hai</b>: hệ cũ gọi
@@ -94,6 +96,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
     @Transactional(readOnly = true)
     public List<AnalyticsEntryResponse> getAnalyticsData(String callerUserId, String workspaceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        requireAnalyticsFeature(workspaceId);
 
         // D5 — TAI DUNG `sumValueByAssigneeIdForStatuses` (F13) nguyên vẹn: hệ cũ chỉ cần `_count.id`,
         // và câu query đó đã trả `taskCount` trong CÙNG một lượt. `totalValue` bị bỏ qua có chủ đích —
@@ -211,6 +214,8 @@ public class AnalyticsServiceImpl implements AnalyticsService {
     @Transactional
     public void removeErrorLog(String callerUserId, String workspaceId, String errorLogId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Xoá nhật ký lỗi là một đường GHI: khoá ghi (GRACE) đứng cạnh gate tính năng.
+        entitlementsService.assertWriteAllowed(requireAnalyticsFeature(workspaceId));
 
         if (!errorLogAnalyticsQuery.deleteErrorLog(workspaceId, errorLogId)) {
             throw new AppException(ErrorCode.ERROR_LOG_NOT_FOUND);
@@ -377,5 +382,20 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         if (!callerUserId.equals(targetUserId)) {
             workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         }
+        requireAnalyticsFeature(workspaceId);
+    }
+
+    /**
+     * AF A2.1 (OPEN_ITEMS N44 (1)): KPI/phân tích là tính năng Agency+ (bảng giá bán cho Agency), nhưng trước bản vá chỉ
+     * {@code AnalyticsCallerGuard.callerIsClient} (Tracking/Presence) gọi {@code requireFeature} — 5 endpoint của
+     * {@code AnalyticsController} mở cho Studio. Đứng SAU verifyAccess: người ngoài workspace nhận lỗi quyền, không phải
+     * trạng thái gói của người khác. @return profileId của workspace, cho gate ghi đứng cạnh.
+     */
+    private String requireAnalyticsFeature(String workspaceId) {
+        String profileId = workspaceRepository.findById(workspaceId)
+                .map(xyz.hustlytasker.tenant.entity.Workspace::getProfileId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        entitlementsService.requireFeature(profileId, "ANALYTICS");
+        return profileId;
     }
 }

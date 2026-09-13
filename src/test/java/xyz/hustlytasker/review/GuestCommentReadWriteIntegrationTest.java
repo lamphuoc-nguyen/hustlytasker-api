@@ -68,6 +68,7 @@ import java.util.UUID;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -359,9 +360,12 @@ class GuestCommentReadWriteIntegrationTest {
                 .andReturn()).path("id").asString();
         assertEquals(commentId, attachmentRepository.findById(attachmentId).orElseThrow().getCommentId());
 
+        // AF A1.4: từ khi gắn, ảnh được phục vụ từ key cuối (…/final/…), không còn ở key mà vé PUT trỏ vào.
+        String servedKey = attachmentRepository.findById(attachmentId).orElseThrow().getR2Key();
+        assertNotEquals(key, servedKey);
         mockMvc.perform(guestGet(s.share(), "/comment-attachments/" + attachmentId + "/raw"))
                 .andExpect(status().isFound())
-                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString(key)));
+                .andExpect(header().string("Location", org.hamcrest.Matchers.containsString(servedKey)));
 
         // Ảnh của comment nội bộ: 1164, như không tồn tại.
         ReviewComment internal = staffComment(s, s.admin(), null);

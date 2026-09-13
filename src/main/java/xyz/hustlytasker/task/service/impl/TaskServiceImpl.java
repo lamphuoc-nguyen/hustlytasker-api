@@ -337,6 +337,7 @@ public class TaskServiceImpl implements TaskService {
         if (!member.getRole().isAtLeast(WorkspaceRole.MEMBER)) {
             throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
         }
+        assertStaffAccess(workspaceId);
         boolean isAdmin = isAdmin(member.getRole());
 
         Page<Task> tasks = taskRepository.findByWorkspaceIdWithFilters(workspaceId, status, assigneeId, pageable);
@@ -372,7 +373,21 @@ public class TaskServiceImpl implements TaskService {
     // IDOR mà chúng đang kiểm thật). Bản trước giữ 2 bản sao của cùng guard: cặp 404/403 này phải
     // giống nhau TỪNG mã lỗi ở mọi endpoint, lệch một lần là thành oracle dò taskId có thật.
     private TaskAccessGuard.TaskContext loadTaskForCaller(String callerUserId, String taskId, WorkspaceRole minRole) {
-        return TaskAccessGuard.resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole);
+        TaskAccessGuard.TaskContext ctx = TaskAccessGuard.resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole);
+        assertStaffAccess(ctx.task().getWorkspaceId());
+        return ctx;
+    }
+
+    /**
+     * AF A3 (N44 (4), D-AF-4): hai đường đọc của module này đi vòng qua WorkspaceAccessService (đọc WorkspaceMember thẳng để trả
+     * cùng một mã lỗi) nên phải tự hỏi khoá LOCKED. Workspace không có dòng (mock ở unit test) ⇒ bỏ qua — xem
+     * WorkspaceAccessServiceImpl; mọi đường thật đều nạp Workspace ngay sau.
+     */
+    private void assertStaffAccess(String workspaceId) {
+        if (workspaceId == null) {
+            return;
+        }
+        workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).ifPresent(entitlementsService::assertStaffAccessAllowed);
     }
 
     private static boolean isAdmin(WorkspaceRole role) {

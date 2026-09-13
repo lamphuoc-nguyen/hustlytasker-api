@@ -449,8 +449,19 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
 
     // ================================================================================ D1
 
+    /**
+     * AF A1.1 — ném từ {@link #requireStoredSizeMatchesDeclaration}; là {@code AppException} nên GlobalExceptionHandler
+     * trả 1339 như thường, nhưng được {@code noRollbackFor} ở {@link #completeUpload} để FAILED + phiên đóng + object đã
+     * xoá được COMMIT. Rollback ở đây là sai: nó trả version về UPLOADING và mở cửa "thử lại" trên một object đã không còn.
+     */
+    static final class SizeMismatchException extends AppException {
+        SizeMismatchException() {
+            super(ErrorCode.REVIEW_UPLOAD_SIZE_MISMATCH);
+        }
+    }
+
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = SizeMismatchException.class)
     public UploadStatusResponse completeUpload(String userId, String uploadSessionId, CompleteUploadRequest request) {
         Loaded loaded = loadForCaller(userId, uploadSessionId);
         UploadSession session = loaded.session();
@@ -461,7 +472,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         // dẹp, chặn nó chỉ để lại rác cho janitor mà không ngăn được thiệt hại nào.
         Workspace completeWorkspace = accessGuard.requireActiveWorkspace(version.getWorkspaceId());
         // F17 F: initiate đã kiểm trần + khoá ghi; complete kiểm lại khoá ghi (gói có thể rơi vào GRACE giữa hai bước).
-        // Trần dung lượng KHÔNG kiểm lại ở đây: byte đã được "đặt chỗ" lúc initiate với sizeBytes khai báo.
+        // Trần dung lượng KHÔNG kiểm lại ở đây: byte đã được "đặt chỗ" lúc initiate với sizeBytes khai báo — và AF A1.1
+        // (requireStoredSizeMatchesDeclaration) bảo đảm số đã đặt chỗ ĐÚNG BẰNG số byte thật nằm trên R2.
         entitlementsService.assertWriteAllowed(completeWorkspace.getProfileId());
 
         if (session.getAbortedAt() != null || session.getCompletedAt() != null) {
@@ -477,7 +489,9 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
             throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
         }
 
-        finalizeOnR2(session, version, request);
+        R2Storage.StoredObject stored = finalizeOnR2(session, version, request);
+        requireStoredSizeMatchesDeclaration(session, version, stored);
+        promoteToFinalKey(session, version);
 
         LocalDateTime now = LocalDateTime.now(clock);
         uploadSessionRepository.markCompleted(session.getId(), now);
@@ -502,15 +516,15 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      * sau, và khi đổi thì không ai suy lại chuỗi lập luận trên. Test F4 kiểm KẾT QUẢ (state UPLOADING
      * + 502), không kiểm cơ chế, nên nó vẫn đúng dù sau này bỏ một trong hai lớp.
      */
-    private void finalizeOnR2(UploadSession session, ReviewVersion version, CompleteUploadRequest request) {
+    private R2Storage.StoredObject finalizeOnR2(UploadSession session, ReviewVersion version, CompleteUploadRequest request) {
         try {
-            if (R2Storage.SINGLE_PART_UPLOAD_ID.equals(session.getR2UploadId())) {
-                r2Storage.headObject(session.getR2Key())
-                        .orElseThrow(() -> new IllegalStateException("R2 chưa thấy object " + session.getR2Key()));
-            } else {
+            if (!R2Storage.SINGLE_PART_UPLOAD_ID.equals(session.getR2UploadId())) {
                 r2Storage.completeMultipartUpload(
                         session.getR2Key(), session.getR2UploadId(), toUploadedParts(session, request));
             }
+            // Single-part: object phải có sẵn. Multipart: head SAU khi ghép để lấy kích thước thật cho AF A1.1.
+            return r2Storage.headObject(session.getR2Key())
+                    .orElseThrow(() -> new IllegalStateException("R2 chưa thấy object " + session.getR2Key()));
         } catch (AppException e) {
             versionRepository.revertFinalizeClaim(version.getId());
             throw e;
@@ -519,6 +533,55 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
             log.error("F06: R2 finalize lỗi cho versionId={} key={}", version.getId(), session.getR2Key(), e);
             throw new AppException(ErrorCode.REVIEW_UPSTREAM_ERROR);
         }
+    }
+
+    /**
+     * AF A1.1 (D-AF-1, OPEN_ITEMS N43 (1)). Quota "đặt chỗ" theo {@code sizeBytes} client khai ở initiate, còn presigned PUT
+     * không ký {@code Content-Length} — số khai chỉ là lời hứa, và đây là chỗ duy nhất kiểm lời hứa ấy bằng số thật của R2.
+     * Khai 1 byte rồi PUT 5 GB là qua cổng trần trước bản vá. Lệch (dù nhỏ hơn: part ngắn, PUT đứt giữa chừng) ⇒ xoá object,
+     * đóng phiên, version FAILED, ném {@link SizeMismatchException} (không rollback — xem javadoc của nó). Không gọi
+     * {@code assertCanStore} lần hai: usage = SUM {@code sizeBytes} của version còn sống, và số ấy vừa được chứng minh là số thật.
+     */
+    private void requireStoredSizeMatchesDeclaration(UploadSession session, ReviewVersion version, R2Storage.StoredObject stored) {
+        long declared = version.getSizeBytes() == null ? -1L : version.getSizeBytes();
+        if (stored.sizeBytes() == declared) {
+            return;
+        }
+        String reason = "Kích thước tệp trên kho (" + stored.sizeBytes() + " byte) không khớp số khai báo (" + declared + " byte)";
+        log.warn("AF A1.1: versionId={} key={} {} — xoá object, đánh FAILED", version.getId(), session.getR2Key(), reason);
+        r2Storage.deleteObject(session.getR2Key());
+        uploadSessionRepository.markAborted(session.getId(), LocalDateTime.now(clock));
+        versionRepository.casFailed(version.getId(), reason);
+        AUDIT_LOG.info("event=REVIEW_UPLOAD_SIZE_MISMATCH userId={} workspaceId={} versionId={} declared={} actual={}",
+                version.getUploaderId(), version.getWorkspaceId(), version.getId(), declared, stored.sizeBytes());
+        throw new SizeMismatchException();
+    }
+
+    /**
+     * AF A1.3 (D-AF-2). Link PUT sống 24 giờ, nên sau khi version READY kẻ giữ link vẫn PUT lại lên cùng key và TRÁO nội dung
+     * khách đang xem (link khách, Mux ingest, nút tải đều đọc {@code r2Key}). Copy server-side sang key cuối (byte không qua
+     * VPS — xem {@link R2Storage#copyObject}), xoá key staging, {@code r2Key} trỏ key cuối; {@code UploadSession.r2Key} giữ
+     * key staging để janitor/abort vẫn biết dọn gì. R2 lỗi ⇒ trả claim về UPLOADING + 502 như finalize — client thử lại được
+     * với single-part; multipart đã ghép thì lượt sau nổ NoSuchUpload (hạn chế đã có từ trước bản vá, ghi OPEN_ITEMS).
+     */
+    private void promoteToFinalKey(UploadSession session, ReviewVersion version) {
+        String finalKey = finalKeyFor(session.getR2Key());
+        try {
+            r2Storage.copyObject(session.getR2Key(), finalKey);
+            r2Storage.deleteObject(session.getR2Key());
+        } catch (RuntimeException e) {
+            versionRepository.revertFinalizeClaim(version.getId());
+            log.error("AF A1.3: R2 copy sang key cuối lỗi cho versionId={} key={}", version.getId(), session.getR2Key(), e);
+            throw new AppException(ErrorCode.REVIEW_UPSTREAM_ERROR);
+        }
+        versionRepository.updateR2Key(version.getId(), finalKey);
+        version.setR2Key(finalKey);
+    }
+
+    /** {@code reviews/{ws}/{asset}/{version}/{tên}} ⇒ {@code reviews/{ws}/{asset}/{version}/final/{tên}} — cùng thư mục version, không đụng key nào khác. */
+    static String finalKeyFor(String stagingKey) {
+        int slash = stagingKey.lastIndexOf('/');
+        return stagingKey.substring(0, slash + 1) + "final/" + stagingKey.substring(slash + 1);
     }
 
     private List<R2Storage.UploadedPart> toUploadedParts(UploadSession session, CompleteUploadRequest request) {

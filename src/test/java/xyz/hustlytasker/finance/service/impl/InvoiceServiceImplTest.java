@@ -416,7 +416,8 @@ class InvoiceServiceImplTest {
     @Test
     void getClientInvoices_delegatesAfterGuard() {
         doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
-                .when(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
+                // AF A3 allowlist (Q-AF-7 = (b)): danh sách hoá đơn là đường lấy dữ liệu về khi LOCKED — guard đổi sang IgnoringLock.
+                .when(workspaceAccessService).verifyAccessIgnoringLock(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
 
         assertThrows(AppException.class, () -> service.getClientInvoices(ADMIN_ID, WORKSPACE_ID, 1));
         verifyNoInteractions(invoiceRepository);

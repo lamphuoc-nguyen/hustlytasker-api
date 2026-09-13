@@ -11,6 +11,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import static xyz.hustlytasker.tenant.entity.WorkspaceStatus.ACTIVE;
 
@@ -26,6 +27,7 @@ public class TaskAccessGuard {
     private final TaskRepository taskRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceRepository workspaceRepository;
+    private final EntitlementsService entitlementsService;
 
     public record TaskContext(Task task, WorkspaceRole callerRole, boolean isAdmin) {
     }
@@ -35,7 +37,13 @@ public class TaskAccessGuard {
     // Role không đủ thì MỚI trả TASK_ACCESS_DENIED: lúc ấy caller đã chứng minh mình ở trong workspace
     // nên biết task tồn tại là thông tin nghiệp vụ hợp lệ, không phải rò rỉ (đúng chuẩn F03-6).
     public TaskContext loadTaskForCaller(String callerUserId, String taskId, WorkspaceRole minRole) {
-        return resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole);
+        TaskContext ctx = resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole);
+        // AF A3 (N44 (4), D-AF-4): guard này đọc WorkspaceMember thẳng (không qua WorkspaceAccessService) nên phải tự hỏi khoá
+        // LOCKED — sau kiểm quyền/IDOR, trước mọi thứ khác. Workspace không có dòng (mock ở unit test) ⇒ bỏ qua, xem
+        // WorkspaceAccessServiceImpl. Hai chỗ gọi resolveContext tĩnh (TaskServiceImpl, TaskSyncServiceImpl) tự hỏi khoá riêng.
+        workspaceRepository.findById(ctx.task().getWorkspaceId()).map(Workspace::getProfileId)
+                .ifPresent(entitlementsService::assertStaffAccessAllowed);
+        return ctx;
     }
 
     /**

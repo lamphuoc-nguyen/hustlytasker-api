@@ -493,6 +493,16 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
     long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
 
+    /**
+     * AF A1.3 (D-AF-2) — trỏ {@code r2Key} sang key cuối sau khi complete copy object khỏi key staging. Câu UPDATE riêng
+     * thay vì {@code save(version)}: entity đã bị {@code clearAutomatically} của {@code casClaimUploaded} tách khỏi
+     * persistence context, {@code save} lúc này là merge cả bản cũ — kéo {@code pipelineStatus} về UPLOADING.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE ReviewVersion v SET v.r2Key = :r2Key WHERE v.id = :id")
+    int updateR2Key(@Param("id") String id, @Param("r2Key") String r2Key);
+
     // ── RV Giai đoạn H4 · version trong thùng rác + luật head ─────────────────────────────────────────
 
     /**

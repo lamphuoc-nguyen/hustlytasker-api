@@ -205,6 +205,9 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         // Reproducing a one-off response shape would be a NEW convention, not a faithful translation.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF A2.2 (OPEN_ITEMS N44 (2)(3)): hoàn thưởng/mở khoá kỳ là đường GHI của PAYROLL_FULL — cùng khuôn calculate.
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
         // msg#52: deleteMany bonus + rank + lock — deleting the lock IS the unlock (state diagram §4).
@@ -228,6 +231,8 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
     public PayrollLockStatusResponse getLockStatus(String callerUserId, String workspaceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        // AF A2.2: đọc trạng thái khoá kỳ thuộc PAYROLL_FULL (đọc ⇒ chỉ gate tính năng, GRACE vẫn xem được — D6).
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
         return payrollLockRepository.findByMonthAndYearAndWorkspaceId(cycle.month(), cycle.year(), workspaceId)

@@ -11,6 +11,8 @@ import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.service.impl.WorkspaceAccessServiceImpl;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.quota.ProfileQuotaPort;
 
 import java.util.Optional;
 
@@ -22,6 +24,13 @@ class WorkspaceAccessServiceImplTest {
 
     @Mock
     private WorkspaceMemberRepository workspaceMemberRepository;
+
+    // AF A3: verifyAccess nay tra Workspace.profileId rồi hỏi khoá LOCKED; mock trả Optional.empty ⇒ bỏ qua bước khoá.
+    @Mock
+    private WorkspaceRepository workspaceRepository;
+
+    @Mock
+    private ProfileQuotaPort profileQuotaPort;
 
     @InjectMocks
     private WorkspaceAccessServiceImpl workspaceAccessService;

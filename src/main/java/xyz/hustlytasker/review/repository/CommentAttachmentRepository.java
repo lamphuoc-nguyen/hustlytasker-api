@@ -22,6 +22,18 @@ public interface CommentAttachmentRepository extends JpaRepository<CommentAttach
     List<CommentAttachment> findByCommentIdIn(Collection<String> commentIds);
 
     /**
+     * AF A1.8 (OPEN_ITEMS N29 = (a), chốt 2026-09-13): byte ảnh đính kèm comment trong các workspace — cộng vào usage dung lượng
+     * cùng {@code ReviewVersionRepository.sumLiveBytesByWorkspaceIds}. {@code CommentAttachment} không có cột workspaceId nên đi
+     * qua comment → version. Không lọc comment/version đã xoá mềm: byte vẫn nằm trên R2 (chưa có đường dọn ảnh khi xoá comment).
+     */
+    @Query("""
+            SELECT COALESCE(SUM(a.sizeBytes), 0)
+              FROM CommentAttachment a, ReviewComment c, ReviewVersion v
+             WHERE a.commentId = c.id AND c.versionId = v.id AND v.workspaceId IN :workspaceIds
+            """)
+    long sumBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /**
      * D3 — "gắn đúng một lần" ({@code Q-RV-8}) thi hành ở DB: {@code id} là {@code attachmentId} client nhận từ
      * {@code initiate}, và {@code ON CONFLICT (id) DO NOTHING} ⇒ 0 dòng khi object đó đã thuộc một comment khác — kể cả
      * khi hai request tạo comment chạy song song với cùng {@code attachmentId}.
