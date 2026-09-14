@@ -125,6 +125,7 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                         .id(c.getId())
                         .name(c.getName())
                         .parentId(c.getId().equals(rootId) ? null : rootId)
+                        .acceptsRequests(Boolean.TRUE.equals(c.getAcceptsRequests()))
                         .build())
                 .toList();
     }

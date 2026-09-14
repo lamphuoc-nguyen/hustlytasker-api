@@ -241,12 +241,30 @@ public class AuthServiceImpl implements AuthService {
             throw new AppException(ErrorCode.INVALID_TOKEN);
         }
 
+        // An impersonation session only lives as long as its impersonator is still a system admin —
+        // a demoted or deleted admin must not keep acting as someone else by refreshing.
+        String impersonatorId = session.getImpersonatorId();
+        if (impersonatorId != null) {
+            boolean impersonatorStillAdmin = userService.findById(impersonatorId)
+                    .map(impersonator -> impersonator.getRole() == UserRole.ADMIN)
+                    .orElse(false);
+            if (!impersonatorStillAdmin) {
+                session.setRevokedAt(LocalDateTime.now());
+                sessionRepository.save(session);
+                AUDIT_LOG.warn("event=REFRESH_DENIED_IMPERSONATOR_NOT_ADMIN userId={} impersonatorId={} ip={}",
+                        user.getId(), impersonatorId, ipAddress);
+                throw new AppException(ErrorCode.INVALID_TOKEN);
+            }
+        }
+
         // Rotate refresh token: revoke current session
         session.setRevokedAt(LocalDateTime.now());
         sessionRepository.save(session);
 
-        // Issue new session and tokens
-        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent);
+        // Issue new session and tokens. The impersonator carries over: before, the first refresh (every
+        // 15 minutes) silently turned an impersonation into a plain session as the target — no claim
+        // in the token, revert refused, and the password-change block gone.
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent, impersonatorId);
     }
 
     @Override
@@ -671,6 +689,12 @@ public class AuthServiceImpl implements AuthService {
     }
 
     private AuthResponse createSessionAndGenerateTokens(User user, ClientType clientType, String ipAddress, String userAgent) {
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent, null);
+    }
+
+    /** {@code impersonatorId} is non-null only when rotating an impersonation session (see {@link #refresh}). */
+    private AuthResponse createSessionAndGenerateTokens(User user, ClientType clientType, String ipAddress, String userAgent,
+                                                        String impersonatorId) {
         String rawRefreshToken = jwtUtil.generateRandomRefreshToken();
         String refreshTokenHash = jwtUtil.hashToken(rawRefreshToken);
 
@@ -681,11 +705,14 @@ public class AuthServiceImpl implements AuthService {
                 .ipAddress(ipAddress)
                 .userAgent(userAgent)
                 .expiresAt(LocalDateTime.now().plusNanos(jwtUtil.getRefreshTokenExpirationMs() * 1_000_000))
+                .impersonatorId(impersonatorId)
                 .build();
 
         sessionRepository.save(session);
 
-        String accessToken = jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+        String accessToken = impersonatorId == null
+                ? jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion())
+                : jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion(), null, impersonatorId);
 
         UserResponse userDto = UserResponse.builder()
                 .id(user.getId())
@@ -767,6 +794,14 @@ public class AuthServiceImpl implements AuthService {
             throw new AppException(ErrorCode.IMPERSONATE_TARGET_INVALID);
         }
 
+        // No admin-on-admin: it hands one admin another's full powers, and from inside that session they
+        // could impersonate a third account with the original admin's id gone from the token.
+        if (targetUser.getRole() == UserRole.ADMIN) {
+            AUDIT_LOG.warn("event=IMPERSONATE_DENIED impersonatorId={} targetUserId={} reason=target_is_admin",
+                    impersonatorId, targetUserId);
+            throw new AppException(ErrorCode.IMPERSONATE_TARGET_ADMIN);
+        }
+
         // Generate tokens with impersonatorId claim
         String accessToken = jwtUtil.generateAccessToken(
                 targetUser.getId(),
@@ -787,6 +822,8 @@ public class AuthServiceImpl implements AuthService {
                 .userAgent("Impersonation")
                 .clientType(ClientType.WEB)
                 .expiresAt(LocalDateTime.now(clock).plusSeconds(604800))
+                // Kept on the session so refresh can re-issue the impersonator claim.
+                .impersonatorId(impersonatorId)
                 .build();
         sessionRepository.save(session);
 

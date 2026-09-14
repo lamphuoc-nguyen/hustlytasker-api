@@ -18,7 +18,9 @@ import java.math.BigDecimal;
  * from a request").
  *
  * <p><b>D4 — {@code baseSalary}/{@code bonus}/{@code totalAmount} là số client gửi lên</b>, không phải
- * server tự tính (không có nơi nào trong repo này tổng {@code wageVND} theo editor/cycle hôm nay).
+ * server tự tính (không có nơi nào trong repo này tổng {@code wageVND} theo editor/cycle hôm nay). Riêng
+ * {@code bonus} được service đối chiếu với {@code MonthlyBonus} đã tính của cycle
+ * ({@code PAYROLL_BONUS_MISMATCH}) — client không tự chọn được tiền thưởng.
  * {@code @DecimalMin("0")} là validation DUY NHẤT ở tầng bean; kiểm tra chéo
  * "total ≠ base + bonus" (msg#37, {@code PAYROLL_AMOUNT_INVALID}) là việc của service vì
  * {@code @DecimalMin}/{@code @DecimalMax} không diễn đạt được ràng buộc giữa nhiều field.

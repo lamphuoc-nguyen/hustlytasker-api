@@ -15,6 +15,12 @@ public interface PayrollRepository extends JpaRepository<Payroll, String> {
     // Cluster 1 (msg#5/#6) — mọi payment đã ghi nhận của một cycle, để render cùng danh sách editor.
     List<Payroll> findByWorkspaceIdAndMonthAndYear(String workspaceId, Integer month, Integer year);
 
+    // revertMonthlyBonus/calculateMonthlyBonus — cycle còn dòng payment nào thì không được mở khoá hay tính lại bonus.
+    boolean existsByWorkspaceIdAndMonthAndYear(String workspaceId, Integer month, Integer year);
+
+    // GET /api/v1/users/me/payroll — mọi dòng lương của MỘT người, mọi workspace, mới nhất trước.
+    List<Payroll> findByUserIdOrderByYearDescMonthDesc(String userId);
+
     // msg#38 (upsert) / msg#45 (revert) — 1 dòng theo unique key, service tự find-or-create rồi save.
     Optional<Payroll> findByUserIdAndMonthAndYearAndWorkspaceId(String userId, Integer month, Integer year,
                                                                  String workspaceId);

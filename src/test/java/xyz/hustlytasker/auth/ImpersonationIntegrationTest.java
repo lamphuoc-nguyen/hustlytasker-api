@@ -31,7 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -438,5 +440,97 @@ class ImpersonationIntegrationTest {
                 .findFirst().orElseThrow();
         assertFalse(normalRow.getAfterData() != null && normalRow.getAfterData().contains("impersonatorId"),
                 "phiên KHÔNG đóng vai không được có chú thích impersonatorId");
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Lá chắn 8 — refresh keeps the impersonation, /me names the impersonator, no admin-on-admin
+    // ---------------------------------------------------------------------------------
+
+    private org.springframework.test.web.servlet.MvcResult impersonateAs(User admin, User target) throws Exception {
+        return mockMvc.perform(post("/api/auth/impersonate")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(target.getId())))
+                .andExpect(status().isOk())
+                .andReturn();
+    }
+
+    /**
+     * Before V26 the impersonator lived only in the 15-minute access token and refresh issued a plain one:
+     * the session quietly became the target's own, revert answered 400, and the H22 block stopped applying.
+     */
+    @Test
+    void refresh_duringImpersonation_keepsTheImpersonatorClaim_andRevertStillWorks() throws Exception {
+        User admin = newUser("imp_refresh_admin", UserRole.ADMIN);
+        User victim = newUser("imp_refresh_victim", UserRole.USER);
+        String impersonatedRefresh = impersonateAs(admin, victim).getResponse()
+                .getCookie(CookieUtil.REFRESH_TOKEN_COOKIE).getValue();
+
+        var refreshed = mockMvc.perform(post("/api/auth/refresh")
+                        .with(csrf())
+                        .cookie(new jakarta.servlet.http.Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, impersonatedRefresh)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String refreshedAccess = refreshed.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE).getValue();
+        String refreshedRefresh = refreshed.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE).getValue();
+
+        assertEquals(victim.getId(), jwtUtil.extractUserId(refreshedAccess));
+        assertEquals(admin.getId(), jwtUtil.extractImpersonatorId(refreshedAccess));
+
+        mockMvc.perform(get("/api/v1/users/me").header("Authorization", "Bearer " + refreshedAccess))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(victim.getId()))
+                .andExpect(jsonPath("$.data.impersonator.id").value(admin.getId()))
+                .andExpect(jsonPath("$.data.impersonator.username").value(admin.getUsername()));
+
+        mockMvc.perform(post("/api/auth/impersonate/revert")
+                        .with(csrf()).header("Authorization", "Bearer " + refreshedAccess)
+                        .cookie(new jakarta.servlet.http.Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, refreshedRefresh)))
+                .andExpect(status().isOk());
+    }
+
+    /** An impersonation must not outlive the impersonator's admin role — refresh stops working once it's gone. */
+    @Test
+    void refresh_ofAnImpersonationSession_isRefusedOnceTheImpersonatorIsNoLongerAdmin() throws Exception {
+        User admin = newUser("imp_demoted_admin", UserRole.ADMIN);
+        User victim = newUser("imp_demoted_victim", UserRole.USER);
+        String impersonatedRefresh = impersonateAs(admin, victim).getResponse()
+                .getCookie(CookieUtil.REFRESH_TOKEN_COOKIE).getValue();
+
+        User demoted = userRepository.findById(admin.getId()).orElseThrow();
+        demoted.setRole(UserRole.USER);
+        userRepository.save(demoted);
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .with(csrf())
+                        .cookie(new jakarta.servlet.http.Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, impersonatedRefresh)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(1005));
+    }
+
+    @Test
+    void impersonate_anotherSystemAdmin_isForbiddenAndIssuesNoCookie() throws Exception {
+        User admin = newUser("imp_aoa_admin", UserRole.ADMIN);
+        User otherAdmin = newUser("imp_aoa_target", UserRole.ADMIN);
+
+        var result = mockMvc.perform(post("/api/auth/impersonate")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(otherAdmin.getId())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1346))
+                .andReturn();
+
+        assertNull(result.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE));
+        assertNull(result.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE));
+    }
+
+    @Test
+    void me_onANormalSession_reportsNoImpersonator() throws Exception {
+        User user = newUser("imp_me_normal", UserRole.USER);
+
+        mockMvc.perform(get("/api/v1/users/me").header("Authorization", bearerFor(user)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.impersonator").value(nullValue()));
     }
 }

@@ -19,6 +19,7 @@ import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
 import xyz.hustlytasker.portal.audit.AuditLogService;
@@ -68,8 +69,6 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PayrollBonusServiceImpl implements PayrollBonusService {
 
-    private static final String ADVISORY_LOCK_PREFIX = "payroll:cycle:";
-
     private final WorkspaceAccessService workspaceAccessService;
     private final PayrollCycleResolver payrollCycleResolver;
     private final TaskRepository taskRepository;
@@ -82,6 +81,7 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
     private final Clock clock;
     private final EntitlementsService entitlementsService;
     private final ProfileAccessService profileAccessService;
+    private final PayrollRepository payrollRepository;
 
     @Override
     @Transactional
@@ -105,6 +105,12 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
                     throw new AppException(ErrorCode.PAYROLL_CYCLE_LOCKED);
                 });
 
+        // Payments are only recordable in a LOCKED cycle, so payment rows in an open cycle predate that rule.
+        // Locking over them would leave PAID rows whose bonus disagrees with the one about to be calculated.
+        if (payrollRepository.existsByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year())) {
+            throw new AppException(ErrorCode.PAYROLL_HAS_PAYMENTS);
+        }
+
         // msg#16-18: three aggregates.
         Map<String, TaskRepository.AssigneeRevenueProjection> completed = toMap(
                 taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.SALARY_COMPLETED));
@@ -123,7 +129,7 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         BonusConfig bonusConfig = bonusConfigRepository.findByProfileId(profileId).orElse(null);
 
         // msg#21: acquire lock BEFORE re-checking (msg#21's own annotation: "chống 2 admin bấm cùng lúc").
-        payrollLockRepository.acquireAdvisoryLock(advisoryLockKey(workspaceId, cycle));
+        payrollLockRepository.acquireAdvisoryLock(PayrollCycleResolver.advisoryLockKey(workspaceId, cycle));
 
         // msg#22-23: authoritative re-check, inside the lock.
         payrollLockRepository.findByMonthAndYearAndWorkspaceId(cycle.month(), cycle.year(), workspaceId)
@@ -217,6 +223,13 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
+        // Unlocking under recorded payments would delete the bonus those rows paid out — revert them first.
+        // Checked under the same advisory lock confirmPayment takes, so no payment lands between check and unlock.
+        payrollLockRepository.acquireAdvisoryLock(PayrollCycleResolver.advisoryLockKey(workspaceId, cycle));
+        if (payrollRepository.existsByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year())) {
+            throw new AppException(ErrorCode.PAYROLL_HAS_PAYMENTS);
+        }
+
         // msg#52: deleteMany bonus + rank + lock — deleting the lock IS the unlock (state diagram §4).
         monthlyBonusRepository.deleteByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year());
         monthlyRankRepository.deleteByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year());
@@ -302,9 +315,5 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
             map.put(p.getAssigneeId(), p);
         }
         return map;
-    }
-
-    private String advisoryLockKey(String workspaceId, PayrollCycleResolver.Cycle cycle) {
-        return ADVISORY_LOCK_PREFIX + workspaceId + ":" + cycle.year() + ":" + cycle.month();
     }
 }

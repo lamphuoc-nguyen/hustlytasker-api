@@ -7,6 +7,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.payroll.dto.response.MonthlyBonusResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollLockStatusResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
@@ -144,6 +145,17 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 .lockStatus(lockStatus)
                 .editors(rows)
                 .build();
+    }
+
+    @Override
+    public List<PayrollResponse> getMyPayrollHistory(String callerUserId) {
+        // Only the caller's own rows, keyed by the authenticated id — there's nothing else to authorize. A row
+        // normally exists only once a payment is confirmed (absence = UNPAID); the PAID filter guards against
+        // any row left in another state.
+        return payrollRepository.findByUserIdOrderByYearDescMonthDesc(callerUserId).stream()
+                .filter(payroll -> Payroll.STATUS_PAID.equals(payroll.getStatus()))
+                .map(PayrollResponse::fromEntity)
+                .toList();
     }
 
     private Map<String, BigDecimal> toRevenueMap(List<TaskRepository.AssigneeRevenueProjection> projections) {

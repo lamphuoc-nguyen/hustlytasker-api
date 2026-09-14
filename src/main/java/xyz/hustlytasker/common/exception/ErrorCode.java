@@ -379,7 +379,8 @@ public enum ErrorCode {
 
     // Lỗi F13 · Payroll — bắt đầu từ 1197. Chỉ mint mã mới cho lỗi mà bean validation không tự chặn
     // được (F12 B-2's rule) — validate số tiền âm/định dạng dùng @DecimalMin trực tiếp trên DTO.
-    // msg#15/#36/#44 — calculateMonthlyBonus/confirmPayment/revertPayment đều chặn khi cycle đã khoá.
+    // msg#15 — calculateMonthlyBonus chặn khi cycle đã khoá. (msg#36/#44 từng chặn cả confirm/revertPayment —
+    // đã thay bằng PAYROLL_CYCLE_NOT_LOCKED, xem javadoc PayrollPaymentServiceImpl.)
     PAYROLL_CYCLE_LOCKED(1197, "Kỳ lương này đã bị khóa", HttpStatus.BAD_REQUEST),
     // Workspace.cycleMonth/cycleYear null (chưa từng khớp tên "Tháng M/YYYY" lúc tạo, hoặc tạo trước
     // V4) — nhánh §5 diagram không vẽ, nhưng entry point nào của F13 cũng phải xử lý.
@@ -400,6 +401,11 @@ public enum ErrorCode {
     // resolve) lẫn msg#20 (đọc BonusConfig, profile-scoped). Fail closed theo Chốt D9 — KHÔNG coi
     // "không có profile" là "không có bonus config, thưởng 0%".
     PAYROLL_PROFILE_UNRESOLVED(1203, "Workspace này chưa được gán vào Profile nào", HttpStatus.BAD_REQUEST),
+    // "Khoá kỳ rồi mới trả" (2026-09-14, thay msg#36/#44): bonus chỉ tồn tại khi cycle đã khoá, nên payment ghi SAU
+    // khi khoá, bonus phải khớp MonthlyBonus đã tính, và không mở khoá/tính lại khi cycle còn payment.
+    PAYROLL_CYCLE_NOT_LOCKED(1343, "Tính thưởng để khoá kỳ lương trước khi ghi nhận thanh toán", HttpStatus.BAD_REQUEST),
+    PAYROLL_BONUS_MISMATCH(1344, "Tiền thưởng phải đúng bằng số đã tính cho kỳ này", HttpStatus.BAD_REQUEST),
+    PAYROLL_HAS_PAYMENTS(1345, "Kỳ lương đã có thanh toán — hoàn tác các thanh toán trước", HttpStatus.BAD_REQUEST),
 
     // Lỗi F14 · Finance & invoice — bắt đầu từ 1204. Cùng nguyên tắc F12 B-2/F13: chỉ mint mã mới cho
     // nhánh mà bean validation không tự chặn được. SECURITY_VIOLATION (verifyFinanceAccess/
@@ -696,6 +702,11 @@ public enum ErrorCode {
     // sessionVersion + thu hoi moi refresh token, nen mot admin dang dong vai se da nan nhan ra
     // khoi MOI thiet bi bang mot hanh dong ho khong thuc hien.
     IMPERSONATE_ACTION_BLOCKED(1252, "Không thể thực hiện thao tác này trong phiên đóng vai",
+            HttpStatus.FORBIDDEN),
+
+    // No admin-on-admin impersonation: it hands one admin another's full powers, and from inside that
+    // session they could impersonate a third account with the original admin's id gone from the token.
+    IMPERSONATE_TARGET_ADMIN(1346, "Không thể đóng vai một quản trị viên hệ thống khác",
             HttpStatus.FORBIDDEN),
 
     // Loi P1 - Availability - 1253/1254.

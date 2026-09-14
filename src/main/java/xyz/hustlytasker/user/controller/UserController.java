@@ -28,8 +28,20 @@ public class UserController {
 
     @GetMapping("/me")
     @Operation(summary = "Lấy thông tin đầy đủ của chính user đang đăng nhập")
-    public ResponseEntity<ApiResponse<UserResponse>> getCurrentUser(@AuthenticationPrincipal(expression = "user") User user) {
+    public ResponseEntity<ApiResponse<UserResponse>> getCurrentUser(
+            @AuthenticationPrincipal(expression = "user") User user,
+            // Read by expression, not by importing CustomUserDetails — the user module doesn't depend on auth.
+            @AuthenticationPrincipal(expression = "impersonatorId") String impersonatorId) {
         UserResponse responseData = UserResponse.fromEntity(user);
+        // Only an impersonation token carries the claim.
+        if (impersonatorId != null) {
+            userService.findById(impersonatorId).ifPresent(admin -> responseData.setImpersonator(
+                    UserResponse.ImpersonatorInfo.builder()
+                            .id(admin.getId())
+                            .username(admin.getUsername())
+                            .displayName(admin.getDisplayName())
+                            .build()));
+        }
         return ResponseEntity.ok(ApiResponse.success(responseData));
     }
 

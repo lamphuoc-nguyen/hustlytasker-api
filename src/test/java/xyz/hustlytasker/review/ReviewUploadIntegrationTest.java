@@ -509,6 +509,8 @@ class ReviewUploadIntegrationTest {
         assertEquals(firstCut.path("assetId").asString(), shown.path("assetId").asString());
         assertEquals(2, shown.path("versionNumber").asInt());
         assertNotEquals("UPLOADING", shown.path("pipelineStatus").asString());
+        assertEquals(true, shown.path("statusId").isNull(), "chưa ai đặt status cho asset");
+        assertEquals(true, shown.hasNonNull("rowVersion"), "trang review cần rowVersion để CAS khi đổi status");
         assertEquals(ReviewPipelineStatus.UPLOADING,
                 versionRepository.findById(abandoned.path("versionId").asString()).orElseThrow().getPipelineStatus(),
                 "bản bỏ dở vẫn nằm đó — chỉ là không còn che bản mới");

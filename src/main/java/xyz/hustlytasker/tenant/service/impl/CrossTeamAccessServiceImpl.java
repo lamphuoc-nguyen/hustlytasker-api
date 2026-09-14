@@ -24,9 +24,14 @@ import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.util.ProfileMemberGuard;
 import xyz.hustlytasker.tenant.util.WorkspaceMemberGuard;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -43,6 +48,7 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     private final ProfileQuotaPort profileQuotaPort;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceMemberGuard workspaceMemberGuard;
+    private final UserRepository userRepository;
 
     @Override
     @Transactional
@@ -179,8 +185,26 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     public List<ProfileAccessRequestResponse> getPendingCrossTeamRequests(String callerId, String profileId) {
         profileAccessService.verifyAccess(callerId, profileId, ProfileRole.ADMIN);
 
-        return profileAccessRequestRepository.findByTargetProfileIdAndStatus(profileId, AccessRequestStatus.PENDING).stream()
-                .map(ProfileAccessRequestResponse::fromEntity)
+        List<ProfileAccessRequest> pending =
+                profileAccessRequestRepository.findByTargetProfileIdAndStatus(profileId, AccessRequestStatus.PENDING);
+        if (pending.isEmpty()) {
+            return List.of();
+        }
+
+        // Same batch lookup as ProfileServiceImpl.getProfileMembers — the approver needs to see who is asking.
+        List<String> requesterIds = pending.stream().map(ProfileAccessRequest::getUserId).toList();
+        Map<String, User> usersById = userRepository.findAllById(requesterIds).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+
+        return pending.stream()
+                .map(request -> {
+                    User user = usersById.get(request.getUserId());
+                    return ProfileAccessRequestResponse.fromEntity(
+                            request,
+                            user == null ? null : user.getUsername(),
+                            user == null ? null : user.getDisplayName(),
+                            user == null ? null : user.getAvatarUrl());
+                })
                 .toList();
     }
 
