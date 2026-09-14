@@ -59,12 +59,13 @@ public class CustomUserDetails implements UserDetails {
         return true;
     }
 
+    /**
+     * AF E0 (AF-13): trước đây chỉ đọc {@code lockedUntil}, nên một tài khoản role {@code LOCKED} vẫn dùng access token
+     * còn hạn bình thường. Vị ngữ chung ở {@link User#isLockedAt} — cùng một câu cho filter, login, refresh, OAuth.
+     */
     @Override
     public boolean isAccountNonLocked() {
-        if (user.getLockedUntil() == null) {
-            return true;
-        }
-        return LocalDateTime.now().isAfter(user.getLockedUntil());
+        return !user.isLockedAt(LocalDateTime.now());
     }
 
     @Override

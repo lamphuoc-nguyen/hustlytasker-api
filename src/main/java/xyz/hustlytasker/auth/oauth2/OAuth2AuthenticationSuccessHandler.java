@@ -15,6 +15,8 @@ import xyz.hustlytasker.auth.entity.ClientType;
 import xyz.hustlytasker.auth.service.AuthService;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.common.exception.AppException;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
 
@@ -42,9 +44,26 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
         String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(request);
         String userAgent = request.getHeader("User-Agent");
 
+        AuthResponse authResponse;
+        try {
+            authResponse = authService.loginWithOAuth2(userId, ClientType.WEB, ipAddress, userAgent);
+        } catch (AppException ex) {
+            // AF E0 (D-AF-20): Google đã xác thực xong nhưng tài khoản nội bộ đang khoá. Lỗi ném từ BÊN TRONG success
+            // handler nên failure handler không bao giờ chạy — để trần thì nó thành trang lỗi của server. Về đúng đích
+            // của OAuth2AuthenticationFailureHandler, không cookie, không lộ lý do trong URL.
+            log.warn("OAuth2 login refused for userId {}: {}", userId, ex.getErrorCode());
+            HttpSession session = request.getSession(false);
+            if (session != null) {
+                session.invalidate();
+            }
+            String target = UriComponentsBuilder.fromUriString(defaultRedirectUri)
+                    .queryParam("error", "oauth2")
+                    .build()
+                    .toUriString();
+            getRedirectStrategy().sendRedirect(request, response, target);
+            return;
+        }
         log.info("OAuth2 login successful for userId: {}", userId);
-
-        AuthResponse authResponse = authService.loginWithOAuth2(userId, ClientType.WEB, ipAddress, userAgent);
 
         // isSecure phụ thuộc server.forward-headers-strategy=framework trên prod (TLS terminate ở
         // Caddy) — cùng cơ chế WebAuthController dùng, xem application-prod.yml.

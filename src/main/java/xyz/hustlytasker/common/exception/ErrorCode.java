@@ -687,7 +687,8 @@ public enum ErrorCode {
     // Target ton tai nhung KHONG o trang thai dong vai duoc (role LOCKED, hoac dang trong cua so
     // lockedUntil). Tach khoi USER_NOT_FOUND co chu dich: admin can phan biet "go id sai" voi "dung
     // nguoi nhung tai khoan dang bi khoa".
-    IMPERSONATE_TARGET_INVALID(1251, "Tài khoản này đang bị khóa, không thể đóng vai",
+    // AF E1 (2026-09-14, D-AF-18): them ly do thu hai — dich la UserRole.ADMIN (he cu impersonation-actions.ts:98).
+    IMPERSONATE_TARGET_INVALID(1251, "Tài khoản này đang bị khóa hoặc là quản trị viên hệ thống, không thể đóng vai",
             HttpStatus.BAD_REQUEST),
 
     // OPEN_ITEMS H22 (P8-7) - sequence P8 msg#17 ve nhanh "Khong the doi mat khau khi dang
@@ -956,7 +957,16 @@ public enum ErrorCode {
     PROFILE_ROLE_CHANGE_NOT_ALLOWED(1343, "Chỉ đổi được giữa ADMIN và USER — không áp dụng cho OWNER, CLIENT hay chính bạn", HttpStatus.BAD_REQUEST),
     // AF D2/D3/D5 (D-AF-16): CAS trên ProfileAccess đếm 0 — một thao tác khác vừa đổi quyền của đúng người này (vd. hai lượt chuyển
     // quyền sở hữu song song). Tên chung vì cả ba đường dùng. 409 như INVITATION_RACE_CONFLICT.
-    PROFILE_MEMBERSHIP_CONFLICT(1344, "Quyền thành viên vừa được thay đổi bởi một thao tác khác — tải lại trang rồi thử lại", HttpStatus.CONFLICT);
+    PROFILE_MEMBERSHIP_CONFLICT(1344, "Quyền thành viên vừa được thay đổi bởi một thao tác khác — tải lại trang rồi thử lại", HttpStatus.CONFLICT),
+
+    // AF E2/E3 (OPEN_ITEMS N48 (2), Q-AF-1 = (a)): ADMIN hệ thống không khoá được một ADMIN — gồm chính mình, vì người gọi luôn là
+    // ADMIN. 403; caller đã chứng minh là ADMIN hệ thống nên nói rõ lý do là hợp lệ, không phải oracle.
+    USER_ADMIN_TARGET_PROTECTED(1345, "Không thể khoá tài khoản quản trị viên hệ thống, kể cả chính bạn", HttpStatus.FORBIDDEN),
+    // AF E2 (D-AF-17): hàng bị khoá ngoài endpoint (vd. script hệ cũ) không có roleBeforeLock — admin phải chọn USER hoặc CLIENT.
+    USER_UNLOCK_ROLE_REQUIRED(1346, "Không biết vai trò trước khi khoá của tài khoản này — hãy chọn USER hoặc CLIENT", HttpStatus.BAD_REQUEST),
+    // AF E2: đích đang khoá (hệ cũ user-actions.ts:515 "reactivate trước") hoặc không có email để nhận OTP. 409 như 1341: "có thật,
+    // chưa tới lúc".
+    USER_PASSWORD_RESET_UNAVAILABLE(1347, "Không gửi được mã đặt lại mật khẩu: tài khoản đang bị khoá hoặc chưa có email", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;

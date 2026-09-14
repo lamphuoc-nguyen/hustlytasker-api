@@ -228,6 +228,27 @@ class ImpersonationIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1251));
     }
 
+    /**
+     * AF E1 (AF-14, D-AF-18): hệ cũ cấm đóng vai tài khoản quản trị ({@code impersonation-actions.ts:98}). Đóng vai
+     * một ADMIN cho ra token có principal ADMIN — mọi lệnh quản trị hệ thống (billing admin, quản trị user) chạy được
+     * dưới danh một admin khác. Chốt ở đây để guard quản trị không cần nhánh {@code impersonatorId}.
+     */
+    @Test
+    void impersonate_targetIsAnotherAdmin_isRejected() throws Exception {
+        User admin = newUser("imp_admin_caller", UserRole.ADMIN);
+        User otherAdmin = newUser("imp_admin_target", UserRole.ADMIN);
+
+        var result = mockMvc.perform(post("/api/auth/impersonate")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(otherAdmin.getId())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1251))
+                .andReturn();
+
+        assertNull(result.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE));
+    }
+
     // ---------------------------------------------------------------------------------
     // Lá chắn 4 — OPEN_ITEMS H22 (P8-7), đo ở đường thật
     // ---------------------------------------------------------------------------------

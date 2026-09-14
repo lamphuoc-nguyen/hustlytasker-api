@@ -2,13 +2,23 @@ package xyz.hustlytasker.user.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import xyz.hustlytasker.common.entity.BaseEntity;
 
 import java.time.LocalDateTime;
 
+/**
+ * <h2>{@code @DynamicUpdate} — AF-15 / D-AF-19, không phải tối ưu hoá</h2>
+ * Không có nó, Hibernate {@code UPDATE} MỌI cột từ ảnh chụp lúc đọc. {@code login}, OAuth, {@code changePassword},
+ * {@code resetPassword} đều đọc {@code User} rồi ghi vài cột; một lượt khoá tài khoản commit chen giữa sẽ bị lượt ghi đó đè
+ * {@code role} về giá trị cũ — khoá biến mất im lặng. Chỉ ghi cột đã đổi thì hai lượt ghi rời cột không đè nhau. Không dùng
+ * {@code @Version}: mọi lượt đăng nhập song song với một lượt ghi bất kỳ sẽ thành {@code OptimisticLockException}. Test tất định:
+ * {@code UserAdminIntegrationTest.aWriteThatReadTheRowBeforeTheLock_cannotUndoItWhenItFlushes}.
+ */
 @Entity
+@DynamicUpdate
 @Table(name = "\"User\"", schema = "public")
 @Getter
 @Setter
@@ -58,6 +68,15 @@ public class User extends BaseEntity {
     @JdbcTypeCode(SqlTypes.NAMED_ENUM)
     @Column(name = "role", nullable = false)
     private UserRole role = UserRole.USER;
+
+    /**
+     * AF E2 (V26, D-AF-17): role ngay trước khi ADMIN hệ thống khoá tài khoản; NULL khi không khoá hoặc bị khoá ngoài endpoint
+     * (script hệ cũ). Chỉ hai lệnh native {@code UserRepository.lockIfLockable}/{@code unlockIfLocked} ghi cột này.
+     */
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
+    @Column(name = "\"roleBeforeLock\"")
+    private UserRole roleBeforeLock;
 
     @Column(name = "\"profileId\"", columnDefinition = "text")
     private String profileId;
@@ -123,4 +142,14 @@ public class User extends BaseEntity {
 
     @Column(name = "\"googleId\"", columnDefinition = "text", unique = true)
     private String googleId;
+
+    /**
+     * AF E0 (AF-13, D-AF-20) — một vị ngữ khoá cho MỌI cửa phát/nhận token ({@code JwtAuthenticationFilter} qua
+     * {@code CustomUserDetails}, {@code login}, {@code refresh}, {@code loginWithOAuth2}, {@code impersonate}). Khoá có hai
+     * dạng độc lập: role {@code LOCKED} (khoá thủ công, vĩnh viễn — admin hoặc script hệ cũ) và {@code lockedUntil} (khoá
+     * tạm sau 5 lần sai mật khẩu). Trước E0 chỉ {@code impersonate} đọc vế thứ nhất, nên tài khoản LOCKED đăng nhập được.
+     */
+    public boolean isLockedAt(LocalDateTime now) {
+        return role == UserRole.LOCKED || (lockedUntil != null && now.isBefore(lockedUntil));
+    }
 }

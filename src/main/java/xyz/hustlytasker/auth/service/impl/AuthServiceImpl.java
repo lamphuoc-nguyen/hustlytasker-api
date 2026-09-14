@@ -111,6 +111,12 @@ public class AuthServiceImpl implements AuthService {
                 user.setFailedLoginAttempts(0);
             }
         }
+        // AF E0 (AF-13): role LOCKED — khoá thủ công, vĩnh viễn — đi đúng nhánh trên: bcrypt vẫn chạy, cùng
+        // INVALID_CREDENTIALS, không tăng failedLoginAttempts (khoá tay không phải đoán mật khẩu). Hệ cũ chặn ở
+        // auth-actions.ts:307; thiếu dòng này thì mọi tài khoản script hệ cũ đã khoá đăng nhập lại được.
+        if (user != null && user.isLockedAt(LocalDateTime.now())) {
+            isLocked = true;
+        }
 
         // Luôn chạy đúng 1 lần bcrypt.matches(), kể cả khi user không tồn tại, không có
         // password (OAuth-only), hoặc đang bị khóa — để thời gian phản hồi không tiết lộ
@@ -234,7 +240,8 @@ public class AuthServiceImpl implements AuthService {
         // tới. Revoke luôn session thay vì chỉ từ chối, để không phải chặn lại mỗi lần.
         // Vẫn trả INVALID_TOKEN generic (không dùng ACCOUNT_LOCKED) — cùng lý do chống
         // oracle đã ghi ở login() và ở ErrorCode 1004.
-        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(LocalDateTime.now())) {
+        // AF E0 (AF-13): cùng vị ngữ User.isLockedAt — role LOCKED trước đây refresh được vô hạn như chưa từng bị khoá.
+        if (user.isLockedAt(LocalDateTime.now())) {
             session.setRevokedAt(LocalDateTime.now());
             sessionRepository.save(session);
             AUDIT_LOG.warn("event=REFRESH_DENIED_ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
@@ -382,26 +389,35 @@ public class AuthServiceImpl implements AuthService {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
-        userService.findByEmail(email).ifPresent(user -> {
-            passwordResetOTPRepository.invalidateAllActiveForEmail(email, LocalDateTime.now());
-
-            String rawOtp = generate6DigitOtp();
-            String otpHash = jwtUtil.hashToken(rawOtp);
-
-            PasswordResetOTP otp = PasswordResetOTP.builder()
-                    .userId(user.getId())
-                    .email(email)
-                    .otpHash(otpHash)
-                    .purpose("PASSWORD_RESET")
-                    .ipAddress(ipAddress)
-                    .attemptCount(0)
-                    .expiresAt(LocalDateTime.now().plusMinutes(10))
-                    .build();
-
-            passwordResetOTPRepository.save(otp);
-            emailService.sendOtpEmail(email, rawOtp);
-        });
+        userService.findByEmail(email).ifPresent(user -> issuePasswordResetOtp(user, email, ipAddress));
         // Note: Generic response prevents email enumeration attacks
+    }
+
+    /**
+     * AF E2 — lõi phát OTP tách khỏi {@link #forgotPassword} để {@code UserAdminServiceImpl.triggerPasswordReset} dùng lại, không
+     * nhân đôi: vô hiệu mọi OTP còn sống của email, sinh + hash mã 6 số, hạn 10 phút, gửi thư. Không kiểm trần, không kiểm tồn tại —
+     * caller lo (luồng công khai giữ trả lời chung chung chống dò email).
+     */
+    @Override
+    @Transactional
+    public void issuePasswordResetOtp(User user, String email, String ipAddress) {
+        passwordResetOTPRepository.invalidateAllActiveForEmail(email, LocalDateTime.now());
+
+        String rawOtp = generate6DigitOtp();
+        String otpHash = jwtUtil.hashToken(rawOtp);
+
+        PasswordResetOTP otp = PasswordResetOTP.builder()
+                .userId(user.getId())
+                .email(email)
+                .otpHash(otpHash)
+                .purpose("PASSWORD_RESET")
+                .ipAddress(ipAddress)
+                .attemptCount(0)
+                .expiresAt(LocalDateTime.now().plusMinutes(10))
+                .build();
+
+        passwordResetOTPRepository.save(otp);
+        emailService.sendOtpEmail(email, rawOtp);
     }
 
     @Override
@@ -641,6 +657,15 @@ public class AuthServiceImpl implements AuthService {
         User user = userService.findById(userId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
+        // AF E0 (AF-13, D-AF-20): trước đây đường Google không kiểm khoá nào — tài khoản LOCKED nhận cookie phiên như thường.
+        // Cùng vị ngữ với login/refresh/filter; vế lockedUntil không đổi hành vi thực tế vì filter vốn đã từ chối token
+        // của tài khoản đang trong cửa sổ khoá. OAuth2AuthenticationSuccessHandler dịch lỗi này thành ?error=oauth2.
+        if (user.isLockedAt(LocalDateTime.now())) {
+            AUDIT_LOG.warn("event=LOGIN_DENIED_OAUTH2_ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
+            authMetrics.recordLoginFailed();
+            throw new AppException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
         user.setLastLoginAt(LocalDateTime.now());
         user.setLastLoginIp(ipAddress);
         userService.save(user);
@@ -761,9 +786,11 @@ public class AuthServiceImpl implements AuthService {
         // trong hệ này: role `LOCKED` (khoá thủ công, vĩnh viễn) và `lockedUntil` (khoá tạm do sai
         // mật khẩu nhiều lần — cùng vị ngữ `CustomUserDetails.isAccountNonLocked` đang dùng).
         // Thiếu vế nào thì admin cấp được token cho một tài khoản mà chính chủ đang không vào được.
-        boolean temporarilyLocked = targetUser.getLockedUntil() != null
-                && LocalDateTime.now(clock).isBefore(targetUser.getLockedUntil());
-        if (targetUser.getRole() == UserRole.LOCKED || temporarilyLocked) {
+        //
+        // AF E1 (AF-14, D-AF-18): thêm vế đích là ADMIN — hệ cũ cấm (impersonation-actions.ts:98). Đóng vai một ADMIN cho ra
+        // token có principal ADMIN, tức mọi lệnh quản trị hệ thống chạy được dưới danh một admin khác. Nhờ chốt này,
+        // SystemAdminGuard không cần (và không có) nhánh impersonatorId.
+        if (targetUser.isLockedAt(LocalDateTime.now(clock)) || targetUser.getRole() == UserRole.ADMIN) {
             throw new AppException(ErrorCode.IMPERSONATE_TARGET_INVALID);
         }
 

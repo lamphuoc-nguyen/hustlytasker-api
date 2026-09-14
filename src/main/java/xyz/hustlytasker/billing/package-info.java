@@ -24,6 +24,8 @@
 // - `notification::*`   — thông báo D9 (sắp hết thử, thu tiền hỏng), thoát giờ im lặng + digest.
 // - `auth::service`     — `RateLimitService` cho checkout/webhook/nhập code.
 // - `auth::security`    — `CustomUserDetails` ở controller, cùng khuôn mọi controller khác.
+// - `user::service`     — AF E1 (2026-09-14): `SystemAdminGuard` dùng chung cho mọi endpoint /api/v1/admin/** (thay bản private
+//                         `requireSystemAdmin` từng nằm trong BillingAdminServiceImpl).
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 "webhook::entity",
@@ -33,6 +35,7 @@
                 "tenant::service",
                 "user::entity",
                 "user::repository",
+                "user::service",
                 // E: `portal::audit` BỎ — thay bằng port `billing::audit` do portal implement (xem billing/audit).
                 "tenant::quota",
                 "notification::entity",

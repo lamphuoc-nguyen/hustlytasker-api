@@ -147,6 +147,8 @@ public class RateLimitService {
     private static final int BILLING_CHECKOUT_LIMIT_PER_HOUR = 10;
     private static final int BILLING_REDEEM_LIMIT_PER_HOUR = 5;
     private static final int BILLING_ADMIN_WRITE_LIMIT_PER_HOUR = 60;
+    // AF E2 (2026-09-14): ghi của quản trị user hệ thống (khoá/mở khoá/gửi OTP hộ) — cùng tầm trần ghi admin billing, key riêng.
+    private static final int SYSTEM_ADMIN_WRITE_LIMIT_PER_HOUR = 60;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -822,6 +824,12 @@ public class RateLimitService {
     public boolean isImpersonateAllowed(String callerUserId) {
         return checkRateLimit("ratelimit:auth:impersonate:" + callerUserId,
                 IMPERSONATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    /** AF E2 — ghi của quản trị user hệ thống; key theo NGƯỜI GỌI, kiểm trước guard (cùng lý lẽ isImpersonateAllowed). */
+    public boolean isSystemAdminWriteAllowed(String callerUserId) {
+        return checkRateLimit("ratelimit:admin:users:" + callerUserId,
+                SYSTEM_ADMIN_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

@@ -616,6 +616,20 @@ class AuthServiceTest {
     }
 
     @Test
+    void impersonate_rejectsTargetThatIsAnotherSystemAdmin() {
+        // AF E1 (AF-14, D-AF-18) — đúng hệ cũ impersonation-actions.ts:98.
+        User otherAdmin = User.builder().id("admin-2").role(UserRole.ADMIN).sessionVersion(1).build();
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById("admin-2")).thenReturn(Optional.of(otherAdmin));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.impersonate("admin-2", ADMIN_ID, "127.0.0.1"));
+
+        assertEquals(ErrorCode.IMPERSONATE_TARGET_INVALID, exception.getErrorCode());
+        verify(sessionRepository, never()).save(any(Session.class));
+    }
+
+    @Test
     void impersonate_rejectsTargetInsideTheLockoutWindow() {
         // Vế khoá THỨ HAI, độc lập với role: `lockedUntil` do sai mật khẩu nhiều lần. Thiếu vế này
         // thì admin cấp được token cho một tài khoản mà chính chủ đang không đăng nhập được.

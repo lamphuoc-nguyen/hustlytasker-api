@@ -30,9 +30,7 @@ import xyz.hustlytasker.billing.service.BillingAdminService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.billing.audit.BillingAuditPort;
-import xyz.hustlytasker.user.entity.User;
-import xyz.hustlytasker.user.entity.UserRole;
-import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.user.service.SystemAdminGuard;
 
 import java.security.SecureRandom;
 import java.math.BigDecimal;
@@ -51,7 +49,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     private static final int CODE_LENGTH = 12;
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private final UserRepository userRepository;
+    private final SystemAdminGuard systemAdminGuard;
     private final PlanRepository planRepository;
     private final PlanRedemptionCodeRepository codeRepository;
     private final PlanSubscriptionRepository subscriptionRepository;
@@ -65,7 +63,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional
     public RedemptionCodeResponse createCode(String adminUserId, CreateRedemptionCodeRequest request) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         if (!planRepository.existsById(request.planCode())) {
             throw new AppException(ErrorCode.BILLING_PLAN_NOT_FOUND);
         }
@@ -84,7 +82,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional
     public RedemptionCodeResponse revokeCode(String adminUserId, String codeId) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         PlanRedemptionCode rc = codeRepository.findById(codeId).orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND));
         if (rc.getRevokedAt() == null) {
             rc.setRevokedAt(LocalDateTime.now(clock));
@@ -97,7 +95,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional(readOnly = true)
     public List<RedemptionCodeResponse> listCodes(String adminUserId, int limit) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         return codeRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, clamp(limit)))
                 .stream().map(RedemptionCodeResponse::from).toList();
     }
@@ -105,7 +103,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional
     public SubscriptionResponse grantOverride(String adminUserId, String subscriptionId, OverrideRequest request) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         if (request.seats() == null && request.storageBytes() == null) {
             throw new AppException(ErrorCode.BAD_REQUEST);
         }
@@ -129,7 +127,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional
     public SubscriptionResponse clearOverride(String adminUserId, String subscriptionId) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         PlanSubscription s = load(subscriptionId);
         s.setOverrideSeats(null);
         s.setOverrideStorageBytes(null);
@@ -147,7 +145,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional(readOnly = true)
     public SubscriptionResponse getSubscriptionOfProfile(String adminUserId, String profileId) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         return subscriptionRepository.findByMemberProfileId(profileId).map(SubscriptionResponse::from)
                 .orElseThrow(() -> new AppException(ErrorCode.BILLING_SUBSCRIPTION_NOT_FOUND));
     }
@@ -155,7 +153,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional(readOnly = true)
     public List<GatewayTransactionResponse> listUnmatchedTransactions(String adminUserId, int limit) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         return transactionRepository.findBySubscriptionIdIsNullOrderByOccurredAtDesc(PageRequest.of(0, clamp(limit)))
                 .stream().map(GatewayTransactionResponse::from).toList();
     }
@@ -163,7 +161,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional(readOnly = true)
     public List<PlanAdminResponse> listPlans(String adminUserId) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         return planRepository.findAllByOrderBySortOrderAsc().stream().map(PlanAdminResponse::from).toList();
     }
 
@@ -181,7 +179,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     @Override
     @Transactional
     public PlanAdminResponse setPlanPrices(String adminUserId, PlanCode planCode, PlanPricesRequest request) {
-        requireSystemAdmin(adminUserId);
+        systemAdminGuard.requireSystemAdmin(adminUserId);
         Plan plan = planRepository.findById(planCode)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND));
 
@@ -219,13 +217,6 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------
-
-    private void requireSystemAdmin(String userId) {
-        User u = userRepository.findById(userId).orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
-        if (u.getRole() != UserRole.ADMIN) {
-            throw new AppException(ErrorCode.FORBIDDEN);
-        }
-    }
 
     private PlanSubscription load(String subscriptionId) {
         return subscriptionRepository.findById(subscriptionId)
