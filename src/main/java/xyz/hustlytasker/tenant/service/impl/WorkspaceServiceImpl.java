@@ -16,6 +16,7 @@ import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
+import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.ProfileStatus;
@@ -284,6 +285,47 @@ public class WorkspaceServiceImpl implements WorkspaceService {
                 .newWorkspaceName(newWorkspace.getName())
                 .tasksCopied(tasksCopied)
                 .build();
+    }
+
+    @Override
+    @Transactional
+    public WorkspaceResponse renameWorkspace(String callerId, String workspaceId, String newName) {
+        // AF D1 (OPEN_ITEMS N48 (1)). Thứ tự như rollover: quyền (generic 1103 — kể cả chặn nhân viên khi LOCKED) → ACTIVE → khoá
+        // ghi theo gói (D-AF-14). Luật tên nằm ở RenameWorkspaceRequest, y như lúc tạo (D-AF-15).
+        workspaceAccessService.verifyAccess(callerId, workspaceId, WorkspaceRole.ADMIN);
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        // WorkspaceMember sống nguyên qua soft-delete (F02-2) nên verifyAccess không tự chặn workspace trong thùng rác.
+        if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
+
+        String oldName = workspace.getName();
+        if (oldName.equals(newName)) {
+            return WorkspaceResponse.fromEntity(workspace);
+        }
+
+        // D-AF-15: không đụng cycleMonth/cycleYear — tên chỉ là hiển thị, rollover đọc cột cấu trúc.
+        workspace.setName(newName);
+        try {
+            // Cùng khuôn createWorkspace: partial unique index (profileId, name) WHERE status=ACTIVE (V4) là nơi DUY NHẤT quyết định
+            // trùng tên — tên của workspace trong thùng rác thì tự do. saveAndFlush để vi phạm nổ tại đây, không phải lúc commit.
+            workspaceRepository.saveAndFlush(workspace);
+        } catch (DataIntegrityViolationException e) {
+            throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
+        }
+
+        // P7 F1: BỌC — vế (a) sai (hàng Workspace còn nguyên, nhóm "update" của bảng phân loại trong javadoc AuditLogService).
+        // Port audit không có cột before/after nên tên cũ/mới đi ở dòng AUTH_AUDIT ngay dưới.
+        try {
+            tenantAuditPort.record(workspaceId, workspace.getProfileId(), callerId, "workspace.updated", "Workspace", workspaceId);
+        } catch (RuntimeException e) {
+            log.warn("tenant.workspace.audit_write_failed action=workspace.updated workspaceId={}", workspaceId, e);
+        }
+        AUDIT_LOG.info("event=WORKSPACE_RENAMED userId={} workspaceId={} oldName={} newName={}", callerId, workspaceId, oldName, newName);
+
+        return WorkspaceResponse.fromEntity(workspace);
     }
 
     @Override

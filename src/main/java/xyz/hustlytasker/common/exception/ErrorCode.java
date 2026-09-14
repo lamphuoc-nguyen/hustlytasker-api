@@ -949,7 +949,14 @@ public enum ErrorCode {
     // 1152 ("có thật, chưa tới lúc"): 1341 = preview đang được tạo, thử lại sau vài giây; 1342 = không tạo được (quá trần 100 MB /
     // số điểm ảnh, hoặc ảnh hỏng) — studio muốn khách xem thì bật tải cho link.
     REVIEW_PREVIEW_PENDING(1341, "Ảnh đang được chuẩn bị bản xem trước — vui lòng thử lại sau ít giây", HttpStatus.CONFLICT),
-    REVIEW_PREVIEW_UNAVAILABLE(1342, "Ảnh quá lớn hoặc không xử lý được để xem trước — hãy nhờ studio bật tải xuống cho link này", HttpStatus.CONFLICT);
+    REVIEW_PREVIEW_UNAVAILABLE(1342, "Ảnh quá lớn hoặc không xử lý được để xem trước — hãy nhờ studio bật tải xuống cho link này", HttpStatus.CONFLICT),
+
+    // AF D2/D3 (OPEN_ITEMS N48 (1)): Profile role chỉ đổi giữa ADMIN và USER; người nhận quyền sở hữu phải đang là ADMIN/USER. OWNER,
+    // CLIENT và chính người gọi đều rơi vào đây. 400 như 1123 — caller đã chứng minh là Profile OWNER nên lộ lý do là hợp lệ.
+    PROFILE_ROLE_CHANGE_NOT_ALLOWED(1343, "Chỉ đổi được giữa ADMIN và USER — không áp dụng cho OWNER, CLIENT hay chính bạn", HttpStatus.BAD_REQUEST),
+    // AF D2/D3/D5 (D-AF-16): CAS trên ProfileAccess đếm 0 — một thao tác khác vừa đổi quyền của đúng người này (vd. hai lượt chuyển
+    // quyền sở hữu song song). Tên chung vì cả ba đường dùng. 409 như INVITATION_RACE_CONFLICT.
+    PROFILE_MEMBERSHIP_CONFLICT(1344, "Quyền thành viên vừa được thay đổi bởi một thao tác khác — tải lại trang rồi thử lại", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;

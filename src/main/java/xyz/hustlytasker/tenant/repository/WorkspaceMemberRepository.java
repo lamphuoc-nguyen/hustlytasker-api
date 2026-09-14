@@ -1,6 +1,7 @@
 package xyz.hustlytasker.tenant.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -11,6 +12,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.user.entity.UserRole;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -134,4 +136,22 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
                                                  @Param("profileId") String profileId,
                                                  @Param("role") WorkspaceRole role,
                                                  @Param("status") WorkspaceStatus status);
+
+    /**
+     * AF D3 (Q-AF-2 (c)) — chủ mới thành OWNER của một workspace chủ cũ đang sở hữu: thêm hàng nếu chưa là thành viên, nâng hàng có
+     * sẵn nếu đã là. Native {@code ON CONFLICT} thay vì find-rồi-save: một lượt accept lời mời song song của cùng người vào cùng
+     * workspace không làm nổ unique {@code "WorkspaceMember_userId_workspaceId_key"} (save() với entity mới là INSERT trần).
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(value = """
+            INSERT INTO "WorkspaceMember" (id, "userId", "workspaceId", role, "joinedAt")
+            VALUES (gen_random_uuid()::text, :userId, :workspaceId, 'OWNER', :joinedAt)
+            ON CONFLICT ("userId", "workspaceId") DO UPDATE SET role = 'OWNER'
+            """, nativeQuery = true)
+    int upsertOwner(@Param("userId") String userId, @Param("workspaceId") String workspaceId, @Param("joinedAt") LocalDateTime joinedAt);
+
+    /** AF D3 — hạ chủ cũ trong một workspace; bulk để không trộn entity đã nạp với hàng native vừa ghi ở {@link #upsertOwner}. */
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE WorkspaceMember m SET m.role = :role WHERE m.userId = :userId AND m.workspaceId = :workspaceId")
+    int updateRole(@Param("userId") String userId, @Param("workspaceId") String workspaceId, @Param("role") WorkspaceRole role);
 }

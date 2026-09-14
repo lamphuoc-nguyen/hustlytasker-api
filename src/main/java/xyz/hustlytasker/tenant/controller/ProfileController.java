@@ -12,15 +12,18 @@ import org.springframework.web.bind.annotation.*;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
+import xyz.hustlytasker.tenant.dto.request.ChangeProfileMemberRoleRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.SelectProfileRequest;
+import xyz.hustlytasker.tenant.dto.request.TransferProfileOwnershipRequest;
 import xyz.hustlytasker.tenant.dto.request.UpdateProfileSettingsRequest;
 import xyz.hustlytasker.tenant.dto.response.ProfileSettingsResponse;
 import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileAccessRequestResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
+import xyz.hustlytasker.tenant.dto.response.ProfileOwnershipTransferResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileTrashResponse;
 import xyz.hustlytasker.tenant.dto.response.SelectProfileResponse;
@@ -28,6 +31,7 @@ import xyz.hustlytasker.tenant.dto.response.WorkspaceInvitationResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.entity.InvitationStatus;
 import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
+import xyz.hustlytasker.tenant.service.ProfileMembershipService;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
 
@@ -42,6 +46,7 @@ public class ProfileController {
     private final ProfileService profileService;
     private final WorkspaceInvitationService workspaceInvitationService;
     private final CrossTeamAccessService crossTeamAccessService;
+    private final ProfileMembershipService profileMembershipService;
     private final CookieUtil cookieUtil;
     private final JwtUtil jwtUtil;
 
@@ -250,6 +255,32 @@ public class ProfileController {
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         List<ProfileMemberResponse> response = profileService.getProfileMembers(userId, profileId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/{profileId}/members/{userId}/role")
+    @Operation(summary = "AF D2: Đổi role thành viên Profile (chỉ OWNER) — chỉ giữa ADMIN và USER; OWNER, CLIENT hay chính mình ⇒ 1343. " +
+            "Không đổi role trong Workspace")
+    public ResponseEntity<ApiResponse<Void>> changeProfileMemberRole(
+            @PathVariable String profileId,
+            @PathVariable String userId,
+            @Valid @RequestBody ChangeProfileMemberRoleRequest request,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        profileMembershipService.changeMemberRole(callerId, profileId, userId, request.getRole());
+        return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    @PostMapping("/{profileId}/ownership-transfer")
+    @Operation(summary = "AF D3: Chuyển quyền sở hữu Profile (chỉ OWNER) cho một thành viên ADMIN/USER. Cùng một lượt: người gọi xuống " +
+            "ADMIN, người nhận thành OWNER, mọi Workspace người gọi đang sở hữu (kể cả thùng rác) đổi chủ theo. Muốn chuyển riêng một " +
+            "Workspace thì dùng PATCH /workspaces/{id}/members/{userId}/role hai bước. Xung đột đồng thời ⇒ 1344")
+    public ResponseEntity<ApiResponse<ProfileOwnershipTransferResponse>> transferProfileOwnership(
+            @PathVariable String profileId,
+            @Valid @RequestBody TransferProfileOwnershipRequest request,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        ProfileOwnershipTransferResponse response = profileMembershipService.transferOwnership(callerId, profileId, request.getTargetUserId());
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
