@@ -30,6 +30,9 @@
                 // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
                 "billing::service",
                 "client::repository",
+                // AF F6 (2026-09-14): VeloxHelperServiceImpl đọc tên client cho ghi chú kế thừa. Cùng chiều task -> client đã có (không
+                // vòng); `client` mở sẵn NamedInterface `entity`.
+                "client::entity",
                 "common::entity",
                 "common::exception",
                 "common::dto-response",

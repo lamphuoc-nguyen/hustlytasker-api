@@ -19,6 +19,11 @@ public interface PayrollRepository extends JpaRepository<Payroll, String> {
     Optional<Payroll> findByUserIdAndMonthAndYearAndWorkspaceId(String userId, Integer month, Integer year,
                                                                  String workspaceId);
 
+    // AF F4 (AF-16) — PayrollCycleGateQueryAdapter: assignee đã được trả lương kỳ này chưa. Lọc status tường minh dù hàng vắng mặt mới
+    // là UNPAID (msg#46): đừng để một hàng UNPAID di sản khoá tiền task.
+    boolean existsByUserIdAndMonthAndYearAndWorkspaceIdAndStatus(String userId, Integer month, Integer year, String workspaceId,
+                                                                 String status);
+
     // msg#46 — hard delete thật (KHÔNG set status='UNPAID'), absence-là-UNPAID theo state diagram §4.
     @Modifying(clearAutomatically = true)
     @Transactional

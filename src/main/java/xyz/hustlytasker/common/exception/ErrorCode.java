@@ -966,7 +966,11 @@ public enum ErrorCode {
     USER_UNLOCK_ROLE_REQUIRED(1346, "Không biết vai trò trước khi khoá của tài khoản này — hãy chọn USER hoặc CLIENT", HttpStatus.BAD_REQUEST),
     // AF E2: đích đang khoá (hệ cũ user-actions.ts:515 "reactivate trước") hoặc không có email để nhận OTP. 409 như 1341: "có thật,
     // chưa tới lúc".
-    USER_PASSWORD_RESET_UNAVAILABLE(1347, "Không gửi được mã đặt lại mật khẩu: tài khoản đang bị khoá hoặc chưa có email", HttpStatus.CONFLICT);
+    USER_PASSWORD_RESET_UNAVAILABLE(1347, "Không gửi được mã đặt lại mật khẩu: tài khoản đang bị khoá hoặc chưa có email", HttpStatus.CONFLICT),
+
+    // AF F4 (AF-16, Q-AF-8 = (a)): assignee của task đã được trả lương kỳ này (Payroll PAID) ⇒ không sửa được số tiền của task đó, ở cả
+    // PATCH lẻ lẫn bulk/update. Khoá cả kỳ dùng lại PAYROLL_CYCLE_LOCKED (1197). 400 như 1197.
+    TASK_ASSIGNEE_ALREADY_PAID(1348, "Nhân sự của task này đã được trả lương kỳ này — không sửa được số tiền", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

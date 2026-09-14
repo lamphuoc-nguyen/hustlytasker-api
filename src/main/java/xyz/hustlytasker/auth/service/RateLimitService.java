@@ -216,6 +216,12 @@ public class RateLimitService {
         return checkRateLimit("ratelimit:task:create:" + userId, count, 200, Duration.ofHours(1));
     }
 
+    // AF F1 (D-AF-25): mỗi lượt bulk ghi tới 200 task (kèm thông báo/thư ở bulk assign). 30 lượt/phút/user = trần trên 6 000 lần ghi
+    // mỗi phút cho một tài khoản — rộng cho thao tác tay trên bảng task, chật với script vòng lặp.
+    public boolean isTaskBulkActionAllowed(String userId) {
+        return checkRateLimit("ratelimit:task:bulk:" + userId, 30, Duration.ofMinutes(1));
+    }
+
     // F05 A7/B2: chống admin bật/tắt phiên chợ liên tục (spam cả team), key theo workspaceId chứ
     // không theo userId — trần áp cho cả workspace, không phải cho riêng 1 admin.
     public boolean isMarketplaceToggleAllowed(String workspaceId) {
