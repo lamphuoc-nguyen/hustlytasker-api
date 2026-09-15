@@ -222,6 +222,12 @@ public class RateLimitService {
         return checkRateLimit("ratelimit:task:bulk:" + userId, 30, Duration.ofMinutes(1));
     }
 
+    // AF G2/G4 (D-AF-28): ghi bảng giá / mẫu giá là thao tác cấu hình tay, mỗi lượt một hàng — 60 lượt/phút/user chặn script vòng lặp
+    // mà không chạm người thật đang sửa vài rule.
+    public boolean isPricingWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:pricing:write:" + userId, 60, Duration.ofMinutes(1));
+    }
+
     // F05 A7/B2: chống admin bật/tắt phiên chợ liên tục (spam cả team), key theo workspaceId chứ
     // không theo userId — trần áp cho cả workspace, không phải cho riêng 1 admin.
     public boolean isMarketplaceToggleAllowed(String workspaceId) {

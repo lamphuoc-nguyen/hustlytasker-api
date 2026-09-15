@@ -970,7 +970,20 @@ public enum ErrorCode {
 
     // AF F4 (AF-16, Q-AF-8 = (a)): assignee của task đã được trả lương kỳ này (Payroll PAID) ⇒ không sửa được số tiền của task đó, ở cả
     // PATCH lẻ lẫn bulk/update. Khoá cả kỳ dùng lại PAYROLL_CYCLE_LOCKED (1197). 400 như 1197.
-    TASK_ASSIGNEE_ALREADY_PAID(1348, "Nhân sự của task này đã được trả lương kỳ này — không sửa được số tiền", HttpStatus.BAD_REQUEST);
+    TASK_ASSIGNEE_ALREADY_PAID(1348, "Nhân sự của task này đã được trả lương kỳ này — không sửa được số tiền", HttpStatus.BAD_REQUEST),
+
+    // ---- AF G (N48 (4)): bảng giá PricingRule + mẫu giá PriceTemplate của màn Velox ----
+    // G3-IDOR: id lạ và id thuộc workspace khác trả CÙNG mã + CÙNG body (tìm theo id + workspaceId đường dẫn).
+    PRICING_RULE_NOT_FOUND(1349, "Bảng giá không tồn tại", HttpStatus.NOT_FOUND),
+    // D-AF-29: một parser cho cả validate lẫn tính giá; lý do cụ thể đi kèm trong message (AppException(code, detail)).
+    PRICING_RULE_CONFIG_INVALID(1350, "Cấu hình bảng giá không hợp lệ", HttpStatus.BAD_REQUEST),
+    // D-AF-32: partial unique index V27 bắt hai lượt đặt default song song — bên thua nhận 409, tải lại rồi thử lại.
+    PRICING_RULE_DEFAULT_CONFLICT(1351, "Vừa có người đặt bảng giá mặc định khác — tải lại rồi thử lại", HttpStatus.CONFLICT),
+    PRICE_TEMPLATE_NOT_FOUND(1352, "Mẫu giá không tồn tại", HttpStatus.NOT_FOUND),
+    // D-AF-34: trần 15 mẫu giá mỗi workspace của hệ cũ, giữ bằng advisory lock theo workspace.
+    PRICE_TEMPLATE_LIMIT_REACHED(1353, "Mỗi workspace tối đa 15 mẫu giá", HttpStatus.BAD_REQUEST),
+    // D-AF-33: per_minute/tiered_duration cần độ dài video > 0 — hệ cũ trả tier đầu/0 im lặng khi Dropbox không trả độ dài.
+    PRICING_QUOTE_DURATION_REQUIRED(1354, "Bảng giá này cần độ dài video (durationSeconds > 0) để tính", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

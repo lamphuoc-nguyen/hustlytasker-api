@@ -94,6 +94,11 @@
                 // implement (`portal.audit.UserAuditPortAdapter`). Cạnh này cùng chiều với hai
                 // dòng trên, không vòng nào bị đóng.
                 "user::audit",
+                // AF G (2026-09-14) — cạnh MỚI, cùng khuôn `tenant::audit`/`user::audit` ngay trên và cùng lý do: `portal -> task::*`
+                // (sáu dòng đầu) đã có, nên `task -> portal::audit` sẽ ĐÓNG VÒNG. `task` khai port `TaskAuditPort`, `portal`
+                // implement (`portal.audit.TaskAuditPortAdapter`). Caller: PricingRule/PriceTemplate CRUD (audit `pricing_rule.*`,
+                // `price_template.*` — tên action là dữ liệu bộ lọc P7, phải khớp hệ cũ).
+                "task::audit",
                 "notification::entity",
                 "notification::repository",
                 "review::entity",
