@@ -10,12 +10,14 @@ import org.springframework.web.bind.annotation.*;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.tenant.dto.request.ChangeMemberRoleRequest;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.request.RenameWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.ToggleMarketplaceRequest;
 import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
+import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
 import xyz.hustlytasker.tenant.service.WorkspaceService;
 
@@ -47,6 +49,18 @@ public class WorkspaceController {
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         List<WorkspaceMemberResponse> response = workspaceService.getMembers(userId, workspaceId);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/{workspaceId}")
+    @Operation(summary = "AF D1: Đổi tên Workspace (ADMIN+). Luật tên như lúc tạo (1–100 ký tự); trùng tên với Workspace ACTIVE khác " +
+            "trong Profile ⇒ 1107; Workspace không ACTIVE ⇒ 1109; tên không đổi ⇒ trả nguyên trạng")
+    public ResponseEntity<ApiResponse<WorkspaceResponse>> renameWorkspace(
+            @PathVariable String workspaceId,
+            @Valid @RequestBody RenameWorkspaceRequest request,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        WorkspaceResponse response = workspaceService.renameWorkspace(userId, workspaceId, request.getName());
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -105,7 +119,10 @@ public class WorkspaceController {
     }
 
     @PatchMapping("/{workspaceId}/members/{userId}/role")
-    @Operation(summary = "D1: Đổi role của 1 thành viên Workspace (ADMIN+), chặn hạ role nếu target là OWNER duy nhất còn lại")
+    @Operation(summary = "D1: Đổi role của 1 thành viên Workspace (ADMIN+), chặn hạ role nếu target là OWNER duy nhất còn lại; nâng lên " +
+            "ADMIN/OWNER đòi Profile OWNER. AF D4 — chuyển riêng một Workspace là hai lượt gọi: nâng người nhận lên OWNER, rồi tự hạ mình " +
+            "xuống ADMIN (không lượt nào để Workspace còn 0 OWNER). Chuyển cả Profile, kéo theo mọi Workspace đang sở hữu: " +
+            "POST /api/v1/profiles/{profileId}/ownership-transfer")
     public ResponseEntity<ApiResponse<Void>> changeMemberRole(
             @PathVariable String workspaceId,
             @PathVariable String userId,

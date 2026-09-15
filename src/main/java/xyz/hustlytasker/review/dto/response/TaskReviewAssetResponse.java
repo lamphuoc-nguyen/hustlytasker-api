@@ -41,4 +41,11 @@ public class TaskReviewAssetResponse {
     /** Only set when {@code pipelineStatus == FAILED}. */
     private String errorMessage;
     private LocalDateTime createdAt;
+    /**
+     * RV C3 — status gắn trên asset (chuỗi status Task, null = chưa đặt) và {@code rowVersion} để trang review gửi lại
+     * làm {@code expectedRowVersion}. Trước đây không đường đọc nào của trang review trả hai trường này, nên
+     * {@code PUT .../status} không có giá trị hiện tại để hiển thị hay để CAS.
+     */
+    private String statusId;
+    private Integer rowVersion;
 }

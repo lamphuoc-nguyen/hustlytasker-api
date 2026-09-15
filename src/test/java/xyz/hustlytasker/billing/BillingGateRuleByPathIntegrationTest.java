@@ -140,6 +140,7 @@ import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceInvitationRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.ProfileMembershipService;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
 import xyz.hustlytasker.tenant.service.WorkspaceService;
@@ -242,6 +243,8 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired InvoicePdfService invoicePdfService;
     @Autowired WorkspaceAccessService workspaceAccessService;
     @Autowired ProfileAccessService profileAccessService;
+    // AF Giai đoạn D (2026-09-14)
+    @Autowired ProfileMembershipService profileMembershipService;
 
     @Autowired UserRepository userRepository;
     @Autowired ProfileRepository profileRepository;
@@ -466,6 +469,13 @@ class BillingGateRuleByPathIntegrationTest {
                         .usernameOrEmail(other.getEmail()).role(WorkspaceRole.MEMBER).build()));
         assertBilling(ErrorCode.BILLING_LOCKED, "tenant.changeMemberRole", () ->
                 workspaceService.changeMemberRole(o, t.ws(), o, WorkspaceRole.MEMBER));
+        // AF D1 (D-AF-14): đổi tên workspace là đường ghi, cùng ô với đổi role.
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.renameWorkspace", () ->
+                workspaceService.renameWorkspace(o, t.ws(), "Đổi tên workspace"));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.changeProfileMemberRole", () ->
+                profileMembershipService.changeMemberRole(o, t.profile.getId(), other.getId(), ProfileRole.ADMIN));
+        assertBilling(ErrorCode.BILLING_LOCKED, "tenant.transferProfileOwnership", () ->
+                profileMembershipService.transferOwnership(o, t.profile.getId(), other.getId()));
         assertBilling(ErrorCode.BILLING_LOCKED, "tenant.toggleMarketplace(open)", () ->
                 workspaceService.toggleMarketplace(o, t.ws(), true));
         UpdateProfileSettingsRequest settings = new UpdateProfileSettingsRequest();
@@ -516,6 +526,13 @@ class BillingGateRuleByPathIntegrationTest {
                 profileService.createWorkspace(o, t.profile.getId(), CreateWorkspaceRequest.builder().name("w").build()));
         assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.changeMemberRole", () ->
                 workspaceService.changeMemberRole(o, t.ws(), o, WorkspaceRole.MEMBER));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.renameWorkspace", () ->
+                workspaceService.renameWorkspace(o, t.ws(), "Đổi tên workspace"));
+        // Khoá ghi đứng TRƯỚC mọi kiểm nghiệp vụ (target là chính mình vẫn nhận 1270, không phải 1343).
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.changeProfileMemberRole", () ->
+                profileMembershipService.changeMemberRole(o, t.profile.getId(), o, ProfileRole.ADMIN));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.transferProfileOwnership", () ->
+                profileMembershipService.transferOwnership(o, t.profile.getId(), o));
         // D6: GRACE vẫn THẤY tính năng gói cũ — gate tính năng đơn thuần (không phải gate ghi) cho qua.
         assertFalse(analyticsCallerGuard.callerIsClient(o, t.profile.getId()), "ANALYTICS của Agency vẫn xem được khi GRACE");
     }

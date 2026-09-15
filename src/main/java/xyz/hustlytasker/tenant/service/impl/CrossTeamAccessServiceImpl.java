@@ -19,14 +19,20 @@ import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRequestRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceInvitationRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.util.ProfileMemberGuard;
 import xyz.hustlytasker.tenant.util.WorkspaceMemberGuard;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -43,6 +49,8 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     private final ProfileQuotaPort profileQuotaPort;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceMemberGuard workspaceMemberGuard;
+    private final WorkspaceInvitationRepository workspaceInvitationRepository;
+    private final UserRepository userRepository;
 
     @Override
     @Transactional
@@ -168,10 +176,20 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
         memberships.forEach(workspaceMemberGuard::ensureNotLastOwner);
         workspaceMemberRepository.deleteAll(memberships);
 
-        profileAccessRepository.delete(access);
+        // AF D5 (OPEN_ITEMS N48 (1)): cùng transaction dọn luôn lời mời (mọi status, mọi workspace của profile) và request của người
+        // bị gỡ — hệ cũ removeFromProfileAction xoá đúng hai thứ này. Để lại hàng lời mời ACCEPTED thì mời lại rồi accept va unique V1.
+        int invitationsRemoved = workspaceInvitationRepository.deleteByInvitedUserIdInProfile(targetUserId, profileId);
+        int requestsRemoved = profileAccessRequestRepository.deleteByUserIdAndTargetProfileId(targetUserId, profileId);
 
-        AUDIT_LOG.info("event=CROSS_TEAM_REMOVED userId={} profileId={} workspaceMembershipsRemoved={} by callerId={}",
-                targetUserId, profileId, memberships.size(), callerId);
+        // D-AF-16: xoá CÓ ĐIỀU KIỆN role vừa đọc, không delete(access) theo id. Guard ở trên đọc role trước khi có khoá hàng — một
+        // lượt chuyển quyền sở hữu commit chen giữa (người này vừa thành OWNER) thì lệnh xoá theo id vẫn chạy và profile còn 0 OWNER.
+        if (profileAccessRepository.casDelete(targetUserId, profileId, access.getRole()) != 1) {
+            throw new AppException(ErrorCode.PROFILE_MEMBERSHIP_CONFLICT);
+        }
+
+        AUDIT_LOG.info("event=CROSS_TEAM_REMOVED userId={} profileId={} workspaceMembershipsRemoved={} invitationsRemoved={} " +
+                        "accessRequestsRemoved={} by callerId={}",
+                targetUserId, profileId, memberships.size(), invitationsRemoved, requestsRemoved, callerId);
     }
 
     @Override
@@ -179,8 +197,26 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     public List<ProfileAccessRequestResponse> getPendingCrossTeamRequests(String callerId, String profileId) {
         profileAccessService.verifyAccess(callerId, profileId, ProfileRole.ADMIN);
 
-        return profileAccessRequestRepository.findByTargetProfileIdAndStatus(profileId, AccessRequestStatus.PENDING).stream()
-                .map(ProfileAccessRequestResponse::fromEntity)
+        List<ProfileAccessRequest> pending =
+                profileAccessRequestRepository.findByTargetProfileIdAndStatus(profileId, AccessRequestStatus.PENDING);
+        if (pending.isEmpty()) {
+            return List.of();
+        }
+
+        // Same batch lookup as ProfileServiceImpl.getProfileMembers — the approver needs to see who is asking.
+        List<String> requesterIds = pending.stream().map(ProfileAccessRequest::getUserId).toList();
+        Map<String, User> usersById = userRepository.findAllById(requesterIds).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+
+        return pending.stream()
+                .map(request -> {
+                    User user = usersById.get(request.getUserId());
+                    return ProfileAccessRequestResponse.fromEntity(
+                            request,
+                            user == null ? null : user.getUsername(),
+                            user == null ? null : user.getDisplayName(),
+                            user == null ? null : user.getAvatarUrl());
+                })
                 .toList();
     }
 

@@ -2,6 +2,8 @@ package xyz.hustlytasker.user.service.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
@@ -11,8 +13,11 @@ import xyz.hustlytasker.media.service.MediaService;
 import xyz.hustlytasker.user.audit.UserAuditPort;
 import xyz.hustlytasker.user.dto.request.UpdateMyProfileRequest;
 import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 import xyz.hustlytasker.user.service.UserService;
+
+import java.time.LocalDateTime;
 
 @Slf4j
 @Service
@@ -170,5 +175,25 @@ public class UserServiceImpl implements UserService {
     @Override
     public User save(User user) {
         return userRepository.save(user);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<User> searchForAdmin(String likePattern, UserRole role, Pageable pageable) {
+        return role == null
+                ? userRepository.searchForAdmin(likePattern, pageable)
+                : userRepository.searchForAdminByRole(likePattern, role, pageable);
+    }
+
+    @Override
+    @Transactional
+    public int lockIfLockable(String userId, LocalDateTime now) {
+        return userRepository.lockIfLockable(userId, now);
+    }
+
+    @Override
+    @Transactional
+    public int unlockIfLocked(String userId, UserRole role, LocalDateTime now) {
+        return userRepository.unlockIfLocked(userId, role.name(), now);
     }
 }

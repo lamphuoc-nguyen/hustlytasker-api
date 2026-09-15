@@ -1,10 +1,14 @@
 package xyz.hustlytasker.tenant.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -30,4 +34,29 @@ public interface ProfileAccessRepository extends JpaRepository<ProfileAccess, St
     // WorkspaceMemberRepository.findByWorkspaceIdAndRoleIn của F05: không kéo cả roster về rồi lọc
     // trong Java trên một đường có thể bị anonymous token gọi lặp lại (rate-limited nhưng vẫn công khai).
     List<ProfileAccess> findByProfileIdAndRoleIn(String profileId, java.util.Collection<ProfileRole> roles);
+
+    /**
+     * AF D2/D3 — đổi role CÓ ĐIỀU KIỆN role hiện tại; trả số hàng đổi (0 hoặc 1, unique {@code (userId, profileId)}). Không dùng
+     * {@code save()}: dưới Read Committed lượt thua chờ khoá hàng của lượt thắng rồi đánh giá lại {@code role IN :expectedRoles} và
+     * đếm 0 — đó là thứ chặn hai lượt chuyển quyền song song cùng thắng. Enum đi qua tham số bind (không literal JPQL — bài học F11
+     * với kiểu enum Postgres có tên).
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE ProfileAccess a SET a.role = :newRole " +
+            "WHERE a.userId = :userId AND a.profileId = :profileId AND a.role IN :expectedRoles")
+    int casUpdateRole(@Param("userId") String userId,
+                      @Param("profileId") String profileId,
+                      @Param("expectedRoles") Collection<ProfileRole> expectedRoles,
+                      @Param("newRole") ProfileRole newRole);
+
+    /**
+     * AF D5 (D-AF-16) — E4 xoá quyền truy cập CÓ ĐIỀU KIỆN role vẫn là role vừa đọc. Guard của E4 đọc role trước khi có khoá hàng; một
+     * D3 commit chen giữa (người này vừa thành OWNER) thì xoá theo id vẫn chạy ⇒ profile 0 OWNER. Không dùng {@code <> OWNER} như hệ cũ
+     * (IR-2): Java cho một OWNER gỡ OWNER khác (F03-2).
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM ProfileAccess a WHERE a.userId = :userId AND a.profileId = :profileId AND a.role = :expectedRole")
+    int casDelete(@Param("userId") String userId,
+                  @Param("profileId") String profileId,
+                  @Param("expectedRole") ProfileRole expectedRole);
 }

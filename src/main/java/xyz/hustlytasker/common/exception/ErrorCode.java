@@ -379,7 +379,8 @@ public enum ErrorCode {
 
     // Lỗi F13 · Payroll — bắt đầu từ 1197. Chỉ mint mã mới cho lỗi mà bean validation không tự chặn
     // được (F12 B-2's rule) — validate số tiền âm/định dạng dùng @DecimalMin trực tiếp trên DTO.
-    // msg#15/#36/#44 — calculateMonthlyBonus/confirmPayment/revertPayment đều chặn khi cycle đã khoá.
+    // msg#15 — calculateMonthlyBonus chặn khi cycle đã khoá. (msg#36/#44 từng chặn cả confirm/revertPayment —
+    // đã thay bằng PAYROLL_CYCLE_NOT_LOCKED, xem javadoc PayrollPaymentServiceImpl.)
     PAYROLL_CYCLE_LOCKED(1197, "Kỳ lương này đã bị khóa", HttpStatus.BAD_REQUEST),
     // Workspace.cycleMonth/cycleYear null (chưa từng khớp tên "Tháng M/YYYY" lúc tạo, hoặc tạo trước
     // V4) — nhánh §5 diagram không vẽ, nhưng entry point nào của F13 cũng phải xử lý.
@@ -400,6 +401,11 @@ public enum ErrorCode {
     // resolve) lẫn msg#20 (đọc BonusConfig, profile-scoped). Fail closed theo Chốt D9 — KHÔNG coi
     // "không có profile" là "không có bonus config, thưởng 0%".
     PAYROLL_PROFILE_UNRESOLVED(1203, "Workspace này chưa được gán vào Profile nào", HttpStatus.BAD_REQUEST),
+    // "Khoá kỳ rồi mới trả" (2026-09-14, thay msg#36/#44): bonus chỉ tồn tại khi cycle đã khoá, nên payment ghi SAU
+    // khi khoá, bonus phải khớp MonthlyBonus đã tính, và không mở khoá/tính lại khi cycle còn payment.
+    PAYROLL_CYCLE_NOT_LOCKED(1355, "Tính thưởng để khoá kỳ lương trước khi ghi nhận thanh toán", HttpStatus.BAD_REQUEST),
+    PAYROLL_BONUS_MISMATCH(1356, "Tiền thưởng phải đúng bằng số đã tính cho kỳ này", HttpStatus.BAD_REQUEST),
+    PAYROLL_HAS_PAYMENTS(1357, "Kỳ lương đã có thanh toán — hoàn tác các thanh toán trước", HttpStatus.BAD_REQUEST),
 
     // Lỗi F14 · Finance & invoice — bắt đầu từ 1204. Cùng nguyên tắc F12 B-2/F13: chỉ mint mã mới cho
     // nhánh mà bean validation không tự chặn được. SECURITY_VIOLATION (verifyFinanceAccess/
@@ -687,6 +693,7 @@ public enum ErrorCode {
     // Target ton tai nhung KHONG o trang thai dong vai duoc (role LOCKED, hoac dang trong cua so
     // lockedUntil). Tach khoi USER_NOT_FOUND co chu dich: admin can phan biet "go id sai" voi "dung
     // nguoi nhung tai khoan dang bi khoa".
+    // AF E1 (2026-09-14, D-AF-18): dich la UserRole.ADMIN co ma rieng IMPERSONATE_TARGET_ADMIN (1358, 403) — khong gop vao day.
     IMPERSONATE_TARGET_INVALID(1251, "Tài khoản này đang bị khóa, không thể đóng vai",
             HttpStatus.BAD_REQUEST),
 
@@ -696,6 +703,11 @@ public enum ErrorCode {
     // sessionVersion + thu hoi moi refresh token, nen mot admin dang dong vai se da nan nhan ra
     // khoi MOI thiet bi bang mot hanh dong ho khong thuc hien.
     IMPERSONATE_ACTION_BLOCKED(1252, "Không thể thực hiện thao tác này trong phiên đóng vai",
+            HttpStatus.FORBIDDEN),
+
+    // No admin-on-admin impersonation: it hands one admin another's full powers, and from inside that
+    // session they could impersonate a third account with the original admin's id gone from the token.
+    IMPERSONATE_TARGET_ADMIN(1358, "Không thể đóng vai một quản trị viên hệ thống khác",
             HttpStatus.FORBIDDEN),
 
     // Loi P1 - Availability - 1253/1254.
@@ -949,7 +961,40 @@ public enum ErrorCode {
     // 1152 ("có thật, chưa tới lúc"): 1341 = preview đang được tạo, thử lại sau vài giây; 1342 = không tạo được (quá trần 100 MB /
     // số điểm ảnh, hoặc ảnh hỏng) — studio muốn khách xem thì bật tải cho link.
     REVIEW_PREVIEW_PENDING(1341, "Ảnh đang được chuẩn bị bản xem trước — vui lòng thử lại sau ít giây", HttpStatus.CONFLICT),
-    REVIEW_PREVIEW_UNAVAILABLE(1342, "Ảnh quá lớn hoặc không xử lý được để xem trước — hãy nhờ studio bật tải xuống cho link này", HttpStatus.CONFLICT);
+    REVIEW_PREVIEW_UNAVAILABLE(1342, "Ảnh quá lớn hoặc không xử lý được để xem trước — hãy nhờ studio bật tải xuống cho link này", HttpStatus.CONFLICT),
+
+    // AF D2/D3 (OPEN_ITEMS N48 (1)): Profile role chỉ đổi giữa ADMIN và USER; người nhận quyền sở hữu phải đang là ADMIN/USER. OWNER,
+    // CLIENT và chính người gọi đều rơi vào đây. 400 như 1123 — caller đã chứng minh là Profile OWNER nên lộ lý do là hợp lệ.
+    PROFILE_ROLE_CHANGE_NOT_ALLOWED(1343, "Chỉ đổi được giữa ADMIN và USER — không áp dụng cho OWNER, CLIENT hay chính bạn", HttpStatus.BAD_REQUEST),
+    // AF D2/D3/D5 (D-AF-16): CAS trên ProfileAccess đếm 0 — một thao tác khác vừa đổi quyền của đúng người này (vd. hai lượt chuyển
+    // quyền sở hữu song song). Tên chung vì cả ba đường dùng. 409 như INVITATION_RACE_CONFLICT.
+    PROFILE_MEMBERSHIP_CONFLICT(1344, "Quyền thành viên vừa được thay đổi bởi một thao tác khác — tải lại trang rồi thử lại", HttpStatus.CONFLICT),
+
+    // AF E2/E3 (OPEN_ITEMS N48 (2), Q-AF-1 = (a)): ADMIN hệ thống không khoá được một ADMIN — gồm chính mình, vì người gọi luôn là
+    // ADMIN. 403; caller đã chứng minh là ADMIN hệ thống nên nói rõ lý do là hợp lệ, không phải oracle.
+    USER_ADMIN_TARGET_PROTECTED(1345, "Không thể khoá tài khoản quản trị viên hệ thống, kể cả chính bạn", HttpStatus.FORBIDDEN),
+    // AF E2 (D-AF-17): hàng bị khoá ngoài endpoint (vd. script hệ cũ) không có roleBeforeLock — admin phải chọn USER hoặc CLIENT.
+    USER_UNLOCK_ROLE_REQUIRED(1346, "Không biết vai trò trước khi khoá của tài khoản này — hãy chọn USER hoặc CLIENT", HttpStatus.BAD_REQUEST),
+    // AF E2: đích đang khoá (hệ cũ user-actions.ts:515 "reactivate trước") hoặc không có email để nhận OTP. 409 như 1341: "có thật,
+    // chưa tới lúc".
+    USER_PASSWORD_RESET_UNAVAILABLE(1347, "Không gửi được mã đặt lại mật khẩu: tài khoản đang bị khoá hoặc chưa có email", HttpStatus.CONFLICT),
+
+    // AF F4 (AF-16, Q-AF-8 = (a)): assignee của task đã được trả lương kỳ này (Payroll PAID) ⇒ không sửa được số tiền của task đó, ở cả
+    // PATCH lẻ lẫn bulk/update. Khoá cả kỳ dùng lại PAYROLL_CYCLE_LOCKED (1197). 400 như 1197.
+    TASK_ASSIGNEE_ALREADY_PAID(1348, "Nhân sự của task này đã được trả lương kỳ này — không sửa được số tiền", HttpStatus.BAD_REQUEST),
+
+    // ---- AF G (N48 (4)): bảng giá PricingRule + mẫu giá PriceTemplate của màn Velox ----
+    // G3-IDOR: id lạ và id thuộc workspace khác trả CÙNG mã + CÙNG body (tìm theo id + workspaceId đường dẫn).
+    PRICING_RULE_NOT_FOUND(1349, "Bảng giá không tồn tại", HttpStatus.NOT_FOUND),
+    // D-AF-29: một parser cho cả validate lẫn tính giá; lý do cụ thể đi kèm trong message (AppException(code, detail)).
+    PRICING_RULE_CONFIG_INVALID(1350, "Cấu hình bảng giá không hợp lệ", HttpStatus.BAD_REQUEST),
+    // D-AF-32: partial unique index V27 bắt hai lượt đặt default song song — bên thua nhận 409, tải lại rồi thử lại.
+    PRICING_RULE_DEFAULT_CONFLICT(1351, "Vừa có người đặt bảng giá mặc định khác — tải lại rồi thử lại", HttpStatus.CONFLICT),
+    PRICE_TEMPLATE_NOT_FOUND(1352, "Mẫu giá không tồn tại", HttpStatus.NOT_FOUND),
+    // D-AF-34: trần 15 mẫu giá mỗi workspace của hệ cũ, giữ bằng advisory lock theo workspace.
+    PRICE_TEMPLATE_LIMIT_REACHED(1353, "Mỗi workspace tối đa 15 mẫu giá", HttpStatus.BAD_REQUEST),
+    // D-AF-33: per_minute/tiered_duration cần độ dài video > 0 — hệ cũ trả tier đầu/0 im lặng khi Dropbox không trả độ dài.
+    PRICING_QUOTE_DURATION_REQUIRED(1354, "Bảng giá này cần độ dài video (durationSeconds > 0) để tính", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

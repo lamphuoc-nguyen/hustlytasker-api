@@ -84,6 +84,9 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
     // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
     private final MonthlyRankQuery monthlyRankQuery;
+    // AF F4 (AF-16, Q-AF-8 = (a)): port sang payroll — sửa tiền task khi kỳ lương đã đóng. Unit test @InjectMocks không khai mock này
+    // nhận null; updateTask chỉ gọi nó khi workspace có kỳ VÀ tiền thật sự đổi.
+    private final xyz.hustlytasker.task.rank.PayrollCycleGateQuery payrollCycleGateQuery;
     private final xyz.hustlytasker.availability.service.AvailabilityCheckerService availabilityCheckerService;
     private final TaskRawFootageRepository taskRawFootageRepository;
     private final TaskAdminNotifier taskAdminNotifier;
@@ -186,7 +189,7 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
-        loadActiveWorkspace(task);
+        Workspace workspace = loadActiveWorkspace(task);
         // F17 E: khoá ghi theo gói.
         workspaceRepository.findById(task.getWorkspaceId())
                 .ifPresent(w -> entitlementsService.assertWriteAllowed(w.getProfileId()));
@@ -226,6 +229,9 @@ public class TaskServiceImpl implements TaskService {
         String fileLink = request.getFileLink() != null ? request.getFileLink() : task.getFileLink();
         String collectFilesLink = request.getCollectFilesLink() != null ? request.getCollectFilesLink() : task.getCollectFilesLink();
 
+        // AF F4 (AF-16, Q-AF-8 = (a)): sau khi merge, trước CAS — so trên giá trị ĐÍCH nên FE gửi lại cả form với đúng số tiền cũ vẫn qua.
+        requireMoneyEditableInPayrollCycle(workspace, task, value, jobPriceUSD, wageVND, exchangeRate);
+
         int updatedRows = taskRepository.casUpdateDetails(
                 taskId, title, deadline, type, value, jobPriceUSD, wageVND, exchangeRate, profitVND,
                 references, resources, notesVi, notesEn, fileLink, collectFilesLink,
@@ -239,6 +245,36 @@ public class TaskServiceImpl implements TaskService {
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
         // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask, isOwner không còn ý nghĩa.
         return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
+    }
+
+    /**
+     * AF F4 (AF-16, Q-AF-8 = (a)) — sửa tiền task khi kỳ lương của workspace đã đóng. Payroll tính lương/thưởng SỐNG từ {@code Task.value}
+     * ({@code TaskRepository.sumValueByAssigneeIdForStatuses}), nên sửa sau khi chốt thưởng/trả lương làm bảng lương lệch số đã trả. Bulk
+     * update đi qua chính method này, nên lô và lẻ cùng một luật (hệ cũ từng lệch đúng chỗ này).
+     *
+     * <p>Chỉ hỏi khi một trong bốn cột tiền THẬT SỰ đổi (so {@code compareTo}, không {@code equals}: 100 và 100.00 là cùng số tiền) và
+     * workspace có kỳ ({@code cycleMonth/cycleYear}) — không kỳ thì không có gì để đóng.
+     */
+    private void requireMoneyEditableInPayrollCycle(Workspace workspace, Task task, BigDecimal value, BigDecimal jobPriceUSD,
+                                                    BigDecimal wageVND, BigDecimal exchangeRate) {
+        boolean moneyChanges = moneyDiffers(task.getValue(), value) || moneyDiffers(task.getJobPriceUSD(), jobPriceUSD)
+                || moneyDiffers(task.getWageVND(), wageVND) || moneyDiffers(task.getExchangeRate(), exchangeRate);
+        if (!moneyChanges || workspace.getCycleMonth() == null || workspace.getCycleYear() == null) {
+            return;
+        }
+        payrollCycleGateQuery.moneyEditClosure(workspace.getId(), workspace.getCycleMonth(), workspace.getCycleYear(), task.getAssigneeId())
+                .ifPresent(closure -> {
+                    throw new AppException(closure == xyz.hustlytasker.task.rank.PayrollCycleGateQuery.Closure.CYCLE_LOCKED
+                            ? ErrorCode.PAYROLL_CYCLE_LOCKED
+                            : ErrorCode.TASK_ASSIGNEE_ALREADY_PAID);
+                });
+    }
+
+    private static boolean moneyDiffers(BigDecimal current, BigDecimal next) {
+        if (current == null || next == null) {
+            return current != next;
+        }
+        return current.compareTo(next) != 0;
     }
 
     @Override

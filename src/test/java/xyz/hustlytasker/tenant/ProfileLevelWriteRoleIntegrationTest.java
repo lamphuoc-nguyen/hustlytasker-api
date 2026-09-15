@@ -26,6 +26,8 @@ import xyz.hustlytasker.finance.entity.BillingProfile;
 import xyz.hustlytasker.finance.repository.BillingProfileRepository;
 import xyz.hustlytasker.finance.service.BillingProfileService;
 import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
+import xyz.hustlytasker.payroll.entity.PayrollLock;
+import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
@@ -45,6 +47,7 @@ import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -95,6 +98,7 @@ class ProfileLevelWriteRoleIntegrationTest {
     @Autowired private PayrollPaymentService payrollPaymentService;
     @Autowired private PayrollBonusService payrollBonusService;
     @Autowired private PayrollRepository payrollRepository;
+    @Autowired private PayrollLockRepository payrollLockRepository;
 
     @Test
     void aWorkspaceAdminWhoIsNotProfileAdminIsDeniedOnEveryProfileLevelWriteAndLeavesNothingBehind() {
@@ -202,6 +206,9 @@ class ProfileLevelWriteRoleIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(ws.getId()).role(WorkspaceRole.OWNER).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(workspaceAdmin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        // Payments are only recordable in a locked cycle — lock it so the payroll cells reach the guards they measure.
+        payrollLockRepository.save(PayrollLock.builder().month(8).year(2026).workspaceId(ws.getId()).profileId(profile.getId())
+                .isLocked(true).lockedBy(owner.getId()).lockedAt(LocalDateTime.now()).build());
         return new Fixture(owner, workspaceAdmin, profile, ws);
     }
 

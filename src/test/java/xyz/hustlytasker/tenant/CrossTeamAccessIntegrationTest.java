@@ -594,7 +594,8 @@ public class CrossTeamAccessIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].userId").value(caller.getId()))
-                .andExpect(jsonPath("$.data[0].status").value("PENDING"));
+                .andExpect(jsonPath("$.data[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.data[0].username").value(caller.getUsername()));
     }
 
     // E5 + E6: a non-member of the target Profile cannot list its pending cross-team requests -> generic 403.

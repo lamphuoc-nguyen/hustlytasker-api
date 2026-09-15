@@ -10,6 +10,8 @@ import org.mockito.quality.Strictness;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
+import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
@@ -29,6 +31,7 @@ import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -76,6 +79,28 @@ class PayrollQueryServiceImplTest {
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();
         when(payrollCycleResolver.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(workspace);
         when(payrollCycleResolver.resolveCycle(workspace)).thenReturn(new PayrollCycleResolver.Cycle(8, 2026));
+    }
+
+    // GET /users/me/payroll — the caller's own PAID rows only, in the repository's newest-first order, with no
+    // profile/workspace guard involved (the id comes from the security context, so there's nothing to authorize).
+    @Test
+    void getMyPayrollHistory_returnsCallersPaidRowsInRepositoryOrder() {
+        Payroll august = Payroll.builder().id("p-aug").userId(CALLER_ID).workspaceId(WORKSPACE_ID).month(8).year(2026)
+                .baseSalary(BigDecimal.valueOf(900)).bonus(BigDecimal.valueOf(100)).totalAmount(BigDecimal.valueOf(1000))
+                .status(Payroll.STATUS_PAID).build();
+        Payroll july = Payroll.builder().id("p-jul").userId(CALLER_ID).workspaceId("ws-0").month(7).year(2026)
+                .baseSalary(BigDecimal.valueOf(800)).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.valueOf(800))
+                .status(Payroll.STATUS_PAID).build();
+        Payroll notPaid = Payroll.builder().id("p-unpaid").userId(CALLER_ID).workspaceId(WORKSPACE_ID).month(6).year(2026)
+                .baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
+                .status(Payroll.STATUS_UNPAID).build();
+        when(payrollRepository.findByUserIdOrderByYearDescMonthDesc(CALLER_ID)).thenReturn(List.of(august, july, notPaid));
+
+        List<PayrollResponse> history = service.getMyPayrollHistory(CALLER_ID);
+
+        assertEquals(List.of("p-aug", "p-jul"), history.stream().map(PayrollResponse::getId).toList());
+        assertEquals(0, BigDecimal.valueOf(1000).compareTo(history.get(0).getTotalAmount()));
+        verifyNoInteractions(profileAccessService);
     }
 
     // IDOR fix — workspace exists, but has no profile assigned. Caller (even a legitimate one — there's

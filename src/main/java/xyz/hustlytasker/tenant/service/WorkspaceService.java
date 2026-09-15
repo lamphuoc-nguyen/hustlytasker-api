@@ -4,6 +4,7 @@ import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
+import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 
 import java.util.List;
@@ -19,6 +20,13 @@ public interface WorkspaceService {
     void restoreWorkspace(String userId, String workspaceId);
 
     RolloverResponse rollover(String userId, String workspaceId);
+
+    /**
+     * AF D1 (OPEN_ITEMS N48 (1)) — đổi tên Workspace (ADMIN+ của Workspace). Tên y hệt ⇒ no-op, không audit. Trùng tên ACTIVE
+     * trong Profile ⇒ {@code WORKSPACE_ALREADY_EXISTS}; workspace không ACTIVE ⇒ {@code WORKSPACE_NOT_ACTIVE}; không đụng cột chu
+     * kỳ (D-AF-15).
+     */
+    WorkspaceResponse renameWorkspace(String callerId, String workspaceId, String newName);
 
     /**
      * F2: hard-delete mọi Workspace SOFT_DELETED đã hết cửa sổ khôi phục 30 ngày.

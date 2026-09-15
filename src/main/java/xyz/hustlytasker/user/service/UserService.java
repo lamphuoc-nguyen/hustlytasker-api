@@ -1,7 +1,12 @@
 package xyz.hustlytasker.user.service;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import xyz.hustlytasker.user.dto.request.UpdateMyProfileRequest;
 import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 public interface UserService {
@@ -47,5 +52,17 @@ public interface UserService {
     Optional<User> findByUsername(String username);
     Optional<User> findByGoogleId(String googleId);
     User save(User user);
+
+    // ---- AF Giai đoạn E — chỉ {@code SystemAdminGuard}-gated callers ({@code auth.UserAdminServiceImpl}) ------------------
+    // Module `auth` không được phụ thuộc `user::repository` (auth/package-info.java), nên các lệnh dưới lộ qua service.
+
+    /** {@code likePattern} đã escape + bọc {@code %}; {@code role} NULL ⇒ mọi role. */
+    Page<User> searchForAdmin(String likePattern, UserRole role, Pageable pageable);
+
+    /** Xem {@code UserRepository.lockIfLockable}. @return số hàng đổi (0 hoặc 1). */
+    int lockIfLockable(String userId, LocalDateTime now);
+
+    /** Xem {@code UserRepository.unlockIfLocked}. @return số hàng đổi (0 hoặc 1). */
+    int unlockIfLocked(String userId, UserRole role, LocalDateTime now);
 
 }

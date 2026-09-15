@@ -501,6 +501,35 @@ public interface TaskRepository extends JpaRepository<Task, String> {
      */
     List<TaskRefProjection> findByWorkspaceIdAndIdIn(String workspaceId, Collection<String> ids);
 
+    /**
+     * AF F6 {@code last-task-note} (D-AF-26) — task có ghi chú của một client trong các workspace caller đọc được (service tính tập
+     * {@code workspaceIds}). Sắp {@code createdAt} rồi {@code id} giảm dần, KHÔNG {@code updatedAt}: mọi lần sửa task là JPQL CAS nên
+     * {@code updatedAt} đứng yên sau lúc tạo (AF-20, {@code OPEN_ITEMS} N58). Caller lấy trang 1 phần tử.
+     */
+    @Query("SELECT t FROM Task t WHERE t.workspaceId IN :workspaceIds AND t.clientId = :clientId AND t.isArchived = false "
+            + "AND t.notesVi IS NOT NULL AND TRIM(t.notesVi) <> '' ORDER BY t.createdAt DESC, t.id DESC")
+    List<Task> findNotedTasksByWorkspaceIdInAndClientId(@Param("workspaceIds") Collection<String> workspaceIds,
+                                                        @Param("clientId") Integer clientId,
+                                                        Pageable pageable);
+
+    /**
+     * AF F6 {@code assignee-suggestion} (D-AF-27) — số task MỞ của từng ứng viên trong một workspace, một query gom nhóm. "Mở" =
+     * {@code isArchived = false} và status ngoài {@code closedStatuses} (caller truyền {@code TaskStatusCatalog.TERMINAL}). Ứng viên
+     * không có dòng nào ⇒ 0 task mở.
+     */
+    @Query("SELECT t.assigneeId AS assigneeId, COUNT(t) AS openTasks FROM Task t WHERE t.workspaceId = :workspaceId "
+            + "AND t.assigneeId IN :assigneeIds AND t.isArchived = false AND t.status NOT IN :closedStatuses "
+            + "GROUP BY t.assigneeId")
+    List<AssigneeOpenTaskCount> countOpenTasksByWorkspaceIdAndAssigneeIdIn(@Param("workspaceId") String workspaceId,
+                                                                          @Param("assigneeIds") Collection<String> assigneeIds,
+                                                                          @Param("closedStatuses") Collection<String> closedStatuses);
+
+    interface AssigneeOpenTaskCount {
+        String getAssigneeId();
+
+        Long getOpenTasks();
+    }
+
     interface TaskRefProjection {
         String getId();
 

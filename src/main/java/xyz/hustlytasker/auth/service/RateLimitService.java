@@ -147,6 +147,8 @@ public class RateLimitService {
     private static final int BILLING_CHECKOUT_LIMIT_PER_HOUR = 10;
     private static final int BILLING_REDEEM_LIMIT_PER_HOUR = 5;
     private static final int BILLING_ADMIN_WRITE_LIMIT_PER_HOUR = 60;
+    // AF E2 (2026-09-14): ghi của quản trị user hệ thống (khoá/mở khoá/gửi OTP hộ) — cùng tầm trần ghi admin billing, key riêng.
+    private static final int SYSTEM_ADMIN_WRITE_LIMIT_PER_HOUR = 60;
 
     public boolean isLoginIpAllowed(String ipAddress) {
         return checkRateLimit("ratelimit:login:" + ipAddress, LOGIN_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
@@ -212,6 +214,18 @@ public class RateLimitService {
     public boolean isTaskCreateAllowed(String userId, int count) {
         // Tối đa 200 task/giờ/user
         return checkRateLimit("ratelimit:task:create:" + userId, count, 200, Duration.ofHours(1));
+    }
+
+    // AF F1 (D-AF-25): mỗi lượt bulk ghi tới 200 task (kèm thông báo/thư ở bulk assign). 30 lượt/phút/user = trần trên 6 000 lần ghi
+    // mỗi phút cho một tài khoản — rộng cho thao tác tay trên bảng task, chật với script vòng lặp.
+    public boolean isTaskBulkActionAllowed(String userId) {
+        return checkRateLimit("ratelimit:task:bulk:" + userId, 30, Duration.ofMinutes(1));
+    }
+
+    // AF G2/G4 (D-AF-28): ghi bảng giá / mẫu giá là thao tác cấu hình tay, mỗi lượt một hàng — 60 lượt/phút/user chặn script vòng lặp
+    // mà không chạm người thật đang sửa vài rule.
+    public boolean isPricingWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:pricing:write:" + userId, 60, Duration.ofMinutes(1));
     }
 
     // F05 A7/B2: chống admin bật/tắt phiên chợ liên tục (spam cả team), key theo workspaceId chứ
@@ -822,6 +836,12 @@ public class RateLimitService {
     public boolean isImpersonateAllowed(String callerUserId) {
         return checkRateLimit("ratelimit:auth:impersonate:" + callerUserId,
                 IMPERSONATE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    /** AF E2 — ghi của quản trị user hệ thống; key theo NGƯỜI GỌI, kiểm trước guard (cùng lý lẽ isImpersonateAllowed). */
+    public boolean isSystemAdminWriteAllowed(String callerUserId) {
+        return checkRateLimit("ratelimit:admin:users:" + callerUserId,
+                SYSTEM_ADMIN_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     private boolean checkRateLimit(String key, int limit, Duration window) {

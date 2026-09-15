@@ -4,8 +4,15 @@ import xyz.hustlytasker.auth.dto.request.*;
 import xyz.hustlytasker.auth.dto.response.AuthResponse;
 import xyz.hustlytasker.auth.dto.response.VerifyOtpResponse;
 import xyz.hustlytasker.auth.entity.ClientType;
+import xyz.hustlytasker.user.entity.User;
 
 public interface AuthService {
+
+    /**
+     * AF E2 — lõi phát OTP đặt lại mật khẩu dùng chung cho {@link #forgotPassword} và quản trị user hệ thống. {@code email} đã
+     * chuẩn hoá (hạ chữ thường + trim) — {@code verifyOtp} tra theo đúng dạng đó. Không kiểm trần, không kiểm tồn tại: caller lo.
+     */
+    void issuePasswordResetOtp(User user, String email, String ipAddress);
 
     AuthResponse login(LoginRequest request, ClientType clientType, String ipAddress, String userAgent);
 

@@ -21,7 +21,17 @@ import static xyz.hustlytasker.tenant.entity.WorkspaceStatus.ACTIVE;
 @RequiredArgsConstructor
 public class PayrollCycleResolver {
 
+    private static final String ADVISORY_LOCK_PREFIX = "payroll:cycle:";
+
     private final WorkspaceRepository workspaceRepository;
+
+    /**
+     * Key for {@code PayrollLockRepository.acquireAdvisoryLock} — one per workspace cycle. Calculate/revert bonus
+     * and confirmPayment all take it, so locking/unlocking a cycle and writing a payment never interleave.
+     */
+    public static String advisoryLockKey(String workspaceId, Cycle cycle) {
+        return ADVISORY_LOCK_PREFIX + workspaceId + ":" + cycle.year() + ":" + cycle.month();
+    }
 
     public Workspace loadActiveWorkspace(String workspaceId) {
         Workspace workspace = workspaceRepository.findById(workspaceId)

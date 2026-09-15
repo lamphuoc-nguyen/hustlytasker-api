@@ -21,13 +21,31 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(AppException.class)
     public ResponseEntity<ApiResponse<Void>> handleAppException(AppException ex) {
         ErrorCode errorCode = ex.getErrorCode();
-        log.warn("AppException: {}", errorCode.getMessage());
+        log.warn("AppException: {}", ex.getMessage());
 
+        // AF G: AppException(code, detail) nối lý do vào message; constructor một tham số cho ra đúng errorCode.getMessage() như trước.
         return ResponseEntity
                 .status(errorCode.getHttpStatus())
                 .body(ApiResponse.<Void>builder()
                         .code(errorCode.getCode())
-                        .message(errorCode.getMessage())
+                        .message(ex.getMessage())
+                        .build());
+    }
+
+    /**
+     * AF G (2026-09-14): body JSON không đọc được — sai cú pháp, hoặc kiểu không khớp DTO (vd. {@code config} là chuỗi/số thay vì
+     * object, đúng lá chắn P4-29 "Jackson từ chối scalar ở tầng bind"). Trước đây rơi xuống {@code handleGlobalException} ⇒ 500 kèm
+     * traceId cho một lỗi hoàn toàn thuộc về client. 400 + mã BAD_REQUEST chung, không lộ chi tiết parser.
+     */
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotReadable(
+            org.springframework.http.converter.HttpMessageNotReadableException ex, HttpServletRequest req) {
+        log.warn("Unreadable request body at {}: {}", req.getRequestURI(), ex.getMostSpecificCause().getMessage());
+        return ResponseEntity
+                .status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(ErrorCode.BAD_REQUEST.getCode())
+                        .message("Nội dung yêu cầu không đọc được — kiểm tra cú pháp JSON và kiểu dữ liệu của từng trường")
                         .build());
     }
 

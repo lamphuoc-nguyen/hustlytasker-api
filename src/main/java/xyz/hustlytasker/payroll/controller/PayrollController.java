@@ -42,6 +42,14 @@ public class PayrollController {
         return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getPayrollData(userId, workspaceId)));
     }
 
+    @GetMapping("/api/v1/users/me/payroll")
+    @Operation(summary = "Các khoản lương đã xác nhận chi cho CHÍNH người gọi, mọi workspace, mới nhất trước")
+    public ResponseEntity<ApiResponse<List<PayrollResponse>>> getMyPayrollHistory(
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getMyPayrollHistory(userId)));
+    }
+
     @GetMapping("/api/v1/workspaces/{workspaceId}/payroll/lock")
     @Operation(summary = "BonusActions.getPayrollLockStatus — trạng thái khoá sổ của cycle hiện tại")
     public ResponseEntity<ApiResponse<PayrollLockStatusResponse>> getPayrollLockStatus(
@@ -64,7 +72,7 @@ public class PayrollController {
     }
 
     @DeleteMapping("/api/v1/workspaces/{workspaceId}/payroll/bonus")
-    @Operation(summary = "Cluster 5 msg#48-54: hoàn tác bonus, đồng thời MỞ khoá sổ (xoá PayrollLock)")
+    @Operation(summary = "Cluster 5 msg#48-54: hoàn tác bonus, đồng thời MỞ khoá sổ (xoá PayrollLock) — bị chặn khi cycle còn payment")
     public ResponseEntity<ApiResponse<Void>> revertMonthlyBonus(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId
@@ -77,7 +85,7 @@ public class PayrollController {
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/payroll/payments")
-    @Operation(summary = "Cluster 3 msg#30-40: xác nhận đã chi cho một editor trong cycle hiện tại")
+    @Operation(summary = "Cluster 3 msg#30-40: xác nhận đã chi cho một editor trong cycle hiện tại — chỉ khi cycle đã khoá, bonus phải khớp số đã tính")
     public ResponseEntity<ApiResponse<PayrollResponse>> confirmPayment(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -90,7 +98,7 @@ public class PayrollController {
     }
 
     @DeleteMapping("/api/v1/workspaces/{workspaceId}/payroll/payments/{targetUserId}")
-    @Operation(summary = "Cluster 4 msg#41-47: hoàn tác một payment đã xác nhận (hard delete)")
+    @Operation(summary = "Cluster 4 msg#41-47: hoàn tác một payment đã xác nhận (hard delete) — khoá hay chưa đều được")
     public ResponseEntity<ApiResponse<Void>> revertPayment(
             @PathVariable String workspaceId,
             @PathVariable String targetUserId,
