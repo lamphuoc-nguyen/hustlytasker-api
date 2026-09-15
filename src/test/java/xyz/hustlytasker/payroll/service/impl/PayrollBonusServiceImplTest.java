@@ -22,6 +22,7 @@ import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -67,6 +68,7 @@ class PayrollBonusServiceImplTest {
     @Mock private MonthlyBonusRepository monthlyBonusRepository;
     @Mock private PayrollLockRepository payrollLockRepository;
     @Mock private AuditLogService auditLogService;
+    @Mock private PayrollRepository payrollRepository;
 
     private PayrollBonusServiceImpl service;
     private Workspace workspace;
@@ -81,7 +83,8 @@ class PayrollBonusServiceImplTest {
                 // F17 E: gate gói — mock no-op
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                 // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
-                org.mockito.Mockito.mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class));
+                org.mockito.Mockito.mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class),
+                payrollRepository);
 
         workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();
@@ -289,6 +292,45 @@ class PayrollBonusServiceImplTest {
         verify(monthlyBonusRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
         verify(monthlyRankRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
         verify(payrollLockRepository).deleteByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
+    }
+
+    // Payments recorded in an open cycle predate "lock, then pay" — locking over them would leave PAID rows whose
+    // bonus disagrees with the one about to be calculated. Refused before the advisory lock or any write.
+    @Test
+    void calculate_paymentsAlreadyRecorded_throwsPayrollHasPaymentsBeforeAnyWrite() {
+        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID)).thenReturn(Optional.empty());
+        when(payrollRepository.existsByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(true);
+
+        AppException ex = assertThrows(AppException.class, () -> service.calculate(ADMIN_ID, WORKSPACE_ID));
+        assertEquals(ErrorCode.PAYROLL_HAS_PAYMENTS, ex.getErrorCode());
+        verify(payrollLockRepository, never()).acquireAdvisoryLock(anyString());
+        verify(monthlyRankRepository, never()).save(any());
+        verify(payrollLockRepository, never()).save(any());
+    }
+
+    // Unlocking under recorded payments would delete the bonus those rows paid out — revert them first.
+    @Test
+    void revert_paymentsExist_throwsPayrollHasPaymentsAndDeletesNothing() {
+        when(payrollRepository.existsByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(true);
+
+        AppException ex = assertThrows(AppException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID));
+        assertEquals(ErrorCode.PAYROLL_HAS_PAYMENTS, ex.getErrorCode());
+        verify(monthlyBonusRepository, never()).deleteByWorkspaceIdAndMonthAndYear(anyString(), anyInt(), anyInt());
+        verify(monthlyRankRepository, never()).deleteByWorkspaceIdAndMonthAndYear(anyString(), anyInt(), anyInt());
+        verify(payrollLockRepository, never()).deleteByMonthAndYearAndWorkspaceId(anyInt(), anyInt(), anyString());
+        verifyNoInteractions(auditLogService);
+    }
+
+    // The payments check runs under the same per-cycle advisory lock confirmPayment takes, so no payment can land
+    // between the check and the unlock.
+    @Test
+    void revert_takesCycleAdvisoryLockBeforeCheckingPayments() {
+        service.revert(ADMIN_ID, WORKSPACE_ID);
+
+        InOrder inOrder = inOrder(payrollLockRepository, payrollRepository);
+        inOrder.verify(payrollLockRepository).acquireAdvisoryLock("payroll:cycle:" + WORKSPACE_ID + ":2026:8");
+        inOrder.verify(payrollRepository).existsByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
+        inOrder.verify(payrollLockRepository).deleteByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
     }
 
     // getLockStatus — no PayrollLock row for the cycle yet -> "unlocked" default shape, not an error.

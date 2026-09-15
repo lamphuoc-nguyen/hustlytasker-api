@@ -3,6 +3,7 @@ package xyz.hustlytasker.auth.service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -616,20 +617,6 @@ class AuthServiceTest {
     }
 
     @Test
-    void impersonate_rejectsTargetThatIsAnotherSystemAdmin() {
-        // AF E1 (AF-14, D-AF-18) — đúng hệ cũ impersonation-actions.ts:98.
-        User otherAdmin = User.builder().id("admin-2").role(UserRole.ADMIN).sessionVersion(1).build();
-        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
-        when(userService.findById("admin-2")).thenReturn(Optional.of(otherAdmin));
-
-        AppException exception = assertThrows(AppException.class, () ->
-                authService.impersonate("admin-2", ADMIN_ID, "127.0.0.1"));
-
-        assertEquals(ErrorCode.IMPERSONATE_TARGET_INVALID, exception.getErrorCode());
-        verify(sessionRepository, never()).save(any(Session.class));
-    }
-
-    @Test
     void impersonate_rejectsTargetInsideTheLockoutWindow() {
         // Vế khoá THỨ HAI, độc lập với role: `lockedUntil` do sai mật khẩu nhiều lần. Thiếu vế này
         // thì admin cấp được token cho một tài khoản mà chính chủ đang không đăng nhập được.
@@ -657,6 +644,89 @@ class AuthServiceTest {
         AuthResponse response = authService.impersonate(testUser.getId(), ADMIN_ID, "127.0.0.1");
 
         assertEquals("imp-access-token", response.getAccessToken());
+    }
+
+    @Test
+    void impersonate_rejectsAnotherSystemAdmin() {
+        User otherAdmin = User.builder().id("admin-2").role(UserRole.ADMIN).sessionVersion(1).build();
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById("admin-2")).thenReturn(Optional.of(otherAdmin));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.impersonate("admin-2", ADMIN_ID, "127.0.0.1"));
+
+        assertEquals(ErrorCode.IMPERSONATE_TARGET_ADMIN, exception.getErrorCode());
+        verify(sessionRepository, never()).save(any(Session.class));
+        verify(authAuditPort, never()).record(any(), any(), any(), eq("IMPERSONATE_START"), any(), any());
+    }
+
+    @Test
+    void impersonate_recordsTheImpersonatorOnTheSession_soRefreshCanKeepIt() {
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateAccessToken(any(), any(), any(), isNull(), eq(ADMIN_ID))).thenReturn("imp-access-token");
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
+        when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
+
+        authService.impersonate(testUser.getId(), ADMIN_ID, "127.0.0.1");
+
+        ArgumentCaptor<Session> saved = ArgumentCaptor.forClass(Session.class);
+        verify(sessionRepository).save(saved.capture());
+        assertEquals(testUser.getId(), saved.getValue().getUserId());
+        assertEquals(ADMIN_ID, saved.getValue().getImpersonatorId());
+    }
+
+    /**
+     * Before V26 refresh issued a plain token: the first rotation (every 15 minutes) silently turned the
+     * impersonation into the target's own session — no claim, revert refused, the H22 block gone.
+     */
+    @Test
+    void refresh_ofAnImpersonationSession_keepsTheImpersonatorOnTheNewSessionAndToken() {
+        Session session = activeSession("imp-session", "hash_A");
+        session.setImpersonatorId(ADMIN_ID);
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A"))
+                .thenReturn(Optional.of(session));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("raw_refresh_B");
+        when(jwtUtil.hashToken("raw_refresh_B")).thenReturn("hash_B");
+        when(jwtUtil.generateAccessToken(eq(testUser.getId()), any(), any(), isNull(), eq(ADMIN_ID)))
+                .thenReturn("imp_access_B");
+        when(jwtUtil.getAccessTokenExpirationMs()).thenReturn(900000L);
+        when(jwtUtil.getRefreshTokenExpirationMs()).thenReturn(604800000L);
+
+        AuthResponse response = authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla");
+
+        assertEquals("imp_access_B", response.getAccessToken());
+        assertNotNull(session.getRevokedAt());
+        ArgumentCaptor<Session> saved = ArgumentCaptor.forClass(Session.class);
+        verify(sessionRepository, times(2)).save(saved.capture());
+        Session rotated = saved.getAllValues().get(1);
+        assertEquals("hash_B", rotated.getRefreshTokenHash());
+        assertEquals(ADMIN_ID, rotated.getImpersonatorId());
+        verify(jwtUtil, never()).generateAccessToken(any(), any(), any());
+    }
+
+    @Test
+    void refresh_ofAnImpersonationSession_isRefusedOnceTheImpersonatorIsNoLongerAdmin() {
+        Session session = activeSession("imp-session", "hash_A");
+        session.setImpersonatorId(ADMIN_ID);
+        User demoted = User.builder().id(ADMIN_ID).role(UserRole.USER).sessionVersion(1).build();
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A"))
+                .thenReturn(Optional.of(session));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(demoted));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        assertNotNull(session.getRevokedAt());
+        verify(jwtUtil, never()).generateRandomRefreshToken();
     }
 
     // ---------------------------------------------------------------------------------

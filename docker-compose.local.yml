@@ -42,6 +42,11 @@ services:
       - .env
     environment:
       SPRING_PROFILES_ACTIVE: local
+      # .env mang giá trị prod (https://hustlytasker.xyz) — đè lại để frontend local gọi được API
+      # (không có dòng này thì preflight CORS từ localhost:3000 ăn 403 "Invalid CORS request").
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173
+      APP_BASE_URL: http://localhost:3000
+      REVIEW_CLIENT_PORTAL_BASE_URL: http://localhost:3000
       POSTGRES_DB: hustlytasker
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -56,6 +61,23 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  # URL HTTPS công khai cho webhook gọi vào API local — hiện là Mux (F06 E1). Khi REVIEW_MOCK=false mà thiếu cái này, webhook
+  # không bao giờ tới localhost và video nằm "Processing" tới lượt janitor F3 (15 phút + nhịp 10 phút).
+  # Opt-in qua profile, `up` thường KHÔNG chạy nó:
+  #   docker compose -f docker-compose.local.yml --profile tunnel up -d tunnel
+  # Quick tunnel = không cần tài khoản Cloudflare, nhưng URL ĐỔI mỗi lần container khởi động lại. Lấy URL bằng
+  #   docker logs hustlytasker-local-tunnel
+  # rồi dán <url>/api/v1/webhooks/mux vào Mux dashboard (Settings → Webhooks).
+  # ⚠️ Trong lúc chạy, TOÀN BỘ API local ra internet qua URL đó, không riêng path webhook. Tắt khi không cần:
+  #   docker compose -f docker-compose.local.yml --profile tunnel stop tunnel
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: hustlytasker-local-tunnel
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate --url http://api:8080
+    depends_on:
+      - api
 
 volumes:
   hustlytasker_local_pgdata:

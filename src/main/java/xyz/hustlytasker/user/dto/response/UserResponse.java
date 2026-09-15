@@ -43,6 +43,18 @@ public class UserResponse {
     private String paymentAccountNum;
     private String paymentQrUrl;
 
+    // Set only by GET /me during an impersonation session: the system admin really behind it, so the UI
+    // can show who is "viewing as" this user and offer the way back. fromEntity() never fills it.
+    private ImpersonatorInfo impersonator;
+
+    @Data
+    @Builder
+    public static class ImpersonatorInfo {
+        private String id;
+        private String username;
+        private String displayName;
+    }
+
     public static UserResponse fromEntity(User user) {
         return UserResponse.builder()
                 .id(user.getId())

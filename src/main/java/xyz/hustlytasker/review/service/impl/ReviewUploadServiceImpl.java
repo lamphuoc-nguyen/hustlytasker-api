@@ -783,6 +783,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .reviewState(version.getReviewState())
                 .errorMessage(version.getErrorMessage())
                 .createdAt(asset.getCreatedAt())
+                .statusId(asset.getStatusId())
+                .rowVersion(asset.getRowVersion())
                 .build();
     }
 

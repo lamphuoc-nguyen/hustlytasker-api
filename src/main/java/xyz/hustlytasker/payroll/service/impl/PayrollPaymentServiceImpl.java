@@ -8,7 +8,9 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
+import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.Payroll;
+import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
@@ -22,10 +24,19 @@ import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
 
-/** Cluster 3 (msg#30-40, confirm) + Cluster 4 (msg#41-47, revert). */
+/**
+ * Cluster 3 (msg#30-40, confirm) + Cluster 4 (msg#41-47, revert).
+ *
+ * <p><b>Divergence from the diagram (2026-09-14):</b> msg#36/#44 blocked BOTH writes while the cycle was locked,
+ * but bonuses only exist in a locked cycle and unlocking deletes them — a calculated bonus could never be paid.
+ * The rule is now "lock the cycle, then pay": confirm requires the cycle LOCKED and the bonus to equal the
+ * calculated {@code MonthlyBonus} (that check, not the lock, is what stops an inflated bonus); revert is allowed
+ * in either state; {@code PayrollBonusServiceImpl} refuses to recalculate or unlock while payments exist.
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -40,6 +51,7 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
     private final EntitlementsService entitlementsService;
     private final ProfileAccessService profileAccessService;
     private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final MonthlyBonusRepository monthlyBonusRepository;
 
     @Override
     @Transactional
@@ -58,10 +70,14 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
         entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
-        // msg#36 — "phải unlock qua Hoàn tác bonus trước".
-        requireCycleNotLocked(cycle, workspaceId);
+        // Same advisory lock as calculate/revert bonus: the lock state and the bonus read below can't change under
+        // this write (e.g. a bonus revert unlocking the cycle mid-payment).
+        payrollLockRepository.acquireAdvisoryLock(PayrollCycleResolver.advisoryLockKey(workspaceId, cycle));
+        // Payments are recorded against the cycle's final figures, so bonuses must be calculated (cycle locked)
+        // first. Replaces msg#36's "must be unlocked", which made a calculated bonus unpayable.
+        requireCycleLocked(cycle, workspaceId);
 
-        // msg#37 — D4: the only cross-field money validation in the whole feature.
+        // msg#37 — D4 cross-field money check (the bonus amount itself is checked against MonthlyBonus below).
         if (request.getTotalAmount().compareTo(request.getBaseSalary().add(request.getBonus())) != 0) {
             throw new AppException(ErrorCode.PAYROLL_AMOUNT_INVALID);
         }
@@ -69,6 +85,16 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
         // AF B2 (OPEN_ITEMS N46 (3)): người nhận phải là thành viên workspace — trước bản vá một userId bất kỳ ghi được dòng PAID.
         if (!workspaceMemberRepository.existsByUserIdAndWorkspaceId(request.getUserId(), workspaceId)) {
             throw new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND);
+        }
+
+        // The bonus isn't the caller's to choose: exactly this cycle's calculated MonthlyBonus, or 0 for an editor
+        // outside the top-N. compareTo, not equals — "20.00" and "20" are the same amount.
+        BigDecimal calculatedBonus = monthlyBonusRepository
+                .findByUserIdAndWorkspaceIdAndMonthAndYear(request.getUserId(), workspaceId, cycle.month(), cycle.year())
+                .map(MonthlyBonus::getBonusAmount)
+                .orElse(BigDecimal.ZERO);
+        if (request.getBonus().compareTo(calculatedBonus) != 0) {
+            throw new AppException(ErrorCode.PAYROLL_BONUS_MISMATCH);
         }
 
         // msg#38 — upsert by unique key (userId, month, year, workspaceId).
@@ -121,8 +147,8 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
         entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
         PayrollCycleResolver.Cycle cycle = payrollCycleResolver.resolveCycle(workspace);
 
-        // msg#44 — "chống gian lận inflate bonus".
-        requireCycleNotLocked(cycle, workspaceId);
+        // msg#44's lock check is gone: revert is a correction, allowed locked or not. Inflating a bonus through
+        // revert + re-confirm is blocked by confirm's MonthlyBonus check instead.
 
         // msg#45
         Payroll payroll = payrollRepository
@@ -144,11 +170,12 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
                 "payroll.payment_reverted", "Payroll", payrollId);
     }
 
-    private void requireCycleNotLocked(PayrollCycleResolver.Cycle cycle, String workspaceId) {
-        payrollLockRepository.findByMonthAndYearAndWorkspaceId(cycle.month(), cycle.year(), workspaceId)
-                .filter(lock -> Boolean.TRUE.equals(lock.getIsLocked()))
-                .ifPresent(lock -> {
-                    throw new AppException(ErrorCode.PAYROLL_CYCLE_LOCKED);
-                });
+    private void requireCycleLocked(PayrollCycleResolver.Cycle cycle, String workspaceId) {
+        boolean locked = payrollLockRepository.findByMonthAndYearAndWorkspaceId(cycle.month(), cycle.year(), workspaceId)
+                .map(lock -> Boolean.TRUE.equals(lock.getIsLocked()))
+                .orElse(false);
+        if (!locked) {
+            throw new AppException(ErrorCode.PAYROLL_CYCLE_NOT_LOCKED);
+        }
     }
 }
