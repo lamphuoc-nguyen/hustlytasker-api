@@ -49,6 +49,11 @@ public class Session {
     @Column(name = "\"revokedAt\"")
     private LocalDateTime revokedAt;
 
+    // The system admin this session was issued to while impersonating `userId`; null for ordinary
+    // sessions. Refresh copies it onto the rotated session and back into the access token (V26).
+    @Column(name = "\"impersonatorId\"", columnDefinition = "text")
+    private String impersonatorId;
+
     public boolean isExpired() {
         return expiresAt != null && expiresAt.isBefore(LocalDateTime.now());
     }

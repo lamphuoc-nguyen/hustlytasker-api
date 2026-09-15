@@ -76,7 +76,13 @@ public record PortalSnapshotResponse(
     public record PortalBrand(
             Integer id,
             String name,
-            Integer parentId
+            Integer parentId,
+            /**
+             * CRM "Receive requests" switch ({@code Client.acceptsRequests}). Lets the portal disable "New
+             * request" up front instead of failing on send — {@code ClientTaskRequestService#submit} still
+             * enforces it (the root being off blocks every brand under it).
+             */
+            boolean acceptsRequests
     ) {
     }
 

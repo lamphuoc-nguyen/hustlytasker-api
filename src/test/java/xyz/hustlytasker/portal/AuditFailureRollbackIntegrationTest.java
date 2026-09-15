@@ -226,6 +226,10 @@ class AuditFailureRollbackIntegrationTest {
     @Test
     void payrollPaymentConfirm_whenTheAuditWriteThrows_theBusinessWriteStillCommits() {
         Fixture f = newFixture();
+        // Payments are only recordable in a locked cycle.
+        payrollLockRepository.save(PayrollLock.builder()
+                .month(8).year(2026).workspaceId(f.workspaceId()).profileId(f.profileId())
+                .isLocked(true).lockedBy(f.adminId()).lockedAt(LocalDateTime.now()).build());
         makeAuditWriteFail();
 
         ConfirmPaymentRequest request = ConfirmPaymentRequest.builder()
