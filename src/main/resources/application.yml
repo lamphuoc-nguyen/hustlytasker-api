@@ -259,6 +259,17 @@ app:
       # nên con số này thuần tuý là chính sách lưu trữ pháp y, không logic nào phụ thuộc nó. Đọc lại
       # khi N15 được nối dây.
       login-attempt-retention-days: ${AUTH_CLEANUP_LOGIN_ATTEMPT_DAYS:90}
+  # --- BG4 · AuditLog retention theo gói (2026-09-15, Q-BG-3 = a) ---
+  # CẢNH BÁO INDENT: `audit:` là con của `app:` (2 space), NGANG HÀNG với `auth:`/`portal:`.
+  audit:
+    retention:
+      # DRY_RUN (mặc định): cron 03:40 UTC chỉ ĐẾM và log số hàng AuditLog quá cửa sổ gói (Plan.retentionDays
+      # 30/90/365) của mỗi profile có gói hiệu lực. EXECUTE: xoá thật, mỗi profile một transaction. Bật EXECUTE
+      # bằng env sau vài lượt log số thật — không hoàn tác được. Hàng không thuộc profile nào và profile không
+      # có gói: không đụng. Khác H16 (hằng trong code) vì không chạm Mux/R2. Xem BG_PRICING_TABLE_CHECKLIST §2.2.
+      mode: ${AUDIT_RETENTION_MODE:DRY_RUN}
+      # Sàn cửa sổ (D-BG-6): không profile nào bị xoá nhật ký sớm hơn ngần này ngày dù Plan.retentionDays nhỏ hơn.
+      min-days: ${AUDIT_RETENTION_MIN_DAYS:30}
   # --- F09 · Client portal (H7) ---
   # CẢNH BÁO INDENT: `portal:` là con của `app:` (2 space), NGANG HÀNG với `review:`/`notification:`/`auth:`.
   portal:

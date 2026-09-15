@@ -43,6 +43,11 @@ public interface PlanSubscriptionRepository extends JpaRepository<PlanSubscripti
 
     // ---- Sweep / cron (Giai đoạn D) — toàn hệ thống, có chủ ý ------------------------------------
 
+    /** BG4 (D-BG-5) — nạp các thuê bao mà {@code findAllForRetentionSweep} trỏ tới, một câu thay vì N. */
+    @CrossProfileQuery("Sweep retention theo gói: id lấy từ bảng thành viên pool (đã quét toàn hệ thống, có lý do ở đó).")
+    @Query("select s from PlanSubscription s where s.id in :ids")
+    List<PlanSubscription> findAllByIdIn(@Param("ids") Collection<String> ids);
+
     @CrossProfileQuery("Cron hết hạn dùng thử quét TOÀN HỆ THỐNG theo (status, trialEndsAt) — không có "
             + "profile nào là chủ của một lượt quét; kết quả chỉ được dùng để chuyển trạng thái, không trả ra API.")
     List<PlanSubscription> findByStatusAndTrialEndsAtBefore(SubscriptionStatus status, LocalDateTime before,

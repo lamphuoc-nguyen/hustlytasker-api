@@ -80,7 +80,8 @@ public final class EntitlementsCalculator {
             return new Entitlements(profileId, true, sub.getId(), sub.getOwnerProfileId(), plan.getCode(),
                     EntitlementStatus.ACTIVE, inTrial, false, enforced, enforcementStart, features,
                     seatLimit, storageLimit, plan.getInvoicesPerMonth(), plan.getPortalClients(),
-                    plan.getProfilesIncluded(), effectiveEnd, daysLeft(now, effectiveEnd), null);
+                    plan.getProfilesIncluded(), effectiveEnd, daysLeft(now, effectiveEnd), null,
+                    plan.getVideoQuality(), plan.getRetentionDays());
         }
 
         LocalDateTime lastEnd = latest(sub.getTrialEndsAt(), sub.getCurrentPeriodEnd(), sub.getOverrideUntil());
@@ -93,7 +94,7 @@ public final class EntitlementsCalculator {
             return new Entitlements(profileId, true, sub.getId(), sub.getOwnerProfileId(), plan.getCode(),
                     EntitlementStatus.GRACE, false, true, enforced, enforcementStart, features,
                     seatLimit, storageLimit, plan.getInvoicesPerMonth(), plan.getPortalClients(),
-                    plan.getProfilesIncluded(), lastEnd, 0, graceEnd);
+                    plan.getProfilesIncluded(), lastEnd, 0, graceEnd, plan.getVideoQuality(), plan.getRetentionDays());
         }
         return locked(profileId, true, sub.getId(), sub.getOwnerProfileId(), enforced, enforcementStart);
     }
@@ -101,7 +102,7 @@ public final class EntitlementsCalculator {
     private static Entitlements locked(String profileId, boolean hasSub, String subId, String ownerProfileId,
                                        boolean enforced, LocalDateTime enforcementStart) {
         return new Entitlements(profileId, hasSub, subId, ownerProfileId, null, EntitlementStatus.LOCKED, false, true,
-                enforced, enforcementStart, Set.of(), 0, 0L, 0, 0, 0, null, null, null);
+                enforced, enforcementStart, Set.of(), 0, 0L, 0, 0, 0, null, null, null, null, null);
     }
 
     static LocalDateTime parseEnforcementStart(String raw) {

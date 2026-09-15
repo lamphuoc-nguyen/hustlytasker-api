@@ -93,6 +93,8 @@ public interface ReviewTrashPurgeService {
                        int externalCleanupFailures,
                        long sharedR2Kept,
                        long sharedMuxKept,
-                       int skippedRaced) {
+                       int skippedRaced,
+                       /** BG4 — số ứng viên theo từng cửa sổ (ngày → số hàng); cửa sổ mặc định luôn có mặt, kể cả 0. */
+                       java.util.Map<Integer, Integer> candidatesByWindowDays) {
     }
 }

@@ -659,6 +659,13 @@ public class RateLimitService {
                 FINANCE_PDF_GENERATE_LIMIT, Duration.ofSeconds(FINANCE_PDF_GENERATE_WINDOW_SECONDS));
     }
 
+    // BG5 (2026-09-15, D-BG-9) — xuất XLSX backup task theo tháng: đọc cả bảng Task của workspace + dựng file trong RAM,
+    // nặng cỡ render PDF nên cùng con số/cửa sổ với isFinancePdfGenerateAllowed, key theo userId (admin đã xác thực).
+    public boolean isTaskExportAllowed(String userId) {
+        return checkRateLimit("ratelimit:payroll:task-export:" + userId,
+                FINANCE_PDF_GENERATE_LIMIT, Duration.ofSeconds(FINANCE_PDF_GENERATE_WINDOW_SECONDS));
+    }
+
     // F15 Giai đoạn B — xem hằng số ở trên vì sao chỉ có ba stub này (không phải 11+4 method của cả
     // CrmActions/ShareLinkActions).
     public boolean isCrmClientCreateAllowed(String userId) {

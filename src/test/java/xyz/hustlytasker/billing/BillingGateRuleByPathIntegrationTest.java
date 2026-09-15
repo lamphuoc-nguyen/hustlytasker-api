@@ -44,6 +44,7 @@ import xyz.hustlytasker.finance.repository.InvoiceRepository;
 import xyz.hustlytasker.finance.service.InvoiceService;
 import xyz.hustlytasker.finance.service.PaymentService;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
+import xyz.hustlytasker.payroll.export.MonthlyTaskExportService;
 import xyz.hustlytasker.analytics.service.AnalyticsService;
 import xyz.hustlytasker.analytics.service.LeaderboardService;
 import xyz.hustlytasker.availability.dto.request.BatchScheduleExceptionRequest;
@@ -156,6 +157,7 @@ import xyz.hustlytasker.tenant.service.ProfileAccessService;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.List;
 import org.springframework.data.domain.PageRequest;
 import java.util.Map;
@@ -220,6 +222,7 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired InvoiceService invoiceService;
     @Autowired PaymentService paymentService;
     @Autowired PayrollBonusService payrollBonusService;
+    @Autowired MonthlyTaskExportService monthlyTaskExportService;
     @Autowired ClientRequestActionsService clientRequestActionsService;
     @Autowired AnalyticsCallerGuard analyticsCallerGuard;
     @Autowired ProfileService profileService;
@@ -561,6 +564,9 @@ class BillingGateRuleByPathIntegrationTest {
                 sharesService.createShareLink(o, CreateShareLinkRequest.builder().workspaceId(t.ws())
                         .assetIds(List.of(UUID.randomUUID().toString())).password("passphrase-1").build()));
         assertNotBilling("payroll.calculate × PAYROLL_FULL", () -> payrollBonusService.calculate(o, t.ws()));
+        // BG5 (2026-09-15): xuất XLSX là tính năng Agency+ — Studio nhận 1272 (N44 (4) bớt PAYROLL_EXPORT).
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "payroll.exportMonthlyTasks × PAYROLL_EXPORT", () ->
+                monthlyTaskExportService.exportMonthlyTasks(o, t.ws(), YearMonth.of(2026, 9)));
     }
 
     // =====================================================================================================

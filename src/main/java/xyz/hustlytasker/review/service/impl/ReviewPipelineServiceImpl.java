@@ -20,6 +20,7 @@ import xyz.hustlytasker.webhook.entity.WebhookEvent;
 import xyz.hustlytasker.review.event.MuxWebhookReceivedEvent;
 import xyz.hustlytasker.review.media.MuxAssetInfo;
 import xyz.hustlytasker.review.media.MuxAssetPayloadReader;
+import xyz.hustlytasker.review.media.MuxEncodeProfile;
 import xyz.hustlytasker.review.media.MuxInputCodecs;
 import xyz.hustlytasker.review.media.MuxService;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
@@ -27,6 +28,9 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.service.ReviewPipelineService;
 import xyz.hustlytasker.review.storage.R2Storage;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
@@ -63,6 +67,9 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
     private final NotificationRepository notificationRepository;
     private final R2Storage r2Storage;
     private final MuxService muxService;
+    /** BG3: gói hiệu lực của profile sở hữu workspace quyết định nút chi phí Mux (D-BG-1). */
+    private final WorkspaceRepository workspaceRepository;
+    private final EntitlementsService entitlementsService;
     private final ApplicationEventPublisher eventPublisher;
     // Bean auto-config của Spring Boot 4.1 là Jackson 3 (tools.jackson.databind.ObjectMapper), KHÔNG
     // phải com.fasterxml Jackson 2 — cả hai jar cùng nằm trên classpath (jjwt-jackson kéo bản 2 vào),
@@ -129,9 +136,10 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // #35-36: đưa Mux một URL và để nó tự kéo. Byte không đi qua VPS ở bước này cũng vậy.
         Duration ttl = Duration.ofHours(properties.getR2().getIngestUrlTtlHours());
         String inputUrl = r2Storage.presignGetObject(version.getR2Key(), ttl);
+        MuxEncodeProfile encodeProfile = encodeProfileFor(version);
         String muxAssetId;
         try {
-            muxAssetId = muxService.createAssetFromUrl(inputUrl, versionId);
+            muxAssetId = muxService.createAssetFromUrl(inputUrl, versionId, encodeProfile);
         } catch (RuntimeException e) {
             // KHÔNG đánh FAILED ở đây: lỗi mạng/5xx tạm thời của Mux đáng được thử lại, và sự kiện
             // bền của Modulith sẽ tự thử lại. Đánh FAILED là chốt cửa vĩnh viễn (retry = version mới).
@@ -145,6 +153,24 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         if (versionRepository.attachMuxAsset(versionId, muxAssetId) == 0) {
             log.warn("F06: không gắn được muxAssetId={} vào versionId={} — trạng thái đã đổi", muxAssetId, versionId);
         }
+    }
+
+    /**
+     * BG3 (D-BG-1): profile encode theo gói HIỆU LỰC (H24: gói giữ lại sau hạ gói) của profile sở hữu workspace — và
+     * KHÔNG nhìn {@code enforced}: đây là cần gạt chi phí của ta, không phải khoá đối với khách. Không có workspace /
+     * profile / gói ⇒ {@link MuxEncodeProfile#DEFAULT} = hành vi trước BG3 (BG-2), không đổi hoá đơn Mux của ai.
+     */
+    private MuxEncodeProfile encodeProfileFor(ReviewVersion version) {
+        String profileId = workspaceRepository.findById(version.getWorkspaceId())
+                .map(Workspace::getProfileId)
+                .orElse(null);
+        if (profileId == null) {
+            return MuxEncodeProfile.DEFAULT;
+        }
+        MuxEncodeProfile profile = MuxEncodeProfile.forPlanQuality(
+                entitlementsService.getEntitlements(profileId).videoQuality());
+        log.debug("BG3: versionId={} workspaceId={} ⇒ Mux {}", version.getId(), version.getWorkspaceId(), profile);
+        return profile;
     }
 
     // ================================================================================ E3

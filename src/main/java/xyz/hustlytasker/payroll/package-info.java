@@ -48,6 +48,12 @@
                 "tenant::event",
                 "user::entity",
                 "user::repository",
+                // BG5 (2026-09-15) — xuất XLSX backup task theo tháng cần "Client Path" (cha --> con) và tên Project,
+                // đúng 15 cột hệ cũ. `client` không phụ thuộc ai, `crm` không phụ thuộc `payroll` ⇒ không vòng.
+                "client::entity",
+                "client::repository",
+                "crm::entity",
+                "crm::repository",
                 "portal::audit",
                 // P4 Giai đoạn C — LeaderboardErrorLogQueryAdapter implements the analytics-declared port.
                 "analytics::errorlog",

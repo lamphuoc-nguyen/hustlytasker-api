@@ -233,6 +233,32 @@ class EntitlementsCalculatorTest {
         assertTrue(derive(null, null, " " + ENFORCED + " ").enforced());
     }
 
+    // ---- BG3/BG4: hai cột gói mà trước 2026-09-15 không ai đọc ------------------------------------------------
+
+    @Test
+    void activePlanExposesVideoQualityAndRetentionDays() {
+        Entitlements e = derive(paid(SubscriptionStatus.ACTIVE, NOW.plusDays(10)), agency(), ENFORCED);
+        assertEquals("HD_1080P", e.videoQuality());
+        assertEquals(90, e.retentionDays());
+    }
+
+    @Test
+    void graceStillCarriesThePlanVideoQualityAndRetention() {
+        // D-BG-1: GRACE đã trả tiền kỳ đó — chất lượng/cửa sổ vẫn theo gói, chỉ ghi bị khoá.
+        Entitlements e = derive(paid(SubscriptionStatus.ACTIVE, NOW.minusDays(5)), agency(), ENFORCED);
+        assertEquals(EntitlementStatus.GRACE, e.status());
+        assertEquals("HD_1080P", e.videoQuality());
+        assertEquals(90, e.retentionDays());
+    }
+
+    @Test
+    void noPlanLeavesVideoQualityAndRetentionNull() {
+        // BG-2 / D-BG-6: không có gói ⇒ null, người gọi tự áp mặc định (Mux basic+1080p; thùng rác 30 ngày).
+        Entitlements e = derive(null, null, NOT_YET);
+        assertNull(e.videoQuality());
+        assertNull(e.retentionDays());
+    }
+
     // ---- fixtures -----------------------------------------------------------------------------------------
 
     private static Entitlements derive(PlanSubscription sub, Plan plan, String enforcementStart) {
@@ -246,6 +272,7 @@ class EntitlementsCalculatorTest {
                 .storageBytes(1000L).trialStorageBytes(100L)
                 .trialDays(14)
                 .invoicesPerMonth(null).portalClients(null).profilesIncluded(3)
+                .videoQuality("HD_1080P").retentionDays(90)
                 .features(List.of("VELOX", "FINANCE_SUITE", "CLIENT_PORTAL"))
                 .build();
     }

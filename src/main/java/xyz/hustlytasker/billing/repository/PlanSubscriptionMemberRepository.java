@@ -1,6 +1,7 @@
 package xyz.hustlytasker.billing.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
 import xyz.hustlytasker.common.repository.CrossProfileQuery;
@@ -24,4 +25,13 @@ public interface PlanSubscriptionMemberRepository extends JpaRepository<PlanSubs
     List<PlanSubscriptionMember> findBySubscriptionIdOrderByAddedAtAsc(String subscriptionId);
 
     long deleteBySubscriptionIdAndProfileId(String subscriptionId, String profileId);
+
+    /**
+     * BG4 (D-BG-5) — sweep retention đọc MỌI thành viên pool một lượt để suy cửa sổ theo profile; bảng nhỏ (một hàng
+     * mỗi profile có gói), chạy một lần mỗi đêm, kết quả không ra API.
+     */
+    @CrossProfileQuery("Sweep retention theo gói quét TOÀN HỆ THỐNG — không có profile nào là chủ của một lượt quét; "
+            + "kết quả chỉ dùng để tính cửa sổ purge, không trả ra API.")
+    @Query("select m from PlanSubscriptionMember m")
+    List<PlanSubscriptionMember> findAllForRetentionSweep();
 }

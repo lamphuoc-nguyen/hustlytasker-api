@@ -346,6 +346,50 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id)")
     long countPurgeCandidatesHeldByHeadGuard(@Param("cutoff") LocalDateTime cutoff);
 
+    // ── BG4 (D-BG-5) · purge theo bucket cửa sổ gói ────────────────────────────────────────────────────────────────
+    //
+    // Cửa sổ phải nằm TRONG câu truy vấn (BG-4): lọc sau trong Java thì 200 hàng cũ nhất có thể toàn hàng Scale còn hạn
+    // và hàng Studio quá hạn phía sau không bao giờ tới lượt. Chủ của cửa sổ là Profile (gói gắn vào profile), đi qua
+    // Workspace.profileId — JPQL theo tên entity, `review` không import lớp nào của `billing`.
+
+    /** Ứng viên purge của các workspace thuộc {@code profileIds} (một bucket cửa sổ), cùng ba điều kiện của {@link #findPurgeCandidates}. */
+    @CrossWorkspaceQuery("Cron purge quét theo bucket gói — nhiều workspace của nhiều profile trong một câu, không có workspace nào để scope theo")
+    @Query("SELECT v FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND NOT EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds) " +
+            "ORDER BY v.deletedAt ASC")
+    List<ReviewVersion> findPurgeCandidatesForProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                       @Param("profileIds") Collection<String> profileIds, Pageable pageable);
+
+    /** Ứng viên purge của các workspace KHÔNG thuộc profile nào trong {@code profileIds} (bucket mặc định: không gói, hoặc profileId null). */
+    @CrossWorkspaceQuery("Cron purge bucket mặc định — phần bù của tập profile có gói, quét toàn hệ thống có chủ ý")
+    @Query("SELECT v FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND NOT EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND NOT EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds) " +
+            "ORDER BY v.deletedAt ASC")
+    List<ReviewVersion> findPurgeCandidatesOutsideProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                           @Param("profileIds") Collection<String> profileIds, Pageable pageable);
+
+    /** Vế head-guard của {@link #findPurgeCandidatesForProfiles} — cho dry-run nói "đã bỏ qua N bản vì là head" đúng từng bucket. */
+    @CrossWorkspaceQuery("Cron purge quét theo bucket gói — đếm toàn hệ thống trong bucket")
+    @Query("SELECT count(v) FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds)")
+    long countPurgeCandidatesHeldByHeadGuardForProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                        @Param("profileIds") Collection<String> profileIds);
+
+    /** Như trên cho bucket mặc định. */
+    @CrossWorkspaceQuery("Cron purge bucket mặc định — đếm toàn hệ thống ngoài tập profile có gói")
+    @Query("SELECT count(v) FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND NOT EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds)")
+    long countPurgeCandidatesHeldByHeadGuardOutsideProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                            @Param("profileIds") Collection<String> profileIds);
+
     // ── RV Giai đoạn H1 · purge đếm tham chiếu (RV-10) + kiểm lại dưới khoá (RV-26) ─────────────────────
 
     /** H1 — khoá hàng version trước khi kiểm lại rồi xoá. Khuôn {@code ReviewAssetRepository.findAndLockById}. */

@@ -212,6 +212,20 @@
             <artifactId>openpdf</artifactId>
             <version>2.0.3</version>
         </dependency>
+        <!-- BG5 (2026-09-15) · xuất XLSX backup task theo tháng (PAYROLL_EXPORT). Chọn fastexcel thay Apache POI vì
+             chỉ cần GHI: POI kéo xmlbeans/commons-compress/commons-io — bề mặt CVE lớn cho OWASP Dependency-Check —
+             còn fastexcel là writer streaming không dependency nặng. Reader chỉ ở test scope để đọc lại file trong test. -->
+        <dependency>
+            <groupId>org.dhatim</groupId>
+            <artifactId>fastexcel</artifactId>
+            <version>0.20.2</version>
+        </dependency>
+        <dependency>
+            <groupId>org.dhatim</groupId>
+            <artifactId>fastexcel-reader</artifactId>
+            <version>0.20.2</version>
+            <scope>test</scope>
+        </dependency>
 	</dependencies>
     <dependencyManagement>
         <dependencies>

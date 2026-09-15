@@ -25,7 +25,7 @@ public interface MuxService {
      *                    duy nhất giữa sự kiện của Mux và hàng dữ liệu của ta
      * @return muxAssetId
      */
-    String createAssetFromUrl(String inputUrl, String passthrough);
+    String createAssetFromUrl(String inputUrl, String passthrough, MuxEncodeProfile profile);
 
     /**
      * Đọc lại asset khi cần đối chiếu (janitor, hoặc webhook đến mà thiếu trường).

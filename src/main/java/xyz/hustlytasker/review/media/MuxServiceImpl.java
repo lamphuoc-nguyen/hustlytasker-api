@@ -1,6 +1,7 @@
 package xyz.hustlytasker.review.media;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -29,14 +30,23 @@ public class MuxServiceImpl implements MuxService {
 
     private final RestClient restClient;
 
+    @Autowired
     public MuxServiceImpl(ReviewProperties properties) {
+        this(properties, RestClient.builder());
+    }
+
+    /**
+     * BG3 (BG-3): nhận {@code RestClient.Builder} để test bind được {@code MockRestServiceServer} và khẳng định BODY gửi
+     * Mux — bài học Paddle 2026-09-10: stub xanh không chứng minh được thứ đi ra ngoài dây. Prod đi qua constructor trên.
+     */
+    MuxServiceImpl(ReviewProperties properties, RestClient.Builder restClientBuilder) {
         ReviewProperties.Mux mux = properties.getMux();
         requireConfigured("MUX_TOKEN_ID", mux.getTokenId());
         requireConfigured("MUX_TOKEN_SECRET", mux.getTokenSecret());
 
         String basic = Base64.getEncoder().encodeToString(
                 (mux.getTokenId() + ":" + mux.getTokenSecret()).getBytes(StandardCharsets.UTF_8));
-        this.restClient = RestClient.builder()
+        this.restClient = restClientBuilder
                 .baseUrl(MUX_API_BASE_URL)
                 .defaultHeader("Authorization", "Basic " + basic)
                 .build();
@@ -52,17 +62,21 @@ public class MuxServiceImpl implements MuxService {
     }
 
     @Override
-    public String createAssetFromUrl(String inputUrl, String passthrough) {
+    public String createAssetFromUrl(String inputUrl, String passthrough, MuxEncodeProfile profile) {
         // playback_policies=["signed"]: KHÔNG đổi thành "public". Với public, bất kỳ ai có được
         // playbackId (nó nằm trong mọi URL video) đều xem/tải thoải mái, và ta mất hoàn toàn khả năng
         // kiểm soát ai xem được gì — kể cả sau khi thu hồi link chia sẻ.
         //
         // Tên trường: API hiện tại của Mux dùng "inputs"/"playback_policies" (số nhiều). Bản Next.js
         // cũ dùng "input"/"playback_policy" (số ít, đã deprecated) — đừng chép ngược lại từ diagram.
+        //
+        // BG3 (2026-09-15): hai nút chi phí đi theo gói — xem MuxEncodeProfile. max_resolution_tier LUÔN gửi tường minh,
+        // kể cả 1080p, để hoá đơn không đổi theo mặc định ngầm của Mux.
         Map<String, Object> body = Map.of(
                 "inputs", List.of(Map.of("url", inputUrl)),
                 "playback_policies", List.of("signed"),
-                "video_quality", "basic",
+                "video_quality", profile.videoQuality(),
+                "max_resolution_tier", profile.maxResolutionTier(),
                 "passthrough", passthrough);
 
         Map<?, ?> response = restClient.post()

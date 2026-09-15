@@ -994,7 +994,13 @@ public enum ErrorCode {
     // D-AF-34: trần 15 mẫu giá mỗi workspace của hệ cũ, giữ bằng advisory lock theo workspace.
     PRICE_TEMPLATE_LIMIT_REACHED(1353, "Mỗi workspace tối đa 15 mẫu giá", HttpStatus.BAD_REQUEST),
     // D-AF-33: per_minute/tiered_duration cần độ dài video > 0 — hệ cũ trả tier đầu/0 im lặng khi Dropbox không trả độ dài.
-    PRICING_QUOTE_DURATION_REQUIRED(1354, "Bảng giá này cần độ dài video (durationSeconds > 0) để tính", HttpStatus.BAD_REQUEST);
+    PRICING_QUOTE_DURATION_REQUIRED(1354, "Bảng giá này cần độ dài video (durationSeconds > 0) để tính", HttpStatus.BAD_REQUEST),
+
+    // ---- BG5 · xuất XLSX backup task theo tháng (2026-09-15, BG_PRICING_TABLE_CHECKLIST §2.3) ----------------------
+    // D-BG-10: thiếu ?month và tên workspace không có "M/YYYY" — hệ cũ trả 400 chữ thường, đây là mã riêng để FE nhắc nhập tháng.
+    EXPORT_MONTH_UNRESOLVED(1359, "Không xác định được tháng cần xuất — truyền ?month=YYYY-MM", HttpStatus.BAD_REQUEST),
+    // D-BG-13: file dựng trong bộ nhớ; trần mềm 20 000 hàng để không OOM VPS 2GB (Neon: 1311 task toàn hệ thống).
+    EXPORT_TOO_LARGE(1360, "Workspace có quá nhiều task để xuất một lần (tối đa 20 000)", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;
