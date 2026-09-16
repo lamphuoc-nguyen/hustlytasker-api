@@ -1,22 +1,56 @@
 version: 2
 updates:
+  # -----------------------------------------------------------
+  # Maven dependencies (pom.xml) - bổ trợ cho OWASP Dependency-Check
+  # -----------------------------------------------------------
   - package-ecosystem: "maven"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
     open-pull-requests-limit: 10
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+      - "maven"
     groups:
+      # Gộp các bản vá Spring Boot vào 1 PR duy nhất thay vì rải rác
+      # nhiều PR nhỏ (spring-core, spring-web, spring-data... update
+      # cùng lúc theo BOM nên gộp là hợp lý, tránh conflict version)
       spring-boot:
         patterns:
           - "org.springframework.boot:*"
           - "org.springframework.*:*"
 
+  # -----------------------------------------------------------
+  # Docker base images (Dockerfile)
+  # -----------------------------------------------------------
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "docker"
+    labels:
+      - "dependencies"
+      - "docker"
 
+  # -----------------------------------------------------------
+  # GitHub Actions (.github/workflows/*.yml)
+  # Tự động pin action sang SHA khi có bản cập nhật mới, thay vì
+  # phải tự tra SHA thủ công.
+  # -----------------------------------------------------------
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "ci"
+    labels:
+      - "dependencies"
+      - "github-actions"

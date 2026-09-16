@@ -1,18 +1,29 @@
-name: CI
+name: CI Build & Security Check
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
     branches: [main, dev]
+  schedule:
+    # Chạy CodeQL định kỳ để bắt các lỗ hổng mới phát hiện dù code không đổi
+    - cron: '0 3 * * 1'   # 03:00 UTC mỗi thứ Hai
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  build-test:
-    name: Build & test
+  # -----------------------------------------------------------
+  # JOB 1: UNIT TEST
+  # -----------------------------------------------------------
+  unit-test:
+    name: Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -23,13 +34,63 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # Testcontainers (Postgres) needs Docker — already available on ubuntu-latest runners.
-      - name: Build and run tests
-        run: ./mvnw -B verify
+      - name: Restore Maven Build Cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/build-cache
+          key: ${{ runner.os }}-maven-build-cache-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-build-cache-
 
+      - name: Run Unit Tests
+        run: ./mvnw -B test
+
+  # -----------------------------------------------------------
+  # JOB 2: INTEGRATION TEST
+  # Chạy song song với unit-test (không dùng "needs") vì volume
+  # PR thấp (~1/ngày) nên ưu tiên feedback nhanh hơn là tiết kiệm
+  # CI-minutes. Nếu sau này volume PR tăng cao và muốn tiết kiệm
+  # phút chạy khi unit-test hay fail, thêm lại "needs: unit-test".
+  # -----------------------------------------------------------
+  integration-test:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Restore Maven Build Cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/build-cache
+          key: ${{ runner.os }}-maven-build-cache-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-build-cache-
+
+      - name: Run Integration Tests
+        run: ./mvnw -B verify -Dsurefire.skip=true
+
+  # -----------------------------------------------------------
+  # JOB 3: OWASP DEPENDENCY-CHECK (SCA)
+  # Chạy song song ngay từ đầu vì đây là job dài nhất - không để
+  # nó chờ unit-test mới bắt đầu.
+  # -----------------------------------------------------------
   dependency-check:
     name: OWASP Dependency-Check
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # Nếu repo public: PR từ fork sẽ không có quyền truy cập secrets,
+    # nên NVD_API_KEY sẽ rỗng -> NVD API rate-limit rất thấp, job có
+    # thể chậm hoặc fail. continue-on-error tránh việc PR đóng góp
+    # từ fork bị chặn hoàn toàn vì lý do ngoài tầm kiểm soát của họ.
+    continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
     steps:
       - uses: actions/checkout@v4
 
@@ -39,11 +100,26 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+
+      - name: Get current year-month
+        id: date
+        run: echo "value=$(date +'%Y-%m')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache OWASP NVD Database
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/owasp/dependency-check-data
+          # Key theo năm-tháng: mỗi tháng tải DB mới 1 lần, các lần
+          # chạy trong cùng tháng sẽ cache-hit chính xác (không phải
+          # dùng github.run_id vốn luôn unique và không bao giờ hit).
+          key: ${{ runner.os }}-owasp-nvd-${{ steps.date.outputs.value }}
+          restore-keys: |
+            ${{ runner.os }}-owasp-nvd-
 
       - name: Run OWASP Dependency-Check
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: ./mvnw -B org.owasp:dependency-check-maven:check
+        run: ./mvnw -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7.0
 
       - name: Upload dependency-check report
         if: always()
@@ -52,3 +128,39 @@ jobs:
           name: dependency-check-report
           path: target/dependency-check-report.*
           retention-days: 30
+
+  # -----------------------------------------------------------
+  # JOB 4: CODEQL (SAST)
+  # Bổ sung cho dependency-check: quét lỗ hổng logic trong chính
+  # mã nguồn (SQLi, path traversal, hardcoded secrets...) thay vì
+  # lỗ hổng trong thư viện bên thứ 3.
+  # -----------------------------------------------------------
+  codeql:
+    name: CodeQL Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: java-kotlin
+          queries: security-extended
+
+      - name: Build project
+        run: ./mvnw -B compile -DskipTests
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
