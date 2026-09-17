@@ -196,6 +196,50 @@ class PortalCommentIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1171));
     }
 
+    /**
+     * OC A4 (OPEN_ITEMS N47-4): đường nhân viên ({@code TaskCommentActionsServiceImpl.create}) kiểm {@code parentId}, đường
+     * khách thì không — id rác va FK (500), còn comment INTERNAL hay comment của task khác thì được nhận làm cha.
+     */
+    @Test
+    void aReplyOnlyHangsOffAVisibleLiveCommentOfTheSameTask() throws Exception {
+        Fixture f = newFixture();
+        Fixture other = newFixture();
+        String internal = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'STAFF', 'INTERNAL', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "internal only");
+        String foreignTask = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'CLIENT', 'CLIENT', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), other.task().getId(), "task khác");
+        String deleted = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'CLIENT', 'CLIENT', ?, true, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "đã xoá");
+        String visible = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'STAFF', 'CLIENT', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "gửi khách");
+
+        for (String badParent : java.util.List.of(UUID.randomUUID().toString(), internal, foreignTask, deleted)) {
+            mockMvc.perform(post(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                            .header("X-Forwarded-For", isolatedIp())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"body\":\"trả lời\",\"parentId\":\"" + badParent + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(1189));
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"TaskComment\" WHERE \"taskId\" = ? AND \"authorType\" = 'CLIENT' AND body = 'trả lời'",
+                Integer.class, f.task().getId()));
+
+        mockMvc.perform(post(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"trả lời\",\"parentId\":\"" + visible + "\"}"))
+                .andExpect(status().isOk());
+    }
+
     @Test
     void togglingAReactionAddsThenRemovesIt() throws Exception {
         Fixture f = newFixture();

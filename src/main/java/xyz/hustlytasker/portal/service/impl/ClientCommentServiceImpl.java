@@ -56,6 +56,16 @@ public class ClientCommentServiceImpl implements ClientCommentService {
             throw new AppException(ErrorCode.PORTAL_COMMENT_BODY_REQUIRED);
         }
 
+        // OC A4 (OPEN_ITEMS N47-4): guard của đường nhân viên (TaskCommentActionsServiceImpl.create) cộng thêm vế
+        // visibility — khách chỉ thấy comment CLIENT, nên chỉ được trả lời comment CLIENT. Một mã cho mọi nhánh (id rác,
+        // task khác, đã xoá, INTERNAL): tách ra là cho khách dò được comment nội bộ nào tồn tại.
+        if (parentId != null) {
+            commentRepository.findById(parentId)
+                    .filter(p -> !p.isDeleted() && p.getTaskId().equals(task.getId())
+                            && p.getVisibility() == CommentVisibility.CLIENT)
+                    .orElseThrow(() -> new AppException(ErrorCode.PORTAL_TASK_COMMENT_PARENT_INVALID));
+        }
+
         TaskComment comment = commentRepository.saveAndFlush(TaskComment.builder()
                 .taskId(task.getId())
                 .authorType("CLIENT")

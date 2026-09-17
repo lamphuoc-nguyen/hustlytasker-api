@@ -1,6 +1,7 @@
 package xyz.hustlytasker.availability.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.availability.dto.response.AvailabilityWeekResponse;
@@ -25,6 +26,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlytasker.availability.service.AvailabilityCheckerService {
@@ -145,6 +147,9 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     public void upsertScheduleRule(String workspaceId, String userId, xyz.hustlytasker.availability.dto.request.UpsertScheduleRuleRequest request) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
         assertWriteAllowedFor(workspaceId);
+        requireValidTime(request.startTime());
+        requireValidTime(request.endTime());
+        requireValidZone(request.timezone());
 
         ScheduleRule rule = scheduleRuleRepository
                 .findByWorkspaceIdAndUserIdAndDayOfWeek(workspaceId, userId, request.dayOfWeek())
@@ -173,6 +178,12 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
     public void createBatchScheduleExceptions(String workspaceId, String userId, List<xyz.hustlytasker.availability.dto.request.BatchScheduleExceptionRequest> requests) {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
         assertWriteAllowedFor(workspaceId);
+
+        // OC A6: kiểm CẢ lô trước khi ghi dòng nào — một phần tử hỏng thì không lưu nửa lô.
+        for (var req : requests) {
+            requireValidTime(req.startTime());
+            requireValidTime(req.endTime());
+        }
 
         // Một lượt nạp cho cả lô, không phải mỗi phần tử một lượt.
         String profileId = profileIdOf(workspaceId);
@@ -277,11 +288,18 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
 
         Boolean exceptionVerdict = null;
         for (ScheduleException ex : exceptions) {
-            java.time.ZonedDateTime inExceptionZone = queriedInstant.atZone(java.time.ZoneId.of(ex.getTimezone()));
-            if (!inExceptionZone.toLocalDate().equals(ex.getDate().toLocalDate())) {
+            // OC A6: dòng hỏng (lưu trước khi có validate lúc ghi) bị bỏ qua thay vì làm 500 cả đường giao việc.
+            boolean inWindow;
+            try {
+                java.time.ZonedDateTime inExceptionZone = queriedInstant.atZone(java.time.ZoneId.of(ex.getTimezone()));
+                inWindow = inExceptionZone.toLocalDate().equals(ex.getDate().toLocalDate())
+                        && isWithinWindow(inExceptionZone.toLocalTime(), ex.getStartTime(), ex.getEndTime());
+            } catch (java.time.DateTimeException e) {
+                log.warn("availability: bỏ qua ScheduleException {} hỏng (timezone={} {}-{}): {}",
+                        ex.getId(), ex.getTimezone(), ex.getStartTime(), ex.getEndTime(), e.getMessage());
                 continue;
             }
-            if (!isWithinWindow(inExceptionZone.toLocalTime(), ex.getStartTime(), ex.getEndTime())) {
+            if (!inWindow) {
                 continue;
             }
             if (ex.getType() == xyz.hustlytasker.availability.entity.ScheduleExceptionType.BLOCK) {
@@ -316,15 +334,37 @@ public class AvailabilityServiceImpl implements AvailabilityService, xyz.hustlyt
             if (!Boolean.TRUE.equals(rule.getIsActive())) {
                 continue;
             }
-            java.time.ZonedDateTime inRuleZone = queriedInstant.atZone(java.time.ZoneId.of(rule.getTimezone()));
-            if (inRuleZone.getDayOfWeek().getValue() != rule.getDayOfWeek()) {
-                continue;
-            }
-            if (isWithinWindow(inRuleZone.toLocalTime(), rule.getStartTime(), rule.getEndTime())) {
-                return true;
+            try {
+                java.time.ZonedDateTime inRuleZone = queriedInstant.atZone(java.time.ZoneId.of(rule.getTimezone()));
+                if (inRuleZone.getDayOfWeek().getValue() != rule.getDayOfWeek()) {
+                    continue;
+                }
+                if (isWithinWindow(inRuleZone.toLocalTime(), rule.getStartTime(), rule.getEndTime())) {
+                    return true;
+                }
+            } catch (java.time.DateTimeException e) {
+                // OC A6: rule hỏng không làm rảnh cũng không làm 500 — các rule còn lại quyết định.
+                log.warn("availability: bỏ qua ScheduleRule {} hỏng (timezone={} {}-{}): {}",
+                        rule.getId(), rule.getTimezone(), rule.getStartTime(), rule.getEndTime(), e.getMessage());
             }
         }
         return false;
+    }
+
+    private static void requireValidTime(String value) {
+        try {
+            java.time.LocalTime.parse(value);
+        } catch (java.time.DateTimeException | NullPointerException e) {
+            throw new AppException(ErrorCode.SCHEDULE_TIME_INVALID);
+        }
+    }
+
+    private static void requireValidZone(String value) {
+        try {
+            java.time.ZoneId.of(value);
+        } catch (java.time.DateTimeException | NullPointerException e) {
+            throw new AppException(ErrorCode.SCHEDULE_TIME_INVALID);
+        }
     }
 
     private boolean isWithinWindow(java.time.LocalTime time, String startTime, String endTime) {

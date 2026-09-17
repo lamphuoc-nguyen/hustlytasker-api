@@ -977,6 +977,83 @@ class BillingLifecycleIntegrationTest {
     }
 
     // =====================================================================================================
+    // OC A1 (OPEN_ITEMS N47-2): custom_data do khách tự đặt được ⇒ không được thắng id Paddle đã gắn
+    // =====================================================================================================
+
+    /**
+     * {@code custom_data} ghi lúc tạo checkout — nếu Paddle.js cho khách tự đặt nó, một thuê bao Paddle KHÁC có thể mang
+     * {@code subscriptionId} của nạn nhân. Sự kiện {@code subscription.*} có {@code data.id} là id Paddle thật; thuê bao
+     * nạn nhân đã gắn id khác ⇒ sự kiện không được đụng tới nó (huỷ, đổi gói theo custom_data).
+     */
+    @Test
+    void aSubscriptionEventOfAnotherPaddleSubscriptionCannotCancelOrReplanTheVictimNamedInCustomData() throws Exception {
+        Owner victim = owner("lc_oc_victim");
+        PlanSubscription a = seedSubscription(victim.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        a.setPaddleSubscriptionId("sub_pd_victim_" + a.getId());
+        subscriptionRepository.save(a);
+
+        String eventId = "evt_" + UUID.randomUUID();
+        String body = subscriptionEvent(eventId, "subscription.canceled", "sub_pd_attacker_" + UUID.randomUUID(), a.getId(),
+                "canceled", "SCALE", null);
+        mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
+                        .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body)))
+                .andExpect(status().isOk());
+        awaitUntil("webhook đóng dấu", () -> webhookEventRepository.findById(eventId).orElseThrow().getProcessedAt() != null);
+
+        PlanSubscription after = subscriptionRepository.findById(a.getId()).orElseThrow();
+        assertEquals(SubscriptionStatus.ACTIVE, after.getStatus(), "sự kiện của thuê bao Paddle khác không được huỷ nạn nhân");
+        assertNull(after.getCanceledAt());
+        assertEquals(PlanCode.STUDIO, after.getPlanCode(), "custom_data.planCode của kẻ khác không được đổi gói nạn nhân");
+        assertEquals("sub_pd_victim_" + a.getId(), after.getPaddleSubscriptionId());
+        assertFalse(eventRepository.existsBySubscriptionIdAndType(a.getId(), "canceled"));
+    }
+
+    /** Id Paddle của sự kiện khớp một thuê bao đã lưu ⇒ đó là đích, custom_data trỏ đi đâu cũng bị bỏ qua. */
+    @Test
+    void aSubscriptionEventIsMatchedByItsPaddleIdEvenWhenCustomDataNamesAnotherSubscription() throws Exception {
+        Owner victim = owner("lc_oc_victim2");
+        PlanSubscription a = seedSubscription(victim.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        a.setPaddleSubscriptionId("sub_pd_a_" + a.getId());
+        subscriptionRepository.save(a);
+        Owner attacker = owner("lc_oc_attacker2");
+        PlanSubscription b = seedSubscription(attacker.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        b.setPaddleSubscriptionId("sub_pd_b_" + b.getId());
+        subscriptionRepository.save(b);
+
+        String eventId = "evt_" + UUID.randomUUID();
+        String body = subscriptionEvent(eventId, "subscription.canceled", b.getPaddleSubscriptionId(), a.getId(),
+                "canceled", null, null);
+        mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
+                        .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body)))
+                .andExpect(status().isOk());
+        awaitUntil("thuê bao của chính id Paddle bị huỷ", () -> statusOf(b.getId()) == SubscriptionStatus.CANCELED);
+        assertEquals(SubscriptionStatus.ACTIVE, statusOf(a.getId()), "custom_data trỏ nạn nhân nhưng id Paddle là của B");
+    }
+
+    /** Cùng lỗ ở nhánh {@code transaction.*}: thanh toán hỏng của thuê bao khác không đẩy nạn nhân sang PAST_DUE. */
+    @Test
+    void aFailedTransactionOfAnotherPaddleSubscriptionDoesNotMoveTheVictimToPastDue() throws Exception {
+        Owner victim = owner("lc_oc_victim3");
+        PlanSubscription a = seedSubscription(victim.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        a.setPaddleSubscriptionId("sub_pd_v3_" + a.getId());
+        subscriptionRepository.save(a);
+
+        String eventId = "evt_" + UUID.randomUUID();
+        String txnId = "txn_oc_" + eventId;
+        String body = transactionEvent(eventId, "transaction.payment_failed", txnId, "sub_pd_other_" + UUID.randomUUID(),
+                a.getId(), null, "990000", null);
+        mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
+                        .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body)))
+                .andExpect(status().isOk());
+        awaitUntil("webhook đóng dấu", () -> webhookEventRepository.findById(eventId).orElseThrow().getProcessedAt() != null);
+
+        assertEquals(SubscriptionStatus.ACTIVE, statusOf(a.getId()));
+        assertFalse(eventRepository.existsBySubscriptionIdAndType(a.getId(), "payment_failed"));
+        GatewayTransaction txn = transactionRepository.findByProviderAndProviderTransactionId(FakePaymentGateway.PROVIDER, txnId).orElseThrow();
+        assertNull(txn.getSubscriptionId(), "không khớp ⇒ ghi sổ chờ đối chiếu tay, không gán cho nạn nhân");
+    }
+
+    // =====================================================================================================
     // fixtures
     // =====================================================================================================
 

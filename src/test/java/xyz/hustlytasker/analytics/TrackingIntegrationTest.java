@@ -108,7 +108,16 @@ class TrackingIntegrationTest {
                 .build());
     }
 
+    /**
+     * Token mang claim {@code activeProfileId} — dựng giống {@code ProfileServiceImpl.selectProfile}: claim chỉ được phát
+     * cho người CÓ {@code ProfileAccess}. OC A2 (OPEN_ITEMS N47-1) làm {@code AnalyticsCallerGuard} fail closed khi thiếu
+     * hàng đó, nên fixture phải có nó (role USER) — trừ khi test đã tự đặt một role (vd. CLIENT) trước khi gọi.
+     */
     private String bearerFor(User user, String activeProfileId) {
+        if (!profileAccessRepository.existsByUserIdAndProfileId(user.getId(), activeProfileId)) {
+            profileAccessRepository.save(ProfileAccess.builder()
+                    .userId(user.getId()).profileId(activeProfileId).role(ProfileRole.USER).build());
+        }
         return "Bearer " + jwtUtil.generateAccessToken(
                 user.getId(), user.getRole().name(), user.getSessionVersion(), activeProfileId);
     }

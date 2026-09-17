@@ -78,6 +78,11 @@ public class ClientPortalSubscriptionServiceImpl implements ClientPortalSubscrip
             throw new AppException(ErrorCode.PORTAL_NOTIFY_PIN_INVALID);
         }
 
+        // OC A3 (OPEN_ITEMS N47-3): kiểm trần TRƯỚC khi so hash — đã khoá thì mã đúng cũng bị từ chối.
+        if (rateLimitService.isPortalNotifyPinAttemptsExhausted(scope.shareLinkId())) {
+            throw new AppException(ErrorCode.PORTAL_NOTIFY_PIN_TOO_MANY_ATTEMPTS);
+        }
+
         String expectedHash = link.getNotifyEmailCodeHash();
         if (!expectedHash.equals(PortalTokenHasher.hash(code.trim()))) {
             // KHÔNG có cột attempts để ghi (xem javadoc interface) — bộ đếm sống ở Redis, không cần

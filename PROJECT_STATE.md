@@ -7545,7 +7545,7 @@ Kế hoạch mọi giai đoạn (A BG3 · B BG4 · C BG5 · D đóng sổ): [`BG
 ## BG · Giai đoạn D ĐÓNG 2026-09-15 — đóng sổ BG3 · BG4 · BG5 (tóm tắt A–C, chưa commit)
 
 Kế hoạch + chi tiết từng ô: [`BG_PRICING_TABLE_CHECKLIST.md`](BG_PRICING_TABLE_CHECKLIST.md) (bàn giao §6). Báo FE: [`BG_FE_REPORT.md`](BG_FE_REPORT.md).
-Nhánh `feature/velox`, sau `7459517` — **chưa commit, chưa push**.
+Nhánh `feature/velox`, sau `7459517` — **chưa commit, chưa push**. *(2026-09-17: chủ dự án đã commit thành `2022e95` + `9aba14f` trên `review/velox-subscription` — hai commit cùng message.)*
 
 | GĐ | Nội dung | Quyết định | Số tiêu | Mở mới |
 |---|---|---|---|---|
@@ -7565,4 +7565,31 @@ Nhánh `feature/velox`, sau `7459517` — **chưa commit, chưa push**.
   log số thật vài lượt.
 * **Bài học:** khôi phục đột biến bằng thay chuỗi ngược, không `git checkout` (A5); `crm` chỉ mở `crm::repository` nên kiểu trả về `Project` cần `crm::entity` (C1);
   fastexcel-reader `getCellAsNumber` ném khi ô là chuỗi — kiểm `CellType` trước (C3).
+
+## OC · Giai đoạn A 2026-09-17 — bảo mật không cần quyết (N47 ×7, chưa commit)
+
+Kế hoạch mọi việc code còn mở: [`OC_OPEN_CODE_CHECKLIST.md`](OC_OPEN_CODE_CHECKLIST.md) (A–H, câu Q-OC hỏi ở ranh giới từng giai đoạn). Nhánh
+`review/velox-subscription`, HEAD `26fc032` (chủ dự án đã thêm `concurrency` CI ⇒ N41 đóng, không cần code).
+
+* **A0 — sửa tài liệu lỗi thời trước khi code:** `revertImpersonation` đã thu hồi phiên từ 2026-09-08 (P5); N15 KHÔNG phải "không chống brute-force" — `login` khoá
+  5 lần/15 phút + limiter IP, chỉ bảng `LoginAttempt` là chỉ-ghi; N30 (a) đã xong; N23 nay 5 port audit; BG7 hệ cũ **có** MCP server; BG3–BG5 đã commit.
+* **A1 Paddle (N47-2):** [`SubscriptionLifecycleServiceImpl.resolve`](src/main/java/xyz/hustlytasker/billing/service/impl/SubscriptionLifecycleServiceImpl.java)
+  tra id Paddle trước; `custom_data.subscriptionId` chỉ dùng khi không khớp id nào và thuê bao đích chưa gắn id (checkout đầu). `custom_data` do trình duyệt đưa
+  vào Paddle.js — không được tin hơn id của cổng thanh toán. Còn lại cho G8: xác minh khách có tự đặt `customData` được không.
+* **A2 analytics (N47-1):** [`AnalyticsCallerGuard`](src/main/java/xyz/hustlytasker/analytics/service/impl/AnalyticsCallerGuard.java) thiếu `ProfileAccess` ⇒ coi như
+  khách (mảng rỗng). **Cố ý lệch hệ cũ**: claim `activeProfileId` sống 15 phút sau khi bị gỡ. Fixture Presence/Tracking từng phát token cho người không có
+  `ProfileAccess` — trạng thái prod không sinh ra được — nay helper tự tạo hàng.
+* **A3 PIN portal (N47-3):** `RateLimitService.isPortalNotifyPinAttemptsExhausted` ĐỌC bộ đếm (không tăng) trước khi so hash. Bộ đếm chỉ tăng ở nhánh sai,
+  nên kiểm ở đó không chặn được lượt đoán trúng. `/r/` không mắc: nó đốt mã khi chạm trần.
+* **A4 comment portal (N47-4):** cha phải cùng task, chưa xoá, `CLIENT`; dùng lại **1189**.
+* **A5 tag (N47-8):** `loadOwnedTag` + `findByIdInAndUserIdAndWorkspaceId` kẹp workspace (tag có `workspaceId` NOT NULL); `@CrossWorkspaceQuery` cũ bỏ.
+* **A6 lịch rảnh (N47-9):** **1361 `SCHEDULE_TIME_INVALID`** lúc ghi (cả lô kiểm trước khi ghi); `isAvailable` bỏ qua dòng hỏng + WARN. ⚠️ Impact HIGH (mọi
+  đường giao task) — dữ liệu lành không đổi; người mà mọi rule đều hỏng ⇒ bận, không phải rảnh.
+* **A7 mật khẩu link (N47-11b):** đặt/gỡ ⇒ `ClientShareLinkUnlockRepository.deleteByClientShareLinkId`. ⚠️ `flushAutomatically` nhưng **không**
+  `clearAutomatically`: caller vừa sửa entity đang quản lý, clear sẽ tách nó và mật khẩu mới mất im lặng (bản `/r/` an toàn vì ghi bằng CAS).
+* **Kiểm chứng:** đỏ trước 14/14 → xanh 19 lớp · 211 → phá thử 8 đột biến, 10/10 test canh đúng dòng đỏ → selected `clean test` (billing, analytics, portal,
+  task, availability + Modulith + WorkspaceScopedRepository) **73 lớp · 638 test · 0 fail · 0 skip** (15 phút). Full suite dời tới OC H1.
+* **GitNexus:** `detect_changes --scope all` đầy đủ (không partial/truncated), `critical` — chủ yếu vì thêm hằng `ErrorCode` làm getter enum "touched".
+* **Số sau OC A:** migration kế **V29** · ErrorCode kế **1362** · `@Scheduled` **16**. FE: `OC_OPEN_CODE_CHECKLIST.md` §5.1. Bàn giao: §6.
+* **Kế tiếp:** OC Giai đoạn B — N47 (5)(6)(7)(11a), Q1 unlock, N57 CLIENT login, N15, Q9 — mỗi ô hỏi Q-OC-1…8 trước khi làm.
 

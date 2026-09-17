@@ -536,6 +536,22 @@ public class RateLimitService {
                 PORTAL_NOTIFY_PIN_MAX_ATTEMPTS, Duration.ofMinutes(PORTAL_NOTIFY_PIN_ATTEMPT_WINDOW_MINUTES));
     }
 
+    /**
+     * OC A3 (OPEN_ITEMS N47-3) — ĐỌC bộ đếm của {@link #isPortalNotifyPinAttemptAllowed}, không tăng. Bộ đếm chỉ tăng ở
+     * nhánh sai mã, nên nếu chỉ kiểm ở đó thì mã ĐÚNG sau khi đã chạm trần vẫn qua — trần không chặn được việc đoán trúng.
+     * Caller gọi hàm này TRƯỚC khi so hash. Redis lỗi ⇒ {@code true} (fail closed, cùng {@link #checkRateLimit}).
+     */
+    public boolean isPortalNotifyPinAttemptsExhausted(String shareLinkId) {
+        String key = "ratelimit:portal:notify-pin-attempt:" + shareLinkId;
+        try {
+            String raw = redisTemplate.opsForValue().get(key);
+            return raw != null && Long.parseLong(raw) >= PORTAL_NOTIFY_PIN_MAX_ATTEMPTS;
+        } catch (Exception e) {
+            log.error("Redis error reading rate limit for key: {}", key, e);
+            return true;
+        }
+    }
+
     // E3 — liệt kê tài liệu / xin link tải. Diagram không vẽ số cho hai method này (không có sequence
     // coverage cho ShareDocumentActions) — cùng tiền lệ isShareGateAllowed của F08: endpoint đọc DB ẩn
     // danh vẫn cần một limiter dù diagram im lặng.

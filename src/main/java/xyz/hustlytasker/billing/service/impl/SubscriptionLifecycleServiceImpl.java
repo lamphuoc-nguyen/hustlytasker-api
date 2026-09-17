@@ -329,15 +329,42 @@ public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleSe
         };
     }
 
+    /**
+     * OC A1 (OPEN_ITEMS N47-2): id Paddle của sự kiện THẮNG {@code custom_data.subscriptionId}.
+     *
+     * <p>{@code custom_data} do trình duyệt đưa vào lúc mở checkout Paddle.js — không có gì bảo đảm khách không tự đặt
+     * {@code subscriptionId} của người khác. Bản cũ tra custom_data trước ⇒ {@code subscription.canceled} (hoặc
+     * {@code transaction.payment_failed}) của thuê bao Paddle CỦA KẺ KHÁC huỷ / đẩy PAST_DUE / đổi gói của nạn nhân.
+     * Luật mới:
+     * <ol>
+     *   <li>Sự kiện mang id Paddle đã gắn cho một thuê bao ⇒ đó là đích, custom_data bị bỏ qua.</li>
+     *   <li>Không khớp id Paddle nào ⇒ mới dùng custom_data — đây là đường của checkout ĐẦU TIÊN, lúc thuê bao còn
+     *       PENDING chưa gắn id.</li>
+     *   <li>Thuê bao custom_data trỏ tới đã gắn một id Paddle KHÁC (hoặc sự kiện không mang id nào trong khi thuê bao đã
+     *       gắn) ⇒ không khớp, WARN. Giao dịch vẫn ghi sổ chờ đối chiếu tay ở {@link #applyTransaction}.</li>
+     * </ol>
+     * Còn lại (chấp nhận): thuê bao PENDING chưa gắn id vẫn nhận được sự kiện đầu tiên mang custom_data của nó — cần đúng
+     * UUID của một checkout đang chờ; chủ dự án xác minh ở G8 xem Paddle.js có cho khách tự đặt {@code customData} không.
+     */
     private Optional<PlanSubscription> resolve(PaddleEventPayload p) {
-        if (p.ourSubscriptionId() != null) {
-            Optional<PlanSubscription> byOurs = subscriptionRepository.findById(p.ourSubscriptionId());
-            if (byOurs.isPresent()) {
-                return byOurs;
+        String gatewayId = p.gatewaySubscriptionId();
+        if (gatewayId != null) {
+            Optional<PlanSubscription> byGateway = subscriptionRepository.findByPaddleSubscriptionId(gatewayId);
+            if (byGateway.isPresent()) {
+                return byGateway;
             }
         }
-        String gatewayId = p.gatewaySubscriptionId();
-        return gatewayId == null ? Optional.empty() : subscriptionRepository.findByPaddleSubscriptionId(gatewayId);
+        if (p.ourSubscriptionId() == null) {
+            return Optional.empty();
+        }
+        Optional<PlanSubscription> byOurs = subscriptionRepository.findById(p.ourSubscriptionId());
+        if (byOurs.isPresent() && byOurs.get().getPaddleSubscriptionId() != null
+                && !byOurs.get().getPaddleSubscriptionId().equals(gatewayId)) {
+            log.warn("F17: {} mang custom_data.subscriptionId={} nhưng thuê bao đó đã gắn Paddle {} (sự kiện: {}) — bỏ qua",
+                    p.eventType(), p.ourSubscriptionId(), byOurs.get().getPaddleSubscriptionId(), gatewayId);
+            return Optional.empty();
+        }
+        return byOurs;
     }
 
     private static void attachGatewayIds(PlanSubscription s, PaddleEventPayload p) {

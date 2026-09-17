@@ -1000,7 +1000,11 @@ public enum ErrorCode {
     // D-BG-10: thiếu ?month và tên workspace không có "M/YYYY" — hệ cũ trả 400 chữ thường, đây là mã riêng để FE nhắc nhập tháng.
     EXPORT_MONTH_UNRESOLVED(1359, "Không xác định được tháng cần xuất — truyền ?month=YYYY-MM", HttpStatus.BAD_REQUEST),
     // D-BG-13: file dựng trong bộ nhớ; trần mềm 20 000 hàng để không OOM VPS 2GB (Neon: 1311 task toàn hệ thống).
-    EXPORT_TOO_LARGE(1360, "Workspace có quá nhiều task để xuất một lần (tối đa 20 000)", HttpStatus.BAD_REQUEST);
+    EXPORT_TOO_LARGE(1360, "Workspace có quá nhiều task để xuất một lần (tối đa 20 000)", HttpStatus.BAD_REQUEST),
+
+    // ---- OC · code còn mở (2026-09-17, OC_OPEN_CODE_CHECKLIST) ------------------------------------------------------
+    // OC A6 (OPEN_ITEMS N47-9): trước đây chỉ @NotBlank ⇒ chuỗi rác được lưu rồi nổ 500 ở isAvailable mỗi lần giao việc.
+    SCHEDULE_TIME_INVALID(1361, "Giờ (HH:mm) hoặc múi giờ của lịch không hợp lệ", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

@@ -12,6 +12,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
+import xyz.hustlytasker.portal.repository.ClientShareLinkUnlockRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
 
 import java.time.LocalDateTime;
@@ -31,6 +32,7 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
     private static final String ACTIVE_STATUS = "ACTIVE";
 
     private final ClientShareLinkRepository clientShareLinkRepository;
+    private final ClientShareLinkUnlockRepository clientShareLinkUnlockRepository;
     private final ClientRepository clientRepository;
     private final AuditLogService auditLogService;
     private final PasswordEncoder passwordEncoder;
@@ -104,6 +106,10 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
 
         boolean clearing = rawPassphrase == null || rawPassphrase.isBlank();
         link.setPassphraseHash(clearing ? null : passwordEncoder.encode(rawPassphrase));
+        // OC A7 (OPEN_ITEMS N47-11 (b)): unlock sống 24h và không gắn với hash nào — không xoá thì người đã biết mật khẩu
+        // cũ vẫn vào được tới hết hạn, tức "đổi mật khẩu" không đuổi được ai. Cả hai nhánh (đặt, gỡ) đều xoá.
+        int unlocksDropped = clientShareLinkUnlockRepository.deleteByClientShareLinkId(linkId);
+        log.info("crm.share_link.passphrase_changed linkId={} cleared={} unlocksDropped={}", linkId, clearing, unlocksDropped);
 
         // Hai action riêng, không một action kèm cờ: một dòng audit phải đọc được mà không cần tra
         // thêm gì, và "ai đó đã GỠ mật khẩu của link này" là sự kiện đáng tìm bằng grep hơn hẳn.

@@ -76,6 +76,7 @@ class PortalPassphraseIntegrationTest {
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private PortalShareJanitor janitor;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private xyz.hustlytasker.portal.sharelink.ClientShareLinkAdminService adminService;
 
     private static final String PASSPHRASE = "khach-hang-cua-toi-2026";
 
@@ -150,6 +151,46 @@ class PortalPassphraseIntegrationTest {
         String fake = PortalTokenHasher.generateUnlockToken();
         assertEquals(ErrorCode.PORTAL_PASSPHRASE_REQUIRED,
                 codeOf(() -> authService.resolveShareToken(token, false, isolatedIp(), fake)));
+    }
+
+    /**
+     * OC A7 (OPEN_ITEMS N47-11 (b)): đổi mật khẩu là cách agency "đuổi" người đã biết mật khẩu cũ — nhưng unlock sống 24h
+     * trong bảng, không gắn với hash nào ⇒ trước bản vá token cũ vẫn mở cổng tới hết hạn. Cùng luật {@code RV-9} của link
+     * review {@code /r/} ({@code SharesServiceImpl.updateShare}).
+     */
+    @Test
+    void changingThePassphraseKillsEveryUnlockTokenIssuedUnderTheOldOne() {
+        Profile p = newProfile();
+        String token = newLink(newClient(p.getId()), p.getId(), PASSPHRASE);
+        String linkId = shareLinkRepository.findByTokenHash(PortalTokenHasher.hash(token)).orElseThrow().getId();
+        String ip = isolatedIp();
+        String oldUnlock = authService.unlock(token, PASSPHRASE, ip);
+        assertNotNull(authService.resolveShareToken(token, false, ip, oldUnlock).rootClientId());
+
+        adminService.setClientShareLinkPassphrase(linkId, p.getId(), "mat-khau-moi-sau-khi-doi", null);
+
+        assertEquals(ErrorCode.PORTAL_PASSPHRASE_REQUIRED,
+                codeOf(() -> authService.resolveShareToken(token, false, ip, oldUnlock)));
+        String newUnlock = authService.unlock(token, "mat-khau-moi-sau-khi-doi", isolatedIp());
+        assertNotNull(authService.resolveShareToken(token, false, ip, newUnlock).rootClientId());
+    }
+
+    /** Gỡ rồi đặt lại đúng mật khẩu cũ cũng không làm token cũ sống lại — unlock đã bị xoá ở lượt gỡ. */
+    @Test
+    void clearingThenRestoringTheSamePassphraseDoesNotResurrectOldUnlockTokens() {
+        Profile p = newProfile();
+        String token = newLink(newClient(p.getId()), p.getId(), PASSPHRASE);
+        String linkId = shareLinkRepository.findByTokenHash(PortalTokenHasher.hash(token)).orElseThrow().getId();
+        String ip = isolatedIp();
+        String oldUnlock = authService.unlock(token, PASSPHRASE, ip);
+
+        adminService.setClientShareLinkPassphrase(linkId, p.getId(), "", null);
+        adminService.setClientShareLinkPassphrase(linkId, p.getId(), PASSPHRASE, null);
+
+        assertEquals(ErrorCode.PORTAL_PASSPHRASE_REQUIRED,
+                codeOf(() -> authService.resolveShareToken(token, false, ip, oldUnlock)));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"ClientShareLinkUnlock\" WHERE \"clientShareLinkId\" = ?", Integer.class, linkId));
     }
 
     @Test
