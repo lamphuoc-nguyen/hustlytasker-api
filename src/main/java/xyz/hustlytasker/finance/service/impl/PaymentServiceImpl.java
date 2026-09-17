@@ -64,19 +64,20 @@ public class PaymentServiceImpl implements PaymentService {
         Client client = clientRepository.findByIdAndStatusAndProfileId(request.getClientId(), "ACTIVE", profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.FINANCE_CLIENT_NOT_FOUND));
 
-        // msg#50 opt — chỉ để quyết định nhánh best-effort PAID bên dưới. KHÔNG gate việc lưu
-        // Payment.invoiceId: cột đó ghi nguyên văn request.invoiceId dù lookup này không khớp (xem javadoc
-        // lớp và Decisions §4 của plan Giai đoạn C — checklist §3 tự mô tả hành vi này).
+        // msg#50 opt. OC B3 (OPEN_ITEMS N47-7, Q-OC-3 = b, 2026-09-17): lookup nay GATE việc ghi — invoiceId gửi lên mà không
+        // thuộc (workspace, client) ⇒ 404 FINANCE_INVOICE_NOT_FOUND TRƯỚC khi lưu Payment. Bản F14 C (Decisions §4) ghi nguyên
+        // văn id lạ và báo thành công trong khi hoá đơn không hề được đánh PAID — sổ tiền mang id của workspace khác, admin
+        // tưởng đã thu. Hệ cũ lưu null; Java chọn báo lỗi rõ vì đây là đường tiền. Nhánh đánh PAID bên dưới vẫn best-effort.
         Invoice linkedInvoice = request.getInvoiceId() == null ? null
                 : invoiceRepository.findByIdAndWorkspaceIdAndClientId(
                                 request.getInvoiceId(), workspaceId, request.getClientId())
-                        .orElse(null);
+                        .orElseThrow(() -> new AppException(ErrorCode.FINANCE_INVOICE_NOT_FOUND));
 
         Payment payment = Payment.builder()
                 .clientId(client.getId())
                 .workspaceId(workspaceId)
                 .profileId(profileId)
-                .invoiceId(request.getInvoiceId())
+                .invoiceId(linkedInvoice == null ? null : linkedInvoice.getId())
                 .amount(request.getAmount())
                 .paidAt(LocalDateTime.now(clock))
                 .method(request.getMethod())

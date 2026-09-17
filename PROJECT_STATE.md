@@ -7593,3 +7593,18 @@ Kế hoạch mọi việc code còn mở: [`OC_OPEN_CODE_CHECKLIST.md`](OC_OPEN_
 * **Số sau OC A:** migration kế **V29** · ErrorCode kế **1362** · `@Scheduled` **16**. FE: `OC_OPEN_CODE_CHECKLIST.md` §5.1. Bàn giao: §6.
 * **Kế tiếp:** OC Giai đoạn B — N47 (5)(6)(7)(11a), Q1 unlock, N57 CLIENT login, N15, Q9 — mỗi ô hỏi Q-OC-1…8 trước khi làm.
 
+## OC · Giai đoạn B 2026-09-17 — bảo mật cần quyết (Q-OC-1…8, chưa commit)
+
+Nhánh `review/velox-subscription`, Giai đoạn A đã commit `5481e42`. Mỗi ô hỏi Q-OC trước khi làm; chi tiết + test ở [`OC_OPEN_CODE_CHECKLIST.md`](OC_OPEN_CODE_CHECKLIST.md) B1–B10.
+
+* **B1 đóng vai (Q-OC-1):** `PATCH /me`, avatar, QR nhận tiền ⇒ 403/1252 khi phiên có `impersonatorId`; dashboard layout vẫn cho.
+* **B2 tra user (Q-OC-2 = c):** port `user.lookup.UserLookupGuardPort` (adapter ở tenant) — chỉ chính mình hoặc chung profile ACTIVE, còn lại **cùng 404/1001**; 30/phút. FE: `getUserProfile` 0 nơi gọi.
+* **B3 thu tiền (Q-OC-3 = b):** **1362 `FINANCE_INVOICE_NOT_FOUND`**, không lưu `Payment`.
+* **B4 (Q-OC-4 = a):** không build — TTL share link sang §3B.
+* **B5 unlock link (Q-OC-5 = b):** `/r/` và portal: (link, IP) 5 · link 20 · IP 20, dừng ở bucket đầu tiên từ chối. Phát sinh **N59** (mật khẩu portal không có độ dài tối thiểu).
+* **B6 CLIENT (Q-OC-6 = b):** `User.isLockedAt` gồm role `CLIENT` ⇒ mọi cửa; `UNLOCK_ROLES = {USER}`. ⚠️ Impact CRITICAL (34 symbol). **Trước deploy chạy SQL đếm CLIENT trên Neon** (ô B6).
+* **B7 khoá đăng nhập (Q-OC-7 = c, N15 đóng):** đếm `LoginAttempt` cửa sổ trượt 15′ theo `userId`: (tài khoản, IP) 5 ⇒ chặn IP đó, không đụng `lockedUntil`; tài khoản 20 ⇒ `lockedUntil` 15′. Đầu cửa sổ lùi tới `lastLoginAt`/`lastPasswordChangedAt`. Bỏ đọc `failedLoginAttempts`; xoá 2 query chết. Retention `LoginAttempt` không được < 15′.
+* **B8 (Q-OC-8 = c) · B9 (a):** không build — public bảng giá và tách khoá ký OAuth state sang §3B với điều kiện kích hoạt.
+* **Kiểm chứng:** đỏ trước theo từng ô → phá thử **17/17** → selected suite **60 lớp · 640 test · 0 fail** (10 skip = `EmailServiceLiveTest`). `detect_changes --scope all` đầy đủ, `critical` (26 file, gộp B1–B7). Full suite dời tới OC H1.
+* **Số sau OC B:** migration kế **V29** · ErrorCode kế **1363** · `@Scheduled` **16** · OPEN_ITEMS kế **N60**. FE: checklist §5.2. Bàn giao: §6 Giai đoạn B.
+* **Kế tiếp:** OC Giai đoạn C (upload · media · review) — Q-OC-9 trước C1.

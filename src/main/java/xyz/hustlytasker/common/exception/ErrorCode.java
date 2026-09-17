@@ -1004,7 +1004,10 @@ public enum ErrorCode {
 
     // ---- OC · code còn mở (2026-09-17, OC_OPEN_CODE_CHECKLIST) ------------------------------------------------------
     // OC A6 (OPEN_ITEMS N47-9): trước đây chỉ @NotBlank ⇒ chuỗi rác được lưu rồi nổ 500 ở isAvailable mỗi lần giao việc.
-    SCHEDULE_TIME_INVALID(1361, "Giờ (HH:mm) hoặc múi giờ của lịch không hợp lệ", HttpStatus.BAD_REQUEST);
+    SCHEDULE_TIME_INVALID(1361, "Giờ (HH:mm) hoặc múi giờ của lịch không hợp lệ", HttpStatus.BAD_REQUEST),
+    // OC B3 (OPEN_ITEMS N47-7, Q-OC-3 = b): recordPayment kèm invoiceId không thuộc (workspace, client) — trước đây lưu nguyên
+    // id lạ vào sổ và báo thành công. Một mã cho "không tồn tại" lẫn "của workspace/khách khác" (không thành máy dò).
+    FINANCE_INVOICE_NOT_FOUND(1362, "Hoá đơn không tồn tại cho khách hàng này trong workspace", HttpStatus.NOT_FOUND);
 
     private final int code;
     private final String message;

@@ -148,8 +148,13 @@ public class User extends BaseEntity {
      * {@code CustomUserDetails}, {@code login}, {@code refresh}, {@code loginWithOAuth2}, {@code impersonate}). Khoá có hai
      * dạng độc lập: role {@code LOCKED} (khoá thủ công, vĩnh viễn — admin hoặc script hệ cũ) và {@code lockedUntil} (khoá
      * tạm sau 5 lần sai mật khẩu). Trước E0 chỉ {@code impersonate} đọc vế thứ nhất, nên tài khoản LOCKED đăng nhập được.
+     *
+     * <p>OC B6 (OPEN_ITEMS N57, Q-OC-6 = b, 2026-09-17): role {@code CLIENT} toàn cục cũng bị khoá ở mọi cửa. Java không bao giờ
+     * tạo role này (đăng ký/Google ⇒ USER); hàng CLIENT là tồn dư của cổng khách theo tài khoản mà hệ cũ đã gỡ — khách vào bằng
+     * link {@code /share/{token}}, còn middleware hệ cũ đẩy mọi phiên CLIENT về /login. Trước bản vá CLIENT đăng nhập/refresh/OAuth
+     * như nhân viên. Muốn dùng lại tài khoản: admin khoá rồi mở khoá với role USER ({@code UserAdminServiceImpl.unlock}).
      */
     public boolean isLockedAt(LocalDateTime now) {
-        return role == UserRole.LOCKED || (lockedUntil != null && now.isBefore(lockedUntil));
+        return role == UserRole.LOCKED || role == UserRole.CLIENT || (lockedUntil != null && now.isBefore(lockedUntil));
     }
 }

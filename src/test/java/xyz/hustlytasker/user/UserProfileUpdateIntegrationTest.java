@@ -17,6 +17,12 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.ProfileAccess;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.entity.ProfileStatus;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -70,6 +76,8 @@ class UserProfileUpdateIntegrationTest {
     @Autowired private JwtUtil jwtUtil;
     @Autowired private UserRepository userRepository;
     @Autowired private AuditLogRepository auditLogRepository;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private ProfileAccessRepository profileAccessRepository;
 
     private User newUser(String prefix) {
         return userRepository.save(User.builder()
@@ -343,6 +351,9 @@ class UserProfileUpdateIntegrationTest {
         userRepository.save(target);
 
         User viewer = newUser("b1_viewer");
+        // OC B2 (Q-OC-2 = c): tra username chỉ trả người CHUNG profile — test này ghim HÌNH DẠNG response, nên hai người
+        // phải chung một profile đang hoạt động, nếu không nay là 404.
+        shareProfile(ProfileStatus.ACTIVE, target, viewer);
 
         mockMvc.perform(get("/api/v1/users/" + target.getUsername())
                         .header("Authorization", bearerFor(viewer)))
@@ -356,5 +367,72 @@ class UserProfileUpdateIntegrationTest {
                 .andExpect(jsonPath("$.data.nickname").doesNotExist());
 
         assertNotNull(userRepository.findById(target.getId()).orElseThrow().getPaymentAccountNum());
+    }
+    // ─────────────────────────────── OC B2 (OPEN_ITEMS N47-6, Q-OC-2 = c) · tra username theo profile chung
+
+    private void shareProfile(ProfileStatus status, User... members) {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).status(status)
+                .deletedAt(status == ProfileStatus.SOFT_DELETED ? java.time.LocalDateTime.now() : null).build());
+        for (User m : members) {
+            profileAccessRepository.save(ProfileAccess.builder()
+                    .userId(m.getId()).profileId(profile.getId()).role(ProfileRole.USER).build());
+        }
+    }
+
+    /**
+     * Trước bản vá: mọi người đăng nhập tra được bất kỳ username nào của mọi tenant và nhận {@code id} nội bộ. Nay người
+     * không chung profile nhận ĐÚNG 404/1001 như username không tồn tại — không thành máy dò tài khoản.
+     */
+    @Test
+    void getUserByUsername_ofSomeoneInNoSharedProfile_isTheSame404AsAnUnknownUsername() throws Exception {
+        User stranger = newUser("b2_stranger");
+        User viewer = newUser("b2_viewer");
+        shareProfile(ProfileStatus.ACTIVE, viewer, newUser("b2_colleague"));
+        shareProfile(ProfileStatus.ACTIVE, stranger);
+
+        mockMvc.perform(get("/api/v1/users/" + stranger.getUsername()).header("Authorization", bearerFor(viewer)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.data").doesNotExist());
+        mockMvc.perform(get("/api/v1/users/khong_ton_tai_" + UUID.randomUUID()).header("Authorization", bearerFor(viewer)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1001));
+    }
+
+    /** Chung profile nhưng profile đó đang trong thùng rác ⇒ không còn là "đồng nghiệp" ⇒ 404. */
+    @Test
+    void getUserByUsername_sharingOnlyATrashedProfile_isNotFound() throws Exception {
+        User target = newUser("b2_trash_target");
+        User viewer = newUser("b2_trash_viewer");
+        shareProfile(ProfileStatus.SOFT_DELETED, target, viewer);
+
+        mockMvc.perform(get("/api/v1/users/" + target.getUsername()).header("Authorization", bearerFor(viewer)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1001));
+    }
+
+    /** Tra chính mình luôn được, kể cả khi chưa thuộc profile nào (tài khoản mới). */
+    @Test
+    void getUserByUsername_ofYourself_worksEvenWithoutAnyProfile() throws Exception {
+        User me = newUser("b2_self");
+
+        mockMvc.perform(get("/api/v1/users/" + me.getUsername()).header("Authorization", bearerFor(me)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(me.getId()));
+    }
+
+    /** Trần 30 lượt/phút theo NGƯỜI GỌI — chặn quét hàng loạt kể cả trong phạm vi đồng nghiệp. */
+    @Test
+    void getUserByUsername_isRateLimitedPerCaller() throws Exception {
+        User viewer = newUser("b2_rl_viewer");
+        User colleague = newUser("b2_rl_colleague");
+        shareProfile(ProfileStatus.ACTIVE, viewer, colleague);
+
+        for (int i = 0; i < 30; i++) {
+            mockMvc.perform(get("/api/v1/users/" + colleague.getUsername()).header("Authorization", bearerFor(viewer)))
+                    .andExpect(status().isOk());
+        }
+        mockMvc.perform(get("/api/v1/users/" + colleague.getUsername()).header("Authorization", bearerFor(viewer)))
+                .andExpect(status().isTooManyRequests());
     }
 }

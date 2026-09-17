@@ -19,6 +19,11 @@ import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.ProfileAccess;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -35,7 +40,9 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -93,6 +100,8 @@ class ImpersonationIntegrationTest {
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private UserRepository userRepository;
     @Autowired private AuditLogRepository auditLogRepository;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private ProfileAccessRepository profileAccessRepository;
 
     private User newUser(String prefix, UserRole role) {
         return userRepository.save(User.builder()
@@ -390,9 +399,10 @@ class ImpersonationIntegrationTest {
      * và bọc vào {@code afterData}), nhưng chưa có test nào đi qua nó — hook chỉ chạy khi có
      * {@code SecurityContext} thật, nên phải là test tích hợp qua một endpoint có ghi audit thật.
      *
-     * <p>{@code PATCH /api/v1/users/me} ({@code UserServiceImpl.updateMyProfile} →
-     * {@code user.profile_updated}) được chọn vì nó chỉ đòi đăng nhập — không cần workspace/role nào
-     * khác — nên gọi được thẳng bằng access token của phiên đóng vai, không phải dựng thêm workspace.
+     * <p>{@code PATCH /api/v1/profiles/{id}/settings} ({@code ProfileServiceImpl.updateProfileSettings} →
+     * {@code profile.updated}) — nạn nhân là OWNER của một profile. Trước OC B1 test này đi qua
+     * {@code PATCH /api/v1/users/me}; đường đó nay bị CHẶN khi đóng vai (Q-OC-1), nên hook được ghim qua một
+     * thao tác vẫn hợp lệ trong phiên đóng vai.
      *
      * <p>Mệnh đề cần chứng minh: dòng {@code AuditLog} ghi {@code actorUserId = nạn nhân} (người
      * "thực hiện" thao tác theo góc nhìn của endpoint) NHƯNG {@code afterData} mang theo
@@ -402,6 +412,9 @@ class ImpersonationIntegrationTest {
     void auditLog_forAnActionPerformedWhileImpersonating_recordsBothTheVictimAndTheImpersonator() throws Exception {
         User admin = newUser("audit_imp_admin", UserRole.ADMIN);
         User victim = newUser("audit_imp_victim", UserRole.USER);
+        Profile victimsProfile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        profileAccessRepository.save(ProfileAccess.builder()
+                .userId(victim.getId()).profileId(victimsProfile.getId()).role(ProfileRole.OWNER).build());
 
         var impersonation = mockMvc.perform(post("/api/auth/impersonate")
                         .with(csrf()).header("Authorization", bearerFor(admin))
@@ -411,14 +424,14 @@ class ImpersonationIntegrationTest {
                 .andReturn();
         String impersonatedAccess = impersonation.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE).getValue();
 
-        mockMvc.perform(patch("/api/v1/users/me")
+        mockMvc.perform(patch("/api/v1/profiles/" + victimsProfile.getId() + "/settings")
                         .with(csrf()).header("Authorization", "Bearer " + impersonatedAccess)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"nickname\":\"Sửa bởi admin đóng vai\"}"))
+                        .content("{\"name\":\"Sửa bởi admin đóng vai\"}"))
                 .andExpect(status().isOk());
 
         List<AuditLog> rows = auditLogRepository.findAll().stream()
-                .filter(row -> "user.profile_updated".equals(row.getAction())
+                .filter(row -> "profile.updated".equals(row.getAction())
                         && victim.getId().equals(row.getActorUserId()))
                 .toList();
         assertEquals(1, rows.size(), "phải có đúng một dòng audit cho lượt sửa hồ sơ này");
@@ -445,6 +458,68 @@ class ImpersonationIntegrationTest {
     // ---------------------------------------------------------------------------------
     // Lá chắn 8 — refresh keeps the impersonation, /me names the impersonator, no admin-on-admin
     // ---------------------------------------------------------------------------------
+
+    /**
+     * OC B1 (OPEN_ITEMS N47-5, Q-OC-1 chốt 2026-09-17): trước đây chỉ đổi mật khẩu bị chặn khi đóng vai. Admin đóng vai
+     * đổi được tài khoản ngân hàng + QR nhận lương của nạn nhân ⇒ lương chuyển nhầm người. Nay mọi đường ghi HỒ SƠ CÁ
+     * NHÂN ({@code PATCH /me}, avatar, QR nhận tiền) ⇒ 403/1252, và không đổi gì. Bố cục dashboard KHÔNG thuộc hồ sơ và
+     * FE lưu tự động ⇒ vẫn cho ghi.
+     */
+    @Test
+    void personalProfileWrites_duringImpersonation_areBlockedAndChangeNothing_butDashboardLayoutStillSaves() throws Exception {
+        User admin = newUser("imp_profile_admin", UserRole.ADMIN);
+        User victim = newUser("imp_profile_victim", UserRole.USER);
+        victim.setNickname("ten that");
+        victim.setPhoneNumber("0900000001");
+        victim.setPaymentBankName("VCB");
+        victim.setPaymentAccountNum("111111");
+        userRepository.save(victim);
+        String impersonatedAccess = impersonateAs(admin, victim).getResponse()
+                .getCookie(CookieUtil.ACCESS_TOKEN_COOKIE).getValue();
+        String bearer = "Bearer " + impersonatedAccess;
+        org.springframework.mock.web.MockMultipartFile image = new org.springframework.mock.web.MockMultipartFile(
+                "file", "x.png", "image/png", new byte[]{(byte) 0x89, 'P', 'N', 'G', 0, 0, 0, 0});
+
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .with(csrf()).header("Authorization", bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"doi boi admin\",\"phoneNumber\":\"0999999999\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1252));
+        mockMvc.perform(multipart("/api/v1/users/me/payment-qr").file(image)
+                        .param("bankName", "ACB").param("accountNum", "999999")
+                        .with(csrf()).header("Authorization", bearer))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1252));
+        mockMvc.perform(multipart("/api/v1/users/me/avatar").file(image)
+                        .with(csrf()).header("Authorization", bearer))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1252));
+
+        User after = userRepository.findById(victim.getId()).orElseThrow();
+        assertEquals("ten that", after.getNickname());
+        assertEquals("0900000001", after.getPhoneNumber());
+        assertEquals("VCB", after.getPaymentBankName());
+        assertEquals("111111", after.getPaymentAccountNum());
+
+        mockMvc.perform(put("/api/v1/users/me/dashboard-layout")
+                        .with(csrf()).header("Authorization", bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"widgets\":[\"salary\"]}"))
+                .andExpect(status().isOk());
+    }
+
+    /** Mặt đối chứng của B1: phiên thường (không claim {@code impersonatorId}) vẫn tự sửa hồ sơ được. */
+    @Test
+    void personalProfileWrites_onANormalSession_stillWork() throws Exception {
+        User user = newUser("imp_profile_normal", UserRole.USER);
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .with(csrf()).header("Authorization", bearerFor(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"tu sua\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value("tu sua"));
+    }
 
     private org.springframework.test.web.servlet.MvcResult impersonateAs(User admin, User target) throws Exception {
         return mockMvc.perform(post("/api/auth/impersonate")

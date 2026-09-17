@@ -38,10 +38,9 @@ import static org.mockito.Mockito.*;
 /**
  * F14 Giai đoạn D — pure Mockito, no Docker. Covers {@link PaymentServiceImpl}'s cluster-4 branches
  * (checklist §3 cụm 4, msg#41-55): msg#43 workspace guard, msg#46 amount guard, msg#47-49 client scope,
- * msg#50/#52's two INDEPENDENT (not nested) opts — the specific behavior the checklist calls out: a
- * payment can be created successfully, fail the invoice-link lookup silently, and still record
- * {@code invoiceId} unconditionally while the invoice's own status never flips to PAID — and the
- * best-effort try/catch around both the status flip (msg#52) and the audit write (msg#53).
+ * msg#50/#52 — since OC B3 (Q-OC-3 = b, 2026-09-17) an {@code invoiceId} that does not resolve for (workspace, client)
+ * is REJECTED with 404 before anything is saved (it used to be recorded verbatim while the invoice stayed unpaid) — and
+ * the best-effort try/catch around both the status flip (msg#52) and the audit write (msg#53) is unchanged.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -153,20 +152,21 @@ class PaymentServiceImplTest {
         assertEquals(InvoiceStatus.PAID, captor.getValue().getStatus());
     }
 
-    // The exact "two independent opts" behavior the checklist §3 cụm 4 flags: the invoiceId link lookup
-    // (msg#50) fails silently, yet Payment.invoiceId is STILL written verbatim from the request (msg#51 is
-    // unconditional) and the invoice's status is never touched — not "fixed" into one combined guard.
+    // OC B3 (OPEN_ITEMS N47-7, Q-OC-3 = b, 2026-09-17) — replaces the F14 C pin "invoiceId written verbatim even
+    // when the link lookup fails". That wrote another workspace's (or a garbage) invoice id into the ledger and told
+    // the admin "success" while the invoice was never marked PAID. Now: 404 FINANCE_INVOICE_NOT_FOUND, nothing saved.
     @Test
-    void recordPayment_invoiceLinkDoesNotResolve_stillWritesRawInvoiceIdButNeverTouchesInvoiceStatus() {
+    void recordPayment_invoiceLinkDoesNotResolve_isRejectedAndNothingIsSaved() {
         when(invoiceRepository.findByIdAndWorkspaceIdAndClientId("inv-ghost", WORKSPACE_ID, 1))
                 .thenReturn(Optional.empty());
 
-        PaymentResponse response = service.recordPayment(ADMIN_ID, WORKSPACE_ID,
-                baseRequest().invoiceId("inv-ghost").build());
+        AppException ex = assertThrows(AppException.class, () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID,
+                baseRequest().invoiceId("inv-ghost").build()));
 
-        assertEquals("inv-ghost", response.getInvoiceId(),
-                "Payment.invoiceId is written verbatim from the request regardless of the link lookup");
+        assertEquals(ErrorCode.FINANCE_INVOICE_NOT_FOUND, ex.getErrorCode());
+        verify(paymentRepository, never()).save(any());
         verify(invoiceRepository, never()).save(any());
+        verifyNoInteractions(auditLogService);
     }
 
     // msg#52 best-effort — a failure flipping invoice status must NOT roll back the payment already saved.

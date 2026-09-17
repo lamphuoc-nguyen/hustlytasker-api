@@ -21,6 +21,17 @@ public interface ProfileAccessRepository extends JpaRepository<ProfileAccess, St
 
     boolean existsByUserIdAndProfileId(String userId, String profileId);
 
+    /**
+     * OC B2 (OPEN_ITEMS N47-6) — hai người có chung ít nhất một profile ở trạng thái {@code status} không. Dùng cho
+     * {@code GET /api/v1/users/{username}}: chỉ đồng nghiệp mới tra được nhau. Profile trong thùng rác không tính.
+     */
+    @Query("SELECT COUNT(a) > 0 FROM ProfileAccess a, ProfileAccess b, Profile p "
+            + "WHERE a.profileId = b.profileId AND p.id = a.profileId "
+            + "AND a.userId = :callerUserId AND b.userId = :targetUserId AND p.status = :status")
+    boolean existsSharedProfileInStatus(@Param("callerUserId") String callerUserId,
+                                        @Param("targetUserId") String targetUserId,
+                                        @Param("status") xyz.hustlytasker.tenant.entity.ProfileStatus status);
+
     // Row-level data only — B4 (getProfileMembers) enriches with username/displayName/avatarUrl by
     // calling the user module's exposed service/repository per userId, not via a cross-module join
     // here (tenant must not query another module's table directly).

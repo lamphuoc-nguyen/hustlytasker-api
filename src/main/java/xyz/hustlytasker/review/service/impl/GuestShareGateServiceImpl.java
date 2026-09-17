@@ -95,10 +95,10 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
 
     @Override
     @Transactional
-    public String unlock(String slug, String rawPassword) {
+    public String unlock(String slug, String rawPassword, String ipAddress) {
         // Key theo slug (không phải shareLinkId — chưa tra được share lúc rate-limit check), đúng
         // tài nguyên đang bị brute-force. checkRateLimit fail-closed sẵn (msg#11 failClosed).
-        if (!rateLimitService.isShareUnlockAllowed(slug)) {
+        if (!rateLimitService.isShareUnlockAllowed(slug, ipAddress)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 

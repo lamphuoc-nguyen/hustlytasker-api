@@ -241,6 +241,32 @@ class PortalPassphraseIntegrationTest {
 
     // ---- /unlock: ba nhánh lỗi ------------------------------------------------------------------
 
+    /**
+     * OC B5 (OPEN_ITEMS Q1, Q-OC-5 = b, 2026-09-17): bucket theo tokenHash dùng chung ⇒ ai cầm link gửi 5 lượt sai là khoá được
+     * khách thật. Nay (token, IP) 5/phút + trần chung 20/phút theo token.
+     */
+    @Test
+    void fiveWrongGuessesFromOneIpDoNotLockOutTheClientOnAnotherIp() {
+        String token = protectedLink();
+        String attacker = isolatedIp();
+        for (int i = 0; i < 5; i++) {
+            assertEquals(ErrorCode.PORTAL_PASSPHRASE_INCORRECT, codeOf(() -> authService.unlock(token, "sai", attacker)));
+        }
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, codeOf(() -> authService.unlock(token, "sai", attacker)));
+
+        assertNotNull(authService.unlock(token, PASSPHRASE, isolatedIp()));
+    }
+
+    @Test
+    void thePerTokenCapStillStopsADistributedGuessingRun() {
+        String token = protectedLink();
+        for (int i = 0; i < 20; i++) {
+            String ip = isolatedIp();
+            assertEquals(ErrorCode.PORTAL_PASSPHRASE_INCORRECT, codeOf(() -> authService.unlock(token, "sai", ip)));
+        }
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, codeOf(() -> authService.unlock(token, PASSPHRASE, isolatedIp())));
+    }
+
     @Test
     void theWrongPassphraseIsRejected() {
         String token = protectedLink();

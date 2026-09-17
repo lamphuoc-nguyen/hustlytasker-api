@@ -304,9 +304,12 @@ class PresenceIntegrationTest {
         assertTrue(userPresenceRepository.findById(stranger.getId()).isPresent());
     }
 
-    /** {@code D7} vế 1 — {@code User.role = CLIENT} ⇒ mảng rỗng ({@code AUDIT HT-034}). */
+    /**
+     * {@code D7} vế 1 — {@code User.role = CLIENT}. Trước OC B6 là "200 + mảng rỗng" (guard); từ OC B6 (Q-OC-6 = b) CLIENT toàn cục
+     * bị {@code JwtAuthenticationFilter} từ chối trước khi tới guard ⇒ 401. Vế ProfileAccess.role = CLIENT (test ngay dưới) vẫn là mảng rỗng.
+     */
     @Test
-    void live_returnsEmptyForGlobalClientAccount() throws Exception {
+    void live_isUnauthorizedForGlobalClientAccount() throws Exception {
         Profile profile = newProfile("d7_global");
         User client = newUser("d7_client", profile.getId(), UserRole.CLIENT);
         User staff = newUser("d7_staff", profile.getId(), UserRole.USER);
@@ -314,8 +317,7 @@ class PresenceIntegrationTest {
 
         mockMvc.perform(get("/api/v1/presence/live")
                         .header("Authorization", bearerFor(client, profile.getId())))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(0));
+                .andExpect(status().isUnauthorized());
     }
 
     /**

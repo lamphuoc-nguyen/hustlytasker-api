@@ -326,20 +326,39 @@ class UserAdminIntegrationTest {
 
     // ───────────────────────────────────────────────── E2/E3 · mở khoá
 
+    // OC B6: target đổi CLIENT → USER — CLIENT nay không đăng nhập được (Q-OC-6 = b), nên "mở khoá rồi đăng nhập lại" chỉ
+    // còn nghĩa với role đăng nhập được. Nhánh CLIENT có test riêng ngay dưới.
     @Test
     void unlock_restoresTheRoleTheAccountHadBeforeTheLock() throws Exception {
         User admin = newUser("e2_unlock_admin", UserRole.ADMIN);
-        User target = newUser("e2_unlock_target", UserRole.CLIENT);
+        User target = newUser("e2_unlock_target", UserRole.USER);
         mockMvc.perform(lock(target.getId(), admin)).andExpect(status().isOk());
 
         mockMvc.perform(unlock(target.getId(), admin, "{}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.role").value("CLIENT"))
+                .andExpect(jsonPath("$.data.role").value("USER"))
                 .andExpect(jsonPath("$.data.roleBeforeLock").doesNotExist());
 
         assertNull(roleBeforeLock(target));
         mockMvc.perform(login(target)).andExpect(status().isOk());
         assertEquals(1, auditRows("user.reactivated", admin.getId(), target.getId()));
+    }
+
+    /** OC B6 (Q-OC-6 = b): mở khoá không còn trả tài khoản về CLIENT — role đó không đăng nhập được, admin phải chọn USER. */
+    @Test
+    void unlock_neverRestoresTheClientRole_neitherExplicitlyNorFromRoleBeforeLock() throws Exception {
+        User admin = newUser("b6_unlock_admin", UserRole.ADMIN);
+        User formerClient = newUser("b6_unlock_client", UserRole.CLIENT);
+        mockMvc.perform(lock(formerClient.getId(), admin)).andExpect(status().isOk());
+
+        mockMvc.perform(unlock(formerClient.getId(), admin, "{\"role\":\"CLIENT\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(unlock(formerClient.getId(), admin, "{}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1346));
+        assertEquals(UserRole.LOCKED, reload(formerClient).getRole());
+
+        mockMvc.perform(unlock(formerClient.getId(), admin, "{\"role\":\"USER\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.role").value("USER"));
     }
 
     /** Hàng do script hệ cũ khoá không có roleBeforeLock ⇒ admin phải chọn (D-AF-17). */
@@ -373,7 +392,9 @@ class UserAdminIntegrationTest {
         User admin = newUser("e3_notlocked_admin", UserRole.ADMIN);
         User target = newUser("e3_notlocked_target", UserRole.USER);
 
-        mockMvc.perform(unlock(target.getId(), admin, "{\"role\":\"CLIENT\"}"))
+        // OC B6: body đổi CLIENT → USER — CLIENT không còn là role mở khoá hợp lệ (400 trước khi tới nhánh no-op); mệnh đề của test
+        // là "tài khoản không khoá thì mở khoá không làm gì", không phụ thuộc role nào được gửi.
+        mockMvc.perform(unlock(target.getId(), admin, "{\"role\":\"USER\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.role").value("USER"));
 
         assertEquals(UserRole.USER, reload(target).getRole());

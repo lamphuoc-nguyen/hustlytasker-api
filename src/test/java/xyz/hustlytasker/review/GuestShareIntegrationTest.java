@@ -454,6 +454,59 @@ class GuestShareIntegrationTest {
         assertTrue(shareLinkUnlockRepository.findById(live.getId()).isPresent());
     }
 
+    // ---- OC B5 (OPEN_ITEMS Q1, Q-OC-5 = b, 2026-09-17): bucket (slug, IP) 5/phút + trần chung 20/phút theo slug + 20/phút theo IP
+
+    private org.springframework.test.web.servlet.ResultActions unlockFrom(ShareLink share, String ip, String password) throws Exception {
+        return mockMvc.perform(post(BASE + share.getSlug() + "/unlock")
+                .with(csrf()).with(fromIp(ip))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("password", password))));
+    }
+
+    private ShareLink newLockedShare(String prefix) {
+        ShareLink locked = newShareLink(newWorkspace(), newUser(), prefix + UUID.randomUUID());
+        locked.setPasswordHash(passwordEncoder.encode("secret123"));
+        return shareLinkRepository.save(locked);
+    }
+
+    /** Trước bản vá bucket chỉ theo slug: ai cầm link gửi 5 lượt sai là khoá được khách thật ở IP khác. */
+    @Test
+    void unlock_fiveWrongGuessesFromOneIp_doNotLockOutAGuestOnAnotherIp() throws Exception {
+        ShareLink locked = newLockedShare("unlock-oc-b5-dos-");
+        String attacker = isolatedIp();
+        for (int i = 0; i < 5; i++) {
+            unlockFrom(locked, attacker, "wrong").andExpect(status().isForbidden());
+        }
+        unlockFrom(locked, attacker, "wrong").andExpect(status().isTooManyRequests());
+
+        unlockFrom(locked, isolatedIp(), "secret123")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.unlockToken").isNotEmpty());
+    }
+
+    /** Trần chung theo link vẫn chặn đoán phân tán: 20 lượt từ 20 IP, lượt 21 từ IP mới ⇒ 429. */
+    @Test
+    void unlock_perLinkCapStillStopsADistributedGuessingRun() throws Exception {
+        ShareLink locked = newLockedShare("unlock-oc-b5-cap-");
+        for (int i = 0; i < 20; i++) {
+            unlockFrom(locked, isolatedIp(), "wrong").andExpect(status().isForbidden());
+        }
+        unlockFrom(locked, isolatedIp(), "secret123").andExpect(status().isTooManyRequests());
+    }
+
+    /** Một IP quét nhiều link: trần 20/phút theo IP (cùng con số của portal) chặn trước khi đốt hết hạn mức của link thứ năm. */
+    @Test
+    void unlock_oneIpIsCappedAcrossLinks() throws Exception {
+        String scanner = isolatedIp();
+        for (int link = 0; link < 4; link++) {
+            ShareLink share = newLockedShare("unlock-oc-b5-ip-" + link + "-");
+            for (int i = 0; i < 5; i++) {
+                unlockFrom(share, scanner, "wrong").andExpect(status().isForbidden());
+            }
+        }
+        unlockFrom(newLockedShare("unlock-oc-b5-ip-5-"), scanner, "wrong").andExpect(status().isTooManyRequests());
+    }
+
     // Msg#11: "limitDb 5/60s failClosed" — keyed theo slug (B3 quyết định), không theo IP.
     @Test
     void unlockIsRateLimitedAfterFiveAttemptsPerMinute() throws Exception {

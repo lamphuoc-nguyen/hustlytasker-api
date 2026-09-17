@@ -188,7 +188,7 @@ public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthServic
         String tokenHash = PortalTokenHasher.hash(rawToken);
         // Bucket THỨ HAI, theo tokenHash — đây là cái thật sự chống đoán mật khẩu (5/phút, đúng con số
         // msg#11 của F08 B3). Đặt sau khi đã băm nhưng TRƯỚC khi tra DB, cùng lý do trên.
-        if (!rateLimitService.isPortalUnlockAllowed(tokenHash)) {
+        if (!rateLimitService.isPortalUnlockAllowed(tokenHash, ipAddress)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 

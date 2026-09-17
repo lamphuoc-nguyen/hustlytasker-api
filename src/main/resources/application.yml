@@ -255,9 +255,8 @@ app:
       # Mã hết hạn thì bị dọn ngay không cần chờ — đó là vế thứ nhất, không cấu hình được vì nó không
       # phải chính sách mà là định nghĩa của "hết hạn".
       otp-consumed-retention-days: ${AUTH_CLEANUP_OTP_CONSUMED_DAYS:7}
-      # LoginAttempt: giữ 90 ngày. Bảng này CHỈ-GHI (OPEN_ITEMS N15 — hai query đọc chưa có caller nào),
-      # nên con số này thuần tuý là chính sách lưu trữ pháp y, không logic nào phụ thuộc nó. Đọc lại
-      # khi N15 được nối dây.
+      # LoginAttempt: giữ 90 ngày (chính sách lưu trữ pháp y). Từ OC B7 login đếm lượt sai trong cửa sổ
+      # 15 phút từ bảng này ⇒ KHÔNG được đặt nhỏ hơn cửa sổ đó (đơn vị ngày nên 1 vẫn an toàn).
       login-attempt-retention-days: ${AUTH_CLEANUP_LOGIN_ATTEMPT_DAYS:90}
   # --- BG4 · AuditLog retention theo gói (2026-09-15, Q-BG-3 = a) ---
   # CẢNH BÁO INDENT: `audit:` là con của `app:` (2 space), NGANG HÀNG với `auth:`/`portal:`.
