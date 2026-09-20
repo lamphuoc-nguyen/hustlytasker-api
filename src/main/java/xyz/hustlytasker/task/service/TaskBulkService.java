@@ -1,6 +1,7 @@
 package xyz.hustlytasker.task.service;
 
 import xyz.hustlytasker.task.dto.request.BulkTaskAssignRequest;
+import xyz.hustlytasker.task.dto.request.BulkTaskFolderRequest;
 import xyz.hustlytasker.task.dto.request.BulkTaskStatusRequest;
 import xyz.hustlytasker.task.dto.request.BulkTaskUpdateRequest;
 import xyz.hustlytasker.task.dto.response.TaskBulkResultResponse;
@@ -17,4 +18,7 @@ public interface TaskBulkService {
     TaskBulkResultResponse assign(String callerUserId, String workspaceId, BulkTaskAssignRequest request);
 
     TaskBulkResultResponse update(String callerUserId, String workspaceId, BulkTaskUpdateRequest request);
+
+    /** Velox — file tasks into a project folder (or back to the top level); per-row results like the others. */
+    TaskBulkResultResponse setFolder(String callerUserId, String workspaceId, BulkTaskFolderRequest request);
 }

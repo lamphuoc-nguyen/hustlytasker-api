@@ -1,0 +1,86 @@
+package xyz.hustlytasker.tenant.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.tenant.audit.TenantAuditPort;
+import xyz.hustlytasker.tenant.dto.request.UpdateWorkspaceSettingsRequest;
+import xyz.hustlytasker.tenant.dto.response.WorkspaceSettingsResponse;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceSettings;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.quota.ProfileQuotaPort;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository;
+import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
+import xyz.hustlytasker.tenant.service.WorkspaceSettingsService;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
+
+    private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
+
+    private final WorkspaceAccessService workspaceAccessService;
+    private final WorkspaceRepository workspaceRepository;
+    private final WorkspaceSettingsRepository settingsRepository;
+    private final ProfileQuotaPort profileQuotaPort;
+    private final TenantAuditPort tenantAuditPort;
+
+    @Override
+    @Transactional(readOnly = true)
+    public WorkspaceSettingsResponse get(String callerUserId, String workspaceId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        return WorkspaceSettingsResponse.from(load(workspaceId));
+    }
+
+    @Override
+    @Transactional
+    public WorkspaceSettingsResponse update(String callerUserId, String workspaceId, UpdateWorkspaceSettingsRequest request) {
+        // Same order as renameWorkspace: access (generic) → ACTIVE → plan write lock.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
+        profileQuotaPort.assertWriteAllowed(workspace.getProfileId());
+
+        WorkspaceSettings settings = load(workspaceId);
+        if (request.getExtendedEditorPermissions() != null) {
+            settings.setExtendedEditorPermissions(request.getExtendedEditorPermissions());
+        }
+        if (request.getSupervisorReviewEveryRound() != null) {
+            settings.setSupervisorReviewEveryRound(request.getSupervisorReviewEveryRound());
+        }
+        settings.setUpdatedById(callerUserId);
+        WorkspaceSettings saved = settingsRepository.saveAndFlush(settings);
+
+        // Who can send work to a client is a permission change — logged like one.
+        AUDIT_LOG.info("event=WORKSPACE_SETTINGS_UPDATED userId={} workspaceId={} extendedEditorPermissions={} supervisorReviewEveryRound={}",
+                callerUserId, workspaceId, saved.isExtendedEditorPermissions(), saved.isSupervisorReviewEveryRound());
+        try {
+            tenantAuditPort.record(workspaceId, workspace.getProfileId(), callerUserId, "workspace.settings_updated",
+                    "WorkspaceSettings", workspaceId);
+        } catch (RuntimeException e) {
+            log.warn("tenant.workspace.audit_write_failed action=workspace.settings_updated workspaceId={}", workspaceId, e);
+        }
+        return WorkspaceSettingsResponse.from(saved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ReviewPolicy reviewPolicy(String workspaceId) {
+        WorkspaceSettings s = load(workspaceId);
+        return new ReviewPolicy(s.isExtendedEditorPermissions(), s.isSupervisorReviewEveryRound());
+    }
+
+    private WorkspaceSettings load(String workspaceId) {
+        return settingsRepository.findById(workspaceId).orElseGet(() -> WorkspaceSettings.defaults(workspaceId));
+    }
+}

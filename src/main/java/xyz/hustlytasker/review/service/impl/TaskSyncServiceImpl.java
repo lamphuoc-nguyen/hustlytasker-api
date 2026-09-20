@@ -30,6 +30,7 @@ import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.service.TaskSyncService;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.util.ReviewActivityTypes;
+import xyz.hustlytasker.review.util.ReviewSendPolicy;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -146,6 +147,7 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     private final TaskRepository taskRepository;
     private final TaskStatusHistoryRepository taskStatusHistoryRepository;
     private final TaskTransitionGuard taskTransitionGuard;
+    private final ReviewSendPolicy reviewSendPolicy;
     private final ReviewAccessGuard reviewAccessGuard;
     // F17 F: cả hai caller của loadAssetTaskContext đều là đường ghi (duyệt & gửi khách — tạo ShareLink qua
     // SharesService; xác nhận sửa xong) — bảng rule × path hàng "share/decision". Guard ở đây, không ở
@@ -172,8 +174,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         AssetTaskContext ctx = loadAssetTaskContext(callerUserId, assetId);
         Task task = ctx.task();
 
-        // msg#21 trước msg#22 (y=1342 < y=1431) — guard quyền trước, guard trạng thái sau.
-        taskTransitionGuard.ensureCallerAllowed(callerUserId, ctx.callerRole(), task, TaskStatusCatalog.REVIEW_A5);
+        // msg#21 trước msg#22 (y=1342 < y=1431) — guard quyền trước, guard trạng thái sau. Velox: the workspace may let
+        // the assigned editor send their own cut (ReviewSendPolicy); anyone else still goes through the F04 guard.
+        if (!reviewSendPolicy.maySendToClient(callerUserId, TaskAccessGuard.isAdmin(ctx.callerRole()), task)) {
+            taskTransitionGuard.ensureCallerAllowed(callerUserId, ctx.callerRole(), task, TaskStatusCatalog.REVIEW_A5);
+        }
 
         if (!READY_TO_SEND.contains(task.getStatus())) {
             throw new AppException(ErrorCode.REVIEW_TASK_NOT_READY_TO_SEND);

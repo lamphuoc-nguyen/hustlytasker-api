@@ -16,6 +16,9 @@ import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.ReorderClientsRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientGroupRequest;
+import xyz.hustlytasker.crm.dto.response.ClientBriefResponse;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -176,6 +179,47 @@ public class ClientController {
         }
         return ResponseEntity.ok(ApiResponse.success(
                 clientService.setAcceptsRequests(userId, workspaceId, clientId, request)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/group")
+    @Operation(summary = "Xếp một client gốc vào nhóm sidebar (RETAINER/ONE_OFF), hoặc bỏ nhóm với group = null")
+    public ResponseEntity<ApiResponse<ClientResponse>> setClientGroup(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestBody SetClientGroupRequest request
+    ) {
+        // Single-field edit, shares rename's limiter — same precedent as setAcceptsRequests.
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.setClientGroup(userId, workspaceId, clientId, request)));
+    }
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/brief")
+    @Operation(summary = "Brief của một project (rich-text), null nếu chưa có")
+    public ResponseEntity<ApiResponse<ClientBriefResponse>> getBrief(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.getBrief(userId, workspaceId, clientId)));
+    }
+
+    @PutMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/brief")
+    @Operation(summary = "Thay brief của một project; brief rỗng/null = xoá")
+    public ResponseEntity<ApiResponse<ClientBriefResponse>> setBrief(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody SetClientBriefRequest request
+    ) {
+        // Single-field edit, shares rename's limiter — same precedent as setAcceptsRequests.
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(clientService.setBrief(userId, workspaceId, clientId, request)));
     }
 
     @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/swap-with-parent")

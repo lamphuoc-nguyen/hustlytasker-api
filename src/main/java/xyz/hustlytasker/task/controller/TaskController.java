@@ -58,9 +58,10 @@ public class TaskController {
             @AuthenticationPrincipal(expression = "id") String userId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String assigneeId,
+            @RequestParam(required = false) Integer clientId,
             Pageable pageable
     ) {
-        Page<TaskListItemResponse> response = taskService.getTasks(userId, workspaceId, status, assigneeId, pageable);
+        Page<TaskListItemResponse> response = taskService.getTasks(userId, workspaceId, status, assigneeId, clientId, pageable);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

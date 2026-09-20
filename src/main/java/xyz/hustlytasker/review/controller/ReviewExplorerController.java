@@ -18,6 +18,7 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.review.dto.request.CopyReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.CreateReviewFolderBatchRequest;
 import xyz.hustlytasker.review.dto.request.CreateReviewFolderRequest;
+import xyz.hustlytasker.review.dto.request.EnsureProjectFolderRequest;
 import xyz.hustlytasker.review.dto.request.GroupReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.MoveReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.RenameReviewAssetRequest;
@@ -64,6 +65,16 @@ public class ReviewExplorerController {
             @Valid @RequestBody CreateReviewFolderRequest request
     ) {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(explorerService.createFolder(userId, request)));
+    }
+
+    @PostMapping("/api/v1/review/project-folders")
+    @Operation(summary = "Velox: thư mục của một project (client / sub-client) — tra theo clientId, chưa có thì tạo ở gốc với tên "
+            + "project (' (n)' khi trùng). Upload vào đây không tạo task. Mọi thành viên; khoá ghi theo gói.")
+    public ResponseEntity<ApiResponse<ReviewFolderResponse>> ensureProjectFolder(
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody EnsureProjectFolderRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(explorerService.ensureProjectFolder(userId, request)));
     }
 
     @PostMapping("/api/v1/review/folders/batch")

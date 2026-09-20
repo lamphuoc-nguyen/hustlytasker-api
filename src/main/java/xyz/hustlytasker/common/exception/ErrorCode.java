@@ -710,6 +710,32 @@ public enum ErrorCode {
     IMPERSONATE_TARGET_ADMIN(1358, "Không thể đóng vai một quản trị viên hệ thống khác",
             HttpStatus.FORBIDDEN),
 
+    // setClientGroup: only root clients sit under a sidebar group — a sub-client shows under its parent.
+    CRM_CLIENT_GROUP_ROOT_ONLY(1359, "Chỉ khách hàng gốc mới được xếp vào nhóm", HttpStatus.BAD_REQUEST),
+    // Velox project links (V30). NOT_FOUND also covers another profile's link id (probe-safe).
+    CRM_CLIENT_LINK_NOT_FOUND(1360, "Không tìm thấy link", HttpStatus.NOT_FOUND),
+    CRM_CLIENT_LINK_INVALID_URL(1361, "Link phải là địa chỉ http(s) hợp lệ", HttpStatus.BAD_REQUEST),
+    CRM_CLIENT_LINK_LIMIT(1362, "Project đã đủ 50 link", HttpStatus.BAD_REQUEST),
+    // Velox project folders (V32). NOT_FOUND also covers another workspace's folder id (probe-safe).
+    PROJECT_FOLDER_NOT_FOUND(1363, "Không tìm thấy thư mục", HttpStatus.NOT_FOUND),
+    PROJECT_FOLDER_NAME_TAKEN(1364, "Project đã có thư mục trùng tên", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_LIMIT(1365, "Project đã đủ 100 thư mục", HttpStatus.BAD_REQUEST),
+    // A task only files into a folder of its own project.
+    PROJECT_FOLDER_CLIENT_MISMATCH(1366, "Task không thuộc project của thư mục này", HttpStatus.BAD_REQUEST),
+    // Review comment drawing (annotation jsonb) over 64 KB serialized.
+    REVIEW_COMMENT_ANNOTATION_TOO_LARGE(1367, "Hình vẽ quá lớn — hãy vẽ ít nét hơn", HttpStatus.BAD_REQUEST),
+    // Velox HQ (V34). NOT_FOUND also covers another agency's board/folder id (probe-safe).
+    HQ_BOARD_NOT_FOUND(1368, "Không tìm thấy board", HttpStatus.NOT_FOUND),
+    HQ_FOLDER_NOT_FOUND(1369, "Không tìm thấy thư mục", HttpStatus.NOT_FOUND),
+    HQ_FOLDER_NAME_TAKEN(1370, "HQ đã có thư mục trùng tên", HttpStatus.CONFLICT),
+    HQ_LIMIT(1371, "HQ đã đủ số board / thư mục tối đa", HttpStatus.BAD_REQUEST),
+    HQ_NOT_EDITOR(1372, "Chỉ người tạo hoặc quản trị agency mới sửa được", HttpStatus.FORBIDDEN),
+    HQ_NAME_REQUIRED(1373, "Tên board không được để trống", HttpStatus.BAD_REQUEST),
+    HQ_STAGE_NOT_FOUND(1374, "Không tìm thấy cột", HttpStatus.NOT_FOUND),
+    HQ_ITEM_NOT_FOUND(1375, "Không tìm thấy item", HttpStatus.NOT_FOUND),
+    HQ_LAST_STAGE(1376, "Board phải còn ít nhất một cột", HttpStatus.BAD_REQUEST),
+    HQ_ASSIGNEE_NOT_ON_TEAM(1377, "Người này không thuộc team của agency", HttpStatus.BAD_REQUEST),
+
     // Loi P1 - Availability - 1253/1254.
     //
     // ⚠️ HAI MA NAY CO Y KHONG PHAN BIET "khong ton tai" voi "cua nguoi khac" - khuon 404-generic

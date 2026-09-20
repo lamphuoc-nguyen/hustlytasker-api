@@ -13,6 +13,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientGroup;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
@@ -20,6 +21,8 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientGroupRequest;
 import xyz.hustlytasker.crm.service.ClientService;
 import xyz.hustlytasker.finance.dto.request.BillingProfileRequest;
 import xyz.hustlytasker.finance.entity.BillingProfile;
@@ -124,6 +127,10 @@ class ProfileLevelWriteRoleIntegrationTest {
         denied(leaks, "crm.renameClient", () -> clientService.renameClient(a, ws, other, RenameClientRequest.builder().name("Renamed").build()));
         denied(leaks, "crm.setAcceptsRequests", () -> clientService.setAcceptsRequests(a, ws, other,
                 SetClientAcceptsRequestsRequest.builder().acceptsRequests(true).build()));
+        denied(leaks, "crm.setClientGroup", () -> clientService.setClientGroup(a, ws, other,
+                SetClientGroupRequest.builder().group(ClientGroup.RETAINER).build()));
+        denied(leaks, "crm.setBrief", () -> clientService.setBrief(a, ws, other,
+                SetClientBriefRequest.builder().brief("<p>x</p>").build()));
         denied(leaks, "crm.reorderClients", () -> clientService.reorderClients(a, ws, List.of(other, root)));
         denied(leaks, "crm.swapWithParent", () -> clientService.swapWithParent(a, ws, child));
         denied(leaks, "crm.moveClient", () -> clientService.moveClient(a, ws, other, MoveClientRequest.builder().parentId(root).build()));

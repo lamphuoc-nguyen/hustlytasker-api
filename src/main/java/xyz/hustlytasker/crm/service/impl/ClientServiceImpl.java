@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientGroup;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.client.service.ClientAdminService;
 import xyz.hustlytasker.common.exception.AppException;
@@ -16,6 +17,9 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientGroupRequest;
+import xyz.hustlytasker.crm.dto.response.ClientBriefResponse;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -588,8 +592,14 @@ public class ClientServiceImpl implements ClientService {
             throw new AppException(ErrorCode.CRM_CLIENT_DUPLICATE_NAME);
         }
 
+        // The promoted child takes the parent's place in the tree, including its sidebar group (V29). Read it BEFORE
+        // the moves: moveClient clears it on the parent, and `parent` is that same managed entity.
+        ClientGroup parentGroup = parent.getClientGroup();
         clientAdminService.moveClient(clientId, null);
         clientAdminService.moveClient(parentId, clientId);
+        if (parentGroup != null) {
+            clientAdminService.setClientGroup(clientId, parentGroup);
+        }
 
         try {
             auditLogService.record(workspaceId, profileId, callerUserId, "crm.clients_swapped", "Client",
@@ -678,6 +688,90 @@ public class ClientServiceImpl implements ClientService {
         Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
         return toResponse(updated, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse setClientGroup(String callerUserId, String workspaceId, Integer clientId,
+                                         SetClientGroupRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setAcceptsRequests.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+        if (target.getParentId() != null) {
+            throw new AppException(ErrorCode.CRM_CLIENT_GROUP_ROOT_ONLY);
+        }
+
+        clientAdminService.setClientGroup(clientId, request.getGroup());
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_group_changed",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=group", e);
+        }
+
+        Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toResponse(updated, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId) {
+        // Same order as getClients: verifyAccess before any read of the Workspace row.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        Client client = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toBriefResponse(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientBriefResponse setBrief(String callerUserId, String workspaceId, Integer clientId,
+                                        SetClientBriefRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setAcceptsRequests.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+
+        String brief = request.getBrief() == null || request.getBrief().isBlank() ? null : request.getBrief();
+        clientAdminService.setBrief(clientId, brief, callerUserId);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_brief_updated",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=brief", e);
+        }
+
+        Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toBriefResponse(updated);
+    }
+
+    private static ClientBriefResponse toBriefResponse(Client c) {
+        return ClientBriefResponse.builder()
+                .clientId(c.getId())
+                .brief(c.getBrief())
+                .updatedAt(c.getBriefUpdatedAt())
+                .updatedById(c.getBriefUpdatedById())
+                .build();
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
@@ -795,6 +889,7 @@ public class ClientServiceImpl implements ClientService {
                 .paymentRating(c.getPaymentRating())
                 .depositBalance(c.getDepositBalance())
                 .acceptsRequests(c.getAcceptsRequests())
+                .clientGroup(c.getClientGroup() == null ? null : c.getClientGroup().name())
                 .subsidiaries(subsidiaries)
                 .build();
     }

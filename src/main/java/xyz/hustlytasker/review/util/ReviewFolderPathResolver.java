@@ -105,6 +105,44 @@ public class ReviewFolderPathResolver {
         throw firstNameClash;
     }
 
+    /**
+     * Velox project page — the "Raw files & assets" folder of a project (a client or sub-client, decision A). Same shape as
+     * {@link #ensureTaskFolder}: looked up by the {@code clientId} column, never by name (it can be renamed or moved), created
+     * under the workspace root named after the project, with " (n)" when a sibling already has that name. A concurrent first
+     * open resolves the same way as tasks: both try the same name, the loser's clash sends it back to the lookup, which now
+     * sees the winner.
+     *
+     * <p>{@code clientId} is a client id as text ({@code ReviewFolder.clientId} is a text column). {@code review} can't read
+     * the client module, so the caller vouches for it — it only ever names a folder inside the caller's own workspace.
+     */
+    public ReviewFolder ensureProjectFolder(ReviewFolder root, String clientId, String name, String createdById) {
+        Supplier<Optional<ReviewFolder>> finder = () -> folderRepository
+                .findFirstByWorkspaceIdAndClientIdAndDeletedAtIsNullOrderByCreatedAtAsc(root.getWorkspaceId(), clientId);
+        DataIntegrityViolationException firstNameClash = null;
+        for (int attempt = 1; attempt <= MAX_TASK_FOLDER_NAME_ATTEMPTS; attempt++) {
+            String folderName = attempt == 1 ? name : name + " (" + attempt + ")";
+            try {
+                return findOrCreate(finder, () -> ReviewFolder.builder()
+                        .workspaceId(root.getWorkspaceId())
+                        .parentId(root.getId())
+                        .name(folderName)
+                        .path(ROOT_PATH + folderName)
+                        .depth(1)
+                        .clientId(clientId)
+                        .createdById(createdById)
+                        .build());
+            } catch (DataIntegrityViolationException e) {
+                if (!isFolderNameClash(e)) {
+                    throw e;
+                }
+                if (firstNameClash == null) {
+                    firstNameClash = e;
+                }
+            }
+        }
+        throw firstNameClash;
+    }
+
     /** RV-29: trần số tên thử cho thư mục task — mỗi lượt là một transaction con, và hơn vài thư mục chiếm tên là dữ liệu lạ. */
     static final int MAX_TASK_FOLDER_NAME_ATTEMPTS = 20;
 

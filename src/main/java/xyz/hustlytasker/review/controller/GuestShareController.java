@@ -341,6 +341,35 @@ public class GuestShareController {
                 reviewCommentService.deleteGuestComment(slug, unlockToken, guestToken, commentId)));
     }
 
+    @PostMapping("/api/v1/review/share/{slug}/comments/{commentId}/resolve")
+    @Operation(summary = "Velox: khách đánh dấu xong một thread CỦA PHÍA KHÁCH (mọi khách trên link, không chỉ tác giả). "
+            + "Thread của nhân viên ⇒ 1304; reply ⇒ lỗi reply không resolve được; tắt bình luận ⇒ bị chặn.")
+    public ResponseEntity<ApiResponse<CommentResponse>> resolveGuestThread(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        requireGuestCommentWindows(httpRequest);
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.setGuestThreadResolved(slug, unlockToken, guestToken, commentId, true)));
+    }
+
+    @DeleteMapping("/api/v1/review/share/{slug}/comments/{commentId}/resolve")
+    @Operation(summary = "Velox: khách mở lại một thread phía khách đã xong. Cùng luật với resolve.")
+    public ResponseEntity<ApiResponse<CommentResponse>> reopenGuestThread(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        requireGuestCommentWindows(httpRequest);
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.setGuestThreadResolved(slug, unlockToken, guestToken, commentId, false)));
+    }
+
     @PostMapping("/api/v1/review/share/{slug}/comments/{commentId}/reactions")
     @Operation(summary = "RV E2: khách thêm emoji lên comment công khai — cần X-Guest-Token có sẵn (thiếu ⇒ 1163). Bấm lại là no-op.")
     public ResponseEntity<ApiResponse<java.util.List<CommentReactionResponse>>> addGuestReaction(

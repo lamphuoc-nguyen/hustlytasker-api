@@ -70,6 +70,7 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -299,6 +300,36 @@ class GuestCommentReadWriteIntegrationTest {
         assertNotNull(commentRepository.findById(mineId).orElseThrow().getDeletedAt());
         // 2 (khách + reply nhân viên) - 2 = 0; comment nội bộ tạo qua repo không đụng bộ đếm.
         assertEquals(0, reload(s.version()).getCommentCount());
+    }
+
+    @Test
+    void anyGuestOnTheLinkResolvesAndReopensClientThreadsButNeverTheTeamsOrAReply() throws Exception {
+        Scene s = scene();
+        Guest author = guest(s.share());
+        Guest colleague = guest(s.share());
+        String threadId = dataOf(guestComment(s, author, Map.of("body", "cắt gọn đoạn mở")).andReturn()).path("id").asString();
+        String replyId = dataOf(guestComment(s, author, Map.of("body", "thêm", "parentId", threadId)).andReturn()).path("id").asString();
+        String resolvePath = BASE + s.share().getSlug() + "/comments/" + threadId + "/resolve";
+
+        mockMvc.perform(guestReq(post(resolvePath)).header("X-Guest-Token", colleague.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolvedAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.resolvedById").doesNotExist());
+        mockMvc.perform(guestReq(delete(resolvePath)).header("X-Guest-Token", author.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolvedAt").doesNotExist());
+        mockMvc.perform(guestReq(post(resolvePath))).andExpect(jsonPath("$.code").value(1163));
+        mockMvc.perform(guestReq(post(BASE + s.share().getSlug() + "/comments/" + replyId + "/resolve"))
+                        .header("X-Guest-Token", author.token()))
+                .andExpect(status().is4xxClientError());
+
+        // A public team thread is the team's to close.
+        ReviewComment team = commentRepository.save(ReviewComment.builder()
+                .versionId(s.version().getId()).body("đã sửa caption").authorId(s.admin().getId()).internal(false).build());
+        mockMvc.perform(guestReq(post(BASE + s.share().getSlug() + "/comments/" + team.getId() + "/resolve"))
+                        .header("X-Guest-Token", author.token()))
+                .andExpect(jsonPath("$.code").value(1304));
+        assertNull(commentRepository.findById(team.getId()).orElseThrow().getResolvedAt());
     }
 
     @Test

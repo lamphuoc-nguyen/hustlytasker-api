@@ -15,6 +15,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientGroup;
 import xyz.hustlytasker.client.entity.ClientTier;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.finance.entity.Invoice;
@@ -43,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
@@ -226,6 +228,67 @@ class CrmClientLifecycleIntegrationTest {
                 "lý do phải là mã máy đọc được, không phải một câu tiếng Việt dựng ở backend");
         assertEquals(List.of(root.getId()),
                 com.jayway.jsonpath.JsonPath.read(restoreJson, "$.data.restoredIds"));
+    }
+
+    // V29 — the sidebar group round-trips through the real CHECK-constrained column, clears with null, shows up
+    // in getClients, and is refused on a sub-client (it always shows under its parent).
+    @Test
+    void setClientGroup_rootOnly_setsAndClears() throws Exception {
+        Fixture f = newFixture("group");
+        String base = "/api/v1/workspaces/" + f.workspace().getId() + "/crm/clients/";
+        String auth = bearerFor(f.admin());
+        Client root = insertClient(f.profile().getId(), "Root", null);
+        Client child = insertClient(f.profile().getId(), "Child", root.getId());
+
+        mockMvc.perform(patch(base + root.getId() + "/group").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"group\":\"RETAINER\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.data.clientGroup").value("RETAINER"));
+        assertEquals(ClientGroup.RETAINER, clientRepository.findById(root.getId()).orElseThrow().getClientGroup());
+
+        String listJson = mockMvc.perform(get(base.substring(0, base.length() - 1)).header("Authorization", auth))
+                .andReturn().getResponse().getContentAsString();
+        assertEquals(List.of("RETAINER"),
+                com.jayway.jsonpath.JsonPath.read(listJson, "$.data[?(@.id == " + root.getId() + ")].clientGroup"));
+
+        mockMvc.perform(patch(base + child.getId() + "/group").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"group\":\"ONE_OFF\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        assertNull(clientRepository.findById(child.getId()).orElseThrow().getClientGroup());
+
+        mockMvc.perform(patch(base + root.getId() + "/group").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"group\":null}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertNull(clientRepository.findById(root.getId()).orElseThrow().getClientGroup());
+    }
+
+    // V29 — a group never outlives its client being a root: moving under a parent clears it, and swapping a grouped
+    // root with its only child hands the group to the child that takes its place.
+    @Test
+    void clientGroup_clearedOnMove_andCarriedToPromotedChildOnSwap() throws Exception {
+        Fixture f = newFixture("groupmove");
+        String base = "/api/v1/workspaces/" + f.workspace().getId() + "/crm/clients/";
+        String auth = bearerFor(f.admin());
+        Client grouped = insertClient(f.profile().getId(), "Grouped", null);
+        Client host = insertClient(f.profile().getId(), "Host", null);
+        grouped.setClientGroup(ClientGroup.RETAINER);
+        clientRepository.save(grouped);
+
+        mockMvc.perform(patch(base + grouped.getId() + "/move").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"parentId\":" + host.getId() + "}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertNull(clientRepository.findById(grouped.getId()).orElseThrow().getClientGroup());
+
+        Client root = insertClient(f.profile().getId(), "Root", null);
+        Client onlyChild = insertClient(f.profile().getId(), "Only child", root.getId());
+        root.setClientGroup(ClientGroup.ONE_OFF);
+        clientRepository.save(root);
+
+        mockMvc.perform(patch(base + onlyChild.getId() + "/swap-with-parent").with(csrf()).header("Authorization", auth))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertEquals(ClientGroup.ONE_OFF, clientRepository.findById(onlyChild.getId()).orElseThrow().getClientGroup());
+        assertNull(clientRepository.findById(root.getId()).orElseThrow().getClientGroup());
     }
 
     // D6 — permanentlyDeleteClient blocks while a non-MERGED child still exists, then succeeds once it's gone.

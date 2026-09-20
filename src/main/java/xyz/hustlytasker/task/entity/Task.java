@@ -101,6 +101,10 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"clientId\"")
     private Integer clientId;
 
+    // V32 — the project subfolder this task is filed in (Velox "Folders" view); null = at the project's top level.
+    @Column(name = "\"projectFolderId\"", columnDefinition = "text")
+    private String projectFolderId;
+
     @Column(name = "\"collectFilesLink\"", columnDefinition = "text")
     private String collectFilesLink;
 

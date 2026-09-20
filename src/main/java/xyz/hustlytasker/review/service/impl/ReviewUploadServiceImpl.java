@@ -38,6 +38,7 @@ import xyz.hustlytasker.review.storage.R2Storage;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
+import xyz.hustlytasker.review.util.ReviewSendPolicy;
 import xyz.hustlytasker.review.storage.ReviewMediaTypes;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -79,6 +80,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final ReviewFolderRepository folderRepository;
     private final ReviewAssetRepository assetRepository;
     private final ReviewVersionRepository versionRepository;
+    private final ReviewSendPolicy reviewSendPolicy;
     private final UploadSessionRepository uploadSessionRepository;
     private final TaskRepository taskRepository;
     private final TaskAccessGuard taskAccessGuard;
@@ -785,6 +787,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .createdAt(asset.getCreatedAt())
                 .statusId(asset.getStatusId())
                 .rowVersion(asset.getRowVersion())
+                .callerCanSendToClient(reviewSendPolicy.maySendToClient(userId, context.isAdmin(), context.task()))
                 .build();
     }
 
