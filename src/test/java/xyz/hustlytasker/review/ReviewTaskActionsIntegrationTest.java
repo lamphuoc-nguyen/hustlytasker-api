@@ -71,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -130,6 +131,79 @@ class ReviewTaskActionsIntegrationTest {
     @Autowired private ReviewActivityRepository activityRepository;
     @Autowired private ShareLinkRepository shareLinkRepository;
     @Autowired private NotificationRepository notificationRepository;
+
+    // ================================================================================ Velox agency settings (V33)
+
+    @Test
+    void workspaceSettingsReadAsDefaultsAndOnlyAnAdminChangesThem() throws Exception {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A2);
+        String url = "/api/v1/workspaces/" + s.workspace().getId() + "/settings";
+
+        mockMvc.perform(get(url).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.extendedEditorPermissions").value(false))
+                .andExpect(jsonPath("$.data.supervisorReviewEveryRound").value(true));
+        mockMvc.perform(patch(url).with(csrf()).header("Authorization", bearerFor(s.editor()))
+                        .contentType("application/json").content("{\"extendedEditorPermissions\":true}"))
+                .andExpect(status().is4xxClientError());
+        // Null = keep: turning one policy on leaves the other as it was.
+        mockMvc.perform(patch(url).with(csrf()).header("Authorization", bearerFor(s.admin()))
+                        .contentType("application/json").content("{\"extendedEditorPermissions\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.extendedEditorPermissions").value(true))
+                .andExpect(jsonPath("$.data.supervisorReviewEveryRound").value(true));
+
+        // Another workspace's admin can't read or change it.
+        Scene other = scene(TaskStatusCatalog.REVIEW_A2);
+        mockMvc.perform(get(url).header("Authorization", bearerFor(other.admin())))
+                .andExpect(status().is4xxClientError());
+    }
+
+    @Test
+    void theAssignedEditorSendsOnlyWithExtendedPermissionsAndLaterRoundsNeedASupervisorByDefault() throws Exception {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A2);
+        String send = "/api/v1/review/assets/" + s.asset().getId() + "/approve-send";
+        String settings = "/api/v1/workspaces/" + s.workspace().getId() + "/settings";
+        String reviewAsset = "/api/v1/tasks/" + s.task().getId() + "/review-asset";
+
+        // Default: admin-only, as before V33.
+        mockMvc.perform(get(reviewAsset).header("Authorization", bearerFor(s.editor())))
+                .andExpect(jsonPath("$.data.callerCanSendToClient").value(false));
+        mockMvc.perform(post(send).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().is4xxClientError());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, taskRepository.findById(s.task().getId()).orElseThrow().getStatus());
+
+        // Extended permissions: the assignee sends the first round themselves; another member still can't.
+        mockMvc.perform(patch(settings).with(csrf()).header("Authorization", bearerFor(s.admin()))
+                        .contentType("application/json").content("{\"extendedEditorPermissions\":true}"))
+                .andExpect(status().isOk());
+        User bystander = newUser("bystander");
+        addMember(s.workspace(), bystander, WorkspaceRole.MEMBER);
+        mockMvc.perform(post(send).with(csrf()).header("Authorization", bearerFor(bystander)))
+                .andExpect(status().is4xxClientError());
+        mockMvc.perform(get(reviewAsset).header("Authorization", bearerFor(s.editor())))
+                .andExpect(jsonPath("$.data.callerCanSendToClient").value(true));
+        mockMvc.perform(post(send).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk());
+        assertEquals(TaskStatusCatalog.REVIEW_A5, taskRepository.findById(s.task().getId()).orElseThrow().getStatus());
+
+        // The client asked for changes and the fix is in (A7): with supervisor review every round, an admin sends it.
+        Task revised = taskRepository.findById(s.task().getId()).orElseThrow();
+        revised.setStatus(TaskStatusCatalog.REVIEW_A7);
+        taskRepository.saveAndFlush(revised);
+        mockMvc.perform(get(reviewAsset).header("Authorization", bearerFor(s.editor())))
+                .andExpect(jsonPath("$.data.callerCanSendToClient").value(false));
+        mockMvc.perform(post(send).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().is4xxClientError());
+
+        // Supervisor review off: the editor re-sends the revision.
+        mockMvc.perform(patch(settings).with(csrf()).header("Authorization", bearerFor(s.admin()))
+                        .contentType("application/json").content("{\"supervisorReviewEveryRound\":false}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(send).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk());
+        assertEquals(TaskStatusCatalog.REVIEW_A5, taskRepository.findById(s.task().getId()).orElseThrow().getStatus());
+    }
 
     // ================================================================================ C1 feedback-done
 

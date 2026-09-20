@@ -104,6 +104,9 @@
                 "review::entity",
                 "review::repository",
                 "review::storage",
+                // Velox deliverable grid (2026-09-20): signed poster + version for tasks sent to the client — see
+                // review/portal/package-info.java. review never depends on portal, so no cycle.
+                "review::portal",
                 "auth::service",
                 // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
                 "billing::audit",

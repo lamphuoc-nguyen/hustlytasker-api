@@ -9,4 +9,7 @@ public interface TaskStatusHistoryRepository extends JpaRepository<TaskStatusHis
 
     /** Dòng thời gian của một task, cũ nhất trước — đúng thứ tự đọc một audit trail. */
     List<TaskStatusHistory> findByTaskIdOrderByCreatedAtAsc(String taskId);
+
+    /** Velox review policy — has this task ever been moved to {@code toStatus} (e.g. sent to the client)? */
+    boolean existsByTaskIdAndToStatus(String taskId, String toStatus);
 }

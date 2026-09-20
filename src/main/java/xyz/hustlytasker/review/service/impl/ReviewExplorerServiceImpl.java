@@ -19,6 +19,7 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.dto.request.CreateReviewFolderBatchRequest;
 import xyz.hustlytasker.review.dto.request.CreateReviewFolderRequest;
+import xyz.hustlytasker.review.dto.request.EnsureProjectFolderRequest;
 import xyz.hustlytasker.review.dto.request.GroupReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.MoveReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.RenameReviewAssetRequest;
@@ -196,6 +197,24 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         AUDIT_LOG.info("event=REVIEW_FOLDER_CREATED userId={} workspaceId={} folderId={} parentId={}",
                 callerUserId, workspaceId, created.getId(), parent.getId());
         return toFolderResponses(workspaceId, List.of(created), false).get(0);
+    }
+
+    @Override
+    @Transactional
+    public ReviewFolderResponse ensureProjectFolder(String callerUserId, EnsureProjectFolderRequest request) {
+        Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        // Client names may contain "/", folder names can't.
+        String name = normalizeName(request.getName() == null ? null : request.getName().replace('/', '-'));
+        String workspaceId = workspace.getId();
+
+        ReviewFolder root = folderPathResolver.ensureRootFolder(workspaceId, callerUserId);
+        ReviewFolder folder = folderPathResolver.ensureProjectFolder(
+                root, String.valueOf(request.getClientId()), name, callerUserId);
+
+        AUDIT_LOG.info("event=REVIEW_PROJECT_FOLDER_ENSURED userId={} workspaceId={} folderId={} clientId={}",
+                callerUserId, workspaceId, folder.getId(), request.getClientId());
+        return toFolderResponses(workspaceId, List.of(folder), false).get(0);
     }
 
     @Override

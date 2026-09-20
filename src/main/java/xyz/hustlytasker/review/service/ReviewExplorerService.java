@@ -3,6 +3,7 @@ package xyz.hustlytasker.review.service;
 import xyz.hustlytasker.review.dto.request.CopyReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.CreateReviewFolderBatchRequest;
 import xyz.hustlytasker.review.dto.request.CreateReviewFolderRequest;
+import xyz.hustlytasker.review.dto.request.EnsureProjectFolderRequest;
 import xyz.hustlytasker.review.dto.request.GroupReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.MoveReviewItemsRequest;
 import xyz.hustlytasker.review.dto.request.RenameReviewAssetRequest;
@@ -34,6 +35,12 @@ public interface ReviewExplorerService {
     ReviewTreeResponse getTree(String callerUserId, String workspaceId);
 
     ReviewFolderResponse createFolder(String callerUserId, CreateReviewFolderRequest request);
+
+    /**
+     * Velox — the project's own folder (raw files & assets): found by {@code clientId}, created under the root on first
+     * use. Uploading into it never creates tasks. Same access as {@link #createFolder} (MEMBER, plan write lock).
+     */
+    ReviewFolderResponse ensureProjectFolder(String callerUserId, EnsureProjectFolderRequest request);
 
     ReviewFolderDetailResponse getFolder(String callerUserId, String folderId);
 

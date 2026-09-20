@@ -9,6 +9,7 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
 import xyz.hustlytasker.task.dto.request.BulkTaskAssignRequest;
+import xyz.hustlytasker.task.dto.request.BulkTaskFolderRequest;
 import xyz.hustlytasker.task.dto.request.BulkTaskItem;
 import xyz.hustlytasker.task.dto.request.BulkTaskLinks;
 import xyz.hustlytasker.task.dto.request.BulkTaskStatusRequest;
@@ -131,6 +132,14 @@ public class TaskBulkServiceImpl implements TaskBulkService {
             }
             return taskService.updateTask(callerUserId, item.getTaskId(), patch.build());
         });
+    }
+
+    @Override
+    public TaskBulkResultResponse setFolder(String callerUserId, String workspaceId, BulkTaskFolderRequest request) {
+        preflight(callerUserId, workspaceId, request.getItems());
+        String folderId = request.getProjectFolderId();
+        return run("FOLDER", callerUserId, workspaceId, request.getItems(), item ->
+                taskService.setProjectFolder(callerUserId, item.getTaskId(), folderId, item.getVersion()));
     }
 
     private void preflight(String callerUserId, String workspaceId, List<BulkTaskItem> items) {

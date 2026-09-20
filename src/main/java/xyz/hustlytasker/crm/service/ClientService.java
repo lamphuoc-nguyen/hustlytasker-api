@@ -4,6 +4,9 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientGroupRequest;
+import xyz.hustlytasker.crm.dto.response.ClientBriefResponse;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -141,4 +144,22 @@ public interface ClientService {
      */
     ClientResponse setAcceptsRequests(String callerUserId, String workspaceId, Integer clientId,
                                       SetClientAcceptsRequestsRequest request);
+
+    /**
+     * Puts a root client under a sidebar group, or clears it ({@code group == null}). Same IDOR order,
+     * write entitlement and ACTIVE guard as {@link #renameClient}. A sub-client is rejected with
+     * {@code CRM_CLIENT_GROUP_ROOT_ONLY} — it always shows under its parent.
+     */
+    ClientResponse setClientGroup(String callerUserId, String workspaceId, Integer clientId,
+                                  SetClientGroupRequest request);
+
+    /** A project's brief. Read access matches {@link #getClients} (workspace ADMIN); any client status. */
+    ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId);
+
+    /**
+     * Replaces the brief ({@code null}/blank clears it). Same IDOR order, profile-admin rule, write lock and
+     * ACTIVE guard as {@link #renameClient}.
+     */
+    ClientBriefResponse setBrief(String callerUserId, String workspaceId, Integer clientId,
+                                 SetClientBriefRequest request);
 }

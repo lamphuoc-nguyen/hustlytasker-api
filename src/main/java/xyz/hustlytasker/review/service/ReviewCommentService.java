@@ -91,6 +91,13 @@ public interface ReviewCommentService {
     /** RV E2 — khách xoá comment của chính phiên mình; gốc kéo theo reply còn sống như D4. */
     CommentDeleteResponse deleteGuestComment(String slug, String unlockToken, String guestToken, String commentId);
 
+    /**
+     * Velox client review — the client's side marks one of ITS threads done (or reopens it). Any guest on the link may,
+     * not only the author: a client team shares its feedback. Team threads stay the team's to close (1304). Roots only.
+     */
+    CommentResponse setGuestThreadResolved(String slug, String unlockToken, String guestToken, String commentId,
+                                           boolean resolved);
+
     /** RV E2 — reaction của khách trên comment công khai; cần phiên có sẵn ({@code X-Guest-Token}) ⇒ thiếu 1163. */
     List<CommentReactionResponse> addGuestReaction(String slug, String unlockToken, String guestToken, String commentId,
                                                    AddReactionRequest request);

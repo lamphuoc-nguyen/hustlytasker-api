@@ -149,6 +149,37 @@ class ReviewCommentIntegrationTest {
     }
 
     @Test
+    void aRangedFreehandDrawingIsAcceptedAndAnOversizedOneRejected() throws Exception {
+        Scene s = scene();
+        // The Velox review page's shape: a section (timecode + duration) with freehand strokes in 0..1 frame space.
+        Map<String, Object> drawing = Map.of("kind", "freehand", "v", 1, "strokes",
+                List.of(Map.of("color", "#ef4444", "width", 0.006, "points", List.of(List.of(0.1, 0.2), List.of(0.4, 0.5)))));
+        Map<String, Object> ranged = new HashMap<>();
+        ranged.put("body", "Tighten the opening");
+        ranged.put("timecodeMs", 1000);
+        ranged.put("durationMs", 2000);
+        ranged.put("annotation", drawing);
+        postComment(s.version(), s.editor(), ranged)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.durationMs").value(2000))
+                .andExpect(jsonPath("$.data.annotation.strokes[0].points[1][0]").value(0.4));
+
+        // Over 64 KB serialized: refused before anything is written (1367), the counter untouched.
+        List<List<Double>> points = new java.util.ArrayList<>();
+        for (int i = 0; i < 6000; i++) {
+            points.add(List.of(0.123456789, 0.987654321));
+        }
+        Map<String, Object> huge = new HashMap<>();
+        huge.put("timecodeMs", 1000);
+        huge.put("annotation", Map.of("kind", "freehand", "v", 1, "strokes",
+                List.of(Map.of("color", "#ef4444", "width", 0.006, "points", points))));
+        postComment(s.version(), s.editor(), huge)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1367));
+        assertEquals(1, reload(s.version()).getCommentCount());
+    }
+
+    @Test
     void aCommentWithNeitherBodyNorAnnotationNorAttachmentIsRejected() throws Exception {
         Scene s = scene();
 

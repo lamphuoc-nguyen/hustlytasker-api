@@ -29,10 +29,12 @@ import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskRawFootageResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
+import xyz.hustlytasker.task.entity.ProjectFolder;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
 import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
+import xyz.hustlytasker.task.repository.ProjectFolderRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
@@ -68,6 +70,7 @@ public class TaskServiceImpl implements TaskService {
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
     private final TaskRepository taskRepository;
+    private final ProjectFolderRepository projectFolderRepository;
     private final UserRepository userRepository;
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
@@ -183,6 +186,27 @@ public class TaskServiceImpl implements TaskService {
         }
 
         return TaskResponse.fromEntity(task);
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse setProjectFolder(String callerUserId, String taskId, String folderId, Integer version) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        Workspace workspace = loadActiveWorkspace(task);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        if (folderId != null) {
+            ProjectFolder folder = projectFolderRepository.findByIdAndWorkspaceId(folderId, task.getWorkspaceId())
+                    .orElseThrow(() -> new AppException(ErrorCode.PROJECT_FOLDER_NOT_FOUND));
+            if (!folder.getClientId().equals(task.getClientId())) {
+                throw new AppException(ErrorCode.PROJECT_FOLDER_CLIENT_MISMATCH);
+            }
+        }
+        if (taskRepository.casSetProjectFolder(taskId, folderId, version) == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        Task updated = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
     }
 
     @Override
@@ -365,7 +389,8 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable) {
+    public Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
+                                               Integer clientId, Pageable pageable) {
         // Một query duy nhất vừa làm guard MEMBER+ vừa cho biết caller có phải admin không (để mask
         // field theo B5) — trước đây verifyAccess rồi query lại chính row WorkspaceMember đó lần nữa.
         WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
@@ -376,7 +401,15 @@ public class TaskServiceImpl implements TaskService {
         assertStaffAccess(workspaceId);
         boolean isAdmin = isAdmin(member.getRole());
 
-        Page<Task> tasks = taskRepository.findByWorkspaceIdWithFilters(workspaceId, status, assigneeId, pageable);
+        Page<Task> tasks;
+        if (clientId == null) {
+            tasks = taskRepository.findByWorkspaceIdWithFilters(workspaceId, status, assigneeId, pageable);
+        } else {
+            List<Integer> clientIds = clientScope(workspaceId, clientId);
+            tasks = clientIds.isEmpty()
+                    ? Page.empty(pageable)
+                    : taskRepository.findByWorkspaceIdWithFiltersAndClientIds(workspaceId, status, assigneeId, clientIds, pageable);
+        }
         return tasks.map(task -> {
             TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
             return TaskFieldMasker.mask(res, isAdmin);
@@ -424,6 +457,28 @@ public class TaskServiceImpl implements TaskService {
             return;
         }
         workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).ifPresent(entitlementsService::assertStaffAccessAllowed);
+    }
+
+    /**
+     * The client plus, for a root client, its ACTIVE sub-clients — scoped to the workspace's profile, so a
+     * foreign client id resolves to an empty list (empty page) exactly like a missing one.
+     */
+    private List<Integer> clientScope(String workspaceId, Integer clientId) {
+        String profileId = workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).orElse(null);
+        if (profileId == null) {
+            return List.of();
+        }
+        return clientRepository.findByIdAndProfileId(clientId, profileId)
+                .map(client -> {
+                    List<Integer> ids = new ArrayList<>();
+                    ids.add(client.getId());
+                    if (client.getParentId() == null) {
+                        clientRepository.findByProfileIdAndParentIdAndStatus(profileId, client.getId(), "ACTIVE")
+                                .forEach(child -> ids.add(child.getId()));
+                    }
+                    return ids;
+                })
+                .orElseGet(List::of);
     }
 
     private static boolean isAdmin(WorkspaceRole role) {

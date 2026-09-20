@@ -146,6 +146,29 @@ public class Client {
     @Column(name = "\"acceptsRequests\"", nullable = false)
     private Boolean acceptsRequests = true;
 
+    /**
+     * V29 migration — the sidebar group a root client sits under; {@code null} = none. Nullable text with a
+     * CHECK constraint, so no {@code @Builder.Default}. Only write path is
+     * {@code ClientAdminService#setClientGroup}; sub-clients never carry one (see {@code ClientService#setClientGroup}).
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "\"clientGroup\"")
+    private ClientGroup clientGroup;
+
+    /**
+     * V31 migration — the project brief (rich-text HTML), {@code null} = none. Deliberately NOT part of
+     * {@code ClientResponse}: {@code getClients} returns every client, and briefs can be long — the project
+     * page reads it through {@code ClientService#getBrief}. Only write path is {@code ClientAdminService#setBrief}.
+     */
+    @Column(name = "brief", columnDefinition = "text")
+    private String brief;
+
+    @Column(name = "\"briefUpdatedAt\"")
+    private LocalDateTime briefUpdatedAt;
+
+    @Column(name = "\"briefUpdatedById\"", columnDefinition = "text")
+    private String briefUpdatedById;
+
     // CỐ Ý CHƯA MAP: aiScore, frictionIndex, workspaceId, createdAt — không diagram nào của F15 đọc chúng
     // (checklist §0/§1 "Answerable"). `workspaceId` đặc biệt: `Client` ở lại Profile-scoped, không phải
     // Workspace-scoped (đúng `BillingProfile`/`PricingRule` của F14), nên cột này không có lý do để map dù

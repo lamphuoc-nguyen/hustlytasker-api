@@ -2,6 +2,7 @@ package xyz.hustlytasker.tenant.dto.response;
 
 import lombok.Builder;
 import lombok.Data;
+import xyz.hustlytasker.tenant.entity.PortalAppearance;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.ProfileStatus;
@@ -42,6 +43,12 @@ public class ProfileSettingsResponse {
      */
     private String portalAccent;
 
+    /** Velox portal appearance (VX-D20), defaults filled in — see {@link PortalAppearance}. */
+    private PortalAppearance.Theme portalTheme;
+    private boolean portalShowProjectHeader;
+    private boolean portalHeaderCollapsed;
+    private boolean portalShowAgencyBranding;
+
     private ProfileStatus status;
     private LocalDateTime deletedAt;
     private LocalDateTime hardDeleteAfter;
@@ -50,13 +57,18 @@ public class ProfileSettingsResponse {
     /** Vai của CHÍNH người gọi trên profile này — xem javadoc lớp. */
     private ProfileRole callerRole;
 
-    public static ProfileSettingsResponse fromEntity(Profile profile, String portalAccent, ProfileRole callerRole) {
+    public static ProfileSettingsResponse fromEntity(Profile profile, ProfileRole callerRole) {
+        PortalAppearance appearance = PortalAppearance.read(profile.getSettings());
         return ProfileSettingsResponse.builder()
                 .id(profile.getId())
                 .name(profile.getName())
                 .bannerUrl(profile.getBannerUrl())
                 .logoUrl(profile.getLogoUrl())
-                .portalAccent(portalAccent)
+                .portalAccent(appearance.accent())
+                .portalTheme(appearance.theme())
+                .portalShowProjectHeader(appearance.showProjectHeader())
+                .portalHeaderCollapsed(appearance.headerCollapsed())
+                .portalShowAgencyBranding(appearance.showAgencyBranding())
                 .status(profile.getStatus())
                 .deletedAt(profile.getDeletedAt())
                 .hardDeleteAfter(profile.getHardDeleteAfter())

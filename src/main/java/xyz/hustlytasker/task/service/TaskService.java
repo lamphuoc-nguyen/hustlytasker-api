@@ -21,9 +21,22 @@ public interface TaskService {
     // trong request nghĩa là "giữ nguyên", không phải "xoá" — merge với giá trị hiện có trước khi CAS.
     TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request);
 
+    /** V32 — file the task into a folder of its own project; {@code folderId} null = back to the top level. ADMIN+. */
+    TaskResponse setProjectFolder(String callerUserId, String taskId, String folderId, Integer version);
+
     TaskBatchResultResponse createTaskBatch(String callerUserId, String workspaceId, CreateTaskBatchRequest request);
 
-    Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable);
+    default Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable) {
+        return getTasks(callerUserId, workspaceId, status, assigneeId, null, pageable);
+    }
+
+    /**
+     * {@code clientId} (Velox project page) narrows the list to one client — for a root client that includes
+     * its ACTIVE sub-clients (a brand page shows its campaigns' tasks too). A client outside the workspace's
+     * profile yields an empty page, not an error, so the filter can't be used to probe client ids.
+     */
+    Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
+                                        Integer clientId, Pageable pageable);
 
     TaskResponse getTask(String callerUserId, String taskId);
 

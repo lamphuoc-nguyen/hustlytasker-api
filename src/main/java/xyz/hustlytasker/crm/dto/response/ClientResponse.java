@@ -42,5 +42,7 @@ public class ClientResponse {
     private Integer paymentRating;
     private BigDecimal depositBalance;
     private Boolean acceptsRequests;
+    /** Sidebar group ({@code RETAINER}/{@code ONE_OFF}), {@code null} = none. Only ever set on root clients. */
+    private String clientGroup;
     private List<ClientResponse> subsidiaries;
 }

@@ -5,6 +5,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientGroup;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.client.service.ClientAdminService;
 
@@ -93,6 +94,10 @@ public class ClientAdminServiceImpl implements ClientAdminService {
         // rào phòng thủ, không phải guard nghiệp vụ (đúng ranh giới "cổng ghi thuần").
         Client client = clientRepository.findById(clientId).orElseThrow();
         client.setParentId(newParentId);
+        // V29: only root clients carry a sidebar group — becoming a sub-client drops it, so it can't resurface later.
+        if (newParentId != null) {
+            client.setClientGroup(null);
+        }
         client.setUpdatedAt(LocalDateTime.now());
         clientRepository.save(client);
     }
@@ -115,6 +120,29 @@ public class ClientAdminServiceImpl implements ClientAdminService {
         Client client = clientRepository.findById(clientId).orElseThrow();
         client.setAcceptsRequests(acceptsRequests);
         client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setClientGroup(Integer clientId, ClientGroup group) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setClientGroup(group);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setBrief(Integer clientId, String brief, String updatedById) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        LocalDateTime now = LocalDateTime.now();
+        client.setBrief(brief);
+        client.setBriefUpdatedAt(now);
+        client.setBriefUpdatedById(updatedById);
+        client.setUpdatedAt(now);
         clientRepository.save(client);
     }
 

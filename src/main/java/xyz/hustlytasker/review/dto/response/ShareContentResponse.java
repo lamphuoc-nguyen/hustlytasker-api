@@ -61,14 +61,23 @@ public class ShareContentResponse {
         /** Bản đang là HEAD — client dùng để biết bản nào là "bản hiện tại" khi có nhiều bản. */
         private String currentVersionId;
         private List<Version> versions;
+        /**
+         * Velox client review (2026-09-20): the task's title and its project's (client/campaign) name — the header reads
+         * "September campaign / Campaign main video" rather than a file name. Both are the client's own words (the portal
+         * already shows them); null when the asset isn't attached to a task.
+         */
+        private String taskTitle;
+        private String projectName;
 
-        public static Asset fromEntity(ReviewAsset asset, List<Version> versions) {
+        public static Asset fromEntity(ReviewAsset asset, List<Version> versions, String taskTitle, String projectName) {
             return Asset.builder()
                     .id(asset.getId())
                     .name(asset.getName())
                     .mediaKind(asset.getMediaKind())
                     .currentVersionId(asset.getCurrentVersionId())
                     .versions(versions)
+                    .taskTitle(taskTitle)
+                    .projectName(projectName)
                     .build();
         }
     }

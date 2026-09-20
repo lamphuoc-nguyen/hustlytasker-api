@@ -36,6 +36,18 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                              @Param("assigneeId") String assigneeId,
                                              Pageable pageable);
 
+    // Velox project page: same filters as above, narrowed to a set of clients (a brand plus its campaigns).
+    // Callers never pass an empty collection — an unknown client short-circuits to an empty page in the service.
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND (:status IS NULL OR t.status = :status) " +
+            "AND (:assigneeId IS NULL OR t.assigneeId = :assigneeId) " +
+            "AND t.clientId IN :clientIds")
+    Page<Task> findByWorkspaceIdWithFiltersAndClientIds(@Param("workspaceId") String workspaceId,
+                                                        @Param("status") String status,
+                                                        @Param("assigneeId") String assigneeId,
+                                                        @Param("clientIds") Collection<Integer> clientIds,
+                                                        Pageable pageable);
+
     // D4 getCancelledTasks — KHÔNG lọc isArchived=false như trên, vì task đã huỷ luôn có
     // isArchived=true (bất biến E2) nên bị chính filter đó loại mất.
     Page<Task> findByWorkspaceIdAndStatus(String workspaceId, String status, Pageable pageable);
@@ -205,6 +217,24 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                   @Param("expectedAssigneeId") String expectedAssigneeId,
                   @Param("expectedStatus") String expectedStatus,
                   @Param("expectedVersion") int expectedVersion);
+
+    // V32 — file a task into a project folder (null = top level). Same CAS as every other task write.
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.projectFolderId = :folderId, t.updatedAt = CURRENT_TIMESTAMP, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion")
+    int casSetProjectFolder(@Param("id") String id,
+                            @Param("folderId") String folderId,
+                            @Param("expectedVersion") Integer expectedVersion);
+
+    // V32 — per folder: live tasks (not archived, not cancelled in either spelling) and the latest change among them.
+    // Rows are [projectFolderId, count, max(updatedAt)]; an empty folder has no row.
+    @Query("SELECT t.projectFolderId, count(t), max(t.updatedAt) FROM Task t " +
+            "WHERE t.workspaceId = :workspaceId AND t.isArchived = false AND t.status NOT IN :cancelled " +
+            "AND t.projectFolderId IN :folderIds GROUP BY t.projectFolderId")
+    List<Object[]> projectFolderStats(@Param("workspaceId") String workspaceId,
+                                      @Param("folderIds") java.util.Collection<String> folderIds,
+                                      @Param("cancelled") java.util.Collection<String> cancelled);
 
     // Sửa thông tin task (UpdateTaskRequest) — KHÔNG đụng status/assignee, 2 việc đó có CAS riêng ở
     // trên với guard riêng (D1/C1/C2).

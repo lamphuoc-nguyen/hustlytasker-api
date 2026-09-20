@@ -27,6 +27,14 @@ import xyz.hustlytasker.review.entity.ReviewState;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
 
 /**
  * F08 B2/B3/B5. Đối chiếu sequence cụm 1 (#1-16) + msg#34-35 (requireShare trong cụm quyết định).
@@ -40,6 +48,8 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     private final ShareLinkUnlockRepository shareLinkUnlockRepository;
     private final ShareLinkItemRepository shareLinkItemRepository;
     private final ReviewVersionRepository versionRepository;
+    private final TaskRepository taskRepository;
+    private final ClientRepository clientRepository;
     private final RateLimitService rateLimitService;
     private final PasswordEncoder passwordEncoder;
     private final ReviewProperties reviewProperties;
@@ -141,8 +151,23 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
 
         List<ReviewAsset> assets = shareLinkItemRepository.findAssetsForShare(share.getId(), share.getWorkspaceId());
 
+        // Scoped to the link's workspace: an asset only ever points at a task of its own workspace, but the header must
+        // never be the place that proves otherwise.
+        Map<String, Task> tasks = taskRepository.findAllById(assets.stream()
+                        .map(ReviewAsset::getTaskId).filter(Objects::nonNull).distinct().toList()).stream()
+                .filter(t -> share.getWorkspaceId().equals(t.getWorkspaceId()))
+                .collect(Collectors.toMap(Task::getId, Function.identity()));
+        Map<Integer, String> projectNames = clientRepository.findAllById(tasks.values().stream()
+                        .map(Task::getClientId).filter(Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(Client::getId, Client::getName));
+
         List<ShareContentResponse.Asset> payload = assets.stream()
-                .map(asset -> ShareContentResponse.Asset.fromEntity(asset, visibleVersions(share, asset)))
+                .map(asset -> {
+                    Task task = asset.getTaskId() == null ? null : tasks.get(asset.getTaskId());
+                    return ShareContentResponse.Asset.fromEntity(asset, visibleVersions(share, asset),
+                            task == null ? null : task.getTitle(),
+                            task == null || task.getClientId() == null ? null : projectNames.get(task.getClientId()));
+                })
                 .toList();
 
         return ShareContentResponse.builder()

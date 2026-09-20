@@ -1,6 +1,7 @@
 package xyz.hustlytasker.client.service;
 
 import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientGroup;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -109,4 +110,10 @@ public interface ClientAdminService {
      * ACTIVE checks are {@code crm.ClientService}'s job before calling.
      */
     void setAcceptsRequests(Integer clientId, boolean acceptsRequests);
+
+    /** Sidebar group — writes {@code clientGroup} ({@code null} clears it). Same pure-write boundary as {@link #setAcceptsRequests}. */
+    void setClientGroup(Integer clientId, ClientGroup group);
+
+    /** Project brief — {@code null} clears it; stamps {@code briefUpdatedAt}/{@code briefUpdatedById}. Same pure-write boundary. */
+    void setBrief(Integer clientId, String brief, String updatedById);
 }

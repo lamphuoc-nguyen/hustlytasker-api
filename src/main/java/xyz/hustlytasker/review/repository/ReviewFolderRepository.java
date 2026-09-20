@@ -268,6 +268,9 @@ public interface ReviewFolderRepository extends JpaRepository<ReviewFolder, Stri
     /** G1 quy ước 4 — thư mục task tra theo cột {@code taskId}, xem {@code ReviewFolderPathResolver.ensureTaskFolder}. */
     Optional<ReviewFolder> findFirstByWorkspaceIdAndTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(String workspaceId, String taskId);
 
+    /** Velox project folder — oldest live folder tagged with this client (legacy rows may carry the column too). */
+    Optional<ReviewFolder> findFirstByWorkspaceIdAndClientIdAndDeletedAtIsNullOrderByCreatedAtAsc(String workspaceId, String clientId);
+
     /** G2 — cả cây sống; caller truyền {@code Limit} = trần + 1 để phân biệt "đúng trần" với "vượt trần". */
     List<ReviewFolder> findByWorkspaceIdAndDeletedAtIsNullOrderByNameAsc(String workspaceId, Limit limit);
 

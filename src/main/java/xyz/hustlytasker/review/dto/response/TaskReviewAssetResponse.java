@@ -48,4 +48,7 @@ public class TaskReviewAssetResponse {
      */
     private String statusId;
     private Integer rowVersion;
+
+    /** Velox — whether the caller may Approve &amp; send this task's cut to the client (see {@code ReviewSendPolicy}). */
+    private boolean callerCanSendToClient;
 }

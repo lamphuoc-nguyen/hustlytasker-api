@@ -32,6 +32,10 @@
                 "task::entity",
                 "task::repository",
                 "task::util",
+                // Velox client review (2026-09-20): the /r/ header names the task's project (client/campaign). Read-only;
+                // `client` depends on nothing in `review`, so no cycle.
+                "client::entity",
+                "client::repository",
                 "notification::entity",
                 "notification::repository",
                 // RV Giai đoạn C (2026-09-10): NotificationEmailGate cho thư "task hoàn tất" của confirm-complete — chép
