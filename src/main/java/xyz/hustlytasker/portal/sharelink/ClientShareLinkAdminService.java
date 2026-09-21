@@ -28,7 +28,29 @@ public interface ClientShareLinkAdminService {
      * <p>{@link CreatedShareLink#rawToken()} chỉ tồn tại trong giá trị trả về của LẦN GỌI NÀY — cùng
      * nguyên tắc "hiển thị đúng 1 lần, không lưu bản gốc" (msg#31) đã áp dụng cho token guest ở F08.
      */
-    CreatedShareLink createClientShareLink(Integer clientId, String profileId, String createdById);
+    default CreatedShareLink createClientShareLink(Integer clientId, String profileId, String createdById) {
+        return createClientShareLink(clientId, profileId, createdById, LinkAccess.FULL);
+    }
+
+    /** VX-D28 — the same, with what the link lets its holder do, until when, and (for a guest) whom it was sent to. */
+    CreatedShareLink createClientShareLink(Integer clientId, String profileId, String createdById, LinkAccess access);
+
+    /**
+     * VX-D28 — change what an existing, unrevoked link grants and until when ({@code guestEmail} is ignored: a link
+     * doesn't change hands). {@code CRM_SHARE_LINK_NOT_FOUND} across profiles, {@code CRM_SHARE_LINK_ALREADY_REVOKED}
+     * for a revoked one. {@code keepExpiry} leaves {@code expiresAt} as it is (a role change alone).
+     */
+    ShareLinkView updateClientShareLinkAccess(String linkId, String profileId, LinkAccess access, boolean keepExpiry,
+                                              String actorUserId);
+
+    /**
+     * What a link lets its holder do. {@code canComment} is the row's {@code allowVideoComments}. {@code expiresAt}
+     * null = never expires.
+     */
+    record LinkAccess(boolean canComment, boolean canApprove, LocalDateTime expiresAt, String guestEmail) {
+        /** Every link before VX-D28: comment and approve, no expiry, not a guest's. */
+        public static final LinkAccess FULL = new LinkAccess(true, true, null, null);
+    }
 
     /**
      * msg#33/#36-41 — thu hồi hiệu lực NGAY LẬP TỨC (msg#41). Chống cross-profile bằng cách tra theo
@@ -80,7 +102,10 @@ public interface ClientShareLinkAdminService {
             LocalDateTime revokedAt,
             LocalDateTime expiresAt,
             LocalDateTime lastAccessedAt,
-            Integer accessCount
+            Integer accessCount,
+            boolean canComment,
+            boolean canApprove,
+            String guestEmail
     ) {
     }
 }

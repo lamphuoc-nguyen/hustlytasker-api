@@ -43,6 +43,11 @@ public class TaskEventListener {
                     .assigneeId(sourceTask.getAssigneeId())
                     .deadline(sourceTask.getDeadline())
                     .type(sourceTask.getType())
+                    // VX-D26: a script carries on as a script, with its text (a fresh save counter in the new row).
+                    .kind(sourceTask.getKind())
+                    .document(sourceTask.getDocument())
+                    .documentUpdatedAt(sourceTask.getDocumentUpdatedAt())
+                    .documentUpdatedById(sourceTask.getDocumentUpdatedById())
                     .value(sourceTask.getValue())
                     .jobPriceUSD(sourceTask.getJobPriceUSD())
                     .wageVND(sourceTask.getWageVND())

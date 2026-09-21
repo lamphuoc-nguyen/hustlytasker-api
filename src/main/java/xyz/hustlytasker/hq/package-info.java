@@ -9,6 +9,13 @@
                 "tenant::quota",
                 "user::entity",
                 "user::repository",
+                // VX-D23 item page: "Notify team" (in-app notification), files in R2 like review media, and the plan's
+                // storage check. None of these modules depends on `hq` — `billing` only knows its own port, which
+                // `hq` implements (HqStorageUsageAdapter), the same shape as review's.
+                "notification::entity",
+                "notification::service",
+                "billing::service",
+                "review::storage",
                 "common::entity",
                 "common::exception",
                 "common::dto-response",

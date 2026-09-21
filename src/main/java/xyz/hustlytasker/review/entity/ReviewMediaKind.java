@@ -5,5 +5,7 @@ package xyz.hustlytasker.review.entity;
 // ALTER TYPE tương ứng (bài học F05 V5).
 public enum ReviewMediaKind {
     IMAGE,
-    VIDEO
+    VIDEO,
+    /** V47 (VX-E07) — a PDF document: ready on upload like an image, reviewed page by page. */
+    PDF
 }

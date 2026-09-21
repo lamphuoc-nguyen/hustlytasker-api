@@ -735,6 +735,37 @@ public enum ErrorCode {
     HQ_ITEM_NOT_FOUND(1375, "Không tìm thấy item", HttpStatus.NOT_FOUND),
     HQ_LAST_STAGE(1376, "Board phải còn ít nhất một cột", HttpStatus.BAD_REQUEST),
     HQ_ASSIGNEE_NOT_ON_TEAM(1377, "Người này không thuộc team của agency", HttpStatus.BAD_REQUEST),
+    // HQ item page (V36). The document autosaves with compare-and-set: a stale base version is refused, never merged.
+    HQ_DOCUMENT_CONFLICT(1378, "Tài liệu vừa được người khác lưu — tải lại để xem bản mới", HttpStatus.CONFLICT),
+    HQ_NOTHING_TO_ANNOUNCE(1379, "Không có thay đổi nào chưa thông báo", HttpStatus.BAD_REQUEST),
+    HQ_COMMENT_NOT_FOUND(1380, "Không tìm thấy bình luận", HttpStatus.NOT_FOUND),
+    HQ_FILE_NOT_FOUND(1381, "Không tìm thấy file", HttpStatus.NOT_FOUND),
+    HQ_FILE_TOO_LARGE(1382, "File vượt quá 200 MB", HttpStatus.BAD_REQUEST),
+    HQ_FILE_NOT_UPLOADED(1383, "File chưa được tải lên xong", HttpStatus.BAD_REQUEST),
+    // VX-D26 — a DOCUMENT task's text autosaves with compare-and-set, like the HQ document.
+    TASK_DOCUMENT_CONFLICT(1384, "Tài liệu vừa được người khác lưu — tải lại để xem bản mới", HttpStatus.CONFLICT),
+    TASK_NOT_DOCUMENT(1385, "Task này không phải loại tài liệu", HttpStatus.BAD_REQUEST),
+    // VX-D28 — a Viewer portal link can read comments but not post or react.
+    // VX-D29 — project discussion (team only).
+    DISCUSSION_PROJECT_NOT_FOUND(1388, "Không tìm thấy dự án", HttpStatus.NOT_FOUND),
+    DISCUSSION_MESSAGE_NOT_FOUND(1389, "Không tìm thấy tin nhắn", HttpStatus.NOT_FOUND),
+    DISCUSSION_BAD_REFERENCE(1390, "Task được nhắc tới không thuộc dự án này", HttpStatus.BAD_REQUEST),
+    DISCUSSION_NOT_AUTHOR(1391, "Chỉ người gửi mới xoá được tin nhắn", HttpStatus.FORBIDDEN),
+    DISCUSSION_BODY_REQUIRED(1392, "Tin nhắn không được để trống", HttpStatus.BAD_REQUEST),
+    // VX-E01 — an internal brand is the team's own: no portal, no client conversation.
+    CRM_INTERNAL_BRAND_NO_PORTAL(1394, "Brand nội bộ không có cổng khách hàng", HttpStatus.CONFLICT),
+    CRM_BRAND_HAS_PORTAL_LINKS(1395, "Brand còn link cổng khách đang hoạt động — thu hồi trước khi chuyển sang nội bộ", HttpStatus.CONFLICT),
+    // VX-E04 — document review: versions and anchored comments / suggestions.
+    DOCUMENT_COMMENT_NOT_FOUND(1396, "Không tìm thấy góp ý", HttpStatus.NOT_FOUND),
+    TASK_DOCUMENT_EMPTY(1397, "Tài liệu đang trống — viết nội dung trước khi tạo phiên bản", HttpStatus.BAD_REQUEST),
+    DOCUMENT_COMMENT_INVALID(1398, "Góp ý không hợp lệ", HttpStatus.BAD_REQUEST),
+    DOCUMENT_COMMENT_NOT_AUTHOR(1399, "Chỉ người viết mới xoá được góp ý này", HttpStatus.FORBIDDEN),
+    // VX-E07 — a page anchor only on a PDF version, from 1, never with a timecode, never on a reply.
+    REVIEW_COMMENT_PAGE_INVALID(1401, "Trang của bình luận không hợp lệ", HttpStatus.BAD_REQUEST),
+    DOCUMENT_SUGGESTION_DECIDE_DENIED(1400, "Chỉ quản trị workspace hoặc người đang được giao mới chấp nhận / từ chối được đề xuất sửa", HttpStatus.FORBIDDEN),
+    DISCUSSION_CHANNEL_NOT_FOUND(1393, "Không tìm thấy cuộc trò chuyện", HttpStatus.NOT_FOUND),
+    PORTAL_COMMENT_NOT_ALLOWED(1387, "Link này chỉ có quyền xem — không bình luận được", HttpStatus.FORBIDDEN),
+    TASK_DOCUMENT_EDIT_DENIED(1386, "Chỉ quản trị workspace hoặc người đang được giao mới sửa được tài liệu", HttpStatus.FORBIDDEN),
 
     // Loi P1 - Availability - 1253/1254.
     //

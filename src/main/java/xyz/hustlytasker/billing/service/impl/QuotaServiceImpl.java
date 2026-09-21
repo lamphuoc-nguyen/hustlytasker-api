@@ -12,6 +12,8 @@ import xyz.hustlytasker.billing.service.InvoiceUsagePort;
 import xyz.hustlytasker.billing.service.PortalClientUsagePort;
 import xyz.hustlytasker.billing.service.QuotaService;
 import xyz.hustlytasker.billing.service.StorageUsagePort;
+import xyz.hustlytasker.billing.service.ProfileStorageUsagePort;
+import org.springframework.beans.factory.ObjectProvider;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
@@ -38,6 +40,8 @@ public class QuotaServiceImpl implements QuotaService {
     private final ProfileAccessRepository profileAccessRepository;
     private final WorkspaceRepository workspaceRepository;
     private final StorageUsagePort storageUsagePort;
+    /** Zero or more (HQ files today); an empty stream when no module stores per agency. */
+    private final ObjectProvider<ProfileStorageUsagePort> profileStorageUsagePorts;
     private final InvoiceUsagePort invoiceUsagePort;
     private final PortalClientUsagePort portalClientUsagePort;
     private final Clock clock;
@@ -73,7 +77,7 @@ public class QuotaServiceImpl implements QuotaService {
         if (!ent.enforced() || ent.storageLimitBytes() == null) {
             return;
         }
-        long used = storageUsagePort.liveBytes(workspaceIds(poolProfileIds(profileId)));
+        long used = storedBytes(poolProfileIds(profileId));
         if (used + Math.max(0, incomingBytes) > ent.storageLimitBytes()) {
             throw new AppException(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED);
         }
@@ -111,7 +115,7 @@ public class QuotaServiceImpl implements QuotaService {
         List<String> workspaces = workspaceIds(pool);
         return new UsageResponse(
                 seatsUsed(pool), ent.seatLimit(),
-                storageUsagePort.liveBytes(workspaces), ent.storageLimitBytes(),
+                storedBytes(pool, workspaces), ent.storageLimitBytes(),
                 invoicesThisMonth(pool), ent.invoicesPerMonth(),
                 portalClientUsagePort.countActivePortalClients(pool), ent.portalClients(),
                 pool.size(), ent.profilesIncluded(),
@@ -119,6 +123,16 @@ public class QuotaServiceImpl implements QuotaService {
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------
+
+    private long storedBytes(List<String> pool) {
+        return storedBytes(pool, workspaceIds(pool));
+    }
+
+    /** Workspace bytes (review media) plus agency-level bytes (HQ files) — one number for the plan's storage cap. */
+    private long storedBytes(List<String> pool, List<String> workspaces) {
+        return storageUsagePort.liveBytes(workspaces)
+                + profileStorageUsagePorts.orderedStream().mapToLong(port -> port.liveBytes(pool)).sum();
+    }
 
     /** Mọi profile chung gói với {@code profileId} (gồm chính nó); không có gói ⇒ chỉ chính nó. */
     private List<String> poolProfileIds(String profileId) {

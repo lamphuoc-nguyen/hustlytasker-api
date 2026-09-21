@@ -588,6 +588,36 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
     @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
     long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
 
+    // ── Velox Storage (VX-D24): the same live bytes, split by what the version is. Scalars.
+
+    /** Current versions of live assets attached to a task — "Deliverables". */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v, ReviewAsset a
+             WHERE v.assetId = a.id AND a.currentVersionId = v.id AND a.taskId IS NOT NULL
+               AND v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL AND a.deletedAt IS NULL
+            """)
+    long sumCurrentDeliverableBytes(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /** Current versions of live assets on no task — "Raw sources" (footage, brand assets uploaded to Storage). */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v, ReviewAsset a
+             WHERE v.assetId = a.id AND a.currentVersionId = v.id AND a.taskId IS NULL
+               AND v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL AND a.deletedAt IS NULL
+            """)
+    long sumCurrentRawBytes(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /** Live versions that are no longer an asset's current one — "Old versions", the first thing worth cleaning. */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v, ReviewAsset a
+             WHERE v.assetId = a.id AND (a.currentVersionId IS NULL OR a.currentVersionId <> v.id)
+               AND v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL AND a.deletedAt IS NULL
+            """)
+    long sumOldVersionBytes(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /** Versions in the trash (soft-deleted, not yet purged) — not counted against the plan, but still stored. */
+    @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NOT NULL")
+    long sumTrashBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
+
     /**
      * AF A1.3 (D-AF-2) — trỏ {@code r2Key} sang key cuối sau khi complete copy object khỏi key staging. Câu UPDATE riêng
      * thay vì {@code save(version)}: entity đã bị {@code clearAutomatically} của {@code casClaimUploaded} tách khỏi

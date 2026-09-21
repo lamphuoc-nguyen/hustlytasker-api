@@ -16,6 +16,8 @@ public interface WorkspaceSettingsService {
     /** For other modules' guards: the policies in force, defaults when none were saved. No access check — callers have done theirs. */
     ReviewPolicy reviewPolicy(String workspaceId);
 
-    record ReviewPolicy(boolean extendedEditorPermissions, boolean supervisorReviewEveryRound) {
+    record ReviewPolicy(boolean extendedEditorPermissions, boolean supervisorReviewEveryRound,
+                        boolean advanceParentOnOutputsApproved, boolean reopenAfterClientFeedback,
+                        boolean autoSubmitRevisedVersions) {
     }
 }

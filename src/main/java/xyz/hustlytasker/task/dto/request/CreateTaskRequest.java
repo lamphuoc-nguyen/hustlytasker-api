@@ -4,6 +4,7 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.*;
+import xyz.hustlytasker.task.entity.TaskKind;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -31,6 +32,9 @@ public class CreateTaskRequest {
     private LocalDateTime deadline;
 
     private String type;
+
+    // VX-D26: media (default), document or parent deliverable — fixed once the task exists.
+    private TaskKind kind;
 
     // F04-11: batch (validateRow) đã chặn tiền âm cho 4 field này, luồng đơn thì chưa — cùng rule,
     // phải áp cùng chỗ, không lệch giữa 2 path (đúng dạng lỗi rule × path của dự án).

@@ -3,6 +3,7 @@ package xyz.hustlytasker.task.dto.response;
 import lombok.Builder;
 import lombok.Data;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.util.TaskResourceFormat;
 
 import java.math.BigDecimal;
@@ -18,6 +19,7 @@ public class TaskListItemResponse {
     private String title;
     private String status;
     private String type;
+    private TaskKind kind;
     private LocalDateTime deadline;
     private String assigneeId;
     private Integer clientId;
@@ -39,6 +41,7 @@ public class TaskListItemResponse {
                 .title(task.getTitle())
                 .status(task.getStatus())
                 .type(task.getType())
+                .kind(task.getKind())
                 .deadline(task.getDeadline())
                 .assigneeId(task.getAssigneeId())
                 .clientId(task.getClientId())

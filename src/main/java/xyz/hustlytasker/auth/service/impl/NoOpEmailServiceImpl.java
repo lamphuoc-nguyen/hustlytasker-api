@@ -90,4 +90,12 @@ public class NoOpEmailServiceImpl implements EmailService {
         log.warn("[DEV EMAIL - NOT SENT] Invoice created for {} => invoiceNumber={}, totalDue={}{}",
                 toEmail, invoiceNumber, currency, totalDue);
     }
+
+    @Override
+    public void sendProjectGuestInvitationEmail(String toEmail, String projectName, String agencyName, String roleLabel,
+                                                String portalUrl, java.time.LocalDateTime expiresAt) {
+        // Local profile only: the link is logged so a developer can open it (no mail is sent here).
+        log.warn("[DEV EMAIL - NOT SENT] Project guest invitation for {} => project={}, role={}, expiresAt={}, url={}",
+                toEmail, projectName, roleLabel, expiresAt, portalUrl);
+    }
 }

@@ -1,5 +1,8 @@
 package xyz.hustlytasker.review.service.impl;
 
+import xyz.hustlytasker.notification.service.AgencyNotificationChannel;
+import xyz.hustlytasker.notification.service.AgencyNotificationDefaults;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -161,6 +164,8 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     private final EmailService emailService;
     private final ReviewProperties reviewProperties;
     private final ApplicationEventPublisher eventPublisher;
+    private final xyz.hustlytasker.tenant.service.WorkspaceSettingsService workspaceSettingsService;
+    private final AgencyNotificationDefaults agencyNotificationDefaults;
     private final Clock clock;
 
     private record AssetTaskContext(ReviewAsset asset, Task task, WorkspaceRole callerRole) {
@@ -395,11 +400,9 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     // ================================================================================ RV-B: F7 Mux READY
 
     /**
-     * Thu hồi link khách TRƯỚC, rồi mới lật task — vì khi task đang ở A6/A7 thì A6/A7 không phải tiền nhiệm của A2,
-     * cú lật sẽ bị guard chặn; chỉ bước thu hồi mới kéo được task ra khỏi phía khách.
-     *
-     * <p>Báo manager khi <b>một trong hai</b> bước thật sự đổi dữ liệu: nếu chỉ báo khi cú lật {@code applied}, thì
-     * trường hợp bước thu hồi đã tự ghi A2 (cú lật thành no-op) sẽ không ai được báo.
+     * VX-E08: no automatic move to A2 any more (see the interface). Only a revoked client link moves the task — back to
+     * internal review — and only then is the manager told here; an ordinary upload is announced when the editor submits
+     * it ({@code TaskServiceImpl.sendDeliveryOrStartEvents}).
      */
     @Override
     @Transactional
@@ -413,14 +416,14 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         String taskId = asset.getTaskId();
 
         String resetFrom = revokeClientExposureOnNewVersion(taskId, assetId, workspaceId);
-        EventFlip flip = syncTaskFromReviewEvent(taskId, workspaceId, TaskStatusCatalog.REVIEW_A2);
+        autoSubmitRevisedVersion(taskId, workspaceId, assetId, uploaderId);
 
-        if (flip.applied() || resetFrom != null) {
+        if (resetFrom != null) {
             notifyManagerOfSubmission(taskId, workspaceId, uploaderId, asset.getMediaKind());
         }
 
-        AUDIT_LOG.info("event=REVIEW_TASK_SYNC_ON_READY taskId={} workspaceId={} assetId={} versionId={} flipped={} resetFrom={}",
-                taskId, workspaceId, assetId, versionId, flip.applied(), resetFrom);
+        AUDIT_LOG.info("event=REVIEW_TASK_SYNC_ON_READY taskId={} workspaceId={} assetId={} versionId={} resetFrom={}",
+                taskId, workspaceId, assetId, versionId, resetFrom);
     }
 
     /**
@@ -547,7 +550,9 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     private void notifyManagerOfSubmission(String taskId, String workspaceId, String uploaderId,
                                            xyz.hustlytasker.review.entity.ReviewMediaKind mediaKind) {
         Task task = taskRepository.findById(taskId).orElse(null);
-        if (task == null) {
+        // VX-E18: "Internal review requested" (in-app) — unless the agency switched it off.
+        if (task == null || !agencyNotificationDefaults.allows(task.getProfileId(),
+                AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED, AgencyNotificationChannel.IN_APP)) {
             return;
         }
         boolean image = mediaKind == xyz.hustlytasker.review.entity.ReviewMediaKind.IMAGE;
@@ -573,18 +578,26 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
     /** RV C2 — chép nhánh "E1 hoàn tất" của {@code TaskServiceImpl.sendDeliveryOrStartEvents}: in-app + thư kèm tiền công. */
     private void notifyAssigneeCompleted(Task task, Workspace workspace, String actorUserId) {
-        if (task.getAssigneeId() == null) {
+        // VX-E18: the agency's defaults for "Task completed".
+        boolean inApp = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.IN_APP);
+        boolean mail = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.EMAIL);
+        if (task.getAssigneeId() == null || (!inApp && !mail)) {
             return;
         }
         // saveAndFlush: cổng email CAS claimForEmail theo id — một dòng chưa flush thì update trúng 0 dòng.
-        Notification saved = notificationRepository.saveAndFlush(Notification.builder()
+        Notification saved = notificationRepository.saveAndFlush(AgencyNotificationDefaults.quietIfInAppOff(Notification.builder()
                 .userId(task.getAssigneeId())
                 .type(NotificationType.TASK_STATUS_CHANGED)
                 .taskId(task.getId())
                 .title("Task đã hoàn tất")
                 .body("Task: " + task.getTitle() + " trong workspace " + workspace.getName() + " đã được duyệt hoàn tất.")
                 .actorId(actorUserId)
-                .build());
+                .build(), inApp));
+        if (!mail) {
+            return;
+        }
         notificationEmailGate.maybeSend(saved, email ->
                 emailService.sendTaskCompletedEmail(email, task.getTitle(), workspace.getName(), task.getWageVND()));
     }
@@ -737,6 +750,12 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
     /** delegateFlip: CAS status + insert TaskStatusHistory, cùng transaction (#23-24/#39-40). */
     private Task flipStatus(Task task, String targetStatus, String callerUserId, TaskStatusHistory.Source source) {
+        return flipStatus(task, targetStatus, callerUserId, source, null);
+    }
+
+    /** {@code reason} names the automation that moved the task (VX-E06), so its history says why nobody pressed a button. */
+    private Task flipStatus(Task task, String targetStatus, String callerUserId, TaskStatusHistory.Source source,
+                            String reason) {
         int updated = taskRepository.casUpdateStatus(
                 task.getId(), targetStatus,
                 TaskStatusCatalog.requiresNullDeadline(targetStatus) ? null : task.getDeadline(),
@@ -753,10 +772,153 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                 .toStatus(targetStatus)
                 .changedByUserId(callerUserId)
                 .source(source)
+                .reason(reason)
                 .createdAt(LocalDateTime.now(clock))
                 .build());
 
         return updatedTask;
+    }
+
+    // ================================================================================ VX-E06 review automation
+
+    /** How long a client's comments must go quiet before they reopen the task (VX-E06; shown in the settings UI). */
+    public static final java.time.Duration REOPEN_DELAY = java.time.Duration.ofMinutes(30);
+
+    static final String REASON_ADVANCE_PARENT = "advanceParentOnOutputsApproved";
+    static final String REASON_REOPEN = "reopenAfterClientFeedback";
+    static final String REASON_AUTO_SUBMIT = "autoSubmitRevisedVersions";
+
+    @Override
+    @Transactional
+    public ParentAdvance advanceParentIfAllOutputsApproved(String callerUserId, String assetId) {
+        ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId).orElse(null);
+        if (asset == null || asset.getTaskId() == null
+                || !workspaceSettingsService.reviewPolicy(asset.getWorkspaceId()).advanceParentOnOutputsApproved()) {
+            return ParentAdvance.NOT_APPLICABLE;
+        }
+        String workspaceId = asset.getWorkspaceId();
+        Task task = taskRepository.findByIdAndWorkspaceId(asset.getTaskId(), workspaceId).orElse(null);
+        if (task == null || task.getKind() != xyz.hustlytasker.task.entity.TaskKind.PARENT
+                || Boolean.TRUE.equals(task.getIsArchived()) || !READY_TO_SEND.contains(task.getStatus())) {
+            return ParentAdvance.NOT_APPLICABLE;
+        }
+        // Required outputs: every live output of the parent. One without the team's approval holds it back.
+        java.util.List<ReviewAsset> outputs = assetRepository.findByWorkspaceIdInAndTaskIdInAndDeletedAtIsNull(
+                java.util.List.of(workspaceId), java.util.List.of(task.getId()));
+        if (outputs.isEmpty() || outputs.stream().anyMatch(o -> !TaskStatusCatalog.COMPLETED.equals(o.getStatusId()))) {
+            return ParentAdvance.OUTPUTS_PENDING;
+        }
+        // The same right as pressing Approve & send: whoever approved last must be allowed to send.
+        boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .map(m -> TaskAccessGuard.isAdmin(m.getRole())).orElse(false);
+        if (!reviewSendPolicy.maySendToClient(callerUserId, admin, task)) {
+            return ParentAdvance.NEEDS_SENDER;
+        }
+
+        flipStatus(task, TaskStatusCatalog.REVIEW_A5, callerUserId, TaskStatusHistory.Source.INTERNAL, REASON_ADVANCE_PARENT);
+        // The team's approvals were for the internal round; the client decides each output afresh.
+        for (ReviewAsset output : outputs) {
+            assetRepository.setStatus(output.getId(), null);
+        }
+        for (ReviewAsset output : outputs) {
+            eventPublisher.publishEvent(new TaskSentToClientEvent(workspaceId, task.getId(), output.getId(), callerUserId));
+        }
+        AUDIT_LOG.info("event=REVIEW_PARENT_ADVANCED userId={} taskId={} workspaceId={} outputs={}",
+                callerUserId, task.getId(), workspaceId, outputs.size());
+        return ParentAdvance.SENT;
+    }
+
+    @Override
+    @Transactional
+    public boolean reopenAfterClientFeedback(String taskId, String workspaceId) {
+        Task task = taskRepository.findByIdAndWorkspaceId(taskId, workspaceId).orElse(null);
+        if (task == null || Boolean.TRUE.equals(task.getIsArchived())
+                || !TaskStatusCatalog.REVIEW_A5.equals(task.getStatus())
+                || !CLIENT_REVIEW_AWAITING.equals(task.getClientReview())) {
+            return false;
+        }
+        int updated = taskRepository.casUpdateStatus(task.getId(), TaskStatusCatalog.REVIEW_A6, task.getDeadline(),
+                task.getIsArchived(), task.getProductLink(), task.getVersion());
+        if (updated == 0) {
+            // Someone moved it in the same instant; the next run looks again.
+            return false;
+        }
+        // saveAndFlush before the bulk update below (casUpdateStatus clears the context — F17-1).
+        taskStatusHistoryRepository.saveAndFlush(TaskStatusHistory.builder()
+                .taskId(task.getId())
+                .fromStatus(TaskStatusCatalog.REVIEW_A5)
+                .toStatus(TaskStatusCatalog.REVIEW_A6)
+                .source(TaskStatusHistory.Source.SYSTEM)
+                .reason(REASON_REOPEN)
+                .createdAt(LocalDateTime.now(clock))
+                .build());
+        taskRepository.settleGuestClientReview(task.getId(), CLIENT_REVIEW_CHANGES, TaskStatusCatalog.TERMINAL);
+
+        // VX-E18: "Client feedback received" (in-app) — the move happens either way; only the notice follows the defaults.
+        boolean notify = agencyNotificationDefaults.allows(task.getProfileId(),
+                AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED, AgencyNotificationChannel.IN_APP);
+        String title = "Khách đã góp ý — task mở lại để sửa";
+        String body = "Task: " + task.getTitle()
+                + " — khách để lại bình luận trên bản gửi duyệt; task tự chuyển sang sửa theo góp ý.";
+        if (notify && task.getAssigneeId() != null) {
+            notificationRepository.save(Notification.builder()
+                    .userId(task.getAssigneeId())
+                    .type(NotificationType.TASK_STATUS_CHANGED)
+                    .taskId(task.getId())
+                    .title(title)
+                    .body(body)
+                    .build());
+        }
+        if (notify) {
+            taskAdminNotifier.notifyAdmins(workspaceId, NotificationType.TASK_STATUS_CHANGED, title, body, null);
+        }
+        AUDIT_LOG.info("event=REVIEW_TASK_REOPENED_AFTER_CLIENT_FEEDBACK taskId={} workspaceId={}", task.getId(), workspaceId);
+        return true;
+    }
+
+    /**
+     * VX-E06 "submit revised versions automatically": a revised cut that has finished processing (this runs on READY,
+     * never on upload) does what "Confirm fix done" does — A3 -> A4, A6 -> A7, open feedback resolved, managers told.
+     * Only for an uploader who could press that button (admin or the assignee). Idempotent: the status check and the
+     * CAS make a replayed event a no-op; the history row (source SYSTEM, reason) records what ran.
+     */
+    private void autoSubmitRevisedVersion(String taskId, String workspaceId, String assetId, String uploaderId) {
+        if (uploaderId == null || !workspaceSettingsService.reviewPolicy(workspaceId).autoSubmitRevisedVersions()) {
+            return;
+        }
+        Task task = taskRepository.findByIdAndWorkspaceId(taskId, workspaceId).orElse(null);
+        if (task == null || Boolean.TRUE.equals(task.getIsArchived())) {
+            return;
+        }
+        String target = FIX_TARGET.get(task.getStatus());
+        if (target == null) {
+            return;
+        }
+        boolean allowed = uploaderId.equals(task.getAssigneeId())
+                || workspaceMemberRepository.findByUserIdAndWorkspaceId(uploaderId, workspaceId)
+                .map(m -> TaskAccessGuard.isAdmin(m.getRole())).orElse(false);
+        if (!allowed) {
+            return;
+        }
+        int updated = taskRepository.casUpdateStatus(task.getId(), target,
+                TaskStatusCatalog.requiresNullDeadline(target) ? null : task.getDeadline(),
+                task.getIsArchived(), task.getProductLink(), task.getVersion());
+        if (updated == 0) {
+            log.info("VX-E06: auto-submit lost the CAS for taskId={} — left for the editor", taskId);
+            return;
+        }
+        taskStatusHistoryRepository.saveAndFlush(TaskStatusHistory.builder()
+                .taskId(task.getId())
+                .fromStatus(task.getStatus())
+                .toStatus(target)
+                .changedByUserId(uploaderId)
+                .source(TaskStatusHistory.Source.SYSTEM)
+                .reason(REASON_AUTO_SUBMIT)
+                .createdAt(LocalDateTime.now(clock))
+                .build());
+        eventPublisher.publishEvent(new ReviewFixConfirmedEvent(workspaceId, task.getId(), assetId, uploaderId));
+        AUDIT_LOG.info("event=REVIEW_REVISION_AUTO_SUBMITTED taskId={} workspaceId={} assetId={} toStatus={}",
+                taskId, workspaceId, assetId, target);
     }
 
     private static TaskStatusFlipResponse toFlipResponse(Task task) {

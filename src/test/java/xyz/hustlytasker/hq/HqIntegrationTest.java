@@ -34,6 +34,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -70,6 +71,9 @@ class HqIntegrationTest {
     @Autowired private ProfileRepository profileRepository;
     @Autowired private ProfileAccessRepository profileAccessRepository;
     @Autowired private HqBoardRepository boardRepository;
+    @Autowired private xyz.hustlytasker.hq.repository.HqItemFileRepository fileRepository;
+    @Autowired private xyz.hustlytasker.notification.repository.NotificationRepository notificationRepository;
+    @Autowired private xyz.hustlytasker.review.storage.FakeR2Storage fakeR2Storage;
 
     private User member(Profile profile, ProfileRole role) {
         User user = userRepository.save(User.builder()
@@ -174,6 +178,119 @@ class HqIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1372));
         mockMvc.perform(delete(base + "/items/" + first).with(csrf()).header("Authorization", auth(colleague)))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void theItemPageSavesTheDocumentSafelyAndOnlyNotifyTeamTellsAnyone() throws Exception {
+        Profile agency = profileRepository.save(Profile.builder().name("HQi_" + UUID.randomUUID()).build());
+        User author = member(agency, ProfileRole.USER);
+        User assignee = member(agency, ProfileRole.USER);
+        User outsider = member(profileRepository.save(Profile.builder().name("HQo_" + UUID.randomUUID()).build()),
+                ProfileRole.OWNER);
+        String base = "/api/v1/profiles/" + agency.getId() + "/hq";
+        String boardId = idOf(mockMvc.perform(post(base + "/boards").with(csrf()).header("Authorization", auth(author))
+                .contentType("application/json").content("{\"name\":\"Production handbook\"}")));
+        String stageId = com.jayway.jsonpath.JsonPath.read(mockMvc.perform(get(base + "/boards/" + boardId + "/content")
+                .header("Authorization", auth(author))).andReturn().getResponse().getContentAsString(), "$.data.stages[0].id");
+        String itemId = idOf(mockMvc.perform(post(base + "/boards/" + boardId + "/items").with(csrf())
+                .header("Authorization", auth(author)).contentType("application/json")
+                .content("{\"stageId\":\"" + stageId + "\",\"title\":\"Editing quality checklist\"}")));
+
+        // Details: assignee, due date and a custom field — each one a line of history.
+        mockMvc.perform(patch(base + "/items/" + itemId).with(csrf()).header("Authorization", auth(author))
+                        .contentType("application/json")
+                        .content("{\"assigneeId\":\"" + assignee.getId() + "\",\"dueDate\":\"2026-09-22\","
+                                + "\"fields\":[{\"label\":\"Owner team\",\"value\":\"Post\"}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dueDate").value("2026-09-22"))
+                .andExpect(jsonPath("$.data.fields[0].label").value("Owner team"));
+
+        // Autosave with compare-and-set: the second save on the same base version is refused, not merged.
+        mockMvc.perform(put(base + "/items/" + itemId + "/document").with(csrf()).header("Authorization", auth(author))
+                        .contentType("application/json").content("{\"html\":\"<h2>Before sending</h2>\",\"baseVersion\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.documentVersion").value(1))
+                .andExpect(jsonPath("$.data.unannounced").value(true));
+        mockMvc.perform(put(base + "/items/" + itemId + "/document").with(csrf()).header("Authorization", auth(assignee))
+                        .contentType("application/json").content("{\"html\":\"<p>mine</p>\",\"baseVersion\":0}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1378));
+
+        // Saving told nobody; Notify team tells the assignee (not the announcer), then there's nothing left to announce.
+        assertTrue(notificationsFor(assignee).isEmpty());
+        mockMvc.perform(post(base + "/items/" + itemId + "/announce").with(csrf()).header("Authorization", auth(author)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.notified").value(1));
+        org.junit.jupiter.api.Assertions.assertEquals(1, notificationsFor(assignee).size());
+        // The bell links straight to the item.
+        String listed = mockMvc.perform(get("/api/v1/notifications").header("Authorization", auth(assignee)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertTrue(listed.contains("/dashboard/hq/" + boardId + "/items/" + itemId), listed);
+        assertTrue(notificationsFor(author).isEmpty());
+        mockMvc.perform(post(base + "/items/" + itemId + "/announce").with(csrf()).header("Authorization", auth(author)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1379));
+        mockMvc.perform(get(base + "/items/" + itemId).header("Authorization", auth(assignee)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.document").value("<h2>Before sending</h2>"))
+                .andExpect(jsonPath("$.data.unannounced").value(false))
+                .andExpect(jsonPath("$.data.board.name").value("Production handbook"))
+                .andExpect(jsonPath("$.data.stages.length()").value(3));
+
+        // Comments: anyone on the team; deleting is the author's.
+        String commentId = idOf(mockMvc.perform(post(base + "/items/" + itemId + "/comments").with(csrf())
+                        .header("Authorization", auth(assignee)).contentType("application/json")
+                        .content("{\"body\":\"Checked captions\"}"))
+                .andExpect(status().isOk()));
+        mockMvc.perform(delete(base + "/comments/" + commentId).with(csrf()).header("Authorization", auth(author)))
+                .andExpect(jsonPath("$.code").value(1372));
+
+        // Files: a ticket, the upload, then complete lists it with its real size.
+        String fileId = com.jayway.jsonpath.JsonPath.read(mockMvc.perform(post(base + "/items/" + itemId + "/files")
+                        .with(csrf()).header("Authorization", auth(author)).contentType("application/json")
+                        .content("{\"fileName\":\"brand/fonts.pdf\",\"contentType\":\"application/pdf\",\"sizeBytes\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.uploadUrl").isNotEmpty())
+                .andReturn().getResponse().getContentAsString(), "$.data.fileId");
+        mockMvc.perform(post(base + "/files/" + fileId + "/complete").with(csrf()).header("Authorization", auth(author)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1383));
+        String key = fileRepository.findById(fileId).orElseThrow().getR2Key();
+        assertTrue(key.startsWith("hq/" + agency.getId() + "/" + itemId + "/") && key.endsWith("brand_fonts.pdf"));
+        fakeR2Storage.putForTest(key, "0123456789ab", "application/pdf");
+        mockMvc.perform(post(base + "/files/" + fileId + "/complete").with(csrf()).header("Authorization", auth(author)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.sizeBytes").value(12));
+        mockMvc.perform(get(base + "/items/" + itemId + "/files").header("Authorization", auth(assignee)))
+                .andExpect(jsonPath("$.data[0].fileName").value("brand/fonts.pdf"));
+        // VX-E20 — the board's Files tab lists it with its item; another agency gets nothing.
+        mockMvc.perform(get(base + "/boards/" + boardId + "/files").header("Authorization", auth(assignee)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].file.fileName").value("brand/fonts.pdf"))
+                .andExpect(jsonPath("$.data[0].itemId").value(itemId))
+                .andExpect(jsonPath("$.data[0].itemTitle").value("Editing quality checklist"));
+        mockMvc.perform(get(base + "/boards/" + boardId + "/files").header("Authorization", auth(outsider)))
+                .andExpect(status().is4xxClientError());
+
+        mockMvc.perform(get(base + "/items/" + itemId + "/history").header("Authorization", auth(assignee)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].kind").value("FILE_ADDED"))
+                .andExpect(jsonPath("$.data[?(@.kind == 'ANNOUNCED')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.kind == 'DOCUMENT_EDITED')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.kind == 'ASSIGNED')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.kind == 'CREATED')]").isNotEmpty());
+
+        // Another agency sees none of it.
+        mockMvc.perform(get(base + "/items/" + itemId).header("Authorization", auth(outsider)))
+                .andExpect(status().is4xxClientError());
+    }
+
+    private java.util.List<xyz.hustlytasker.notification.entity.Notification> notificationsFor(User user) {
+        return notificationRepository.findAll().stream()
+                .filter(n -> user.getId().equals(n.getUserId()))
+                .filter(n -> n.getType() == xyz.hustlytasker.notification.entity.NotificationType.HQ_ITEM_UPDATED)
+                .toList();
     }
 
     @Test

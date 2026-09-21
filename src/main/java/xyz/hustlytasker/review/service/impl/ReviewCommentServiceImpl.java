@@ -198,6 +198,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         List<CommentAttachmentInput> attachmentInputs = request.getAttachments() == null ? List.of() : request.getAttachments();
         requireSomething(body, request.getAnnotation(), attachmentInputs);
         validateTimecode(version, request.getTimecodeMs(), request.getDurationMs());
+        validatePage(version, request.getPageNumber(), request.getTimecodeMs(), request.getParentId());
 
         // RV-4 + kế thừa: reply nằm trong luồng của cha, nên hiện ở đâu cha hiện (cha của khách ⇒ reply công khai).
         boolean internal = true;
@@ -215,6 +216,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
                 .body(body)
                 .timecodeMs(request.getTimecodeMs())
                 .durationMs(request.getDurationMs())
+                .pageNumber(request.getPageNumber())
                 .annotation(request.getAnnotation())
                 .internal(internal)
                 .authorId(userId)
@@ -662,6 +664,26 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         }
         if (timecodeMs < 0 || (version.getDurationMs() != null && timecodeMs > version.getDurationMs())) {
             throw new AppException(ErrorCode.REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE);
+        }
+    }
+
+    /** A document has pages, not a timeline — the upper bound of a PDF's own page count, far above any real review. */
+    static final int MAX_PDF_PAGE = 10_000;
+
+    /**
+     * VX-E07: a page anchors a comment on a PDF, a timecode on a video — never both, and a page only on a PDF. A reply sits
+     * in its parent's thread and carries no anchor of its own.
+     */
+    private static void validatePage(ReviewVersion version, Integer pageNumber, Integer timecodeMs, String parentId) {
+        boolean pdf = version.getMediaKind() == ReviewMediaKind.PDF;
+        if (pageNumber == null) {
+            if (pdf && timecodeMs != null) {
+                throw new AppException(ErrorCode.REVIEW_COMMENT_PAGE_INVALID);
+            }
+            return;
+        }
+        if (!pdf || parentId != null || timecodeMs != null || pageNumber < 1 || pageNumber > MAX_PDF_PAGE) {
+            throw new AppException(ErrorCode.REVIEW_COMMENT_PAGE_INVALID);
         }
     }
 

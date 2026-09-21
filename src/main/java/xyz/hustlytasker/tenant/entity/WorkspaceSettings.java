@@ -42,6 +42,21 @@ public class WorkspaceSettings implements WorkspaceScopedEntity {
     @Column(name = "\"supervisorReviewEveryRound\"", nullable = false)
     private boolean supervisorReviewEveryRound = true;
 
+    /** V46 (VX-E06) — a parent goes to the client once every output is approved; output decisions then reset. */
+    @Builder.Default
+    @Column(name = "\"advanceParentOnOutputsApproved\"", nullable = false)
+    private boolean advanceParentOnOutputsApproved = false;
+
+    /** V46 — client comments reopen the task for changes after a quiet spell (review module's REOPEN_DELAY). */
+    @Builder.Default
+    @Column(name = "\"reopenAfterClientFeedback\"", nullable = false)
+    private boolean reopenAfterClientFeedback = false;
+
+    /** V46 — a revised cut goes back for review by itself once processed (the "Confirm fix done" step). */
+    @Builder.Default
+    @Column(name = "\"autoSubmitRevisedVersions\"", nullable = false)
+    private boolean autoSubmitRevisedVersions = false;
+
     @Column(name = "\"updatedById\"", columnDefinition = "text")
     private String updatedById;
 

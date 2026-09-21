@@ -32,4 +32,8 @@ public class ClientShareLinkResponse {
     private LocalDateTime expiresAt;
     private LocalDateTime lastAccessedAt;
     private Integer accessCount;
+    /** VX-D28 — VIEWER / COMMENTER / APPROVER, read from the link's two permission flags. */
+    private String role;
+    /** VX-D28 — the invited guest this link belongs to; null = the project's general link. */
+    private String guestEmail;
 }

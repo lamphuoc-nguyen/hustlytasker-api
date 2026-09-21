@@ -32,7 +32,12 @@ public final class MagicByteSniffer {
         if (head == null || head.length < 4) {
             return false;
         }
-        return expected == ReviewMediaKind.VIDEO ? looksLikeVideo(head) : looksLikeImage(head);
+        return switch (expected) {
+            case VIDEO -> looksLikeVideo(head);
+            case IMAGE -> looksLikeImage(head);
+            // VX-E07: every PDF starts with "%PDF-" (ISO 32000, 7.5.2).
+            case PDF -> head.length >= 5 && matchesAscii(head, 0, "%PDF-");
+        };
     }
 
     private static boolean looksLikeVideo(byte[] head) {

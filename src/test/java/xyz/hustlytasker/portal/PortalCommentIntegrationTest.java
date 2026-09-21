@@ -21,6 +21,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
+import xyz.hustlytasker.portal.sharelink.ClientShareLinkAdminService;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
 import xyz.hustlytasker.task.entity.Task;
@@ -70,6 +71,7 @@ class PortalCommentIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private ClientShareLinkAdminService linkAdmin;
 
     private ch.qos.logback.classic.Logger auditLogger;
     private ListAppender<ILoggingEvent> auditAppender;
@@ -292,5 +294,37 @@ class PortalCommentIntegrationTest {
                         .content("{\"emoji\":\"👍\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(1171));
+    }
+
+    /**
+     * VX-D28: a Viewer link (a guest's here) reads the thread but can't post or react, and its snapshot says so;
+     * switching it to Commenter lets the same link post.
+     */
+    @Test
+    void aViewerLinkReadsCommentsButCannotPostUntilMadeCommenter() throws Exception {
+        Fixture f = newFixture();
+        ClientShareLinkAdminService.CreatedShareLink viewer = linkAdmin.createClientShareLink(f.client(),
+                f.profile().getId(), null,
+                new ClientShareLinkAdminService.LinkAccess(false, false, LocalDateTime.now().plusDays(7), "guest@example.com"));
+        String comments = BASE + viewer.rawToken() + "/tasks/" + f.task().getId() + "/comments";
+
+        mockMvc.perform(get(BASE + viewer.rawToken()).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.access.canComment").value(false))
+                .andExpect(jsonPath("$.data.access.canApprove").value(false));
+        mockMvc.perform(get(comments).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(comments).header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"body\":\"Looks good\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1387));
+
+        ClientShareLinkAdminService.ShareLinkView updated = linkAdmin.updateClientShareLinkAccess(viewer.view().id(),
+                f.profile().getId(), new ClientShareLinkAdminService.LinkAccess(true, false, null, null), true, null);
+        org.junit.jupiter.api.Assertions.assertEquals("guest@example.com", updated.guestEmail(),
+                "changing the role never changes whose link it is");
+        mockMvc.perform(post(comments).header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"body\":\"Looks good\"}"))
+                .andExpect(status().isOk());
     }
 }

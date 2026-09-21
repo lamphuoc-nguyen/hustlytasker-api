@@ -15,7 +15,12 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import xyz.hustlytasker.common.entity.ProfileScopedEntity;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** A card on an HQ board (V35): a title, optional notes, an optional assignee, and the stage it sits on. */
 @Entity
@@ -56,6 +61,37 @@ public class HqItem implements ProfileScopedEntity {
 
     @Column(name = "\"createdById\"", columnDefinition = "text")
     private String createdById;
+
+    // ─── VX-D23 (V36): the item page
+
+    /** The item's document (rich text, sanitized when shown). */
+    @Column(name = "document", columnDefinition = "text")
+    private String document;
+
+    /** Compare-and-set counter for the autosaving editor — see {@code HqItemRepository.casSaveDocument}. */
+    @Builder.Default
+    @Column(name = "\"documentVersion\"", nullable = false)
+    private Integer documentVersion = 0;
+
+    @Column(name = "\"documentUpdatedAt\"")
+    private LocalDateTime documentUpdatedAt;
+
+    @Column(name = "\"documentUpdatedById\"", columnDefinition = "text")
+    private String documentUpdatedById;
+
+    /** Last "Notify team". A document saved after this has unannounced changes. */
+    @Column(name = "\"announcedAt\"")
+    private LocalDateTime announcedAt;
+
+    @Column(name = "\"announcedById\"", columnDefinition = "text")
+    private String announcedById;
+
+    @Column(name = "\"dueDate\"")
+    private LocalDate dueDate;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "fields", columnDefinition = "jsonb")
+    private List<HqField> fields;
 
     @Column(name = "\"createdAt\"", nullable = false, updatable = false)
     private LocalDateTime createdAt;

@@ -86,6 +86,7 @@ public class PortalController {
     private final ClientRatingService ratingService;
     private final ClientPortalSubscriptionService subscriptionService;
     private final PortalDocumentService documentService;
+    private final xyz.hustlytasker.portal.service.PortalConversationService conversationService;
 
     /**
      * msg#1–13. {@code recordAccess = true} CHỈ ở đây — mọi action về sau resolve lại token nhưng không
@@ -286,6 +287,39 @@ public class PortalController {
         }
         commentService.toggleReaction(scope, commentId, request.getEmoji());
         return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    // ============================================================ VX-D30 — the brand's conversation with the team
+
+    @GetMapping("/api/v1/portal/share/{token}/conversation")
+    @Operation(summary = "VX-D30: the brand's conversation with the team, oldest first (`before` = older page)")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.discussion.api.ClientConversationPort.Page>> readConversation(
+            @PathVariable String token,
+            @RequestParam(required = false)
+            @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+            java.time.LocalDateTime before,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        ShareLinkScope scope = authService.resolveShareToken(token, false, IpUtil.extractClientIp(httpRequest), unlockToken);
+        return ResponseEntity.ok(ApiResponse.success(conversationService.read(scope, before)));
+    }
+
+    @PostMapping("/api/v1/portal/share/{token}/conversation")
+    @Operation(summary = "VX-D30: write to the team (Commenter/Approver links; a Viewer link gets 1387)")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.discussion.api.ClientConversationPort.PortalMessage>> postConversation(
+            @PathVariable String token,
+            @Valid @RequestBody PostTaskCommentRequest request,
+            @RequestHeader(value = "X-Portal-Unlock-Token", required = false) String unlockToken,
+            HttpServletRequest httpRequest
+    ) {
+        String ip = IpUtil.extractClientIp(httpRequest);
+        ShareLinkScope scope = authService.resolveShareToken(token, false, ip, unlockToken);
+        // The same buckets as task comments: one person typing into either shares one budget.
+        if (!rateLimitService.isPortalCommentPerMinuteAllowed(ip) || !rateLimitService.isPortalCommentPerHourAllowed(ip)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(conversationService.post(scope, request.getBody())));
     }
 
     // ============================================================ Giai đoạn D

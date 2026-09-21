@@ -17,4 +17,11 @@ public class UpdateWorkspaceSettingsRequest {
     private Boolean extendedEditorPermissions;
 
     private Boolean supervisorReviewEveryRound;
+
+    // VX-E06 — Media & workflow automations.
+    private Boolean advanceParentOnOutputsApproved;
+
+    private Boolean reopenAfterClientFeedback;
+
+    private Boolean autoSubmitRevisedVersions;
 }

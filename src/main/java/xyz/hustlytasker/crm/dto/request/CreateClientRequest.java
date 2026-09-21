@@ -24,4 +24,7 @@ public class CreateClientRequest {
 
     /** Null = client gốc (không phải sub-client). */
     private Integer parentId;
+
+    /** VX-E01 — a brand's kind (root only; null = CLIENT). A campaign follows its brand, so it's ignored there. */
+    private xyz.hustlytasker.client.entity.BrandKind brandKind;
 }

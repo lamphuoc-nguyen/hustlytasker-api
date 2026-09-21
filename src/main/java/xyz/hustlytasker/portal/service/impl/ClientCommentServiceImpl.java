@@ -50,6 +50,7 @@ public class ClientCommentServiceImpl implements ClientCommentService {
     @Transactional
     public PortalCommentResponse postComment(ShareLinkScope scope, String taskId, String rawBody, String parentId) {
         Task task = taskResolver.resolve(scope, taskId);
+        requireCommenting(scope);
 
         String body = PortalTextSanitizer.sanitizeClientText(rawBody);
         if (body == null) {
@@ -94,6 +95,7 @@ public class ClientCommentServiceImpl implements ClientCommentService {
         // Comment thuộc một Task ngoài phạm vi token phải KHÔNG phân biệt được với comment không tồn
         // tại — cùng nguyên tắc uniform failure msg#18, áp dụng cho một tài nguyên mà sequence không vẽ.
         taskResolver.resolve(scope, comment.getTaskId());
+        requireCommenting(scope);
 
         boolean added = reactionRepository.findByCommentIdAndViaShareLinkIdAndEmoji(commentId, scope.shareLinkId(), emoji)
                 .map(existing -> {
@@ -144,5 +146,15 @@ public class ClientCommentServiceImpl implements ClientCommentService {
                 .parentId(c.getParentId())
                 .reactions(reactions)
                 .build();
+    }
+
+    /**
+     * VX-D28: a Viewer link reads the thread but doesn't write to it. Checked after the task is resolved, so a task
+     * outside the link still fails the same way it always has (uniform failure) before this says anything.
+     */
+    private static void requireCommenting(ShareLinkScope scope) {
+        if (!scope.allowVideoComments()) {
+            throw new AppException(ErrorCode.PORTAL_COMMENT_NOT_ALLOWED);
+        }
     }
 }

@@ -165,6 +165,11 @@ public class ClientServiceImpl implements ClientService {
 
         // msg#18-19 — INSERT thật giao cho client::service (D1, client sở hữu bảng).
         Client created = clientAdminService.createClient(request.getName(), parentId, profileId);
+        // VX-E01: an internal brand is the agency's own. Only a brand has a kind — a campaign follows its brand.
+        if (parentId == null && request.getBrandKind() == xyz.hustlytasker.client.entity.BrandKind.INTERNAL) {
+            clientAdminService.setBrandKind(created.getId(), xyz.hustlytasker.client.entity.BrandKind.INTERNAL);
+            created.setBrandKind(xyz.hustlytasker.client.entity.BrandKind.INTERNAL);
+        }
         return toResponse(created, null);
     }
 
@@ -878,7 +883,7 @@ public class ClientServiceImpl implements ClientService {
         return toResponse(root, subsidiaries);
     }
 
-    private static ClientResponse toResponse(Client c, List<ClientResponse> subsidiaries) {
+    static ClientResponse toResponse(Client c, List<ClientResponse> subsidiaries) {
         return ClientResponse.builder()
                 .id(c.getId())
                 .name(c.getName())
@@ -890,6 +895,9 @@ public class ClientServiceImpl implements ClientService {
                 .depositBalance(c.getDepositBalance())
                 .acceptsRequests(c.getAcceptsRequests())
                 .clientGroup(c.getClientGroup() == null ? null : c.getClientGroup().name())
+                .brandKind(c.getBrandKind() == null ? null : c.getBrandKind().name())
+                .logoUrl(c.getLogoUrl())
+                .sample(Boolean.TRUE.equals(c.getIsSample()))
                 .subsidiaries(subsidiaries)
                 .build();
     }
