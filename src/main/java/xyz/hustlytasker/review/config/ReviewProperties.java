@@ -73,6 +73,13 @@ public class ReviewProperties {
          * "sau bao lâu thì video coi như hỏng" — không có ngưỡng thứ hai đó, và cố ý không có.
          */
         private int stuckProcessingMinutes = 15;
+        /**
+         * OC C1 (N51 · Q-OC-9): version FAILED quá ngần này ngày (tính từ lúc hỏng — {@code casFailed} ghi {@code updatedAt})
+         * ⇒ janitor xoá mềm + {@code deleteObject}. 7 ngày: khách còn thấy bản hỏng để up lại; hạn mức thì đã trả ngay lúc FAILED.
+         */
+        private int failedRetentionDays = 7;
+        /** Trần một lượt quét FAILED — một lượt không nạp cả bảng. */
+        private int failedSweepBatchSize = 200;
     }
 
     @Getter

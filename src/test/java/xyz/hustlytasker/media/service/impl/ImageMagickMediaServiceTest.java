@@ -228,6 +228,32 @@ class ImageMagickMediaServiceTest {
     }
 
     /** Bốn biến thể có bốn bộ tham số KHÁC nhau — ghim để không ai "thống nhất" chúng lại. */
+    /**
+     * OC C6 (N53): timeout của {@code storeImage} phải có tác dụng với một ImageMagick TREO. Trước bản vá stdout được
+     * {@code readAllBytes()} TRƯỚC {@code waitFor(timeout)} ⇒ đọc chặn tới khi tiến trình tự thoát, timeout vô hiệu, request
+     * (và một slot xử lý) treo theo tiến trình. Binary giả: script ngủ 30 giây mà vẫn giữ stdout.
+     */
+    @Test
+    void storeImageGivesUpOnAHungImageMagickWithinTheTimeout(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        boolean windows = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win");
+        Path script = dir.resolve(windows ? "hang.cmd" : "hang.sh");
+        java.nio.file.Files.writeString(script, windows
+                ? "@ping -n 31 127.0.0.1\r\n"
+                : "#!/bin/sh\nsleep 30\n");
+        if (!windows) {
+            assertTrue(script.toFile().setExecutable(true));
+        }
+        MediaProperties props = new MediaProperties();
+        props.setImageMagickBinary(script.toString());
+        props.setProcessTimeoutSeconds(1);
+        ImageMagickMediaService hung = new ImageMagickMediaService(props, NOOP_STORAGE);
+        MockMultipartFile file = new MockMultipartFile("file", "ok.png", "image/png", pngOf(10, 10));
+
+        AppException thrown = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10),
+                () -> assertThrows(AppException.class, () -> hung.storeImage(ImageVariant.AVATAR, "u1", file)));
+        assertEquals(ErrorCode.IMAGE_PROCESSING_FAILED, thrown.getErrorCode());
+    }
+
     @Test
     void theFourVariantsHaveGenuinelyDifferentSpecs() {
         assertEquals(10L * 1024 * 1024, ImageVariant.AVATAR.maxBytes());

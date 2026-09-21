@@ -32,7 +32,7 @@ import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
-import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.review.util.ReviewAssetHeadPointer;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -76,6 +76,8 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
     // và inject nhầm thì compile vẫn xanh rồi context chết lúc khởi động. Xem RestAuthenticationEntryPoint.
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    /** OC C4 — luật head chung của RV H. */
+    private final ReviewAssetHeadPointer headPointer;
 
     // ================================================================================ E1
 
@@ -127,7 +129,7 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // cứ thứ gì. Đọc vài chục byte đầu bằng range-request (không tải cả file về VPS).
         byte[] head = r2Storage.readHead(version.getR2Key(), MagicByteSniffer.BYTES_NEEDED);
         if (!MagicByteSniffer.looksLike(head, version.getMediaKind())) {
-            versionRepository.casFailed(versionId, "Nội dung file không phải video hợp lệ");
+            versionRepository.casFailed(versionId, "Nội dung file không phải video hợp lệ", LocalDateTime.now(clock));
             AUDIT_LOG.info("event=REVIEW_VERSION_REJECTED_MAGIC_BYTES versionId={} workspaceId={}",
                     versionId, version.getWorkspaceId());
             return;
@@ -222,6 +224,9 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // (xem MuxAssetInfo). Phải hỏi riêng endpoint input-info, và lời gọi đó cố ý không bao giờ
         // ném: nó chỉ điền hai cột metadata, không được phép chặn version sang READY.
         MuxInputCodecs codecs = muxService.getInputCodecs(version.getMuxAssetId());
+        // OC C4 (N38): khoá hàng asset TRƯỚC casMuxReady — cùng thứ tự asset → version với thùng rác / RV H, và hai READY của
+        // cùng asset chạy nối tiếp nên repoint ở dưới luôn thấy READY của lượt kia. Gọi Mux ở trên, ngoài khoá.
+        assetRepository.findAndLockById(version.getAssetId());
         int updated = versionRepository.casMuxReady(
                 version.getId(),
                 ReviewState.AWAITING_REVIEW,
@@ -250,12 +255,10 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // không có ca version trong thùng rác mà asset còn sống; `version.getDeletedAt()` rẻ nên vẫn giữ.
         boolean trashed = version.getDeletedAt() != null
                 || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
-        if (!trashed) {
-            assetRepository.setCurrentVersion(version.getAssetId(), version.getId());
-            // A6/FR-A04: version mới làm mất hiệu lực phê duyệt cũ. Chỉ XOÁ, không bao giờ GHI statusId —
-            // phần ghi thuộc F07.
-            assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
-        }
+        // OC C4 (N38): head theo luật chung của RV H (READY số lớn nhất), không "bản vừa READY". Trước đây setCurrentVersion vô
+        // điều kiện ⇒ READY trễ của bản CŨ kéo head lùi, xoá phê duyệt và bridge lại. repoint tự clearApprovedStatus khi head
+        // đổi (A6/FR-A04); head không đổi ⇒ không đụng gì.
+        boolean headForward = !trashed && headPointer.repoint(version.getWorkspaceId(), version.getAssetId()).forward();
 
         // Người up vẫn được báo kể cả khi bản đã vào thùng rác — giữ từ trước RV (hệ cũ không báo).
         notifyUploader(version);
@@ -267,6 +270,9 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         if (trashed) {
             log.warn("RV-B: version {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task",
                     version.getId());
+        } else if (!headForward) {
+            // OC C4: bản cũ READY trễ — head vẫn là bản mới hơn, task/link khách không có gì mới để bridge.
+            log.info("OC C4: version {} READY nhưng không phải head (đã có bản số lớn hơn READY) — không bridge", version.getId());
         } else {
             eventPublisher.publishEvent(new xyz.hustlytasker.review.event.ReviewVersionReadyEvent(
                     version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId()));
@@ -283,7 +289,7 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
      */
     private void applyErrored(ReviewVersion version, String reason) {
         String message = (reason == null || reason.isBlank()) ? "Mux xử lý video thất bại" : reason;
-        versionRepository.casFailed(version.getId(), message);
+        versionRepository.casFailed(version.getId(), message, LocalDateTime.now(clock));
         AUDIT_LOG.info("event=REVIEW_VERSION_FAILED versionId={} workspaceId={} reason=mux_errored",
                 version.getId(), version.getWorkspaceId());
     }

@@ -213,24 +213,48 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
      * <p>Loại trừ theo tập trạng thái thay vì chỉ một trạng thái nguồn: đường vào FAILED có tới 4
      * (magic-bytes sai, Mux errored, user abort, 2 janitor) và chúng không chia sẻ trạng thái nguồn.
      * Chặn READY là bắt buộc — một video đã xem được không được phép bị một webhook đến muộn đánh hỏng.
+     *
+     * <p><b>OC C1 (N51):</b> ghi {@code updatedAt = now} — câu UPDATE JPQL bỏ qua auditing, mà janitor dọn version FAILED
+     * đếm {@code failed-retention-days} từ chính cột này. Thiếu nó, version tạo 10 ngày trước vừa hỏng hôm nay bị dọn ngay.
      */
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("""
             UPDATE ReviewVersion v
                SET v.pipelineStatus = :target,
-                   v.errorMessage = :errorMessage
+                   v.errorMessage = :errorMessage,
+                   v.updatedAt = :now
              WHERE v.id = :id
                AND v.pipelineStatus NOT IN :terminalStatuses
             """)
     int casFailed(@Param("id") String id,
                   @Param("target") ReviewPipelineStatus target,
                   @Param("terminalStatuses") Collection<ReviewPipelineStatus> terminalStatuses,
-                  @Param("errorMessage") String errorMessage);
+                  @Param("errorMessage") String errorMessage,
+                  @Param("now") LocalDateTime now);
 
-    default int casFailed(String id, String errorMessage) {
+    default int casFailed(String id, String errorMessage, LocalDateTime now) {
         return casFailed(id, ReviewPipelineStatus.FAILED,
-                List.of(ReviewPipelineStatus.READY, ReviewPipelineStatus.FAILED), errorMessage);
+                List.of(ReviewPipelineStatus.READY, ReviewPipelineStatus.FAILED), errorMessage, now);
+    }
+
+    /**
+     * OC C1 (N51 · Q-OC-9) — version FAILED còn sống, hỏng trước {@code cutoff}, cũ nhất trước. Janitor xoá mềm từng cái
+     * trong transaction riêng; {@code limit} chặn một lượt nạp cả bảng.
+     */
+    @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
+    @Query("""
+            SELECT v FROM ReviewVersion v
+             WHERE v.pipelineStatus = :status
+               AND v.deletedAt IS NULL AND v.updatedAt < :cutoff
+             ORDER BY v.updatedAt
+            """)
+    List<ReviewVersion> findByStatusUpdatedBefore(@Param("status") ReviewPipelineStatus status,
+                                                  @Param("cutoff") LocalDateTime cutoff, Limit limit);
+
+    @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor C1 dọn FAILED quá hạn, không có workspace nào để scope theo")
+    default List<ReviewVersion> findExpiredFailed(LocalDateTime cutoff, Limit limit) {
+        return findByStatusUpdatedBefore(ReviewPipelineStatus.FAILED, cutoff, limit);
     }
 
     // ---- CAS reviewState (F08 C3) ------------------------------------------------------------
@@ -584,9 +608,23 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             """)
     List<Object[]> liveStatsByAsset(@Param("workspaceId") String workspaceId, @Param("assetIds") Collection<String> assetIds);
 
-    /** F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row. */
-    @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
-    long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
+    /**
+     * F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row.
+     * <p>OC C1 (N51): version FAILED không tính — không có file dùng được, và trước đây nó chiếm hạn mức vĩnh viễn. UPLOADING vẫn
+     * tính (= "đặt chỗ" của F17 E: initiate đã được duyệt theo số khai).
+     */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v
+             WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL
+               AND v.pipelineStatus <> :excluded
+            """)
+    long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds,
+                                    @Param("excluded") ReviewPipelineStatus excluded);
+
+    /** Tham số thay literal enum — literal sinh cast sai kiểu PG (xem javadoc đầu interface). */
+    default long sumLiveBytesByWorkspaceIds(Collection<String> workspaceIds) {
+        return sumLiveBytesByWorkspaceIds(workspaceIds, ReviewPipelineStatus.FAILED);
+    }
 
     /**
      * AF A1.3 (D-AF-2) — trỏ {@code r2Key} sang key cuối sau khi complete copy object khỏi key staging. Câu UPDATE riêng

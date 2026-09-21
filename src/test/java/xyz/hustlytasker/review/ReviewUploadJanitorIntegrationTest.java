@@ -21,7 +21,11 @@ import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewFolder;
 import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.UploadSessionRepository;
 import xyz.hustlytasker.review.scheduler.ReviewUploadJanitor;
@@ -42,6 +46,8 @@ import xyz.hustlytasker.user.repository.UserRepository;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -49,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -112,6 +119,8 @@ class ReviewUploadJanitorIntegrationTest {
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private ReviewVersionRepository versionRepository;
     @Autowired private UploadSessionRepository uploadSessionRepository;
+    @Autowired private ReviewAssetRepository assetRepository;
+    @Autowired private ReviewFolderRepository folderRepository;
     @Autowired private ReviewUploadJanitor janitor;
     @Autowired private FakeR2Storage fakeR2Storage;
     @Autowired private FakeMuxService fakeMuxService;
@@ -272,7 +281,7 @@ class ReviewUploadJanitorIntegrationTest {
         versionRepository.casImageReady(versionId,
                 ReviewState.AWAITING_REVIEW, fixedNow, fixedNow);
 
-        assertEquals(0, versionRepository.casFailed(versionId, "không được phép"));
+        assertEquals(0, versionRepository.casFailed(versionId, "không được phép", fixedNow));
         assertEquals(ReviewPipelineStatus.READY,
                 versionRepository.findById(versionId).orElseThrow().getPipelineStatus());
     }
@@ -367,5 +376,184 @@ class ReviewUploadJanitorIntegrationTest {
         ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
         assertEquals(ReviewPipelineStatus.READY, version.getPipelineStatus());
         assertEquals(firstReadyAt, version.getReadyAt());
+    }
+
+    // ---- OC C1 (N51 · Q-OC-9 = 7 ngày): version FAILED không chiếm hạn mức, janitor dọn sau 7 ngày ---------------
+
+    private static final long SIZE = 40L * 1024 * 1024;
+
+    /** Initiate vào workspace mà editor đã là thành viên; {@code assetId != null} ⇒ version mới của asset đó. */
+    private JsonNode initiate(User editor, Workspace workspace, String assetId) throws Exception {
+        Map<String, Object> body = new HashMap<>(Map.of(
+                "workspaceId", workspace.getId(), "fileName", "cut.mp4", "mimeType", "video/mp4", "sizeBytes", SIZE));
+        if (assetId != null) {
+            body.put("assetId", assetId);
+        }
+        MvcResult result = mockMvc.perform(post("/api/v1/review/uploads/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+    }
+
+    private ReviewFolder folderOf(String assetId) {
+        return folderRepository.findById(assetRepository.findById(assetId).orElseThrow().getFolderId()).orElseThrow();
+    }
+
+    @Test
+    void aFailedVersionNoLongerCountsTowardStorageUsage() throws Exception {
+        User editor = newUser("failed-quota");
+        Workspace workspace = newWorkspace();
+        String versionId = openAbandonedMultipartUpload(editor, workspace).path("versionId").asString();
+        // UPLOADING vẫn tính — "đặt chỗ" đúng thiết kế F17 E.
+        assertEquals(SIZE, versionRepository.sumLiveBytesByWorkspaceIds(List.of(workspace.getId())));
+
+        versionRepository.casFailed(versionId, "hỏng", fixedNow);
+
+        assertEquals(0L, versionRepository.sumLiveBytesByWorkspaceIds(List.of(workspace.getId())));
+    }
+
+    @Test
+    void aFailedSoleVersionIsTrashedWithItsAssetAndObjectAfterSevenDays() throws Exception {
+        User editor = newUser("failed-sole");
+        Workspace workspace = newWorkspace();
+        JsonNode upload = openAbandonedMultipartUpload(editor, workspace);
+        String versionId = upload.path("versionId").asString();
+        String assetId = upload.path("assetId").asString();
+        String r2Key = versionRepository.findById(versionId).orElseThrow().getR2Key();
+        // Nhánh magic-bytes sai / Mux errored: object còn nằm trên R2 sau khi FAILED.
+        fakeR2Storage.putForTest(r2Key, new byte[16], "video/mp4");
+        ReviewFolder before = folderOf(assetId);
+        assertEquals(1, before.getItemCount());
+        assertEquals(SIZE, before.getTotalSizeBytes());
+        versionRepository.casFailed(versionId, "hỏng", fixedNow);
+
+        // Chưa đủ 7 ngày — khách còn thấy bản hỏng để up lại.
+        freezeAt(fixedNow.plusDays(6));
+        janitor.trashExpiredFailedVersions();
+        assertNull(versionRepository.findById(versionId).orElseThrow().getDeletedAt());
+        assertTrue(fakeR2Storage.exists(r2Key));
+
+        freezeAt(fixedNow.plusDays(8));
+        janitor.trashExpiredFailedVersions();
+
+        assertNotNull(versionRepository.findById(versionId).orElseThrow().getDeletedAt());
+        // Version duy nhất ⇒ asset đi theo, không để lại asset rỗng (khuôn RV H4).
+        ReviewAsset asset = assetRepository.findById(assetId).orElseThrow();
+        assertNotNull(asset.getDeletedAt());
+        ReviewFolder after = folderOf(assetId);
+        assertEquals(0, after.getItemCount());
+        assertEquals(0L, after.getTotalSizeBytes());
+        assertFalse(fakeR2Storage.exists(r2Key));
+
+        // Lượt sau không làm gì thêm — counter không bị trừ lần hai.
+        freezeAt(fixedNow.plusDays(9));
+        janitor.trashExpiredFailedVersions();
+        assertEquals(0, folderOf(assetId).getItemCount());
+        assertEquals(0L, folderOf(assetId).getTotalSizeBytes());
+    }
+
+    @Test
+    void theSevenDaysCountFromTheFailureNotFromTheUpload() throws Exception {
+        // casFailed là UPDATE JPQL — auditing không chạm updatedAt. Không ghi mốc lúc FAILED thì version tạo từ 10 ngày
+        // trước vừa hỏng hôm nay sẽ bị dọn ngay lượt đầu, khách không kịp thấy.
+        User editor = newUser("failed-late");
+        Workspace workspace = newWorkspace();
+        String versionId = openAbandonedMultipartUpload(editor, workspace).path("versionId").asString();
+
+        freezeAt(fixedNow.plusDays(10));
+        versionRepository.casFailed(versionId, "hỏng muộn", fixedNow.plusDays(10));
+
+        freezeAt(fixedNow.plusDays(12));
+        janitor.trashExpiredFailedVersions();
+
+        assertNull(versionRepository.findById(versionId).orElseThrow().getDeletedAt());
+    }
+
+    @Test
+    void onlyTheFailedVersionIsTrashedWhenTheAssetStillHasALiveVersion() throws Exception {
+        User editor = newUser("failed-sibling");
+        Workspace workspace = newWorkspace();
+        JsonNode first = openAbandonedMultipartUpload(editor, workspace);
+        String readyId = first.path("versionId").asString();
+        String assetId = first.path("assetId").asString();
+        versionRepository.casClaimUploaded(readyId);
+        versionRepository.casImageReady(readyId, ReviewState.AWAITING_REVIEW, fixedNow, fixedNow);
+        assetRepository.setCurrentVersion(assetId, readyId);
+
+        String failedId = initiate(editor, workspace, assetId).path("versionId").asString();
+        assertEquals(2 * SIZE, folderOf(assetId).getTotalSizeBytes());
+        versionRepository.casFailed(failedId, "hỏng", fixedNow);
+
+        freezeAt(fixedNow.plusDays(8));
+        janitor.trashExpiredFailedVersions();
+
+        assertNotNull(versionRepository.findById(failedId).orElseThrow().getDeletedAt());
+        assertNull(versionRepository.findById(readyId).orElseThrow().getDeletedAt());
+        ReviewAsset asset = assetRepository.findById(assetId).orElseThrow();
+        assertNull(asset.getDeletedAt());
+        assertEquals(readyId, asset.getCurrentVersionId());
+        ReviewFolder folder = folderOf(assetId);
+        assertEquals(1, folder.getItemCount());
+        assertEquals(SIZE, folder.getTotalSizeBytes());
+        // READY cũ bao nhiêu ngày cũng không bao giờ là ứng viên.
+        assertEquals(ReviewPipelineStatus.READY, versionRepository.findById(readyId).orElseThrow().getPipelineStatus());
+    }
+
+    // ---- OC C3 (N34(1) + N40(7b)): phiên hết hạn trả counter, không để lại asset rỗng, không trừ lần hai ---------
+
+    @Test
+    void anExpiredUploadGivesBackTheFolderCountersExactlyOnce() throws Exception {
+        User editor = newUser("c3expire");
+        Workspace workspace = newWorkspace();
+        JsonNode upload = openAbandonedMultipartUpload(editor, workspace);
+        String assetId = upload.path("assetId").asString();
+        String versionId = upload.path("versionId").asString();
+        assertEquals(1, folderOf(assetId).getItemCount());
+
+        freezeAt(fixedNow.plusHours(25));
+        janitor.expireInflightUploads();
+
+        assertEquals(ReviewPipelineStatus.FAILED, versionRepository.findById(versionId).orElseThrow().getPipelineStatus());
+        assertNotNull(versionRepository.findById(versionId).orElseThrow().getDeletedAt());
+        assertNotNull(assetRepository.findById(assetId).orElseThrow().getDeletedAt());
+        assertEquals(0, folderOf(assetId).getItemCount());
+        assertEquals(0L, folderOf(assetId).getTotalSizeBytes());
+
+        // 7 ngày sau, sweep C1 KHÔNG được trừ lần nữa (trước khi dùng chung logic, counter sẽ về -1).
+        freezeAt(fixedNow.plusDays(9));
+        janitor.trashExpiredFailedVersions();
+        assertEquals(0, folderOf(assetId).getItemCount());
+        assertEquals(0L, folderOf(assetId).getTotalSizeBytes());
+    }
+
+    @Test
+    void anExpiredSinglePartUploadAlsoLosesItsObject() throws Exception {
+        // Single-part: trình duyệt có thể đã PUT xong mà không gọi complete. Trước C3 janitor chỉ abort multipart ⇒ object nằm lại.
+        User editor = newUser("c3single");
+        Workspace workspace = newWorkspace();
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+        MvcResult result = mockMvc.perform(post("/api/v1/review/uploads/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workspaceId", workspace.getId(), "fileName", "small.png",
+                                "mimeType", "image/png", "sizeBytes", 32L))))
+                .andExpect(status().isCreated()).andReturn();
+        String versionId = objectMapper.readTree(result.getResponse().getContentAsString()).path("data").path("versionId").asString();
+        String r2Key = versionRepository.findById(versionId).orElseThrow().getR2Key();
+        fakeR2Storage.putForTest(r2Key, new byte[32], "image/png");
+
+        freezeAt(fixedNow.plusHours(25));
+        janitor.expireInflightUploads();
+
+        assertFalse(fakeR2Storage.exists(r2Key));
     }
 }

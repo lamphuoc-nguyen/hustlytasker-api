@@ -156,6 +156,9 @@ app:
       # Version ở PROCESSING quá ngần này phút -> janitor F3 tự hỏi Mux. KHÔNG đánh FAILED:
       # webhook lạc mất là chuyện của đường truyền, không phải của video.
       stuck-processing-minutes: ${REVIEW_STUCK_PROCESSING_MINUTES:15}
+      # OC C1 (N51): version FAILED quá ngần này ngày (tính từ lúc hỏng) -> janitor xoá mềm + xoá object R2.
+      failed-retention-days: ${REVIEW_UPLOAD_FAILED_RETENTION_DAYS:7}
+      failed-sweep-batch-size: ${REVIEW_UPLOAD_FAILED_SWEEP_BATCH_SIZE:200}
     r2:
       account-id: ${R2_ACCOUNT_ID:}
       access-key-id: ${R2_ACCESS_KEY_ID:}

@@ -16,7 +16,6 @@ import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
@@ -176,22 +175,26 @@ public class ImageMagickMediaService implements MediaService {
 
         Path input = null;
         Path output = null;
+        Path processLog = null;
         try {
             input = Files.createTempFile("media-in-", ".bin");
             output = Files.createTempFile("media-out-", ".webp");
+            processLog = Files.createTempFile("media-log-", ".txt");
             Files.write(input, source);
 
             List<String> command = buildCommand(variant, input, output);
-            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            String processOutput;
-            try (InputStream stdout = process.getInputStream()) {
-                processOutput = new String(stdout.readAllBytes());
-            }
+            // OC C6 (N53): output ra FILE như renderPreview. Trước đây readAllBytes() trên stdout chặn tới khi tiến trình tự đóng
+            // stream ⇒ waitFor(timeout) phía sau không bao giờ cắt được một ImageMagick treo, request + slot xử lý treo theo.
+            Process process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(processLog.toFile())
+                    .start();
             if (!process.waitFor(properties.getProcessTimeoutSeconds(), TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 log.warn("media.imagemagick_timeout variant={}", variant);
                 throw new AppException(ErrorCode.IMAGE_PROCESSING_FAILED);
             }
+            String processOutput = new String(Files.readAllBytes(processLog));
             if (process.exitValue() != 0) {
                 // Thông điệp hệ cũ: "Không xử lý được ảnh" — ảnh hỏng là chuyện bình thường của
                 // người dùng, không phải lỗi hệ thống, nên KHÔNG để nó thành 500.
@@ -209,6 +212,7 @@ public class ImageMagickMediaService implements MediaService {
             processingSlots.release();
             deleteQuietly(input);
             deleteQuietly(output);
+            deleteQuietly(processLog);
         }
     }
 

@@ -7608,3 +7608,16 @@ Nhánh `review/velox-subscription`, Giai đoạn A đã commit `5481e42`. Mỗi 
 * **Kiểm chứng:** đỏ trước theo từng ô → phá thử **17/17** → selected suite **60 lớp · 640 test · 0 fail** (10 skip = `EmailServiceLiveTest`). `detect_changes --scope all` đầy đủ, `critical` (26 file, gộp B1–B7). Full suite dời tới OC H1.
 * **Số sau OC B:** migration kế **V29** · ErrorCode kế **1363** · `@Scheduled` **16** · OPEN_ITEMS kế **N60**. FE: checklist §5.2. Bàn giao: §6 Giai đoạn B.
 * **Kế tiếp:** OC Giai đoạn C (upload · media · review) — Q-OC-9 trước C1.
+
+## OC · Giai đoạn C 2026-09-21 — upload · media · review (Q-OC-9…12, chưa commit)
+
+Nhánh `review/opencode`, Giai đoạn B đã commit `2c124b0`. Chi tiết + test ở [`OC_OPEN_CODE_CHECKLIST.md`](OC_OPEN_CODE_CHECKLIST.md) C1–C10.
+
+* **C1 hạn mức FAILED (Q-OC-9 = 7 ngày, N51):** `sumLiveBytesByWorkspaceIds` loại FAILED (tham số, không literal enum — cast PG sai); `casFailed(id, msg, now)` ghi `updatedAt`; `@Scheduled` **#17** `ReviewUploadJanitor.trashExpiredFailedVersions` 03:35 UTC.
+* **C2 thử lại multipart (N50):** uploadId đã đóng ⇒ dò object ở key staging (đã ghép) rồi key cuối (đã copy); không có ⇒ 502 như cũ.
+* **C3 abort/hết hạn (N34(1), N40(7)):** helper mới `review/util/ReviewVersionDiscarder` — version (+ asset nếu là bản sống cuối) vào thùng rác, trả counter thư mục, xoá object; chống trừ hai lần bằng số dòng `softDeleteBatch`.
+* **C4 head (N38):** `applyReady` và ảnh READY khoá asset trước rồi `ReviewAssetHeadPointer.repoint`; bridge chỉ khi head tiến.
+* **C5 (Q-OC-10 = b):** `InitiateUploadResponse.requiredHeaders`. **C6:** timeout `storeImage` (N53), N39(5). **C7 (Q-OC-11 = a):** `headVersionId`/`headVersionNumber`. **C8 (Q-OC-12 = Q6 = b):** khôi phục trùng tên ⇒ `skipped[]`, chỉ 1230 khi không còn gì về được. **C9 (N52):** Dockerfile + `ImageMagickLiveTest` — **chủ dự án còn build image + `magick -list format`**.
+* **Kiểm chứng:** đỏ trước từng ô → phá thử **27/27** → selected `clean test` **65 lớp · 696 test · 0 fail** (4 skip = `ImageMagickLiveTest`). `detect_changes --scope all` risk **low**. Full suite dời tới OC H1.
+* **Số sau OC C:** migration kế **V29** · ErrorCode kế **1363** · `@Scheduled` **17** · OPEN_ITEMS kế **N60**. FE: checklist §5.3. Bàn giao: §6 Giai đoạn C.
+* **Kế tiếp:** OC Giai đoạn D (dữ liệu · đồng thời) — Q-OC-13 trước D1.

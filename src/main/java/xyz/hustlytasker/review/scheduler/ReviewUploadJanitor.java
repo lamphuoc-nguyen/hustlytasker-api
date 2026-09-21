@@ -2,6 +2,7 @@ package xyz.hustlytasker.review.scheduler;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -208,6 +209,36 @@ public class ReviewUploadJanitor {
             log.warn("F16 janitor (d): webhook {} (nhận {}) quá {} ngày vẫn chưa xử lý — THƯ CHẾT, "
                             + "không phát lại nữa, dòng được giữ nguyên làm bằng chứng",
                     event.getId(), event.getReceivedAt(), config.getReenqueueMaxAgeDays());
+        }
+    }
+    /**
+     * <b>OC C1 (N51 · Q-OC-9 = 7 ngày)</b> — version FAILED quá {@code failed-retention-days} ⇒ thùng rác + xoá object R2.
+     *
+     * <p>Hạn mức đã được trả NGAY lúc FAILED ({@code sumLiveBytesByWorkspaceIds} loại FAILED); sweep này chỉ dọn rác R2 (nhánh
+     * magic-bytes sai và Mux errored để object lại) và để danh sách của khách không đầy bản hỏng. Giữ 7 ngày để khách kịp thấy
+     * bản hỏng mà up lại. Purge thùng rác F16 còn dry-run (H16) nên object phải xoá ở đây, không chờ purge.
+     *
+     * <p>Gắn vào janitor sẵn có, không phải cron đánh số mới. Ngày một lần, 03:35 UTC — phút 35 không đụng :05/:15/:25/:45 trên
+     * pool 1 thread (D13/H20). Cùng khuôn per-item: một version hỏng không kéo cả lượt.
+     */
+    @Scheduled(cron = "0 35 3 * * *", zone = "UTC")
+    public void trashExpiredFailedVersions() {
+        ReviewProperties.Upload config = properties.getUpload();
+        LocalDateTime cutoff = LocalDateTime.now(clock).minusDays(config.getFailedRetentionDays());
+        List<ReviewVersion> expired = versionRepository.findExpiredFailed(cutoff, Limit.of(config.getFailedSweepBatchSize()));
+        int trashed = 0;
+        for (ReviewVersion version : expired) {
+            try {
+                if (worker.trashExpiredFailed(version.getId(), version.getAssetId(), cutoff)) {
+                    trashed++;
+                }
+            } catch (RuntimeException e) {
+                log.error("OC C1 janitor: không dọn được version FAILED {}", version.getId(), e);
+            }
+        }
+        if (trashed > 0) {
+            log.info("OC C1 janitor: {} version FAILED quá {} ngày đã vào thùng rác, object R2 đã xoá",
+                    trashed, config.getFailedRetentionDays());
         }
     }
 }

@@ -750,30 +750,29 @@ class ReviewTrashIntegrationTest {
      * Va tên: trong lúc mục nằm trong thùng rác, tên của nó được tái dùng — hai partial unique index của
      * review đều loại hàng đã xoá mềm ra ({@code review_asset_name_per_folder} V1:3623).
      *
-     * <p>Hỏng CẢ LƯỢT với mã riêng, cùng tiền lệ {@code restoreWorkspace} (F02-1) — không im lặng bỏ qua
-     * mục va chạm rồi trả 200. Và transaction phải rollback sạch: những mục KHÁC của mẻ vẫn ở nguyên
-     * trong thùng rác, không nửa sống nửa chết.
+     * <p><b>OC C8 (Q-OC-12 = Q6 = (b), 2026-09-21)</b> — khôi phục phần làm được, mục va tên ở lại thùng rác và được liệt kê
+     * trong {@code skipped[]} kèm lý do máy đọc (cùng khuôn {@code RestoreClientResponse} của lane Client). Trước C8: hỏng cả
+     * lượt 1230, mục vô tội cùng mẻ cũng không về được.
      */
     @Test
-    void aNameTakenWhileTheItemWasInTheTrashFailsTheWholeRestoreAndRollsBack() throws Exception {
+    void aNameTakenWhileTheItemWasInTheTrashLeavesOnlyThatItemBehind() throws Exception {
         Ws ws = newWorkspace("f3a");
         ReviewFolder folder = newFolder(ws, null, "folder", 0);
         ReviewAsset original = newAsset(ws, folder, "clash");
         ReviewAsset companion = newAsset(ws, folder, "companion");
 
-        var deleted = mockMvc.perform(post("/api/v1/review/trash")
+        mockMvc.perform(post("/api/v1/review/trash")
                         .with(csrf()).header("Authorization", bearerFor(ws.owner()))
                         .contentType("application/json")
                         .content("{\"workspaceId\":\"" + ws.workspace().getId() + "\",\"items\":["
                                 + "{\"type\":\"ASSET\",\"id\":\"" + original.getId() + "\"},"
                                 + "{\"type\":\"ASSET\",\"id\":\"" + companion.getId() + "\"}]}"))
-                .andExpect(status().isOk()).andReturn();
-        assertNotNull(jsonString(deleted, "deleteBatchId"));
+                .andExpect(status().isOk());
 
-        // Tên cũ được dùng lại trong khi bản gốc còn nằm trong thùng rác.
+        // Tên cũ được dùng lại (khác hoa thường — index so lower(name)) trong khi bản gốc còn nằm trong thùng rác.
         assetRepository.saveAndFlush(ReviewAsset.builder()
                 .folderId(folder.getId()).workspaceId(ws.workspace().getId())
-                .name(original.getName()).mediaKind(ReviewMediaKind.VIDEO)
+                .name(original.getName().toUpperCase(java.util.Locale.ROOT)).mediaKind(ReviewMediaKind.VIDEO)
                 .createdById(ws.owner().getId()).build());
         em.clear();
 
@@ -781,13 +780,127 @@ class ReviewTrashIntegrationTest {
                         .with(csrf()).header("Authorization", bearerFor(ws.owner()))
                         .contentType("application/json")
                         .content(deleteBody(ws, "ASSET", original.getId())))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(1230));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.restored.length()").value(1))
+                .andExpect(jsonPath("$.data.restored[0].id").value(companion.getId()))
+                .andExpect(jsonPath("$.data.skipped.length()").value(1))
+                .andExpect(jsonPath("$.data.skipped[0].id").value(original.getId()))
+                .andExpect(jsonPath("$.data.skipped[0].type").value("ASSET"))
+                .andExpect(jsonPath("$.data.skipped[0].reason").value("DUPLICATE_NAME_WITH_LIVE"));
 
         em.clear();
         assertNotNull(assetRepository.findById(original.getId()).orElseThrow().getDeletedAt());
-        assertNotNull(assetRepository.findById(companion.getId()).orElseThrow().getDeletedAt(),
-                "rollback sạch — mục còn lại của mẻ KHÔNG được sống lại một nửa");
+        assertNull(assetRepository.findById(companion.getId()).orElseThrow().getDeletedAt());
+    }
+
+    /** OC C8 — thư mục va tên ở lại thùng rác cùng CẢ cây con của nó (khôi phục con mà cha ở thùng rác là mục vô hình). */
+    @Test
+    void aFolderWhoseNameWasTakenStaysInTheTrashWithItsWholeSubtree() throws Exception {
+        Ws ws = newWorkspace("c8tree");
+        ReviewFolder top = newFolder(ws, null, "top", 0);
+        ReviewFolder clash = newFolder(ws, top, "clash", 1);
+        ReviewFolder child = newFolder(ws, clash, "child", 2);
+        ReviewAsset inside = newAsset(ws, clash, "inside");
+        ReviewAsset keep = newAsset(ws, top, "keep");
+
+        mockMvc.perform(post("/api/v1/review/trash")
+                        .with(csrf()).header("Authorization", bearerFor(ws.owner()))
+                        .contentType("application/json")
+                        .content("{\"workspaceId\":\"" + ws.workspace().getId() + "\",\"items\":["
+                                + "{\"type\":\"FOLDER\",\"id\":\"" + clash.getId() + "\"},"
+                                + "{\"type\":\"ASSET\",\"id\":\"" + keep.getId() + "\"}]}"))
+                .andExpect(status().isOk());
+        folderRepository.saveAndFlush(ReviewFolder.builder()
+                .workspaceId(ws.workspace().getId()).parentId(top.getId())
+                .name(clash.getName()).path(top.getPath() + "/" + clash.getName() + "-new").depth(1)
+                .createdById(ws.owner().getId()).build());
+        em.clear();
+
+        mockMvc.perform(post("/api/v1/review/trash/restore")
+                        .with(csrf()).header("Authorization", bearerFor(ws.owner()))
+                        .contentType("application/json")
+                        .content(deleteBody(ws, "ASSET", keep.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.restored.length()").value(1))
+                .andExpect(jsonPath("$.data.restored[0].id").value(keep.getId()))
+                .andExpect(jsonPath("$.data.skipped.length()").value(3))
+                .andExpect(jsonPath("$.data.skipped[?(@.id=='" + clash.getId() + "')].reason").value("DUPLICATE_NAME_WITH_LIVE"))
+                .andExpect(jsonPath("$.data.skipped[?(@.id=='" + child.getId() + "')].reason").value("PARENT_SKIPPED"))
+                .andExpect(jsonPath("$.data.skipped[?(@.id=='" + inside.getId() + "')].reason").value("PARENT_SKIPPED"));
+
+        em.clear();
+        assertNotNull(folderRepository.findById(clash.getId()).orElseThrow().getDeletedAt());
+        assertNotNull(folderRepository.findById(child.getId()).orElseThrow().getDeletedAt());
+        assertNotNull(assetRepository.findById(inside.getId()).orElseThrow().getDeletedAt());
+        assertNull(assetRepository.findById(keep.getId()).orElseThrow().getDeletedAt());
+    }
+
+    /** OC C8 — hai mục TRONG lượt khôi phục trùng tên nhau: không chọn hộ bên thắng, cả hai ở lại (luật 1 của lane Client). */
+    @Test
+    void twoTrashedItemsFightingForTheSameNameBothStayWhileTheRestComesBack() throws Exception {
+        Ws ws = newWorkspace("c8dup");
+        ReviewFolder folder = newFolder(ws, null, "folder", 0);
+        ReviewAsset first = newAsset(ws, folder, "dup");
+        mockMvc.perform(post("/api/v1/review/trash")
+                        .with(csrf()).header("Authorization", bearerFor(ws.owner()))
+                        .contentType("application/json").content(deleteBody(ws, "ASSET", first.getId())))
+                .andExpect(status().isOk());
+        ReviewAsset second = assetRepository.saveAndFlush(ReviewAsset.builder()
+                .folderId(folder.getId()).workspaceId(ws.workspace().getId())
+                .name(first.getName()).mediaKind(ReviewMediaKind.VIDEO)
+                .createdById(ws.owner().getId()).build());
+        ReviewAsset bystander = newAsset(ws, folder, "bystander");
+        mockMvc.perform(post("/api/v1/review/trash")
+                        .with(csrf()).header("Authorization", bearerFor(ws.owner()))
+                        .contentType("application/json")
+                        .content("{\"workspaceId\":\"" + ws.workspace().getId() + "\",\"items\":["
+                                + "{\"type\":\"ASSET\",\"id\":\"" + second.getId() + "\"},"
+                                + "{\"type\":\"ASSET\",\"id\":\"" + bystander.getId() + "\"}]}"))
+                .andExpect(status().isOk());
+        em.clear();
+
+        mockMvc.perform(post("/api/v1/review/trash/restore")
+                        .with(csrf()).header("Authorization", bearerFor(ws.owner()))
+                        .contentType("application/json")
+                        .content("{\"workspaceId\":\"" + ws.workspace().getId() + "\",\"items\":["
+                                + "{\"type\":\"ASSET\",\"id\":\"" + first.getId() + "\"},"
+                                + "{\"type\":\"ASSET\",\"id\":\"" + second.getId() + "\"}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.restored.length()").value(1))
+                .andExpect(jsonPath("$.data.restored[0].id").value(bystander.getId()))
+                .andExpect(jsonPath("$.data.skipped.length()").value(2))
+                .andExpect(jsonPath("$.data.skipped[0].reason").value("DUPLICATE_NAME_WITHIN_RESTORE"))
+                .andExpect(jsonPath("$.data.skipped[1].reason").value("DUPLICATE_NAME_WITHIN_RESTORE"));
+
+        em.clear();
+        assertNotNull(assetRepository.findById(first.getId()).orElseThrow().getDeletedAt());
+        assertNotNull(assetRepository.findById(second.getId()).orElseThrow().getDeletedAt());
+        assertNull(assetRepository.findById(bystander.getId()).orElseThrow().getDeletedAt());
+    }
+
+    /** OC C8 — mọi mục của lượt đều va tên ⇒ vẫn 1230: một lỗi rõ ràng hữu ích hơn một 200 không khôi phục gì. */
+    @Test
+    void whenNothingCanComeBackTheRestoreIsStill1230() throws Exception {
+        Ws ws = newWorkspace("c8none");
+        ReviewFolder folder = newFolder(ws, null, "folder", 0);
+        ReviewAsset lonely = newAsset(ws, folder, "lonely");
+        mockMvc.perform(post("/api/v1/review/trash")
+                        .with(csrf()).header("Authorization", bearerFor(ws.owner()))
+                        .contentType("application/json").content(deleteBody(ws, "ASSET", lonely.getId())))
+                .andExpect(status().isOk());
+        assetRepository.saveAndFlush(ReviewAsset.builder()
+                .folderId(folder.getId()).workspaceId(ws.workspace().getId())
+                .name(lonely.getName()).mediaKind(ReviewMediaKind.VIDEO)
+                .createdById(ws.owner().getId()).build());
+        em.clear();
+
+        mockMvc.perform(post("/api/v1/review/trash/restore")
+                        .with(csrf()).header("Authorization", bearerFor(ws.owner()))
+                        .contentType("application/json").content(deleteBody(ws, "ASSET", lonely.getId())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1230));
+        em.clear();
+        assertNotNull(assetRepository.findById(lonely.getId()).orElseThrow().getDeletedAt());
     }
 
     /** F1 — khôi phục một mục đang sống là no-op, không phải lỗi. */

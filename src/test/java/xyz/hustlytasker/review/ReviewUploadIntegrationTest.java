@@ -841,7 +841,8 @@ class ReviewUploadIntegrationTest {
                 UUID.randomUUID().toString());
         assertEquals(2, data.path("partsTotal").asInt());
         String versionId = data.path("versionId").asString();
-        browserUploads(versionId, mp4Bytes());
+        // OC C2 (N50): KHÔNG browserUploads — part đã PUT nhưng multipart chưa ghép thì R2 thật chưa có object nào ở key.
+        // Có object ở key nghĩa là lượt trước đã ghép xong, và từ C2 đó là đường thử lại hợp lệ (hai test ngay dưới).
 
         // Kéo tấm thảm dưới chân: multipart bị đóng ở phía R2 trước khi complete tới nơi. Đây là hình
         // dạng thật của sự cố — R2 trả lỗi cho một uploadId không còn mở.
@@ -858,6 +859,103 @@ class ReviewUploadIntegrationTest {
 
         assertEquals(ReviewPipelineStatus.UPLOADING,
                 versionRepository.findById(versionId).orElseThrow().getPipelineStatus());
+    }
+
+    // ---- OC C2 (N50): multipart đã ghép ở lượt trước thì complete lại phải đi tiếp, không 502 mãi ------------------
+
+    private static final long MULTIPART_SIZE = 40L * 1024 * 1024;
+
+    /** Nội dung đúng {@code MULTIPART_SIZE} byte, đầu là mp4 thật để sniff magic-bytes của pipeline đi qua. */
+    private static byte[] assembledMp4() {
+        byte[] content = new byte[(int) MULTIPART_SIZE];
+        byte[] head = mp4Bytes();
+        System.arraycopy(head, 0, content, 0, head.length);
+        return content;
+    }
+
+    /** Cùng công thức {@code ReviewUploadServiceImpl.finalKeyFor} (package khác, không gọi thẳng được). */
+    private static String finalKeyOf(String stagingKey) {
+        int slash = stagingKey.lastIndexOf('/');
+        return stagingKey.substring(0, slash + 1) + "final/" + stagingKey.substring(slash + 1);
+    }
+
+    private JsonNode initiateMultipart(User editor, Workspace workspace) throws Exception {
+        JsonNode data = initiate(editor, initiateBody(workspace, "retry.mp4", "video/mp4", MULTIPART_SIZE),
+                UUID.randomUUID().toString());
+        assertEquals(2, data.path("partsTotal").asInt());
+        return data;
+    }
+
+    private void completeTwoParts(User editor, JsonNode data, org.springframework.test.web.servlet.ResultMatcher expected)
+            throws Exception {
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parts\":[{\"partNumber\":1,\"etag\":\"e1\"},{\"partNumber\":2,\"etag\":\"e2\"}]}"))
+                .andExpect(expected);
+    }
+
+    @Test
+    void aMultipartAssembledByAnEarlierAttemptCanStillBeCompleted() throws Exception {
+        // N50: lượt trước ghép xong (uploadId đóng ở R2) rồi một bước sau lỗi ⇒ rollback về UPLOADING. Trước C2 lượt thử lại
+        // nổ NoSuchUpload ⇒ 502 vĩnh viễn, version kẹt tới khi janitor đánh FAILED.
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("n50a");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        JsonNode data = initiateMultipart(editor, workspace);
+        String versionId = data.path("versionId").asString();
+        var session = uploadSessionRepository.findByVersionId(versionId).orElseThrow();
+        fakeR2Storage.putForTest(session.getR2Key(), assembledMp4(), "video/mp4");
+        fakeR2Storage.completeMultipartUpload(session.getR2Key(), session.getR2UploadId(), List.of());
+
+        completeTwoParts(editor, data, status().isOk());
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        assertNotEquals(ReviewPipelineStatus.UPLOADING, version.getPipelineStatus());
+        assertEquals(finalKeyOf(session.getR2Key()), version.getR2Key());
+        assertTrue(fakeR2Storage.exists(version.getR2Key()));
+        assertFalse(fakeR2Storage.exists(session.getR2Key()));
+    }
+
+    @Test
+    void aMultipartAlreadyPromotedByAnEarlierAttemptCanStillBeCompleted() throws Exception {
+        // Biến thể muộn hơn: lượt trước ghép + copy sang key cuối + xoá staging rồi mới lỗi ⇒ staging không còn, key cuối có.
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("n50b");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        JsonNode data = initiateMultipart(editor, workspace);
+        String versionId = data.path("versionId").asString();
+        var session = uploadSessionRepository.findByVersionId(versionId).orElseThrow();
+        String finalKey = finalKeyOf(session.getR2Key());
+        fakeR2Storage.putForTest(session.getR2Key(), assembledMp4(), "video/mp4");
+        fakeR2Storage.completeMultipartUpload(session.getR2Key(), session.getR2UploadId(), List.of());
+        fakeR2Storage.copyObject(session.getR2Key(), finalKey);
+        fakeR2Storage.deleteObject(session.getR2Key());
+
+        completeTwoParts(editor, data, status().isOk());
+
+        ReviewVersion version = versionRepository.findById(versionId).orElseThrow();
+        assertNotEquals(ReviewPipelineStatus.UPLOADING, version.getPipelineStatus());
+        assertEquals(finalKey, version.getR2Key());
+        assertTrue(fakeR2Storage.exists(finalKey));
+    }
+
+    @Test
+    void anAssembledMultipartWithTheWrongSizeIsStillRejectedOnRetry() throws Exception {
+        // Đường thử lại không được là cửa lách AF A1.1: object đã ghép vẫn phải đúng số byte khai.
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("n50c");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        JsonNode data = initiateMultipart(editor, workspace);
+        String versionId = data.path("versionId").asString();
+        var session = uploadSessionRepository.findByVersionId(versionId).orElseThrow();
+        fakeR2Storage.putForTest(session.getR2Key(), mp4Bytes(), "video/mp4");
+        fakeR2Storage.completeMultipartUpload(session.getR2Key(), session.getR2UploadId(), List.of());
+
+        completeTwoParts(editor, data, jsonPath("$.code").value(1339));
+
+        assertEquals(ReviewPipelineStatus.FAILED, versionRepository.findById(versionId).orElseThrow().getPipelineStatus());
     }
 
     @Test
@@ -881,6 +979,150 @@ class ReviewUploadIntegrationTest {
 
         // Bỏ sót bước này nghĩa là mỗi lần người dùng bấm huỷ lại để lại một file trả tiền hàng tháng.
         assertTrue(!fakeR2Storage.exists(r2Key));
+    }
+
+    // ---- OC C5 (N40(6) · Q-OC-10 = (b)): initiate nói rõ header phải gửi khi PUT ----------------------------------
+
+    @Test
+    void aSinglePartUploadTellsTheBrowserTheExactContentTypeItWasSignedWith() throws Exception {
+        // Link 1 part ký content-type = mime ĐÃ CHUẨN HOÁ (AF C1). Trình duyệt gửi file.type thô ("Image/PNG") ⇒ R2 403
+        // SignatureDoesNotMatch không kèm CORS ⇒ lỗi CORS giả. requiredHeaders là nguồn duy nhất đúng của header đó.
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("c5single");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+
+        mockMvc.perform(post("/api/v1/review/uploads/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(initiateBody(workspace, "shot.png", "Image/PNG", 32L))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.partsTotal").value(1))
+                .andExpect(jsonPath("$.data.requiredHeaders['Content-Type']").value("image/png"));
+    }
+
+    @Test
+    void aMultipartUploadRequiresNoSignedHeaders() throws Exception {
+        // Part multipart chỉ ký host ⇒ không header nào bắt buộc; map rỗng chứ không vắng mặt, để FE đọc một kiểu duy nhất.
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("c5multi");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+
+        mockMvc.perform(post("/api/v1/review/uploads/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                initiateBody(workspace, "long.mp4", "video/mp4", 40L * 1024 * 1024))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.partsTotal").value(2))
+                .andExpect(jsonPath("$.data.requiredHeaders").isMap())
+                .andExpect(jsonPath("$.data.requiredHeaders").isEmpty());
+    }
+
+    @Test
+    void anInvalidPartInCompleteIsRejectedBeforeAnythingIsClaimed() throws Exception {
+        // OC C6 (N39(5)): @Valid chuyển từ List sang phần tử (HV000271) — ràng buộc của từng Part vẫn phải chạy.
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("c6valid");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        JsonNode data = initiate(editor, initiateBody(workspace, "bad.mp4", "video/mp4", 40L * 1024 * 1024),
+                UUID.randomUUID().toString());
+
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parts\":[{\"partNumber\":0,\"etag\":\"e1\"}]}"))
+                .andExpect(status().isBadRequest());
+
+        assertEquals(ReviewPipelineStatus.UPLOADING,
+                versionRepository.findById(data.path("versionId").asString()).orElseThrow().getPipelineStatus());
+    }
+
+    // ---- OC C3 (N34(1) + N40(7)): abort trả counter thư mục, không để lại asset rỗng -------------------------------
+
+    private void abort(User editor, JsonNode data) throws Exception {
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/abort")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pipelineStatus").value("FAILED"));
+    }
+
+    private ReviewFolder folderOfAsset(String assetId) {
+        return folderRepository.findById(assetRepository.findById(assetId).orElseThrow().getFolderId()).orElseThrow();
+    }
+
+    @Test
+    void abortingTheFirstUploadOfAFileGivesBackTheFolderCountersAndLeavesNoEmptyAsset() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("c3new");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        JsonNode data = initiate(editor, initiateBody(workspace, "gone.mp4", "video/mp4", 4096L),
+                UUID.randomUUID().toString());
+        String assetId = data.path("assetId").asString();
+        String versionId = data.path("versionId").asString();
+        assertEquals(1, folderOfAsset(assetId).getItemCount());
+        assertEquals(4096L, folderOfAsset(assetId).getTotalSizeBytes());
+
+        abort(editor, data);
+
+        ReviewFolder folder = folderOfAsset(assetId);
+        assertEquals(0, folder.getItemCount());
+        assertEquals(0L, folder.getTotalSizeBytes());
+        assertNotNull(assetRepository.findById(assetId).orElseThrow().getDeletedAt());
+        assertNotNull(versionRepository.findById(versionId).orElseThrow().getDeletedAt());
+    }
+
+    @Test
+    void abortingANewVersionOfAnExistingFileKeepsTheFileAndOnlyGivesBackItsBytes() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("c3ver");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        JsonNode first = initiate(editor, initiateBody(workspace, "keep.mp4", "video/mp4", 1000L),
+                UUID.randomUUID().toString());
+        String assetId = first.path("assetId").asString();
+        String v1 = first.path("versionId").asString();
+        Map<String, Object> body = new HashMap<>(initiateBody(workspace, "keep.mp4", "video/mp4", 3000L));
+        body.put("assetId", assetId);
+        JsonNode second = initiate(editor, body, UUID.randomUUID().toString());
+        assertEquals(4000L, folderOfAsset(assetId).getTotalSizeBytes());
+
+        abort(editor, second);
+
+        assertNull(assetRepository.findById(assetId).orElseThrow().getDeletedAt());
+        assertNull(versionRepository.findById(v1).orElseThrow().getDeletedAt());
+        ReviewFolder folder = folderOfAsset(assetId);
+        assertEquals(1, folder.getItemCount());
+        assertEquals(1000L, folder.getTotalSizeBytes());
+    }
+
+    @Test
+    void abortingAnUploadWhoseFileWasAlreadyTrashedDoesNotGiveTheBytesBackTwice() throws Exception {
+        // Bỏ cả asset vào thùng rác khi upload còn chạy (trash theo asset/thư mục không chặn bản đang bay) ⇒ thùng rác đã trừ
+        // counter. Abort sau đó không được trừ lần hai — counter âm là số hiển thị sai vĩnh viễn.
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("c3twice");
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
+        JsonNode data = initiate(editor, initiateBody(workspace, "twice.mp4", "video/mp4", 4096L),
+                UUID.randomUUID().toString());
+        String assetId = data.path("assetId").asString();
+        mockMvc.perform(post("/api/v1/review/trash")
+                        .with(csrf()).header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("workspaceId", workspace.getId(),
+                                "items", List.of(Map.of("type", "ASSET", "id", assetId))))))
+                .andExpect(status().isOk());
+        assertEquals(0, folderOfAsset(assetId).getItemCount());
+        assertEquals(0L, folderOfAsset(assetId).getTotalSizeBytes());
+
+        abort(editor, data);
+
+        assertEquals(0, folderOfAsset(assetId).getItemCount());
+        assertEquals(0L, folderOfAsset(assetId).getTotalSizeBytes());
     }
 
     // ---- AF A1 (OPEN_ITEMS N43 (1)): kích thước thật ở complete + key cuối bất biến -------------------

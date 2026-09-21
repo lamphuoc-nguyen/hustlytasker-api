@@ -327,6 +327,118 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertTrue(statusChangedFor(manager).isEmpty());
     }
 
+    /**
+     * OC C4 (N38): webhook READY của bản CŨ tới sau bản mới (Mux nén bản nhỏ chậm hơn, hoặc webhook lạc rồi janitor F3 hứng)
+     * không được kéo head lùi, không xoá phê duyệt, không phát bridge — link khách/task chỉ đi theo bản mới nhất.
+     */
+    @Test
+    void aLateReadyForAnOlderCutDoesNotDragTheHeadBackOrBridgeAgain() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String older = uploadTaskVideoUntilProcessing(editor, workspace, task, "cut.mp4");
+        String newer = uploadTaskVideoUntilProcessing(editor, workspace, task, "cut.mp4");
+        String assetId = versionRepository.findById(older).orElseThrow().getAssetId();
+        assertEquals(assetId, versionRepository.findById(newer).orElseThrow().getAssetId());
+
+        sendReady(newer);
+        awaitReadyEventHandled(newer);
+        assertEquals(newer, assetRepository.findCurrentVersionId(assetId));
+
+        String lateEventId = sendReady(older);
+        awaitUntil("webhook READY trễ đã xử lý", () -> webhookEventRepository.findById(lateEventId)
+                .map(e -> e.getProcessedAt() != null).orElse(false));
+
+        assertEquals(ReviewPipelineStatus.READY, versionRepository.findById(older).orElseThrow().getPipelineStatus());
+        assertEquals(newer, assetRepository.findCurrentVersionId(assetId), "head không được lùi về bản cũ");
+        assertEquals(0, readyPublicationsFor(older, false), "bản cũ READY trễ không phải nội dung mới ⇒ không bridge");
+        assertEquals(1, statusChangedFor(manager).size());
+    }
+
+    /** Initiate ảnh (task-upload) + PUT R2 giả, CHƯA complete. Trả {@code data} của initiate. */
+    private JsonNode initiateTaskImage(User editor, Workspace workspace, Task task, String fileName) throws Exception {
+        MvcResult initiated = mockMvc.perform(post("/api/v1/review/task-upload/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workspaceId", workspace.getId(), "taskId", task.getId(), "fileName", fileName,
+                                "mimeType", "image/png", "sizeBytes", (long) pngBytes().length))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(initiated.getResponse().getContentAsString()).path("data");
+        ReviewVersion version = versionRepository.findById(data.path("versionId").asString()).orElseThrow();
+        fakeR2Storage.putForTest(version.getR2Key(), pngBytes(), "image/png");
+        return data;
+    }
+
+    private void completeImage(User editor, JsonNode data) throws Exception {
+        mockMvc.perform(post("/api/v1/review/uploads/" + data.path("uploadSessionId").asString() + "/complete")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"parts\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pipelineStatus").value("READY"));
+    }
+
+    /** OC C4 (ảnh, cùng họ N38): complete bản cũ SAU bản mới không được kéo head lùi hay bridge lại. */
+    @Test
+    void completingAnOlderImageAfterANewerOneDoesNotDragTheHeadBackOrBridgeAgain() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        JsonNode older = initiateTaskImage(editor, workspace, task, "frame.png");
+        JsonNode newer = initiateTaskImage(editor, workspace, task, "frame.png");
+        String olderId = older.path("versionId").asString();
+        String newerId = newer.path("versionId").asString();
+        String assetId = older.path("assetId").asString();
+        assertEquals(assetId, newer.path("assetId").asString());
+
+        completeImage(editor, newer);
+        awaitReadyEventHandled(newerId);
+        completeImage(editor, older);
+
+        assertEquals(newerId, assetRepository.findCurrentVersionId(assetId), "head không được lùi về bản cũ");
+        assertEquals(0, readyPublicationsFor(olderId, false), "ảnh cũ complete sau không phải nội dung mới ⇒ không bridge");
+    }
+
+    /**
+     * OC C7 (N34(3) · Q-OC-11 = (a)): review-asset vẫn trả bản TẠO GẦN NHẤT (FE dựa vào nó để hiện Uploading/Processing/Failed),
+     * nhưng nói thêm head đang là bản nào — để trang review vẫn phát/comment được bản đang hiện cho khách trong lúc bản mới chạy.
+     */
+    @Test
+    void theTaskReviewAssetNamesTheHeadWhileANewerCutIsStillProcessing() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String first = uploadTaskVideoUntilProcessing(editor, workspace, task, "head.mp4");
+        sendReady(first);
+        awaitReadyEventHandled(first);
+        String second = uploadTaskVideoUntilProcessing(editor, workspace, task, "head.mp4");
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/tasks/" + task.getId() + "/review-asset")
+                        .header("Authorization", bearerFor(editor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.versionId").value(second))
+                .andExpect(jsonPath("$.data.pipelineStatus").value("PROCESSING"))
+                .andExpect(jsonPath("$.data.headVersionId").value(first))
+                .andExpect(jsonPath("$.data.headVersionNumber").value(1));
+    }
+
     @Test
     void aReadyVideoNeverReopensACompletedTask() throws Exception {
         Workspace workspace = newWorkspace();
