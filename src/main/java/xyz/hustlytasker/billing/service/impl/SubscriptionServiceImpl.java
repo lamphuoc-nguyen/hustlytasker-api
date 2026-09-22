@@ -35,7 +35,7 @@ import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.billing.service.SubscriptionService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.billing.audit.BillingAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.user.entity.User;
@@ -69,7 +69,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     private final EntitlementsService entitlementsService;
     private final ProfileAccessService profileAccessService;
     private final UserRepository userRepository;
-    private final BillingAuditPort auditPort;
+    private final AuditPort auditPort;
     private final PaymentGateway gateway;
     private final Clock clock;
     private final xyz.hustlytasker.billing.service.QuotaService quotaService;
@@ -415,7 +415,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
 
     private void audit(String profileId, String actorUserId, String action, String targetId) {
         try {
-            auditPort.record(profileId, actorUserId, action, TARGET_TYPE, targetId);
+            auditPort.record(null, profileId, actorUserId, action, TARGET_TYPE, targetId);
         } catch (RuntimeException e) {
             log.warn("billing.audit_write_failed action={}", action, e);
         }

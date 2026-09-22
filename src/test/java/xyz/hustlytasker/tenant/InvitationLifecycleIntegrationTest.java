@@ -316,4 +316,127 @@ public class InvitationLifecycleIntegrationTest {
         assertEquals(InvitationStatus.PENDING, fresh.getStatus());
         assertTrue(fresh.getExpiresAt().isAfter(LocalDateTime.now()));
     }
+
+    // ---------- OC D1 (N54, Q-OC-13 = a): unique chỉ còn phủ PENDING ----------
+    //
+    // Unique V1 (workspaceId, invitedUserId, status) phủ MỌI status, nên lần THỨ HAI một cặp rơi vào cùng một status kết
+    // thúc là va. V50 đổi thành partial `WHERE status = 'PENDING'`: bất biến thật chỉ là "một lời mời đang mở mỗi cặp";
+    // hàng lịch sử DECLINED/EXPIRED/REVOKED được giữ không giới hạn (cố ý khác hệ cũ, hệ cũ xoá cứng).
+
+    private WorkspaceInvitation savedInvitation(Workspace workspace, User target, User admin, InvitationStatus status, LocalDateTime expiresAt) {
+        return workspaceInvitationRepository.save(WorkspaceInvitation.builder()
+                .workspaceId(workspace.getId())
+                .invitedUserId(target.getId())
+                .invitedById(admin.getId())
+                .role(WorkspaceRole.MEMBER)
+                .token(UUID.randomUUID().toString())
+                .status(status)
+                .expiresAt(expiresAt)
+                .build());
+    }
+
+    // N54 (2): mời → từ chối → mời lại → từ chối lần hai. Trước V50 hàng DECLINED thứ hai va unique lúc commit ⇒ 400
+    // (handler DataIntegrityViolation chung, đo được ở lượt đỏ 2026-09-22 — N54 đoán 500).
+    @Test
+    void invitation_declinedTwiceForSamePair_secondDeclineSucceedsAndKeepsBothRows() throws Exception {
+        User admin = newUser("d1_dec_admin");
+        User target = newUser("d1_dec_target");
+        Profile profile = profileRepository.save(Profile.builder().name("D1DecProfile").build());
+        Workspace workspace = newActiveWorkspace("D1DecWs", profile.getId());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+
+        String first = invite(admin, target, workspace);
+        mockMvc.perform(post("/api/v1/invitations/" + first + "/decline").with(csrf()).header("Authorization", bearerFor(target)))
+                .andExpect(status().isOk());
+        String second = invite(admin, target, workspace);
+        assertNotEquals(first, second);
+
+        mockMvc.perform(post("/api/v1/invitations/" + second + "/decline").with(csrf()).header("Authorization", bearerFor(target)))
+                .andExpect(status().isOk());
+
+        assertEquals(InvitationStatus.DECLINED, workspaceInvitationRepository.findById(first).orElseThrow().getStatus());
+        assertEquals(InvitationStatus.DECLINED, workspaceInvitationRepository.findById(second).orElseThrow().getStatus());
+        assertEquals(2, workspaceInvitationRepository
+                .findByWorkspaceIdAndStatusOrderByCreatedAtDesc(workspace.getId(), InvitationStatus.DECLINED).size());
+    }
+
+    // N54 (3): mời → thu hồi → mời lại → thu hồi lần hai. Trước V50: `save()` không bắt lỗi ⇒ 400 (cùng handler trên).
+    @Test
+    void invitation_revokedTwiceForSamePair_secondRevokeSucceedsAndKeepsBothRows() throws Exception {
+        User admin = newUser("d1_rev_admin");
+        User target = newUser("d1_rev_target");
+        Profile profile = profileRepository.save(Profile.builder().name("D1RevProfile").build());
+        Workspace workspace = newActiveWorkspace("D1RevWs", profile.getId());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+
+        String first = invite(admin, target, workspace);
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations/" + first + "/revoke")
+                        .with(csrf()).header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk());
+        String second = invite(admin, target, workspace);
+        assertNotEquals(first, second);
+
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations/" + second + "/revoke")
+                        .with(csrf()).header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk());
+
+        assertEquals(InvitationStatus.REVOKED, workspaceInvitationRepository.findById(first).orElseThrow().getStatus());
+        assertEquals(InvitationStatus.REVOKED, workspaceInvitationRepository.findById(second).orElseThrow().getStatus());
+    }
+
+    // N54 (1): cặp đã có một hàng EXPIRED, lại có một hàng PENDING quá hạn ⇒ mời lại phải lazy-write EXPIRED rồi tạo hàng
+    // PENDING mới. Trước V50 UPDATE về EXPIRED va unique ⇒ bắt thành 409 INVITATION_RACE_CONFLICT sai nghĩa, cặp đó
+    // không bao giờ mời lại được.
+    @Test
+    void invitation_expiredTwiceForSamePair_reinviteLazilyExpiresAndCreatesFreshPendingInvitation() throws Exception {
+        User admin = newUser("d1_exp_admin");
+        User target = newUser("d1_exp_target");
+        Profile profile = profileRepository.save(Profile.builder().name("D1ExpProfile").build());
+        Workspace workspace = newActiveWorkspace("D1ExpWs", profile.getId());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+
+        WorkspaceInvitation olderExpired = savedInvitation(workspace, target, admin, InvitationStatus.EXPIRED, LocalDateTime.now().minusDays(30));
+        WorkspaceInvitation stalePending = savedInvitation(workspace, target, admin, InvitationStatus.PENDING, LocalDateTime.now().minusDays(1));
+
+        String fresh = invite(admin, target, workspace);
+
+        assertNotEquals(stalePending.getId(), fresh);
+        assertEquals(InvitationStatus.EXPIRED, workspaceInvitationRepository.findById(olderExpired.getId()).orElseThrow().getStatus());
+        assertEquals(InvitationStatus.EXPIRED, workspaceInvitationRepository.findById(stalePending.getId()).orElseThrow().getStatus());
+        assertEquals(InvitationStatus.PENDING, workspaceInvitationRepository.findById(fresh).orElseThrow().getStatus());
+    }
+
+    // N54 (1), nhánh accept: `InvitationLazyExpiryWriter` (REQUIRES_NEW) ghi EXPIRED khi đã có hàng EXPIRED cùng cặp.
+    // Trước V50 câu CAS va unique trong transaction riêng ⇒ 400 lỗi chung (code khác 1114) thay vì 400/1114.
+    @Test
+    void invitation_acceptStalePendingWhenPairAlreadyHasExpiredRow_returnsExpiredNot500() throws Exception {
+        User admin = newUser("d1_acc_admin");
+        User target = newUser("d1_acc_target");
+        Profile profile = profileRepository.save(Profile.builder().name("D1AccProfile").build());
+        Workspace workspace = newActiveWorkspace("D1AccWs", profile.getId());
+
+        savedInvitation(workspace, target, admin, InvitationStatus.EXPIRED, LocalDateTime.now().minusDays(30));
+        WorkspaceInvitation stalePending = savedInvitation(workspace, target, admin, InvitationStatus.PENDING, LocalDateTime.now().minusDays(1));
+
+        mockMvc.perform(post("/api/v1/invitations/" + stalePending.getId() + "/accept").with(csrf()).header("Authorization", bearerFor(target)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1114));
+
+        assertEquals(InvitationStatus.EXPIRED, workspaceInvitationRepository.findById(stalePending.getId()).orElseThrow().getStatus());
+        assertFalse(workspaceMemberRepository.existsByUserIdAndWorkspaceId(target.getId(), workspace.getId()));
+    }
+
+    // Bất biến còn lại sau V50: hai hàng PENDING cùng cặp vẫn bị DB chặn — đây là backstop của nhánh
+    // `INVITATION_RACE_CONFLICT` trong createOrReinvite, không được mất khi đổi index.
+    @Test
+    void invitation_twoPendingRowsForSamePair_stillRejectedByDatabase() {
+        User admin = newUser("d1_uni_admin");
+        User target = newUser("d1_uni_target");
+        Profile profile = profileRepository.save(Profile.builder().name("D1UniProfile").build());
+        Workspace workspace = newActiveWorkspace("D1UniWs", profile.getId());
+
+        savedInvitation(workspace, target, admin, InvitationStatus.PENDING, LocalDateTime.now().plusDays(14));
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                () -> savedInvitation(workspace, target, admin, InvitationStatus.PENDING, LocalDateTime.now().plusDays(14)));
+    }
 }

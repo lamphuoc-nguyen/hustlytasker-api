@@ -44,7 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <h2>Vì sao là test tích hợp chứ không Mockito</h2>
  * Ba trong số những thứ giai đoạn này phải chứng minh nằm NGOÀI tầm một unit test:
- * {@code @Valid} chỉ chạy khi có MVC thật (B3), {@code UserAuditPortAdapter} chỉ được nối qua
+ * {@code @Valid} chỉ chạy khi có MVC thật (B3), {@code AuditPortAdapter} (OC D11, trước là {@code UserAuditPortAdapter}) chỉ được nối qua
  * context Spring thật (B4), và điều B5 muốn ghim — <i>không có tham số nào để trỏ sang người
  * khác</i> — là một mệnh đề về BIÊN GIỚI HTTP, không phải về method. Gọi thẳng
  * {@code userService.updateMyProfile(idCuaB, ...)} trong một unit test sẽ sửa được B ngay, và test

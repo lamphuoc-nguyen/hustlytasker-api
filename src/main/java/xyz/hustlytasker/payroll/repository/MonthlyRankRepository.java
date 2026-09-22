@@ -37,8 +37,14 @@ public interface MonthlyRankRepository extends JpaRepository<MonthlyRank, String
      * {@code WorkspaceScopedRepositoryTest} (yêu cầu mọi {@code @Modifying} không id-scoped phải lọc
      * {@code workspaceId}) và, quan trọng hơn test, để KHÔNG backfill nhầm dòng rank của workspace khác
      * nếu {@code month}/{@code year} trùng giữa hai workspace.
+     *
+     * <p><b>OC D8 (OPEN_ITEMS N22) — {@code flushAutomatically = true}:</b> caller duy nhất ({@code PayrollBonusServiceImpl.calculate})
+     * vừa {@code set…}/{@code save()} {@code PayrollLock} ngay trước khi gọi câu này — đúng hình dạng "sửa rồi gọi trong cùng
+     * transaction" của N22. Không flush thì {@code clear()} vứt thay đổi chưa ghi của lock. Hôm nay nó chỉ sống sót vì cùng
+     * transaction còn INSERT {@code MonthlyRank} đang chờ và Hibernate auto-flush toàn bộ khi bảng của câu UPDATE trùng bảng có
+     * thay đổi chờ — {@code PayrollLockBackfillFlushIntegrationTest} tái hiện đúng ca không có INSERT nào che.
      */
-    @Modifying(clearAutomatically = true)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
     @Query("UPDATE MonthlyRank m SET m.payrollLockId = :payrollLockId " +
             "WHERE m.workspaceId = :workspaceId AND m.month = :month AND m.year = :year")

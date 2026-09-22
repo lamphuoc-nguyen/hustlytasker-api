@@ -42,15 +42,16 @@ public class EmailVerificationToken {
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();
 
-    public boolean isExpired() {
-        return expiresAt.isBefore(LocalDateTime.now());
+    /** OC D6 (N11): {@code now} do caller lấy từ bean {@code Clock} — entity không tự đọc đồng hồ hệ thống. */
+    public boolean isExpired(LocalDateTime now) {
+        return expiresAt.isBefore(now);
     }
 
     public boolean isUsed() {
         return usedAt != null;
     }
 
-    public boolean isValid() {
-        return !isExpired() && !isUsed();
+    public boolean isValid(LocalDateTime now) {
+        return !isExpired(now) && !isUsed();
     }
 }

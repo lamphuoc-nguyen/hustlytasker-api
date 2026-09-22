@@ -105,6 +105,8 @@ public interface ClientRepository extends JpaRepository<Client, Integer> {
      * gọi, nên không có id nào lọt vào từ phía client. Một caller tương lai lấy id từ thân request
      * <b>không được</b> dùng method này — dùng {@link #findByIdAndProfileId}.
      */
+    @xyz.hustlytasker.common.repository.CrossProfileQuery("OC D10 — tập id lấy từ Task.clientId của những task ĐÃ lọc theo "
+            + "workspaceId của người gọi (analytics E1), nên trục tenant đã được kẹp một tầng trên; không có id nào từ thân request.")
     List<IdNameProjection> findByIdIn(java.util.Collection<Integer> ids);
 
     interface IdNameProjection {

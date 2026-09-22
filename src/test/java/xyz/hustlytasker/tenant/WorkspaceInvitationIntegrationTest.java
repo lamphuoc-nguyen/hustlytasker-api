@@ -212,6 +212,39 @@ public class WorkspaceInvitationIntegrationTest {
         Assertions.assertFalse(workspaceMemberRepository.existsByUserIdAndWorkspaceId(target.getId(), workspace.getId()));
     }
 
+    // OC D3 (OPEN_ITEMS N56): đăng ký/đăng nhập đều `toLowerCase().trim()` chuỗi nhập, đường mời thì không — mời bằng
+    // "  USER@EXAMPLE.COM  " hoặc "  Username " nhận 404/1001 dù đăng nhập bằng đúng chuỗi đó vẫn được. Chuẩn hoá ở đầu
+    // inviteToWorkspace, cùng khuôn AuthServiceImpl.
+    @Test
+    void inviteToWorkspace_identifierWithCaseAndWhitespace_isNormalisedBeforeLookup() throws Exception {
+        User admin = newUser("d3_norm_admin");
+        User target = newUser("d3_norm_target");
+        Profile profile = profileRepository.save(Profile.builder().name("D3NormProfile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        Workspace workspace = workspaceRepository.save(Workspace.builder().name("D3NormWs").profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+
+        // Email: hoa + khoảng trắng hai đầu.
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content(inviteBody("  " + target.getEmail().toUpperCase() + "  ", "MEMBER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.invitationId").exists());
+        Assertions.assertTrue(workspaceInvitationRepository.findByWorkspaceIdAndInvitedUserIdAndStatus(
+                workspace.getId(), target.getId(), InvitationStatus.PENDING).isPresent());
+
+        // Username: cùng chuỗi hoa + khoảng trắng — mời lại người đang PENDING là update-in-place (reinvite=true), không 404.
+        mockMvc.perform(post("/api/v1/workspaces/" + workspace.getId() + "/invitations")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content(inviteBody(" " + target.getUsername().toUpperCase() + " ", "MEMBER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reinvite").value(true));
+    }
+
     // B2 bước 9: mời lại người đang có PENDING -> update-in-place, refresh expiresAt, reinvite=true.
     @Test
     void inviteToWorkspace_reinvitePendingTarget_refreshesExpiryAndKeepsSameInvitation() throws Exception {

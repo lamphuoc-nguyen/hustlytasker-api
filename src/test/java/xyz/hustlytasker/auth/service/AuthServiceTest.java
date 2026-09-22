@@ -61,7 +61,7 @@ class AuthServiceTest {
     @Mock
     private AuthMetrics authMetrics;
     @Mock
-    private xyz.hustlytasker.auth.audit.AuthAuditPort authAuditPort;
+    private xyz.hustlytasker.common.audit.AuditPort authAuditPort; // OC D11: port chung
     @Mock
     private java.time.Clock clock;
 

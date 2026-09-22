@@ -15,7 +15,7 @@ import xyz.hustlytasker.auth.service.AuthMetrics;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.auth.util.JwtUtil;
-import xyz.hustlytasker.auth.audit.AuthAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.auth.dto.request.ChangePasswordRequest;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
@@ -53,10 +53,11 @@ public class AuthServiceImpl implements AuthService {
     private final RateLimitService rateLimitService;
     private final EmailService emailService;
     private final AuthMetrics authMetrics;
-    private final AuthAuditPort authAuditPort;
-    // P5 MỤC 5 (2026-09-08) — chỉ dùng trong impersonate/revertImpersonation, KHÔNG retrofit toàn bộ
-    // file: phần còn lại của class này dùng LocalDateTime.now() trần từ trước P5 và nằm ngoài phạm vi
-    // dọn nợ này — đúng tiền lệ P6-9/P7-10 (vá đúng đường ghi bị chỉ tên, không lan sang chỗ khác).
+    private final AuditPort authAuditPort;
+    // P5 MỤC 5 (2026-09-08) — ban đầu chỉ dùng trong impersonate/revertImpersonation. OC D6 (OPEN_ITEMS N11) mở rộng cho mọi
+    // QUYẾT ĐỊNH theo thời gian của file: khoá tài khoản lúc login/refresh, hạn phiên, hạn token xác minh/đổi mật khẩu. Chỗ chỉ
+    // ĐÓNG DẤU thời điểm (lastLoginAt, revokedAt, usedAt, expiresAt lúc phát…) cố ý giữ LocalDateTime.now() — đúng tiền lệ
+    // P6-9/P7-10 (vá đúng chỗ bị chỉ tên, không lan sang chỗ khác).
     private final java.time.Clock clock;
 
     // F01-11: bỏ danh sách trắng ký tự ở lớp cuối ([A-Za-z\d@$!%*?&]{8,}) — nó khoá charset
@@ -117,7 +118,7 @@ public class AuthServiceImpl implements AuthService {
         // AF E0 (AF-13): role LOCKED — khoá thủ công, vĩnh viễn — đi cùng nhánh: bcrypt vẫn chạy, cùng
         // INVALID_CREDENTIALS, không đếm là lượt sai (khoá tay không phải đoán mật khẩu). Hệ cũ chặn ở
         // auth-actions.ts:307; thiếu dòng này thì mọi tài khoản script hệ cũ đã khoá đăng nhập lại được.
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         boolean isLocked = user != null && user.isLockedAt(now);
 
         // OC B7: trần (tài khoản, IP). Kiểm TRƯỚC bcrypt như khoá — mật khẩu đúng từ IP đã chạm trần vẫn bị từ chối, nếu
@@ -266,7 +267,7 @@ public class AuthServiceImpl implements AuthService {
         }
         Session session = activeSession.get();
 
-        if (!session.isValid()) {
+        if (!session.isValid(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.INVALID_TOKEN);
         }
 
@@ -280,7 +281,7 @@ public class AuthServiceImpl implements AuthService {
         // Vẫn trả INVALID_TOKEN generic (không dùng ACCOUNT_LOCKED) — cùng lý do chống
         // oracle đã ghi ở login() và ở ErrorCode 1004.
         // AF E0 (AF-13): cùng vị ngữ User.isLockedAt — role LOCKED trước đây refresh được vô hạn như chưa từng bị khoá.
-        if (user.isLockedAt(LocalDateTime.now())) {
+        if (user.isLockedAt(LocalDateTime.now(clock))) {
             session.setRevokedAt(LocalDateTime.now());
             sessionRepository.save(session);
             AUDIT_LOG.warn("event=REFRESH_DENIED_ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
@@ -416,7 +417,7 @@ public class AuthServiceImpl implements AuthService {
                 .findByTokenHashAndPurposeAndUsedAtIsNull(tokenHash, "EMAIL_VERIFICATION")
                 .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
 
-        if (token.isExpired()) {
+        if (token.isExpired(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.EXPIRED_TOKEN);
         }
 
@@ -537,7 +538,7 @@ public class AuthServiceImpl implements AuthService {
                 .findByTokenHashAndPurposeAndUsedAtIsNull(resetTokenHash, "PASSWORD_RESET")
                 .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
 
-        if (exchangeToken.isExpired()) {
+        if (exchangeToken.isExpired(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.EXPIRED_TOKEN);
         }
 

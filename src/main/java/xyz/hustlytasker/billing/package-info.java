@@ -36,7 +36,8 @@
                 "user::entity",
                 "user::repository",
                 "user::service",
-                // E: `portal::audit` BỎ — thay bằng port `billing::audit` do portal implement (xem billing/audit).
+                // E: `portal::audit` BỎ — thay bằng port `billing::audit` do portal implement; OC D11 (2026-09-22) gộp port đó
+                // vào `common::audit` (dòng cuối danh sách), `billing/audit` xoá.
                 "tenant::quota",
                 "notification::entity",
                 "notification::repository",
@@ -47,7 +48,8 @@
                 "common::exception",
                 "common::dto-response",
                 "common::repository",
-                "common::util"
+                "common::util",
+                "common::audit"
         }
 )
 package xyz.hustlytasker.billing;

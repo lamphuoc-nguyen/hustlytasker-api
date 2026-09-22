@@ -37,6 +37,13 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
 
     long countByWorkspaceIdAndRole(String workspaceId, WorkspaceRole role);
 
+    /**
+     * OC D2 (OPEN_ITEMS N55, Q-OC-14 = a) — đối xứng cấp Workspace của {@code ProfileAccessRepository#acquireOwnersLock}; xem chú thích
+     * ở đó. Key: {@code WorkspaceMemberGuard#ownersLockKey}.
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
+    void acquireOwnersLock(@Param("key") String key);
+
     // F02-5: lọc ngay trong query theo profileId + status thay vì findByUserId() lấy MỌI membership
     // của user trên toàn hệ thống rồi filter in-memory. WorkspaceMember không map association tới
     // Workspace (chỉ giữ workspaceId dạng text) nên phải dùng entity join tường minh.

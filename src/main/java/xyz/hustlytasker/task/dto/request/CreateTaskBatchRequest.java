@@ -28,8 +28,11 @@ public class CreateTaskBatchRequest {
     @Valid
     private List<Row> rows;
 
+    // OC D7 (OPEN_ITEMS N30 (b)): Boolean, không phải boolean — Jackson bind qua constructor all-args, trường vắng thành null và
+    // null vào boolean là HttpMessageNotReadable ⇒ 400 lỗi chung cho một trường TUỲ CHỌN. Reader coi null như false
+    // (Boolean.TRUE.equals). Builder giữ mặc định false cho caller Java (ScanFolderServiceImpl).
     @Builder.Default
-    private boolean skipInvalid = false;
+    private Boolean skipInvalid = false;
 
     @Getter
     @Setter

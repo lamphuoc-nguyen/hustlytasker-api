@@ -29,7 +29,7 @@ import xyz.hustlytasker.billing.repository.SubscriptionEventRepository;
 import xyz.hustlytasker.billing.service.BillingAdminService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.billing.audit.BillingAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.user.service.SystemAdminGuard;
 
 import java.security.SecureRandom;
@@ -55,7 +55,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
     private final PlanSubscriptionRepository subscriptionRepository;
     private final SubscriptionEventRepository eventRepository;
     private final GatewayTransactionRepository transactionRepository;
-    private final BillingAuditPort auditPort;
+    private final AuditPort auditPort;
     /** Đọc số tiền về từ cổng — admin không gõ tiền (2026-09-10). */
     private final PaymentGateway gateway;
     private final Clock clock;
@@ -238,7 +238,7 @@ public class BillingAdminServiceImpl implements BillingAdminService {
 
     private void audit(String profileId, String actorUserId, String action, String targetType, String targetId) {
         try {
-            auditPort.record(profileId, actorUserId, action, targetType, targetId);
+            auditPort.record(null, profileId, actorUserId, action, targetType, targetId);
         } catch (RuntimeException e) {
             log.warn("billing.audit_write_failed action={}", action, e);
         }

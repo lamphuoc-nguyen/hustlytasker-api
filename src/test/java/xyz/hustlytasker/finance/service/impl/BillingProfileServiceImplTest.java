@@ -160,4 +160,19 @@ class BillingProfileServiceImplTest {
         verify(auditLogService).record(isNull(), eq(PROFILE_ID), eq(ADMIN_ID), eq("finance.billing_profile_deleted"),
                 eq("BillingProfile"), eq("bp-1"));
     }
+
+    // OC D4 (OPEN_ITEMS N19, Q-OC-15 = b): khác created/updated (vẫn best-effort — hàng ở lại tự kể), audit của XOÁ CỨNG là
+    // TRẦN: method nay @Transactional, lỗi audit ném ra để rollback lệnh xoá (rollback thật chứng minh ở
+    // FinanceHardDeleteAuditIntegrationTest).
+    @Test
+    void deleteBillingProfile_auditWriteThrows_propagatesSoTheTransactionRollsBack() {
+        BillingProfile existing = BillingProfile.builder().id("bp-1").profileId(PROFILE_ID).build();
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(existing));
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(any(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        RuntimeException ex = assertThrows(RuntimeException.class,
+                () -> service.deleteBillingProfile(ADMIN_ID, WORKSPACE_ID, "bp-1"));
+        assertEquals("audit down", ex.getMessage());
+    }
 }

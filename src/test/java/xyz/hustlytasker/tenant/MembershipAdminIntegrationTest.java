@@ -30,6 +30,9 @@ import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
+import xyz.hustlytasker.tenant.service.WorkspaceService;
+import xyz.hustlytasker.tenant.util.ProfileMemberGuard;
+import xyz.hustlytasker.tenant.util.WorkspaceMemberGuard;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -113,6 +116,7 @@ class MembershipAdminIntegrationTest {
     @Autowired private BillingProfileService billingProfileService;
     @Autowired private WorkspaceInvitationService workspaceInvitationService;
     @Autowired private CrossTeamAccessService crossTeamAccessService;
+    @Autowired private WorkspaceService workspaceService;
     @Autowired private WorkspaceInvitationRepository workspaceInvitationRepository;
     @Autowired private ProfileAccessRequestRepository profileAccessRequestRepository;
     @Autowired private DataSource dataSource;
@@ -470,7 +474,8 @@ class MembershipAdminIntegrationTest {
 
     /**
      * Unique V1 {@code (workspaceId, invitedUserId, status)} phủ MỌI status: hàng ACCEPTED của lần vào trước còn nằm đó thì lượt accept
-     * sau (bị gỡ khỏi profile, được mời lại) va unique ngay ở CAS PENDING→ACCEPTED.
+     * sau (bị gỡ khỏi profile, được mời lại) va unique ngay ở CAS PENDING→ACCEPTED. OC D1 (V50) thu unique về partial PENDING nên
+     * va này không còn dù E4 có xoá hay không; test giữ lại để ghim đường "gỡ → mời lại → accept" vẫn thông.
      */
     @Test
     void aUserRemovedFromTheProfileCanBeInvitedAgainAndAccept() {
@@ -559,6 +564,76 @@ class MembershipAdminIntegrationTest {
 
         assertEquals(1, profileAccessRepository.countByProfileIdAndRole(p, ProfileRole.OWNER));
         assertEquals(ProfileRole.OWNER, profileRole(target, p));
+    }
+
+    // =====================================================================================================
+    // OC D2 (OPEN_ITEMS N55, Q-OC-14 = a) — "OWNER cuối" đếm dưới pg_advisory_xact_lock
+    // =====================================================================================================
+
+    /**
+     * N55, tái hiện TẤT ĐỊNH ở cấp Profile. Một kết nối JDBC đóng vai lượt gỡ THỨ NHẤT (B gỡ A): nó đã vào guard — cầm
+     * {@code pg_advisory_xact_lock} đúng key của guard — và đã xoá hàng của A nhưng chưa commit. Lượt THỨ HAI (A gỡ B) đi qua service
+     * thật. Trước D2 nó đếm thấy 2 OWNER (hàng A chưa commit vẫn hiện dưới Read Committed), qua guard, xoá B, commit ⇒ profile
+     * 0 OWNER. Sau D2 nó đứng ở advisory lock, đếm lại sau khi lượt đầu commit ⇒ còn 1 ⇒ 1123, B vẫn là OWNER.
+     */
+    @Test
+    void twoOwnersRemovingEachOtherFromTheProfileNeverLeaveItWithoutAnOwner() throws Exception {
+        Fixture f = fixture("d2_profile_race");
+        String p = f.profile().getId();
+        User a = f.owner();
+        User b = grant(newUser("d2_owner_b"), p, ProfileRole.OWNER);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection firstRemoval = dataSource.getConnection()) {
+            firstRemoval.setAutoCommit(false);
+            acquireAdvisoryLockOverJdbc(firstRemoval, ProfileMemberGuard.ownersLockKey(p));
+            deleteRowOverJdbc(firstRemoval, "DELETE FROM \"ProfileAccess\" WHERE \"userId\" = ? AND \"profileId\" = ?", a.getId(), p);
+
+            Future<?> secondRemoval = pool.submit(() -> crossTeamAccessService.removeCrossTeamAccess(a.getId(), p, b.getId()));
+            awaitBlockedOnALockOrFinished(firstRemoval, secondRemoval);
+            firstRemoval.commit();
+
+            ExecutionException e = assertThrows(ExecutionException.class, () -> secondRemoval.get(20, TimeUnit.SECONDS),
+                    "lượt gỡ thứ hai phải đếm lại SAU khi lượt đầu commit — không được gỡ OWNER cuối của profile");
+            assertTrue(e.getCause() instanceof AppException ae && ae.getErrorCode() == ErrorCode.PROFILE_LAST_OWNER,
+                    "phải là 1123, nhận: " + e.getCause());
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, profileAccessRepository.countByProfileIdAndRole(p, ProfileRole.OWNER));
+        assertEquals(ProfileRole.OWNER, profileRole(b.getId(), p));
+    }
+
+    /** N55 ở cấp Workspace, cùng khuôn: hai OWNER của workspace gỡ nhau qua {@code removeMember}. */
+    @Test
+    void twoOwnersRemovingEachOtherFromTheWorkspaceNeverLeaveItWithoutAnOwner() throws Exception {
+        Fixture f = fixture("d2_ws_race");
+        String ws = f.workspace().getId();
+        User a = f.owner();
+        User b = grant(newUser("d2_ws_owner_b"), f.profile().getId(), ProfileRole.USER);
+        join(b, ws, WorkspaceRole.OWNER);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection firstRemoval = dataSource.getConnection()) {
+            firstRemoval.setAutoCommit(false);
+            acquireAdvisoryLockOverJdbc(firstRemoval, WorkspaceMemberGuard.ownersLockKey(ws));
+            deleteRowOverJdbc(firstRemoval, "DELETE FROM \"WorkspaceMember\" WHERE \"userId\" = ? AND \"workspaceId\" = ?", a.getId(), ws);
+
+            Future<?> secondRemoval = pool.submit(() -> workspaceService.removeMember(a.getId(), ws, b.getId()));
+            awaitBlockedOnALockOrFinished(firstRemoval, secondRemoval);
+            firstRemoval.commit();
+
+            ExecutionException e = assertThrows(ExecutionException.class, () -> secondRemoval.get(20, TimeUnit.SECONDS),
+                    "lượt gỡ thứ hai phải đếm lại SAU khi lượt đầu commit — không được gỡ OWNER cuối của workspace");
+            assertTrue(e.getCause() instanceof AppException ae && ae.getErrorCode() == ErrorCode.WORKSPACE_LAST_OWNER,
+                    "phải là 1116, nhận: " + e.getCause());
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, workspaceMemberRepository.countByWorkspaceIdAndRole(ws, WorkspaceRole.OWNER));
+        assertEquals(WorkspaceRole.OWNER, workspaceRole(b.getId(), ws));
     }
 
     // =====================================================================================================
@@ -700,6 +775,44 @@ class MembershipAdminIntegrationTest {
             Thread.sleep(50);
         }
         fail("E4 không đứng chờ khoá hàng ProfileAccess trong 15 giây");
+    }
+
+    /** OC D2: cùng key với guard ⇒ cùng khoá — {@code hashtext} là namespace chung, key phải giống từng ký tự. */
+    private static void acquireAdvisoryLockOverJdbc(Connection connection, String key) throws Exception {
+        try (PreparedStatement s = connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))")) {
+            s.setString(1, key);
+            s.executeQuery().close();
+        }
+    }
+
+    private static void deleteRowOverJdbc(Connection connection, String sql, String first, String second) throws Exception {
+        try (PreparedStatement s = connection.prepareStatement(sql)) {
+            s.setString(1, first);
+            s.setString(2, second);
+            assertEquals(1, s.executeUpdate());
+        }
+    }
+
+    /**
+     * OC D2: chờ lượt thứ hai HOẶC đứng ở khoá (sau D2) HOẶC chạy xong luôn (trước D2) — để lượt đỏ rơi đúng vào assert
+     * "phải bị chặn" thay vì hết giờ chờ một waiter không bao giờ tới.
+     */
+    private static void awaitBlockedOnALockOrFinished(Connection connection, Future<?> other) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (System.nanoTime() < deadline) {
+            if (other.isDone()) {
+                return;
+            }
+            try (PreparedStatement s = connection.prepareStatement(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'");
+                 ResultSet rs = s.executeQuery()) {
+                if (rs.next() && rs.getLong(1) > 0) {
+                    return;
+                }
+            }
+            Thread.sleep(50);
+        }
+        fail("lượt gỡ thứ hai không đứng chờ khoá cũng không chạy xong trong 15 giây");
     }
 
     private static void setRoleOverJdbc(Connection connection, String userId, String profileId, String role) throws Exception {

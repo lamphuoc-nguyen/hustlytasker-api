@@ -1,6 +1,7 @@
 package xyz.hustlytasker.review.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
@@ -31,7 +32,11 @@ public class InitiateCommentAttachmentRequest {
     @Size(max = 100)
     private String mimeType;
 
-    /** Client khai để chặn sớm; kích thước THẬT kiểm lại bằng HEAD R2 lúc gắn vào comment. */
+    /**
+     * Client khai để chặn sớm; kích thước THẬT kiểm lại bằng HEAD R2 lúc gắn vào comment. OC D7 (OPEN_ITEMS N30 (b)): {@code Long}
+     * + {@code @NotNull} thay {@code long} — trường vắng thành lỗi validation có tên trường, không phải 400 "không đọc được".
+     */
+    @NotNull
     @Positive
-    private long sizeBytes;
+    private Long sizeBytes;
 }

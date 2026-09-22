@@ -54,15 +54,16 @@ public class Session {
     @Column(name = "\"impersonatorId\"", columnDefinition = "text")
     private String impersonatorId;
 
-    public boolean isExpired() {
-        return expiresAt != null && expiresAt.isBefore(LocalDateTime.now());
+    /** OC D6 (N11): {@code now} do caller lấy từ bean {@code Clock} — entity không tự đọc đồng hồ hệ thống. */
+    public boolean isExpired(LocalDateTime now) {
+        return expiresAt != null && expiresAt.isBefore(now);
     }
 
     public boolean isRevoked() {
         return revokedAt != null;
     }
 
-    public boolean isValid() {
-        return !isRevoked() && !isExpired();
+    public boolean isValid(LocalDateTime now) {
+        return !isRevoked() && !isExpired(now);
     }
 }

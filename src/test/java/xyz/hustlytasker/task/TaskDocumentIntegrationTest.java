@@ -94,6 +94,22 @@ class TaskDocumentIntegrationTest {
         return "{\"html\":\"" + html + "\",\"baseVersion\":" + baseVersion + "}";
     }
 
+    // OC D7 (OPEN_ITEMS N30 (b)): `skipInvalid` từng là `boolean` — Jackson bind qua constructor all-args, trường vắng thành
+    // null, null vào boolean ⇒ HttpMessageNotReadable ⇒ 400 lỗi chung. Trường là tuỳ chọn (mặc định false) nên bỏ nó phải 200.
+    @Test
+    void batchWithoutSkipInvalid_isAcceptedWithTheDefaultFalse() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("D7_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("D7_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        User admin = member(ws, WorkspaceRole.ADMIN);
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/tasks/batch")
+                        .with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rows\":[{\"title\":\"No skipInvalid field\"}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.taskIds.length()").value(1));
+    }
+
     @Test
     void documentTaskSavesItsTextWithItsOwnCounter() throws Exception {
         Profile profile = profileRepository.save(Profile.builder().name("TD_" + UUID.randomUUID()).build());

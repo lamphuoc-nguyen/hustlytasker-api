@@ -6,7 +6,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.tenant.audit.TenantAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.dto.request.UpdateWorkspaceSettingsRequest;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceSettingsResponse;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -30,7 +30,7 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceSettingsRepository settingsRepository;
     private final ProfileQuotaPort profileQuotaPort;
-    private final TenantAuditPort tenantAuditPort;
+    private final AuditPort tenantAuditPort;
 
     @Override
     @Transactional(readOnly = true)

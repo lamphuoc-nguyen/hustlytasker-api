@@ -8,7 +8,7 @@ import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.task.audit.TaskAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.task.dto.request.CreatePriceTemplateRequest;
 import xyz.hustlytasker.task.dto.response.PriceTemplateResponse;
 import xyz.hustlytasker.task.entity.PriceTemplate;
@@ -37,7 +37,7 @@ public class PriceTemplateServiceImpl implements PriceTemplateService {
     private final EntitlementsService entitlementsService;
     private final PriceTemplateRepository priceTemplateRepository;
     private final RateLimitService rateLimitService;
-    private final TaskAuditPort taskAuditPort;
+    private final AuditPort taskAuditPort;
 
     @Override
     @Transactional(readOnly = true)

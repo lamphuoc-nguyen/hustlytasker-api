@@ -13,7 +13,7 @@ import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.task.audit.TaskAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.task.dto.request.CreatePricingRuleRequest;
 import xyz.hustlytasker.task.dto.request.PricingQuoteRequest;
 import xyz.hustlytasker.task.dto.request.UpdatePricingRuleRequest;
@@ -62,7 +62,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
     private final ClientRepository clientRepository;
     private final PricingRuleRepository pricingRuleRepository;
     private final RateLimitService rateLimitService;
-    private final TaskAuditPort taskAuditPort;
+    private final AuditPort taskAuditPort;
     private final ObjectMapper objectMapper;
 
     private record Access(Workspace workspace, boolean admin) {

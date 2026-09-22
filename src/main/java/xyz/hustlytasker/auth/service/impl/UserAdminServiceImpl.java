@@ -8,7 +8,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.auth.audit.AuthAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.auth.dto.response.AdminUserResponse;
 import xyz.hustlytasker.auth.repository.SessionRepository;
 import xyz.hustlytasker.auth.service.AuthService;
@@ -46,7 +46,7 @@ public class UserAdminServiceImpl implements UserAdminService {
     private final SessionRepository sessionRepository;
     private final AuthService authService;
     private final RateLimitService rateLimitService;
-    private final AuthAuditPort authAuditPort;
+    private final AuditPort authAuditPort;
 
     @Override
     @Transactional(readOnly = true)

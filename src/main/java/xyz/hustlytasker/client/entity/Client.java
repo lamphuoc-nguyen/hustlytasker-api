@@ -29,7 +29,9 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Client {
+// OC D10 (OPEN_ITEMS N16): bảng khoá theo profileId, không có workspaceId — khai ProfileScopedEntity để trục thứ hai của
+// WorkspaceScopedRepositoryTest ép mọi query nhiều dòng của ClientRepository lọc profileId hoặc khai @CrossProfileQuery.
+public class Client implements xyz.hustlytasker.common.entity.ProfileScopedEntity {
 
     // DB dùng serial int (Client_id_seq), KHÔNG phải text/UUID như mọi entity khác trong dự án.
     @Id

@@ -14,7 +14,9 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ProfileAccess {
+// OC D10 (OPEN_ITEMS N16): quyền của một người trên MỘT profile ⇒ khai ProfileScopedEntity cho trục thứ hai của
+// WorkspaceScopedRepositoryTest (query theo userId xuyên profile phải khai @CrossProfileQuery).
+public class ProfileAccess implements xyz.hustlytasker.common.entity.ProfileScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

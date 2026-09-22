@@ -11,7 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.tenant.audit.TenantAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
@@ -61,8 +61,13 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final RateLimitService rateLimitService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     /** F16 D7 - cong ghi AuditLog. Port, khong phai portal::audit truc tiep: xem javadoc TenantAuditPort. */
-    private final TenantAuditPort tenantAuditPort;
+    private final AuditPort tenantAuditPort;
     private final ProfileQuotaPort profileQuotaPort;
+    /**
+     * OC D6 (OPEN_ITEMS N11, F05 A9): mọi QUYẾT ĐỊNH theo thời gian đọc bean {@code Clock} (cửa sổ khôi phục, mốc quét xoá cứng,
+     * gốc của {@code hardDeleteAfter}) — {@code LocalDateTime.now()} trần không tiêm được nên biên ±1 giây không test được.
+     */
+    private final java.time.Clock clock;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -139,7 +144,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
 
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         workspace.setStatus(WorkspaceStatus.SOFT_DELETED);
         workspace.setDeletedAt(now);
         workspace.setHardDeleteAfter(now.plusDays(RESTORE_WINDOW_DAYS));
@@ -161,7 +166,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         if (workspace.getStatus() != WorkspaceStatus.SOFT_DELETED) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_SOFT_DELETED);
         }
-        if (workspace.getHardDeleteAfter() != null && workspace.getHardDeleteAfter().isBefore(LocalDateTime.now())) {
+        if (workspace.getHardDeleteAfter() != null && workspace.getHardDeleteAfter().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.WORKSPACE_RESTORE_WINDOW_EXPIRED);
         }
         // AF A2.3 (OPEN_ITEMS N44 (3)): khôi phục là đường GHI (đưa dữ liệu trở lại tập ACTIVE) — GRACE chỉ-đọc không được
@@ -330,7 +335,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
     @Override
     public int hardDeleteExpiredWorkspaces() {
-        List<Workspace> expired = workspaceRepository.findByStatusAndHardDeleteAfterBefore(WorkspaceStatus.SOFT_DELETED, LocalDateTime.now());
+        List<Workspace> expired = workspaceRepository.findByStatusAndHardDeleteAfterBefore(WorkspaceStatus.SOFT_DELETED, LocalDateTime.now(clock));
 
         int deletedCount = 0;
         for (Workspace workspace : expired) {

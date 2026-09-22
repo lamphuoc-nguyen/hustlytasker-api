@@ -332,7 +332,7 @@ public class TaskServiceImpl implements TaskService {
             CreateTaskBatchRequest.Row row = request.getRows().get(i);
             String reason = validateRow(row, workspaceId, workspace.getProfileId());
             if (reason != null) {
-                if (request.isSkipInvalid()) {
+                if (Boolean.TRUE.equals(request.getSkipInvalid())) { // OC D7: null (trường vắng) = false
                     skipped.add(TaskBatchResultResponse.SkippedRow.builder()
                             .rowIndex(i)
                             .reason(reason)

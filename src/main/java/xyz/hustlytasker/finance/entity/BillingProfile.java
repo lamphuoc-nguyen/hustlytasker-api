@@ -34,7 +34,8 @@ import xyz.hustlytasker.common.entity.BaseEntity;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class BillingProfile extends BaseEntity {
+// OC D10 (OPEN_ITEMS N16): Profile-scoped ⇒ khai ProfileScopedEntity cho trục thứ hai của WorkspaceScopedRepositoryTest.
+public class BillingProfile extends BaseEntity implements xyz.hustlytasker.common.entity.ProfileScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

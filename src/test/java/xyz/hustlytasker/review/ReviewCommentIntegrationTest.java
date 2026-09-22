@@ -624,6 +624,23 @@ class ReviewCommentIntegrationTest {
                         "workspaceId", s.workspace().getId(), "fileName", fileName, "mimeType", mimeType, "sizeBytes", sizeBytes))));
     }
 
+    // OC D7 (OPEN_ITEMS N30 (b)): `sizeBytes` từng là `long` — thiếu trường ⇒ Jackson không bind được ⇒ 400 "không đọc được"
+    // không nói trường nào. Là trường BẮT BUỘC nên phải là lỗi validation thường (400 kèm `data.sizeBytes`), cùng khuôn mọi
+    // @NotBlank khác của body này. Guest DTO cùng hình dạng, cùng sửa.
+    @Test
+    void initiateAttachment_withoutSizeBytes_isAFieldValidationError() throws Exception {
+        Scene s = scene();
+
+        mockMvc.perform(post("/api/v1/review/comment-attachments/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(s.admin()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workspaceId", s.workspace().getId(), "fileName", "a.png", "mimeType", "image/png"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.sizeBytes").exists());
+    }
+
     private static Map<String, Object> attachmentInput(String attachmentId, String fileName, String mimeType) {
         return Map.of("attachmentId", attachmentId, "fileName", fileName, "mimeType", mimeType, "width", 1920, "height", 1080);
     }

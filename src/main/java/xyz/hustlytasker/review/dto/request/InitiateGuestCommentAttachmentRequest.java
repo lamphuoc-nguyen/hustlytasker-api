@@ -1,6 +1,7 @@
 package xyz.hustlytasker.review.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
@@ -28,6 +29,8 @@ public class InitiateGuestCommentAttachmentRequest {
     @Size(max = 100)
     private String mimeType;
 
+    /** OC D7 (OPEN_ITEMS N30 (b)): {@code Long} + {@code @NotNull} thay {@code long} — cùng lý do {@code InitiateCommentAttachmentRequest}. */
+    @NotNull
     @Positive
-    private long sizeBytes;
+    private Long sizeBytes;
 }

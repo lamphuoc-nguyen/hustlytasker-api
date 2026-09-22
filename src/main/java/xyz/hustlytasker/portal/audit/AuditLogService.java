@@ -47,12 +47,12 @@ package xyz.hustlytasker.portal.audit;
  *   <tr><td>{@code crm.client_permanently_deleted}</td><td>✔</td><td>✔</td><td><b>TRẦN</b></td></tr>
  *   <tr><td>{@code payroll.payment_reverted}</td><td>✔</td><td>✔</td><td><b>TRẦN</b></td></tr>
  *   <tr><td>{@code payroll.bonus_reverted}</td><td>✔</td><td>✔</td><td><b>TRẦN</b></td></tr>
- *   <tr><td>{@code finance.payment_deleted}</td><td>✔</td><td>✘</td><td>bọc — (b)</td></tr>
- *   <tr><td>{@code finance.billing_profile_deleted}</td><td>✔</td><td>✘</td><td>bọc — (b)</td></tr>
+ *   <tr><td>{@code finance.payment_deleted}</td><td>✔</td><td>✔ (OC D4)</td><td><b>TRẦN</b> — từ 2026-09-22</td></tr>
+ *   <tr><td>{@code finance.billing_profile_deleted}</td><td>✔</td><td>✔ (OC D4)</td><td><b>TRẦN</b> — từ 2026-09-22</td></tr>
  *   <tr><td>{@code workspace.hard_deleted} (cron)</td><td>✔</td><td>✘</td><td>bọc — (b)</td></tr>
  *   <tr><td>{@code crm.share_link_revoked}</td><td>✘ ({@code revokedAt})</td><td>✔</td><td>bọc — (a)</td></tr>
  *   <tr><td>8 điểm ghi còn lại (create/update/soft-delete/restore/config)</td><td>✘ (hàng còn)</td><td>—</td><td>bọc — (a)</td></tr>
- *   <tr><td>{@code TenantAuditPortAdapter} (điểm thứ 16)</td><td colspan="2">không quyết định</td><td>caller quyết</td></tr>
+ *   <tr><td>{@code AuditPortAdapter} (điểm thứ 16 — OC D11 gộp 5 adapter port cũ)</td><td colspan="2">không quyết định</td><td>caller quyết</td></tr>
  * </table>
  *
  * <p><b>Đếm theo ĐIỂM GHI, không theo action</b> — 16 lời gọi {@code record()} trong {@code src/main},
@@ -62,10 +62,13 @@ package xyz.hustlytasker.portal.audit;
  * {@code BillingProfile} vì thế là chỗ DUY NHẤT mà một điểm ghi phục vụ ba action có câu trả lời (a)
  * khác nhau — javadoc tại chỗ nói rõ, đừng rút gọn nó thành "cả ba đều best-effort".
  *
- * <p>⚠️ Ba dòng "bọc — (b)" là chỗ luật này KHÔNG bảo vệ được gì: hành động mất vết thật, nhưng ném
- * cũng vô ích. Muốn chúng an toàn thì phải kéo call site vào trong một {@code @Transactional} trước —
- * một thay đổi riêng, không phải việc của F1. Với {@code workspace.hard_deleted} còn một vết dự phòng
- * (dòng SLF4J {@code AUTH_AUDIT} ngay trước đó); hai dòng {@code finance} thì không có gì cả.
+ * <p>⚠️ Dòng "bọc — (b)" là chỗ luật này KHÔNG bảo vệ được gì: hành động mất vết thật, nhưng ném
+ * cũng vô ích. Muốn chúng an toàn thì phải kéo call site vào trong một {@code @Transactional} trước.
+ * <b>OC D4 (2026-09-22, OPEN_ITEMS N19, Q-OC-15 = b)</b> đã làm việc đó cho hai dòng {@code finance} (không có vết dự
+ * phòng nào): {@code deletePayment}/{@code deleteBillingProfile} nay {@code @Transactional}, xoá + {@code flush()} rồi
+ * {@code record()} TRẦN — audit hỏng ⇒ rollback ⇒ hàng còn (chứng minh ở {@code FinanceHardDeleteAuditIntegrationTest}).
+ * Chỉ còn {@code workspace.hard_deleted} (cron) bọc — nó có vết dự phòng (dòng SLF4J {@code AUTH_AUDIT} ngay trước), và
+ * bọc nó đổi ngữ nghĩa từng-workspace-một-transaction của ba listener; theo dõi ở OC checklist §3B.
  *
  * <p>⚠️ Vế (b) chỉ có nghĩa vì {@code record()} là {@code REQUIRES_NEW} — xem
  * {@link AuditLogServiceImpl#record}. Gỡ annotation đó ra thì cả hai vế của luật này cùng sụp.

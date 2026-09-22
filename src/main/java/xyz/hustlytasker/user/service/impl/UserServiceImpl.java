@@ -10,7 +10,7 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.media.service.ImageVariant;
 import xyz.hustlytasker.media.service.MediaService;
-import xyz.hustlytasker.user.audit.UserAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.user.dto.request.UpdateMyProfileRequest;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
@@ -26,7 +26,7 @@ import java.time.LocalDateTime;
 public class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
-    private final UserAuditPort userAuditPort;
+    private final AuditPort userAuditPort;
     private final MediaService mediaService;
     private final UserLookupGuardPort userLookupGuardPort;
 

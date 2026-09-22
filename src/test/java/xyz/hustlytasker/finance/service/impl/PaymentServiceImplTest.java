@@ -219,16 +219,19 @@ class PaymentServiceImplTest {
         verify(auditLogService).record(WORKSPACE_ID, PROFILE_ID, ADMIN_ID, "finance.payment_deleted", "Payment", "p-1");
     }
 
+    // OC D4 (OPEN_ITEMS N19, Q-OC-15 = b): audit của xoá cứng là TRẦN — method nay @Transactional, lỗi audit ném ra ngoài
+    // để rollback lệnh xoá (chứng minh rollback thật ở FinanceHardDeleteAuditIntegrationTest; ở đây chỉ ghim "không nuốt").
+    // Trước D4 test này tên `…_deleteStillHappened` và assertDoesNotThrow.
     @Test
-    void deletePayment_auditWriteThrows_deleteStillHappened() {
+    void deletePayment_auditWriteThrows_propagatesSoTheTransactionRollsBack() {
         Payment payment = Payment.builder().id("p-1").clientId(1).workspaceId(WORKSPACE_ID)
                 .amount(BigDecimal.TEN).paidAt(LocalDateTime.now()).build();
         when(paymentRepository.findByIdAndWorkspaceId("p-1", WORKSPACE_ID)).thenReturn(Optional.of(payment));
         doThrow(new RuntimeException("audit down")).when(auditLogService)
                 .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
 
-        assertDoesNotThrow(() -> service.deletePayment(ADMIN_ID, WORKSPACE_ID, "p-1"));
-        verify(paymentRepository).delete(payment);
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.deletePayment(ADMIN_ID, WORKSPACE_ID, "p-1"));
+        assertEquals("audit down", ex.getMessage());
     }
 
     // ---- getClientPayments ----------------------------------------------------------------------------

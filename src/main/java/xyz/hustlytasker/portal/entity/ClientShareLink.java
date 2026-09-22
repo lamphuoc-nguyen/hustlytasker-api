@@ -47,7 +47,8 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ClientShareLink {
+// OC D10 (OPEN_ITEMS N16): phạm vi (profileId, clientId) ⇒ khai ProfileScopedEntity cho trục thứ hai của WorkspaceScopedRepositoryTest.
+public class ClientShareLink implements xyz.hustlytasker.common.entity.ProfileScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

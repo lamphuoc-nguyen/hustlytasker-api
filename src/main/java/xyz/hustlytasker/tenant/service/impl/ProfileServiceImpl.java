@@ -37,7 +37,7 @@ import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
-import xyz.hustlytasker.tenant.audit.TenantAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
 import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
@@ -74,7 +74,7 @@ public class ProfileServiceImpl implements ProfileService {
      * xem javadoc {@link TenantAuditPort} (một cạnh {@code tenant -> portal} đóng vòng phụ thuộc và
      * {@code ModulithTest} từ chối thẳng).
      */
-    private final TenantAuditPort tenantAuditPort;
+    private final AuditPort tenantAuditPort;
 
     /**
      * P6 D5 / OPEN_ITEMS N11 — bean {@code Clock} của F05 A9, dùng cho <b>cả hai nửa</b> của cửa sổ 30

@@ -7621,3 +7621,37 @@ Nhánh `review/opencode`, Giai đoạn B đã commit `2c124b0`. Chi tiết + tes
 * **Kiểm chứng:** đỏ trước từng ô → phá thử **27/27** → selected `clean test` **65 lớp · 696 test · 0 fail** (4 skip = `ImageMagickLiveTest`). `detect_changes --scope all` risk **low**. Full suite dời tới OC H1.
 * **Số sau OC C:** migration kế **V29** · ErrorCode kế **1363** · `@Scheduled` **17** · OPEN_ITEMS kế **N60**. FE: checklist §5.3. Bàn giao: §6 Giai đoạn C.
 * **Kế tiếp:** OC Giai đoạn D (dữ liệu · đồng thời) — Q-OC-13 trước D1.
+
+## OC · Giai đoạn D 2026-09-22 — dữ liệu · đồng thời · chất lượng code (Q-OC-13…16, chưa commit)
+
+Nhánh `review/upload-media-review`, HEAD `6c1be65` = Giai đoạn C (`03ccc76`) + merge Velox `feature/velox-d23-e20-be`. **Số đổi vì Velox** (đo trên đĩa
+trước khi tiêu): migration V29→V49 đã dùng, ErrorCode tới 1401, `@Scheduled` 18. Chi tiết + test ở [`OC_OPEN_CODE_CHECKLIST.md`](OC_OPEN_CODE_CHECKLIST.md) D1–D13.
+
+* **D1 (Q-OC-13 = a, N54):** **V50** unique `WorkspaceInvitation` chỉ phủ `status='PENDING'` — từ chối/thu hồi/hết hạn lần hai không còn va (đo được: 400 lỗi
+  chung, không phải 500 như N54 đoán). Java chỉ đổi comment.
+* **D2 (Q-OC-14 = a, N55):** hai guard OWNER-cuối cầm `pg_advisory_xact_lock(hashtext("tenant:profile-owners:"/"tenant:workspace-owners:" + id))`
+  trước khi đếm; ném `IllegalStateException` ngoài transaction. Tái hiện tất định bằng JDBC cầm đúng key. ⚠️ Impact `WorkspaceMemberGuard.ensureNotLastOwner` HIGH
+  (4 caller, đều `@Transactional`; chỉ THÊM lệnh khoá).
+* **D3 (N56):** mời thành viên `trim().toLowerCase()` như đăng nhập.
+* **D4 (Q-OC-15 = b, N19):** `deletePayment`/`deleteBillingProfile` `@Transactional` + xoá + `flush()` + audit TRẦN — audit hỏng ⇒ rollback, hàng còn (chứng
+  minh trên Postgres thật với `@MockitoBean AuditLogService`). Cron `hardDeleteExpiredWorkspaces` sang §3B (3 `@EventListener` chạy trong tx sẽ đổi ngữ nghĩa).
+* **D5 (N58):** **V51** trigger `Task_touch_updated_at` BEFORE UPDATE `WHEN (OLD.* IS DISTINCT FROM NEW.*)` — **lệch kế hoạch** (JPQL từng câu): 16 câu
+  `UPDATE Task` trên HEAD mới, V48 là tiền lệ, impact `casUpdateStatus` CRITICAL nên không đụng Java. Test so hai mốc DB (Docker Desktop: đồng hồ DB chậm ~6 s so
+  với JVM — so chéo hai nguồn là đo trôi đồng hồ).
+* **D6 (N11):** `Clock` vào `WorkspaceServiceImpl`, `WorkspaceInvitationServiceImpl`; `AuthServiceImpl` dùng `clock` cho khoá/hạn; entity auth `isExpired(now)`.
+  `ClockBoundaryIntegrationTest` (`@MockitoBean Clock` đóng băng 2030) ±1 s cho 4 quyết định — nhánh −1 s đỏ trước vá 4/4.
+* **D7 (N30 b):** `skipInvalid` → `Boolean`, `sizeBytes` → `Long @NotNull` (2 DTO initiate).
+* **D8 (N22):** 58 method `clearAutomatically` không flush → GitNexus caller (162 cạnh) → quét thân caller: **một chỗ thật** `backfillPayrollLockId`
+  (`calculate` save lock rồi gọi; sống nhờ INSERT `MonthlyRank` kéo auto-flush). Vá đúng method đó; 57 còn lại giữ nguyên.
+* **D9 (Q-OC-16 = c, Q3):** không code — shadow mode D8 chưa ghi hạng D; §3B, kích hoạt khi rời shadow mode (N13).
+* **D10 (N16):** 5 entity `implements ProfileScopedEntity`; lượt đỏ báo 3 query, cả 3 xuyên profile có chủ đích ⇒ `@CrossProfileQuery`.
+* **D11 (N23):** `common.audit.AuditPort` + `portal.audit.AuditPortAdapter` thay 5 port + 5 adapter; 11 caller đổi kiểu; `allowedDependencies` 4 module;
+  `ModulithTest` xanh.
+* **Kiểm chứng:** đỏ trước từng ô (D11 là refactor: Modulith + test caller) → phá thử **11/11** → selected `clean test` **105 lớp · 847 test → 4 đỏ**
+  (`ProfileMemberGuardTest`/`WorkspaceMemberGuardTest`: Mockito không có transaction chạm lệnh "phải trong transaction" mới của D2 — sửa test, giả lập
+  `TransactionSynchronizationManager`, +2 test ngoài transaction) → **849 · 0 fail · 10 skip** (`EmailServiceLiveTest`).
+  `detect_changes --scope all` đầy đủ (không partial/truncated), 64 file · 155 symbol, **critical** — vì xoá 5 interface port và đổi chữ ký `isExpired()`.
+* **Bài học:** (1) commenting-out một dòng của annotation nhiều dòng = lỗi biên dịch, không phải mutant — xoá cả khối; (2) so `updatedAt` do DB đóng với mốc JVM
+  là đo trôi đồng hồ container; (3) Testcontainers thỉnh thoảng không lên được Postgres (Connection refused sau 60 s) — chạy lại, không phải lỗi code.
+* **Số sau OC D:** migration kế **V52** · ErrorCode kế **1402** · `@Scheduled` **18** · OPEN_ITEMS kế **N60**. FE: checklist §5.4. Bàn giao: §6 Giai đoạn D.
+* **Kế tiếp:** OC Giai đoạn E (job nền) — Q-OC-17 trước E1 (ShedLock hay advisory; F16-D2 nghiêng advisory, D2 vừa thêm 2 key advisory nữa).
