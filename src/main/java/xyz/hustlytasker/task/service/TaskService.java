@@ -35,8 +35,14 @@ public interface TaskService {
      * its ACTIVE sub-clients (a brand page shows its campaigns' tasks too). A client outside the workspace's
      * profile yields an empty page, not an error, so the filter can't be used to probe client ids.
      */
+    default Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
+                                                Integer clientId, Pageable pageable) {
+        return getTasks(callerUserId, workspaceId, status, assigneeId, clientId, TaskListFilter.NONE, pageable);
+    }
+
+    /** VX-D27 — the same list, also narrowed by several assignees (or nobody) and task kinds. */
     Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
-                                        Integer clientId, Pageable pageable);
+                                        Integer clientId, TaskListFilter filter, Pageable pageable);
 
     TaskResponse getTask(String callerUserId, String taskId);
 

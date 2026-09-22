@@ -1,5 +1,7 @@
 package xyz.hustlytasker.task.dto.request;
 
+import xyz.hustlytasker.task.entity.TaskKind;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -48,6 +50,9 @@ public class CreateTaskBatchRequest {
         private LocalDateTime deadline;
 
         private String type;
+
+        // VX-D26 — null = MEDIA, as on the single-task path.
+        private TaskKind kind;
 
         private BigDecimal value;
 

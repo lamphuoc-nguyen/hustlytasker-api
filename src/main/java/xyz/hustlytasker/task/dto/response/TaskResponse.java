@@ -5,6 +5,7 @@ import lombok.Data;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskKind;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -23,6 +24,7 @@ public class TaskResponse {
     private BigDecimal value;
     private String status;
     private String type;
+    private TaskKind kind;
     private String references;
     private String resources;
     private String notesVi;
@@ -64,6 +66,7 @@ public class TaskResponse {
                 .value(task.getValue())
                 .status(task.getStatus())
                 .type(task.getType())
+                .kind(task.getKind())
                 .references(task.getReferences())
                 .resources(task.getResources())
                 .notesVi(task.getNotesVi())

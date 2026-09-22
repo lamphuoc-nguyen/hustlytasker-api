@@ -224,6 +224,10 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         if (image != null) {
             return new ResolvedMedia(ReviewMediaKind.IMAGE, image);
         }
+        // VX-E07: a PDF is reviewed page by page. Declared type is only the first filter — the bytes are sniffed at complete.
+        if (ReviewMediaTypes.isPdf(mimeType)) {
+            return new ResolvedMedia(ReviewMediaKind.PDF, ReviewMediaTypes.PDF);
+        }
         // A4 nhận MỌI ĐỊNH DẠNG video, nhưng "mọi định dạng" vẫn phải là video. mimeType do client
         // khai nên đây mới chỉ là bộ lọc thô; bộ lọc thật là magic-byte sniff sau khi file đã lên R2.
         throw new AppException(ErrorCode.REVIEW_UNSUPPORTED_MEDIA);
@@ -515,7 +519,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
 
         // OC C4 (ảnh): ảnh READY ngay trong request này và trỏ head ⇒ khoá hàng asset TRƯỚC khi claim version — cùng thứ tự
         // asset → version với thùng rác / webhook READY, và hai ảnh của cùng asset complete nối tiếp nên repoint thấy nhau.
-        if (version.getMediaKind() == ReviewMediaKind.IMAGE) {
+        if (version.getMediaKind() == ReviewMediaKind.IMAGE || version.getMediaKind() == ReviewMediaKind.PDF) {
             assetRepository.findAndLockById(version.getAssetId());
         }
 
@@ -528,7 +532,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         Finalized finalized = finalizeOnR2(session, version, request);
         requireStoredSizeMatchesDeclaration(session, version, finalized);
         promoteToFinalKey(session, version, finalized.promoted());
-        if (version.getMediaKind() == ReviewMediaKind.IMAGE) {
+        if (version.getMediaKind() == ReviewMediaKind.IMAGE || version.getMediaKind() == ReviewMediaKind.PDF) {
             requireStoredBytesAreAnImage(session, version);
         }
 
@@ -681,14 +685,15 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
             log.error("AF C1: đọc đầu file lỗi cho versionId={} key={}", version.getId(), version.getR2Key(), e);
             throw new AppException(ErrorCode.REVIEW_UPSTREAM_ERROR);
         }
-        if (MagicByteSniffer.looksLike(head, ReviewMediaKind.IMAGE)) {
+        if (MagicByteSniffer.looksLike(head, version.getMediaKind())) {
             return;
         }
         log.warn("AF C1: versionId={} key={} khai ảnh nhưng nội dung không phải ảnh raster — xoá object, đánh FAILED",
                 version.getId(), version.getR2Key());
         r2Storage.deleteObject(version.getR2Key());
         uploadSessionRepository.markAborted(session.getId(), LocalDateTime.now(clock));
-        versionRepository.casFailed(version.getId(), "Nội dung file không phải ảnh hợp lệ", LocalDateTime.now(clock));
+        versionRepository.casFailed(version.getId(), version.getMediaKind() == ReviewMediaKind.PDF
+                ? "Nội dung file không phải PDF hợp lệ" : "Nội dung file không phải ảnh hợp lệ", LocalDateTime.now(clock));
         AUDIT_LOG.info("event=REVIEW_VERSION_REJECTED_MAGIC_BYTES userId={} workspaceId={} versionId={} mimeType={}",
                 version.getUploaderId(), version.getWorkspaceId(), version.getId(), version.getMimeType());
         throw new NotAnImageException();
@@ -713,6 +718,14 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      * thumbnail cho ảnh trong F06. Ghi lại như lỗ hổng đã biết, không phải bỏ sót.
      */
     private void driveCompletion(ReviewVersion version, LocalDateTime now) {
+        // VX-E07: a PDF needs no transcoding either — ready as soon as it is stored, like an image (no raster preview).
+        if (version.getMediaKind() == ReviewMediaKind.PDF) {
+            if (versionRepository.casImageReady(version.getId(), ReviewState.AWAITING_REVIEW, now, now) == 0) {
+                throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+            }
+            promoteToCurrentVersion(version);
+            return;
+        }
         if (version.getMediaKind() == ReviewMediaKind.IMAGE) {
             if (versionRepository.casImageReady(version.getId(), ReviewState.AWAITING_REVIEW, now, now) == 0) {
                 throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);

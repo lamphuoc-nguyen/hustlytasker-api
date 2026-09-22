@@ -59,8 +59,14 @@ public record PortalSnapshotResponse(
         /** msg#39 "brand" picker — the link's own client first (parentId null), then its sub-clients. */
         List<PortalBrand> brands,
         /** Velox (VX-D20): the agency's portal look — see {@link PortalAppearanceView}. */
-        PortalAppearanceView appearance
+        PortalAppearanceView appearance,
+        /** VX-D28: what this link lets its holder do, so the portal hides what the server would refuse. */
+        PortalAccessView access
 ) {
+
+    /** Viewer = neither; Commenter = comment; Approver = both (the link's role, VX-D28). */
+    public record PortalAccessView(boolean canComment, boolean canApprove) {
+    }
 
     /**
      * A workspace a new request can be filed under. Name only — no cycle, member or marketplace fields: the

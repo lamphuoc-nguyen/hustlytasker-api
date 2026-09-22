@@ -68,6 +68,8 @@
 // đã import `User` sẵn từ trước F11 nên không cần allowedDependencies riêng ở phía `tenant`).
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
+                // VX-D30: a brand's client conversation — read and written through discussion's port.
+                "discussion::api",
                 "client::entity",
                 "client::repository",
                 "task::entity",
@@ -101,6 +103,8 @@
                 "task::audit",
                 "notification::entity",
                 "notification::repository",
+                // VX-E18: a client's decision notifies staff only as the agency's notification defaults allow.
+                "notification::service",
                 "review::entity",
                 "review::repository",
                 "review::storage",

@@ -63,9 +63,13 @@ public interface TaskSyncService {
     }
 
     /**
-     * RV-1 — cạnh "F7 Mux READY" của state diagram F07 + note READY của F16: một version VIDEO vừa READY
-     * ⇒ {@link #revokeClientExposureOnNewVersion} → {@link #syncTaskFromReviewEvent} sang A2 → báo manager
-     * nếu một trong hai bước đổi dữ liệu. Gọi từ listener bền, sau khi READY đã commit.
+     * A version (video, image or PDF) just became READY. Gọi từ listener bền, sau khi READY đã commit.
+     *
+     * <p><b>VX-E08 (2026-09-21, user's decision — replaces RV-1's automatic move to A2):</b> a finished upload is a
+     * file state, not a work state. The task stays where it is (In progress stays In progress) until the editor looks
+     * at the version and presses Submit for review. What still happens here: {@link #revokeClientExposureOnNewVersion}
+     * (a client must never keep a live link to a cut nobody re-approved — that pulls A5/A6/A7 back to A2 and tells the
+     * manager), and the workspace's own "submit revised versions automatically" rule (VX-E06), which an admin chose.
      */
     void syncTaskOnVersionReady(String workspaceId, String assetId, String versionId, String uploaderId);
 
@@ -82,4 +86,30 @@ public interface TaskSyncService {
      * @return status trước khi bị kéo về A2, hoặc {@code null} nếu không kéo
      */
     String revokeClientExposureOnNewVersion(String taskId, String assetId, String workspaceId);
+
+    /** VX-E06 — what happened to a parent deliverable after one of its outputs was approved. */
+    enum ParentAdvance {
+        /** The rule is off, the task isn't a parent, or it isn't at a stage that can go to the client. */
+        NOT_APPLICABLE,
+        /** Some output still has no approval. */
+        OUTPUTS_PENDING,
+        /** Every output is approved, but the person who approved the last one may not send to the client. */
+        NEEDS_SENDER,
+        /** Sent to the client: task at A5, every output on the task's client link, output decisions cleared for the client round. */
+        SENT
+    }
+
+    /**
+     * VX-E06 "advance parent after all outputs approved" — called in the same transaction right after an output's
+     * decision was set to approved. Required outputs = every live output of the task. Never throws for a rule that
+     * doesn't apply: the output's own decision stands either way.
+     */
+    ParentAdvance advanceParentIfAllOutputsApproved(String callerUserId, String assetId);
+
+    /**
+     * VX-E06 "reopen after client feedback" — the scheduler found a task at A5 whose client commented and then went
+     * quiet: A5 -> A6 with {@code clientReview=CHANGES}, as if they had pressed request-changes. False when the task has
+     * moved on meanwhile (nothing to do).
+     */
+    boolean reopenAfterClientFeedback(String taskId, String workspaceId);
 }

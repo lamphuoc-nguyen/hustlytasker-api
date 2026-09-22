@@ -3,6 +3,12 @@ package xyz.hustlytasker.crm.service.impl;
 import xyz.hustlytasker.billing.service.QuotaService;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
+import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import org.springframework.stereotype.Service;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
@@ -30,17 +36,62 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
     private final ClientShareLinkAdminService clientShareLinkAdminService;
     private final EntitlementsService entitlementsService;
     private final QuotaService quotaService;
+    private final ClientRepository clientRepository;
+    private final ProfileRepository profileRepository;
+    private final EmailService emailService;
+    private final java.time.Clock clock;
+
+    /** Where the portal lives — the same setting review links are built from. */
+    @org.springframework.beans.factory.annotation.Value("${app.review.client-portal-base-url:http://localhost:3000}")
+    private String portalBaseUrl;
 
     @Override
-    public ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId) {
+    public ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId,
+                                                         ShareLinkAccessRequest request) {
         String profileId = gateShareLinkAdmin(callerUserId, workspaceId);
         // F17 E: cổng khách là tính năng gói + trần "khách portal" (Studio 10) — đếm distinct client có link chưa thu hồi.
         entitlementsService.assertWriteAllowed(profileId);
         entitlementsService.requireFeature(profileId, "CLIENT_PORTAL");
+        // VX-E01: an internal brand (or a campaign under one) never gets a portal link.
+        clientRepository.findByIdAndProfileId(clientId, profileId).ifPresent(c -> {
+            Client brand = c.getParentId() == null ? c : clientRepository.findById(c.getParentId()).orElse(c);
+            if (brand.getBrandKind() == xyz.hustlytasker.client.entity.BrandKind.INTERNAL) {
+                throw new AppException(ErrorCode.CRM_INTERNAL_BRAND_NO_PORTAL);
+            }
+        });
         quotaService.assertCanAddPortalClient(profileId);
-        ClientShareLinkAdminService.CreatedShareLink created =
-                clientShareLinkAdminService.createClientShareLink(clientId, profileId, callerUserId);
+        String guestEmail = request == null || request.guestEmail() == null || request.guestEmail().isBlank()
+                ? null : request.guestEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        ClientShareLinkAdminService.CreatedShareLink created = clientShareLinkAdminService.createClientShareLink(
+                clientId, profileId, callerUserId, access(request, guestEmail));
+        if (guestEmail != null) {
+            // Async and best-effort (EmailService): the response still carries the link once, so it can be sent by hand.
+            String projectName = clientRepository.findById(clientId).map(Client::getName).orElse("a project");
+            String agencyName = profileRepository.findById(profileId).map(Profile::getName).orElse("An agency");
+            emailService.sendProjectGuestInvitationEmail(guestEmail, projectName, agencyName, request.role().label(),
+                    portalBaseUrl + "/share/" + created.rawToken(), created.view().expiresAt());
+        }
         return toResponse(created.view(), created.rawToken());
+    }
+
+    @Override
+    public ClientShareLinkResponse updateClientShareLinkAccess(String callerUserId, String workspaceId, String linkId,
+                                                               ShareLinkAccessRequest request) {
+        String profileId = gateShareLinkAdmin(callerUserId, workspaceId);
+        entitlementsService.assertWriteAllowed(profileId);
+        return toResponse(clientShareLinkAdminService.updateClientShareLinkAccess(
+                linkId, profileId, access(request, null), Boolean.TRUE.equals(request.keepExpiry()), callerUserId), null);
+    }
+
+    /** The role's two flags, and the expiry counted from now. No request = every link before VX-D28. */
+    private ClientShareLinkAdminService.LinkAccess access(ShareLinkAccessRequest request, String guestEmail) {
+        if (request == null) {
+            return ClientShareLinkAdminService.LinkAccess.FULL;
+        }
+        java.time.LocalDateTime expiresAt = request.expiresInDays() == null ? null
+                : java.time.LocalDateTime.now(clock).plusDays(request.expiresInDays());
+        return new ClientShareLinkAdminService.LinkAccess(
+                request.role().canComment(), request.role().canApprove(), expiresAt, guestEmail);
     }
 
     @Override
@@ -106,6 +157,8 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
                 .expiresAt(v.expiresAt())
                 .lastAccessedAt(v.lastAccessedAt())
                 .accessCount(v.accessCount())
+                .role(ShareLinkAccessRequest.PortalLinkRole.of(v.canComment(), v.canApprove()).name())
+                .guestEmail(v.guestEmail())
                 .build();
     }
 }

@@ -1,5 +1,7 @@
 package xyz.hustlytasker.review.service.impl;
 
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,6 +40,7 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
     private final ReviewAssetRepository assetRepository;
     private final ReviewVersionRepository versionRepository;
     private final ReviewCommentRepository commentRepository;
+    private final xyz.hustlytasker.review.repository.ReviewActivityRepository activityRepository;
     private final MuxPlaybackTokenIssuer tokenIssuer;
 
     @Override
@@ -57,6 +60,7 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
         Map<String, ReviewVersion> currentById = versionRepository.findAllById(assets.stream()
                         .map(ReviewAsset::getCurrentVersionId).filter(Objects::nonNull).toList()).stream()
                 .collect(Collectors.toMap(ReviewVersion::getId, Function.identity()));
+        Map<String, java.time.LocalDateTime> teamApprovedAt = teamApprovals(workspaceId, assets, currentById);
         Map<String, Long> openFeedbackByVersion = new HashMap<>();
         if (!currentById.isEmpty()) {
             for (Object[] row : commentRepository.countOpenThreadsByVersionIdIn(currentById.keySet())) {
@@ -73,7 +77,8 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
         List<TaskMediaSummaryResponse> out = new ArrayList<>();
         byTask.forEach((taskId, taskAssets) -> {
             List<TaskMediaSummaryResponse.Output> outputs = taskAssets.stream()
-                    .map(asset -> toOutput(asset, currentById.get(asset.getCurrentVersionId()), openFeedbackByVersion))
+                    .map(asset -> toOutput(asset, currentById.get(asset.getCurrentVersionId()), openFeedbackByVersion,
+                            teamApprovedAt.get(asset.getId())))
                     .toList();
             Integer latest = outputs.stream().map(TaskMediaSummaryResponse.Output::getVersionNumber)
                     .filter(Objects::nonNull).max(Integer::compare).orElse(null);
@@ -94,8 +99,44 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
         return out;
     }
 
+    /**
+     * VX-E11 — per asset, when the team approved its current version: the latest team status change made since that
+     * version became current, if it set "Hoàn tất". Only the team's own status control writes ASSET_STATUS_CHANGED (the
+     * client's decisions are GUEST_DECISION_*), and clearing the decisions on the way to the client writes none — so an
+     * approval stays visible after the parent moves on.
+     */
+    private Map<String, java.time.LocalDateTime> teamApprovals(String workspaceId, List<ReviewAsset> assets,
+                                                              Map<String, ReviewVersion> currentById) {
+        Map<String, java.time.LocalDateTime> since = new HashMap<>();
+        for (ReviewAsset asset : assets) {
+            ReviewVersion current = asset.getCurrentVersionId() == null ? null : currentById.get(asset.getCurrentVersionId());
+            if (current != null) {
+                since.put(asset.getId(), current.getReadyAt() != null ? current.getReadyAt() : current.getCreatedAt());
+            }
+        }
+        if (since.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, xyz.hustlytasker.review.entity.ReviewActivity> latest = new HashMap<>();
+        for (xyz.hustlytasker.review.entity.ReviewActivity a : activityRepository.findByWorkspaceIdAndAssetIdInAndTypeOrderByCreatedAtAsc(
+                workspaceId, since.keySet(), xyz.hustlytasker.review.util.ReviewActivityTypes.ASSET_STATUS_CHANGED)) {
+            java.time.LocalDateTime from = since.get(a.getAssetId());
+            if (from != null && a.getCreatedAt() != null && !a.getCreatedAt().isBefore(from)) {
+                latest.put(a.getAssetId(), a);
+            }
+        }
+        Map<String, java.time.LocalDateTime> out = new HashMap<>();
+        latest.forEach((assetId, a) -> {
+            if (a.getMeta() instanceof Map<?, ?> meta && TaskStatusCatalog.COMPLETED.equals(meta.get("toStatus"))) {
+                out.put(assetId, a.getCreatedAt());
+            }
+        });
+        return out;
+    }
+
     private TaskMediaSummaryResponse.Output toOutput(ReviewAsset asset, ReviewVersion current,
-                                                     Map<String, Long> openFeedbackByVersion) {
+                                                     Map<String, Long> openFeedbackByVersion,
+                                                     java.time.LocalDateTime teamApprovedAt) {
         boolean playable = current != null && isPlayable(current);
         return TaskMediaSummaryResponse.Output.builder()
                 .assetId(asset.getId())
@@ -107,6 +148,11 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
                         ? tokenIssuer.issue(current.getMuxPlaybackId(), MuxPlaybackTokenIssuer.Audience.THUMBNAIL) : null)
                 .durationMs(playable ? current.getDurationMs() : null)
                 .openFeedbackCount(current == null ? 0 : openFeedbackByVersion.getOrDefault(current.getId(), 0L).intValue())
+                .statusId(current == null ? null : asset.getStatusId())
+                .reviewState(current == null || current.getReviewState() == null ? null : current.getReviewState().name())
+                .width(current == null ? null : current.getWidth())
+                .height(current == null ? null : current.getHeight())
+                .teamApprovedAt(teamApprovedAt)
                 .build();
     }
 

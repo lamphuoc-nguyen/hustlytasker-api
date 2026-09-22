@@ -29,5 +29,9 @@ public enum NotificationType {
     TASK_RETURNED,
     // F17 D9 (V18 migration): thanh toán — vượt giờ im lặng + digest (NotificationBypassConfig), không unsubscribe.
     BILLING_TRIAL_ENDING,
-    BILLING_PAYMENT_FAILED
+    BILLING_PAYMENT_FAILED,
+    // Velox HQ (V37): "Notify team" on an HQ item's document. metadata = {profileId, hqBoardId, hqItemId}.
+    HQ_ITEM_UPDATED,
+    // Velox project discussion (V41): an @mention. metadata = {profileId, clientId, projectMessageId}.
+    DISCUSSION_MENTION
 }

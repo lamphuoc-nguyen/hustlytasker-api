@@ -132,8 +132,9 @@ class ReviewTaskSyncOnReadyIntegrationTest {
 
     // ================================================================================ F7: IN_PROGRESS → A2
 
+    /** VX-E08 (replaces RV-1's automatic move): a finished upload is a file state; the editor submits the version. */
     @Test
-    void aReadyVideoMovesAnInProgressTaskToSubmittedKeepsTheDeadlineAndTellsTheManager() throws Exception {
+    void aReadyVideoLeavesTheTaskInProgressUntilTheEditorSubmitsIt() throws Exception {
         Workspace workspace = newWorkspace();
         User manager = newUser("manager");
         addMember(workspace, manager, WorkspaceRole.ADMIN);
@@ -144,25 +145,25 @@ class ReviewTaskSyncOnReadyIntegrationTest {
 
         String versionId = uploadTaskVideoUntilProcessing(editor, workspace, task, "cut.mp4");
         sendReady(versionId);
+        awaitReadyEventHandled(versionId);
 
-        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        // The version is there, the task is still being worked on — nothing moved, nobody told yet.
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
+        assertTrue(taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId()).isEmpty());
+        assertTrue(statusChangedFor(manager).isEmpty());
+
+        submitForReview(editor, task);
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(task).getStatus());
         // F04 D2: chỉ Revision/Hoàn tất xoá deadline — A2 giữ nguyên.
         assertEquals(deadline, reload(task).getDeadline());
 
-        TaskStatusHistory last = lastHistory(task);
-        assertEquals(TaskStatusCatalog.IN_PROGRESS, last.getFromStatus());
-        assertEquals(TaskStatusCatalog.REVIEW_A2, last.getToStatus());
-        assertEquals(TaskStatusHistory.Source.SYSTEM, last.getSource());
-        assertNull(last.getChangedByUserId());
-
-        // Khuôn "Editor đã nộp sản phẩm" của TaskServiceImpl: báo đúng assignedById, actor là người up.
+        // The manager who assigned it hears about the submission, with the editor as actor.
         List<Notification> toManager = statusChangedFor(manager);
         assertEquals(1, toManager.size());
         Notification notification = toManager.get(0);
-        assertEquals("Editor đã nộp video", notification.getTitle());
+        assertEquals("Editor đã gửi bản để duyệt", notification.getTitle());
         assertEquals(task.getId(), notification.getTaskId());
         assertEquals(editor.getId(), notification.getActorId());
-        // Người up đã có VIDEO_VERSION_UPLOADED — không báo họ lần hai về cùng một cú lật.
         assertTrue(statusChangedFor(editor).isEmpty());
     }
 
@@ -182,8 +183,9 @@ class ReviewTaskSyncOnReadyIntegrationTest {
 
         String versionId = uploadTaskVideoUntilProcessing(editorAdmin, workspace, task, "fallback.mp4");
         sendReady(versionId);
-
-        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        awaitReadyEventHandled(versionId);
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
+        submitForReview(editorAdmin, task);
         // TaskAdminNotifier ghi SAU khi transaction của listener commit — chờ nó, đừng đọc ngay.
         awaitUntil("owner được báo", () -> statusChangedFor(owner).size() == 1);
         assertEquals(1, statusChangedFor(otherAdmin).size());
@@ -209,7 +211,8 @@ class ReviewTaskSyncOnReadyIntegrationTest {
 
         String v1 = uploadTaskVideoUntilProcessing(editor, workspace, task, "delivery.mp4");
         sendReady(v1);
-        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        awaitReadyEventHandled(v1);
+        submitForReview(editor, task);
         String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
 
         // F04 D2 ở đường nhân viên: đặt một deadline rồi duyệt gửi khách — A5 giữ nó.
@@ -246,11 +249,11 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A2, last.getToStatus());
         assertEquals(TaskStatusHistory.Source.SYSTEM, last.getSource());
 
-        // Lần 1 (IN_PROGRESS → A2) + lần 2 (A5 → A2). Lần 2 là ca cú lật A2 thành no-op vì bước thu hồi đã tự ghi
-        // A2 — vẫn phải báo.
+        // Once for the editor's submit, once when the new cut pulled the task back from the client.
         List<Notification> toManager = statusChangedFor(manager);
         assertEquals(2, toManager.size(), () -> toManager.stream().map(Notification::getBody).toList().toString());
-        assertTrue(toManager.stream().allMatch(n -> "Editor đã nộp video".equals(n.getTitle())));
+        assertEquals(1, toManager.stream().filter(n -> "Editor đã gửi bản để duyệt".equals(n.getTitle())).count());
+        assertEquals(1, toManager.stream().filter(n -> "Editor đã nộp video".equals(n.getTitle())).count());
 
         // Và luồng đi tiếp được: admin duyệt lại bản mới.
         mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
@@ -277,7 +280,9 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         Task task = newTask(workspace, designer, manager, TaskStatusCatalog.IN_PROGRESS, null);
 
         String v1 = uploadTaskImageUntilReady(designer, workspace, task, "poster.png");
-        awaitUntil("ảnh READY đưa task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        awaitReadyEventHandled(v1);
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
+        submitForReview(designer, task);
         String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
 
         mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
@@ -295,7 +300,7 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertNotNull(shareLinkRepository.findById(oldLink.getId()).orElseThrow().getRevokedAt(),
                 "ảnh chưa duyệt không được lộ qua link /r/ cũ");
         awaitUntil("manager được báo hai lần", () -> statusChangedFor(manager).size() == 2);
-        assertTrue(statusChangedFor(manager).stream().allMatch(n -> "Editor đã nộp ảnh".equals(n.getTitle())),
+        assertEquals(1, statusChangedFor(manager).stream().filter(n -> "Editor đã nộp ảnh".equals(n.getTitle())).count(),
                 () -> statusChangedFor(manager).stream().map(Notification::getTitle).toList().toString());
 
         mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
@@ -356,7 +361,9 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertEquals(ReviewPipelineStatus.READY, versionRepository.findById(older).orElseThrow().getPipelineStatus());
         assertEquals(newer, assetRepository.findCurrentVersionId(assetId), "head không được lùi về bản cũ");
         assertEquals(0, readyPublicationsFor(older, false), "bản cũ READY trễ không phải nội dung mới ⇒ không bridge");
-        assertEquals(1, statusChangedFor(manager).size());
+        // VX-E08: a finished upload tells nobody by itself — neither the first READY nor the late one moves the task.
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
+        assertTrue(statusChangedFor(manager).isEmpty(), "VX-E08: READY trễ cũng không được báo manager");
     }
 
     /** Initiate ảnh (task-upload) + PUT R2 giả, CHƯA complete. Trả {@code data} của initiate. */
@@ -467,7 +474,7 @@ class ReviewTaskSyncOnReadyIntegrationTest {
 
         String versionId = uploadTaskVideoUntilProcessing(editor, workspace, task, "twice.mp4");
         sendReady(versionId);
-        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        awaitReadyEventHandled(versionId);
         int historyBefore = taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId()).size();
 
         // Mux gửi lại "ready" dưới một event id MỚI (đường mà ledger ON CONFLICT không chặn được).
@@ -475,7 +482,8 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         awaitUntil("webhook thứ hai đã xử lý", () -> webhookEventRepository.findById(secondEventId)
                 .map(e -> e.getProcessedAt() != null).orElse(false));
 
-        assertEquals(1, statusChangedFor(manager).size());
+        assertTrue(statusChangedFor(manager).isEmpty(), "VX-E08: a finished upload tells nobody by itself");
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
         assertEquals(historyBefore, taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId()).size());
         assertEquals(1, readyPublicationsFor(versionId, false),
                 "casMuxReady thua ⇒ không phát ReviewVersionReadyEvent lần hai");
@@ -531,7 +539,8 @@ class ReviewTaskSyncOnReadyIntegrationTest {
 
         String v1 = uploadTaskVideoUntilProcessing(editor, workspace, task, "binned.mp4");
         sendReady(v1);
-        awaitUntil("task sang A2", () -> TaskStatusCatalog.REVIEW_A2.equals(reload(task).getStatus()));
+        awaitReadyEventHandled(v1);
+        submitForReview(editor, task);
         String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
         mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/approve-send")
                         .with(csrf())
@@ -564,6 +573,18 @@ class ReviewTaskSyncOnReadyIntegrationTest {
     }
 
     // ================================================================================ fixtures
+
+    /** VX-E08 — the editor's own Submit for review (the task status endpoint, as the review page calls it). */
+    private void submitForReview(User editor, Task task) throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .patch("/api/v1/tasks/" + task.getId() + "/status")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "status", TaskStatusCatalog.REVIEW_A2, "version", reload(task).getVersion()))))
+                .andExpect(status().isOk());
+    }
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());

@@ -204,6 +204,21 @@ public class EmailServiceImpl implements EmailService {
         send(toEmail, subject, html, "INVOICE_CREATED");
     }
 
+    @Async
+    @Override
+    public void sendProjectGuestInvitationEmail(String toEmail, String projectName, String agencyName, String roleLabel,
+                                                String portalUrl, java.time.LocalDateTime expiresAt) {
+        String subject = agencyName + " shared \"" + projectName + "\" with you";
+        String expiry = expiresAt == null ? "This link doesn't expire."
+                : "This link works until " + expiresAt.toLocalDate() + ".";
+        String html = "<p><b>" + escape(agencyName) + "</b> invited you to the project <b>" + escape(projectName)
+                + "</b> as <b>" + escape(roleLabel) + "</b>.</p>"
+                + "<p><a href=\"" + escape(portalUrl) + "\">Open the project</a></p>"
+                + "<p style=\"font-size:12px;color:#666\">" + expiry
+                + " The link is personal to you — don't forward it.</p>";
+        send(toEmail, subject, html, "PROJECT_GUEST_INVITATION");
+    }
+
     /**
      * F12 — chân thư huỷ nhận, dùng chung cho cả thư tức thì lẫn thư digest.
      *

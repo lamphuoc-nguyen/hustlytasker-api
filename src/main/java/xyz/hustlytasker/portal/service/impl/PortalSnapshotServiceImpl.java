@@ -59,6 +59,8 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
         List<PortalSnapshotResponse.PortalPeriod> periods = toPeriods(scope);
         List<PortalSnapshotResponse.PortalBrand> brands = toBrands(scope);
         PortalSnapshotResponse.PortalAppearanceView appearance = toAppearance(scope.profileId());
+        PortalSnapshotResponse.PortalAccessView access =
+                new PortalSnapshotResponse.PortalAccessView(scope.allowVideoComments(), scope.canApprove());
 
         // Phạm vi rỗng thì không gọi DB: `IN ()` là JPQL không hợp lệ ở một số provider, và một link
         // không với tới workspace nào là chuyện có thật (profile chưa có workspace ACTIVE nào).
@@ -69,6 +71,7 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                     .periods(periods)
                     .brands(brands)
                     .appearance(appearance)
+                    .access(access)
                     .build();
         }
 
@@ -102,6 +105,7 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .periods(periods)
                 .brands(brands)
                 .appearance(appearance)
+                .access(access)
                 .build();
     }
 

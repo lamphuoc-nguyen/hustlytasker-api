@@ -12,6 +12,7 @@ import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskKind;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -36,6 +37,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                              @Param("assigneeId") String assigneeId,
                                              Pageable pageable);
 
+    /** VX-E10 — every live task of a project (a brand plus its campaigns), for its progress figure. */
+    List<Task> findByWorkspaceIdAndIsArchivedFalseAndClientIdIn(String workspaceId, Collection<Integer> clientIds);
+
     // Velox project page: same filters as above, narrowed to a set of clients (a brand plus its campaigns).
     // Callers never pass an empty collection — an unknown client short-circuits to an empty page in the service.
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
@@ -47,6 +51,25 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                                         @Param("assigneeId") String assigneeId,
                                                         @Param("clientIds") Collection<Integer> clientIds,
                                                         Pageable pageable);
+
+    // VX-D27 task filters: several assignees (plus "nobody"), task kinds and an optional client set, in one query so a big
+    // project is filtered in the database — not in the browser over whatever page happened to load. The collections
+    // are never empty (the service passes a sentinel with the matching any* flag), which keeps `IN` valid everywhere.
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND (:status IS NULL OR t.status = :status) " +
+            "AND (:anyClient = true OR t.clientId IN :clientIds) " +
+            "AND (:anyAssignee = true OR t.assigneeId IN :assigneeIds OR (:unassigned = true AND t.assigneeId IS NULL)) " +
+            "AND (:anyKind = true OR t.kind IN :kinds)")
+    Page<Task> findForTaskList(@Param("workspaceId") String workspaceId,
+                               @Param("status") String status,
+                               @Param("anyClient") boolean anyClient,
+                               @Param("clientIds") Collection<Integer> clientIds,
+                               @Param("anyAssignee") boolean anyAssignee,
+                               @Param("assigneeIds") Collection<String> assigneeIds,
+                               @Param("unassigned") boolean unassigned,
+                               @Param("anyKind") boolean anyKind,
+                               @Param("kinds") Collection<TaskKind> kinds,
+                               Pageable pageable);
 
     // D4 getCancelledTasks — KHÔNG lọc isArchived=false như trên, vì task đã huỷ luôn có
     // isArchived=true (bất biến E2) nên bị chính filter đó loại mất.
@@ -577,4 +600,21 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
         Long getTaskCount();
     }
+
+    /**
+     * VX-D26: saves a DOCUMENT task's text only if nobody saved since {@code baseVersion} was read — 0 rows means a
+     * conflict (or a task that isn't a document). Its own counter: the task's {@code version} is left alone, so typing
+     * never turns someone's pending status change into a version conflict.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.document = :document, t.documentVersion = t.documentVersion + 1, " +
+            "t.documentUpdatedAt = :now, t.documentUpdatedById = :userId " +
+            "WHERE t.id = :id AND t.kind = xyz.hustlytasker.task.entity.TaskKind.DOCUMENT " +
+            "AND t.documentVersion = :baseVersion")
+    int casSaveDocument(@Param("id") String id,
+                        @Param("baseVersion") int baseVersion,
+                        @Param("document") String document,
+                        @Param("userId") String userId,
+                        @Param("now") LocalDateTime now);
 }

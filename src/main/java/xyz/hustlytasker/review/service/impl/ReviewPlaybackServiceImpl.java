@@ -188,7 +188,8 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
 
     /** Q-RV-11: ảnh gốc, không qua VPS. Video không có view-url — vé Mux là đường xem duy nhất của nó. */
     private SignedUrlResponse signedImageUrl(ReviewVersion version) {
-        if (version.getMediaKind() != ReviewMediaKind.IMAGE) {
+        // VX-E07: a PDF's original too — the team's review page renders it (served opaque, see ReviewMediaTypes).
+        if (version.getMediaKind() != ReviewMediaKind.IMAGE && version.getMediaKind() != ReviewMediaKind.PDF) {
             throw new AppException(ErrorCode.REVIEW_VIEW_URL_NOT_IMAGE);
         }
         if (version.getPipelineStatus() != ReviewPipelineStatus.READY || version.getR2Key() == null) {

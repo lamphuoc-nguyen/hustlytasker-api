@@ -21,6 +21,18 @@ import java.util.List;
 public class TaskMediaSummaryController {
 
     private final TaskMediaSummaryService taskMediaSummaryService;
+    private final xyz.hustlytasker.review.service.ProjectProgressService projectProgressService;
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/projects/{clientId}/progress")
+    @Operation(summary = "VX-E10: project progress — each live task counts once; a completed task 1; a parent the share of "
+            + "its outputs the client approved. MEMBER+.")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.review.dto.response.ProjectProgressResponse>> progress(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(projectProgressService.progress(userId, workspaceId, clientId)));
+    }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/tasks/media-summary")
     @Operation(summary = "Tóm tắt media cho tối đa 200 task (taskIds lặp lại hoặc phân tách bằng dấu phẩy). Task không có output "

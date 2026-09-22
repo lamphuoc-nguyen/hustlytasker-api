@@ -75,4 +75,15 @@ public interface EmailService {
      *                 {@code OpenPdfInvoiceRenderer.amount}, cùng quy tắc "thiếu thì in số trần").
      */
     void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue, String currency);
+
+    /**
+     * VX-D28 — a guest invited to one project: which project, from which agency, what the link lets them do and
+     * until when. Sent straight to someone with no account (like {@link #sendInvoiceCreatedEmail}), so it doesn't go
+     * through {@code NotificationEmailGate}. {@code portalUrl} carries the link's token — the only copy the guest
+     * gets, so it's never logged by the real sender.
+     *
+     * @param expiresAt null = the link doesn't expire
+     */
+    void sendProjectGuestInvitationEmail(String toEmail, String projectName, String agencyName, String roleLabel,
+                                         String portalUrl, java.time.LocalDateTime expiresAt);
 }

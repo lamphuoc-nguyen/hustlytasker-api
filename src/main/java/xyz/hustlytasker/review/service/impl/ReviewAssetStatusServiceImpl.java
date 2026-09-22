@@ -1,5 +1,7 @@
 package xyz.hustlytasker.review.service.impl;
 
+import xyz.hustlytasker.review.service.TaskSyncService;
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -60,6 +62,7 @@ public class ReviewAssetStatusServiceImpl implements ReviewAssetStatusService {
             TaskStatusCatalog.REVIEW_A7
     );
 
+    private final TaskSyncService taskSyncService;
     private final ReviewAssetRepository assetRepository;
     private final ReviewActivityRepository activityRepository;
     private final ReviewAccessGuard accessGuard;
@@ -121,6 +124,17 @@ public class ReviewAssetStatusServiceImpl implements ReviewAssetStatusService {
 
         AUDIT_LOG.info("event=REVIEW_ASSET_STATUS_SET userId={} workspaceId={} assetId={} from={} to={}",
                 callerUserId, asset.getWorkspaceId(), assetId, oldStatus, statusId);
+
+        // VX-E06: the last output approved can carry its parent to the client (workspace rule; off by default).
+        if (TaskStatusCatalog.COMPLETED.equals(statusId)) {
+            TaskSyncService.ParentAdvance advance = taskSyncService.advanceParentIfAllOutputsApproved(callerUserId, assetId);
+            if (advance != TaskSyncService.ParentAdvance.NOT_APPLICABLE) {
+                ReviewAsset now = assetRepository.findById(assetId).orElse(after);
+                AssetStatusResponse response = AssetStatusResponse.fromEntity(now);
+                response.setParentAdvance(advance.name());
+                return response;
+            }
+        }
         return AssetStatusResponse.fromEntity(after);
     }
 

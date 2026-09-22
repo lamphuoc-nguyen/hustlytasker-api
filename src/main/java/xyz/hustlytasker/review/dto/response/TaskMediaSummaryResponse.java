@@ -50,5 +50,21 @@ public class TaskMediaSummaryResponse {
         private String thumbnailToken;
         private Integer durationMs;
         private int openFeedbackCount;
+        /**
+         * VX-E10 — the output's own saved decisions, read from the server on every load (never inferred from the task's
+         * column): {@code statusId} is the team's ("Hoàn tất" = approved), {@code reviewState} the client's verdict on
+         * the current version (AWAITING_REVIEW / APPROVED / CHANGES_REQUESTED). Both null before a first version.
+         */
+        private String statusId;
+        private String reviewState;
+        /** VX-E10 — the current version's frame size, for "16:9" / "9:16"; null when not measured (images, PDFs, old rows). */
+        private Integer width;
+        private Integer height;
+        /**
+         * VX-E11 — when the team approved the CURRENT version, if its latest team decision on it was an approval. Kept
+         * apart from {@code statusId} on purpose: sending a parent to the client clears the outputs' decisions (the
+         * client decides afresh), and a lone "Pending" must not read as if the team's approval were lost.
+         */
+        private java.time.LocalDateTime teamApprovedAt;
     }
 }

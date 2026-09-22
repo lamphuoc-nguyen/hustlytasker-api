@@ -37,6 +37,8 @@ import java.util.List;
 public class ClientController {
 
     private final ClientService clientService;
+    private final xyz.hustlytasker.crm.service.BrandService brandService;
+    private final xyz.hustlytasker.crm.service.SampleProjectService sampleProjectService;
     private final RateLimitService rateLimitService;
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients")
@@ -60,6 +62,18 @@ public class ClientController {
         }
         return ResponseEntity.ok(ApiResponse.success(
                 clientService.createClient(userId, workspaceId, request)));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/crm/sample-project")
+    @Operation(summary = "VX-E03: the example brand + campaign + tasks (one per agency; returns the existing one)")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.crm.dto.response.SampleProjectResponse>> createSampleProject(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmClientCreateAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(sampleProjectService.createSample(userId, workspaceId)));
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/trash")
@@ -195,6 +209,51 @@ public class ClientController {
         }
         return ResponseEntity.ok(ApiResponse.success(
                 clientService.setClientGroup(userId, workspaceId, clientId, request)));
+    }
+
+    @PostMapping(value = "/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/logo",
+            consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "VX-E01: a brand's (or campaign's) image — 512x512 WebP, 5 MB max")
+    public ResponseEntity<ApiResponse<ClientResponse>> uploadClientLogo(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file
+    ) {
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(brandService.uploadLogo(userId, workspaceId, clientId, file)));
+    }
+
+    @DeleteMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/logo")
+    @Operation(summary = "VX-E01: remove the image (initials show instead)")
+    public ResponseEntity<ApiResponse<ClientResponse>> removeClientLogo(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(brandService.removeLogo(userId, workspaceId, clientId)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/brand-kind")
+    @Operation(summary = "VX-E01: CLIENT or INTERNAL (brands only; INTERNAL refused while portal links are live — 1395)")
+    public ResponseEntity<ApiResponse<ClientResponse>> setBrandKind(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestBody java.util.Map<String, String> body
+    ) {
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        xyz.hustlytasker.client.entity.BrandKind kind;
+        try {
+            kind = xyz.hustlytasker.client.entity.BrandKind.valueOf(String.valueOf(body.get("kind")));
+        } catch (IllegalArgumentException e) {
+            throw new AppException(ErrorCode.BAD_REQUEST);
+        }
+        return ResponseEntity.ok(ApiResponse.success(brandService.setBrandKind(userId, workspaceId, clientId, kind)));
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/brief")

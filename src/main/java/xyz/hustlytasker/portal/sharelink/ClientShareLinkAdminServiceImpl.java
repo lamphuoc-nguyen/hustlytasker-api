@@ -39,7 +39,8 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
 
     @Override
     @Transactional
-    public CreatedShareLink createClientShareLink(Integer clientId, String profileId, String createdById) {
+    public CreatedShareLink createClientShareLink(Integer clientId, String profileId, String createdById,
+                                                  LinkAccess access) {
         Client client = clientRepository.findByIdAndStatusAndProfileId(clientId, ACTIVE_STATUS, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
 
@@ -50,6 +51,10 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 .profileId(profileId)
                 .createdById(createdById)
                 .createdAt(LocalDateTime.now())
+                .allowVideoComments(access.canComment())
+                .canApprove(access.canApprove())
+                .expiresAt(access.expiresAt())
+                .guestEmail(access.guestEmail())
                 .build();
         link = clientShareLinkRepository.save(link);
 
@@ -126,6 +131,31 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
     }
 
     @Override
+    @Transactional
+    public ShareLinkView updateClientShareLinkAccess(String linkId, String profileId, LinkAccess access,
+                                                     boolean keepExpiry, String actorUserId) {
+        ClientShareLink link = clientShareLinkRepository.findByIdAndProfileId(linkId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_SHARE_LINK_NOT_FOUND));
+        if (link.getRevokedAt() != null) {
+            throw new AppException(ErrorCode.CRM_SHARE_LINK_ALREADY_REVOKED);
+        }
+        link.setAllowVideoComments(access.canComment());
+        link.setCanApprove(access.canApprove());
+        if (!keepExpiry) {
+            link.setExpiresAt(access.expiresAt());
+        }
+        link = clientShareLinkRepository.save(link);
+        // Best-effort like the other link actions (REQUIRES_NEW audit — see createClientShareLink).
+        try {
+            auditLogService.record(null, profileId, actorUserId,
+                    "crm.share_link_access_changed", "ClientShareLink", linkId);
+        } catch (RuntimeException e) {
+            log.warn("crm.share_link.audit_write_failed action=access", e);
+        }
+        return toView(link);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public List<ShareLinkView> listClientShareLinks(Integer clientId, String profileId) {
         return clientShareLinkRepository.findByClientIdAndProfileIdOrderByCreatedAtDesc(clientId, profileId)
@@ -144,7 +174,10 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 link.getRevokedAt(),
                 link.getExpiresAt(),
                 link.getLastAccessedAt(),
-                link.getAccessCount()
+                link.getAccessCount(),
+                link.isAllowVideoComments(),
+                link.isCanApprove(),
+                link.getGuestEmail()
         );
     }
 }

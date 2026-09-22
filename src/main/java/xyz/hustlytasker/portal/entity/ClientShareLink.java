@@ -97,6 +97,13 @@ public class ClientShareLink {
     @Column(name = "\"canApprove\"", nullable = false)
     private boolean canApprove = true;
 
+    /**
+     * VX-D28 (V39) — the invited guest this link was sent to; null = the project's general link. Display and
+     * bookkeeping only: the link grants exactly what any holder of it gets, email or not.
+     */
+    @Column(name = "\"guestEmail\"", columnDefinition = "text")
+    private String guestEmail;
+
     /** Mật khẩu của LINK — xem javadoc class về việc không gộp với {@code notifyEmail*}. */
     @Column(name = "\"passphraseHash\"", columnDefinition = "text")
     private String passphraseHash;

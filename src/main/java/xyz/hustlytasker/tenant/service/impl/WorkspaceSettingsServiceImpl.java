@@ -58,12 +58,23 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
         if (request.getSupervisorReviewEveryRound() != null) {
             settings.setSupervisorReviewEveryRound(request.getSupervisorReviewEveryRound());
         }
+        if (request.getAdvanceParentOnOutputsApproved() != null) {
+            settings.setAdvanceParentOnOutputsApproved(request.getAdvanceParentOnOutputsApproved());
+        }
+        if (request.getReopenAfterClientFeedback() != null) {
+            settings.setReopenAfterClientFeedback(request.getReopenAfterClientFeedback());
+        }
+        if (request.getAutoSubmitRevisedVersions() != null) {
+            settings.setAutoSubmitRevisedVersions(request.getAutoSubmitRevisedVersions());
+        }
         settings.setUpdatedById(callerUserId);
         WorkspaceSettings saved = settingsRepository.saveAndFlush(settings);
 
         // Who can send work to a client is a permission change — logged like one.
-        AUDIT_LOG.info("event=WORKSPACE_SETTINGS_UPDATED userId={} workspaceId={} extendedEditorPermissions={} supervisorReviewEveryRound={}",
-                callerUserId, workspaceId, saved.isExtendedEditorPermissions(), saved.isSupervisorReviewEveryRound());
+        AUDIT_LOG.info("event=WORKSPACE_SETTINGS_UPDATED userId={} workspaceId={} extendedEditorPermissions={} supervisorReviewEveryRound={} "
+                        + "advanceParentOnOutputsApproved={} reopenAfterClientFeedback={} autoSubmitRevisedVersions={}",
+                callerUserId, workspaceId, saved.isExtendedEditorPermissions(), saved.isSupervisorReviewEveryRound(),
+                saved.isAdvanceParentOnOutputsApproved(), saved.isReopenAfterClientFeedback(), saved.isAutoSubmitRevisedVersions());
         try {
             tenantAuditPort.record(workspaceId, workspace.getProfileId(), callerUserId, "workspace.settings_updated",
                     "WorkspaceSettings", workspaceId);
@@ -77,7 +88,8 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     @Transactional(readOnly = true)
     public ReviewPolicy reviewPolicy(String workspaceId) {
         WorkspaceSettings s = load(workspaceId);
-        return new ReviewPolicy(s.isExtendedEditorPermissions(), s.isSupervisorReviewEveryRound());
+        return new ReviewPolicy(s.isExtendedEditorPermissions(), s.isSupervisorReviewEveryRound(),
+                s.isAdvanceParentOnOutputsApproved(), s.isReopenAfterClientFeedback(), s.isAutoSubmitRevisedVersions());
     }
 
     private WorkspaceSettings load(String workspaceId) {

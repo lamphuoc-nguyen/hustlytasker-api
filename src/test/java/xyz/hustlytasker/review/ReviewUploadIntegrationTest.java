@@ -317,7 +317,7 @@ class ReviewUploadIntegrationTest {
     }
 
     @Test
-    void aFileThatIsNotVideoOrImageIsRejectedBeforeAnythingIsCreated() throws Exception {
+    void aFileThatIsNotVideoImageOrPdfIsRejectedBeforeAnythingIsCreated() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("mime");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
@@ -328,7 +328,7 @@ class ReviewUploadIntegrationTest {
                         .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(
-                                initiateBody(workspace, "notes.pdf", "application/pdf", 1024L))))
+                                initiateBody(workspace, "notes.txt", "text/plain", 1024L))))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.code").value(1149));
     }

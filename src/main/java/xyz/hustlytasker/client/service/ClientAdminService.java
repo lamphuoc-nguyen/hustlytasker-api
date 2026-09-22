@@ -114,6 +114,15 @@ public interface ClientAdminService {
     /** Sidebar group — writes {@code clientGroup} ({@code null} clears it). Same pure-write boundary as {@link #setAcceptsRequests}. */
     void setClientGroup(Integer clientId, ClientGroup group);
 
+    /** VX-E01 — the brand's kind. Same pure-write boundary: root-only and link checks are crm's job. */
+    void setBrandKind(Integer clientId, xyz.hustlytasker.client.entity.BrandKind kind);
+
+    /** VX-E01 — the brand's image URL ({@code null} clears it). Same pure-write boundary. */
+    void setLogoUrl(Integer clientId, String logoUrl);
+
+    /** VX-E03 — marks the example brand (root only). Same pure-write boundary. */
+    void markSample(Integer clientId);
+
     /** Project brief — {@code null} clears it; stamps {@code briefUpdatedAt}/{@code briefUpdatedById}. Same pure-write boundary. */
     void setBrief(Integer clientId, String brief, String updatedById);
 }

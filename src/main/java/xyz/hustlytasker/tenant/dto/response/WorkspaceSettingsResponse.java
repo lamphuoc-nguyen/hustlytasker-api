@@ -9,11 +9,15 @@ public record WorkspaceSettingsResponse(
         String workspaceId,
         boolean extendedEditorPermissions,
         boolean supervisorReviewEveryRound,
+        boolean advanceParentOnOutputsApproved,
+        boolean reopenAfterClientFeedback,
+        boolean autoSubmitRevisedVersions,
         String updatedById,
         LocalDateTime updatedAt
 ) {
     public static WorkspaceSettingsResponse from(WorkspaceSettings s) {
         return new WorkspaceSettingsResponse(s.getWorkspaceId(), s.isExtendedEditorPermissions(),
-                s.isSupervisorReviewEveryRound(), s.getUpdatedById(), s.getUpdatedAt());
+                s.isSupervisorReviewEveryRound(), s.isAdvanceParentOnOutputsApproved(), s.isReopenAfterClientFeedback(),
+                s.isAutoSubmitRevisedVersions(), s.getUpdatedById(), s.getUpdatedAt());
     }
 }

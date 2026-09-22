@@ -1,5 +1,8 @@
 package xyz.hustlytasker.portal.service.impl;
 
+import xyz.hustlytasker.notification.service.AgencyNotificationChannel;
+import xyz.hustlytasker.notification.service.AgencyNotificationDefaults;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -29,6 +32,7 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
+    private final AgencyNotificationDefaults agencyNotificationDefaults;
     private final PortalScopedTaskResolver taskResolver;
     private final TaskRepository taskRepository;
     private final NotificationRepository notificationRepository;
@@ -125,6 +129,11 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
         String body = approved
                 ? "Khách hàng đã duyệt \"" + task.getTitle() + "\"."
                 : "Khách hàng yêu cầu chỉnh sửa \"" + task.getTitle() + "\".";
+        // VX-E18: "Client feedback received" (in-app) — unless the agency switched it off.
+        if (!agencyNotificationDefaults.allows(task.getProfileId(),
+                AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED, AgencyNotificationChannel.IN_APP)) {
+            return;
+        }
 
         try {
             if (task.getAssigneeId() != null) {

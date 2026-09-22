@@ -37,6 +37,9 @@ public class CreateCommentRequest {
     /** Chỉ hợp lệ khi có {@code timecodeMs} — xem javadoc class. */
     private Integer durationMs;
 
+    /** VX-E07 — the PDF page the comment is on (from 1). PDF versions only, and never with a timecode. */
+    private Integer pageNumber;
+
     /** Toạ độ vẽ tay trên khung hình tại {@code timecodeMs}, tự do theo định dạng client vẽ ra. */
     private Object annotation;
 

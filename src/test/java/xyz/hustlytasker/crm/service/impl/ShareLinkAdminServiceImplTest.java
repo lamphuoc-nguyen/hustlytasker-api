@@ -50,7 +50,12 @@ class ShareLinkAdminServiceImplTest {
         service = new ShareLinkAdminServiceImpl(workspaceRepository, profileAccessService,
                 clientShareLinkAdminService,
                 // F17 E: gate gói/quota — mock no-op
-                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class));
+                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class),
+                // VX-D28: guest invitation email — project/agency names and the mail sender, unused on these paths.
+                org.mockito.Mockito.mock(xyz.hustlytasker.client.repository.ClientRepository.class),
+                org.mockito.Mockito.mock(xyz.hustlytasker.tenant.repository.ProfileRepository.class),
+                org.mockito.Mockito.mock(xyz.hustlytasker.auth.service.EmailService.class),
+                java.time.Clock.systemUTC());
         when(workspaceRepository.findById(WORKSPACE_ID)).thenReturn(Optional.of(
                 Workspace.builder().id(WORKSPACE_ID).profileId(PROFILE_ID).status(WorkspaceStatus.ACTIVE).build()));
     }
@@ -113,7 +118,8 @@ class ShareLinkAdminServiceImplTest {
     // D4 — no separate isSessionLive call exists; gating a live caller is exactly one call.
     @Test
     void createClientShareLink_gate_isExactlyOneProfileAccessCheckNoMore() {
-        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID))
+        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID,
+                ClientShareLinkAdminService.LinkAccess.FULL))
                 .thenReturn(new ClientShareLinkAdminService.CreatedShareLink("raw-token",
                         view("link-1", 1)));
 
@@ -125,7 +131,8 @@ class ShareLinkAdminServiceImplTest {
 
     @Test
     void createClientShareLink_success_urlCarriesRawTokenOnlyOnce() {
-        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID))
+        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID,
+                ClientShareLinkAdminService.LinkAccess.FULL))
                 .thenReturn(new ClientShareLinkAdminService.CreatedShareLink("raw-token", view("link-1", 1)));
 
         ClientShareLinkResponse response = service.createClientShareLink(ADMIN_ID, WORKSPACE_ID, 1);
@@ -155,6 +162,6 @@ class ShareLinkAdminServiceImplTest {
 
     private static ClientShareLinkAdminService.ShareLinkView view(String id, Integer clientId) {
         return new ClientShareLinkAdminService.ShareLinkView(id, clientId, PROFILE_ID, "admin-1",
-                LocalDateTime.now(), null, null, null, 0);
+                LocalDateTime.now(), null, null, null, 0, true, true, null);
     }
 }

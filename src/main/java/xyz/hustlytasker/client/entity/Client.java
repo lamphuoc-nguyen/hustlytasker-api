@@ -155,6 +155,21 @@ public class Client {
     @Column(name = "\"clientGroup\"")
     private ClientGroup clientGroup;
 
+    /** V43 (VX-E01) — a client's brand or the agency's own; read on the root. Written by ClientAdminService only. */
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "\"brandKind\"", nullable = false, columnDefinition = "text")
+    private BrandKind brandKind = BrandKind.CLIENT;
+
+    /** V43 — the brand's image (public URL from the image pipeline); null = initials. */
+    @Column(name = "\"logoUrl\"", columnDefinition = "text")
+    private String logoUrl;
+
+    /** V44 (VX-E03) — the ready-made example brand; set on its root only. Written by ClientAdminService only. */
+    @Builder.Default
+    @Column(name = "\"isSample\"", nullable = false)
+    private Boolean isSample = false;
+
     /**
      * V31 migration — the project brief (rich-text HTML), {@code null} = none. Deliberately NOT part of
      * {@code ClientResponse}: {@code getClients} returns every client, and briefs can be long — the project

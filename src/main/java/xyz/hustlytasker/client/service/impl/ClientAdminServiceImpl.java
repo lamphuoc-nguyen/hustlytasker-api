@@ -162,4 +162,32 @@ public class ClientAdminServiceImpl implements ClientAdminService {
         }
         clientRepository.saveAll(rows);
     }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setBrandKind(Integer clientId, xyz.hustlytasker.client.entity.BrandKind kind) {
+        // Same defensive orElseThrow() as renameClient — crm already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setBrandKind(kind);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setLogoUrl(Integer clientId, String logoUrl) {
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setLogoUrl(logoUrl);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void markSample(Integer clientId) {
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setIsSample(true);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
 }

@@ -44,5 +44,11 @@ public class ClientResponse {
     private Boolean acceptsRequests;
     /** Sidebar group ({@code RETAINER}/{@code ONE_OFF}), {@code null} = none. Only ever set on root clients. */
     private String clientGroup;
+    /** VX-E01 — CLIENT or INTERNAL; meaningful on a root (a campaign follows its brand). */
+    private String brandKind;
+    /** VX-E01 — the brand's image; null = initials. */
+    private String logoUrl;
+    /** VX-E03 — the ready-made example brand (root only). */
+    private Boolean sample;
     private List<ClientResponse> subsidiaries;
 }

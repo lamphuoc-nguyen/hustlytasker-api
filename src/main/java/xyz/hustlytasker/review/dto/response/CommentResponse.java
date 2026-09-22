@@ -24,6 +24,8 @@ public class CommentResponse {
     private String body;
     private Integer timecodeMs;
     private Integer durationMs;
+    /** VX-E07 — the PDF page, from 1; null on video/image comments. */
+    private Integer pageNumber;
     private Object annotation;
     private boolean internal;
     private String authorId;
@@ -61,6 +63,7 @@ public class CommentResponse {
                 .body(c.getBody())
                 .timecodeMs(c.getTimecodeMs())
                 .durationMs(c.getDurationMs())
+                .pageNumber(c.getPageNumber())
                 .annotation(c.getAnnotation())
                 .internal(c.isInternal())
                 .authorId(c.getAuthorId())

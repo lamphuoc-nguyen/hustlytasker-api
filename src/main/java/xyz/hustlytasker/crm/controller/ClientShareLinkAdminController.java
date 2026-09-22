@@ -12,6 +12,7 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.crm.dto.request.SetShareLinkPassphraseRequest;
+import xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest;
 import xyz.hustlytasker.crm.dto.response.ClientShareLinkResponse;
 import xyz.hustlytasker.crm.service.ShareLinkAdminService;
 
@@ -34,13 +35,30 @@ public class ClientShareLinkAdminController {
     public ResponseEntity<ApiResponse<ClientShareLinkResponse>> createClientShareLink(
             @PathVariable String workspaceId,
             @PathVariable Integer clientId,
+            // VX-D28 — optional: role, expiry and a guest to email it to. No body = Approver, never expires.
+            @Valid @RequestBody(required = false) ShareLinkAccessRequest request,
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         if (!rateLimitService.isCrmShareLinkCreateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
         return ResponseEntity.ok(ApiResponse.success(
-                shareLinkAdminService.createClientShareLink(userId, workspaceId, clientId)));
+                shareLinkAdminService.createClientShareLink(userId, workspaceId, clientId, request)));
+    }
+
+    @PutMapping("/api/v1/workspaces/{workspaceId}/crm/share-links/{linkId}/access")
+    @Operation(summary = "VX-D28: change an active link's role (VIEWER/COMMENTER/APPROVER) and expiry, counted from now")
+    public ResponseEntity<ApiResponse<ClientShareLinkResponse>> updateClientShareLinkAccess(
+            @PathVariable String workspaceId,
+            @PathVariable String linkId,
+            @Valid @RequestBody ShareLinkAccessRequest request,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmShareLinkRevokeAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                shareLinkAdminService.updateClientShareLinkAccess(userId, workspaceId, linkId, request)));
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/share-links")
