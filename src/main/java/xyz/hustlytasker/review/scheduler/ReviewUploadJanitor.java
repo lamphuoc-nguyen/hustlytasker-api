@@ -6,6 +6,7 @@ import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import xyz.hustlytasker.common.scheduling.ScheduledJobLock;
 import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
@@ -53,6 +54,13 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ReviewUploadJanitor {
 
+    /** OC E1 — tên khoá {@code ScheduledJobLock}, mỗi cron một khoá riêng (năm nhịp khác nhau, không chặn lẫn nhau). */
+    public static final String LOCK_EXPIRE_INFLIGHT = "review.upload.expire-inflight";
+    public static final String LOCK_STUCK_UPLOADED = "review.upload.stuck-uploaded";
+    public static final String LOCK_STUCK_PROCESSING = "review.upload.stuck-processing";
+    public static final String LOCK_REENQUEUE_WEBHOOKS = "review.upload.reenqueue-webhooks";
+    public static final String LOCK_TRASH_EXPIRED_FAILED = "review.upload.trash-expired-failed";
+
     private final ReviewProperties properties;
     private final UploadSessionRepository uploadSessionRepository;
     private final ReviewVersionRepository versionRepository;
@@ -67,10 +75,15 @@ public class ReviewUploadJanitor {
      */
     private final ReviewWebhookReenqueueWorker reenqueueWorker;
     private final Clock clock;
+    private final ScheduledJobLock jobLock;
 
     /** F1 / edge8: phiên quá hạn mà chưa complete cũng chưa abort. */
     @Scheduled(cron = "0 15 * * * *")
     public void expireInflightUploads() {
+        jobLock.runExclusive(LOCK_EXPIRE_INFLIGHT, this::expireInflightUploadsLocked);
+    }
+
+    private void expireInflightUploadsLocked() {
         List<UploadSession> expired = uploadSessionRepository.findExpiredInflight(LocalDateTime.now(clock));
         if (expired.isEmpty()) {
             return;
@@ -94,6 +107,10 @@ public class ReviewUploadJanitor {
      */
     @Scheduled(cron = "0 45 * * * *")
     public void reconcileStuckUploadedVersions() {
+        jobLock.runExclusive(LOCK_STUCK_UPLOADED, this::reconcileStuckUploadedVersionsLocked);
+    }
+
+    private void reconcileStuckUploadedVersionsLocked() {
         LocalDateTime threshold = LocalDateTime.now(clock)
                 .minusMinutes(properties.getUpload().getStuckUploadedMinutes());
         List<ReviewVersion> stuck = versionRepository
@@ -123,6 +140,10 @@ public class ReviewUploadJanitor {
      */
     @Scheduled(cron = "0 5/10 * * * *")
     public void reconcileStuckProcessingVersions() {
+        jobLock.runExclusive(LOCK_STUCK_PROCESSING, this::reconcileStuckProcessingVersionsLocked);
+    }
+
+    private void reconcileStuckProcessingVersionsLocked() {
         LocalDateTime threshold = LocalDateTime.now(clock)
                 .minusMinutes(properties.getUpload().getStuckProcessingMinutes());
         List<ReviewVersion> stuck = versionRepository
@@ -179,6 +200,10 @@ public class ReviewUploadJanitor {
      */
     @Scheduled(cron = "0 25 * * * *", zone = "UTC")
     public void reenqueueUnprocessedWebhooks() {
+        jobLock.runExclusive(LOCK_REENQUEUE_WEBHOOKS, this::reenqueueUnprocessedWebhooksLocked);
+    }
+
+    private void reenqueueUnprocessedWebhooksLocked() {
         ReviewProperties.Webhook config = properties.getWebhook();
         LocalDateTime now = LocalDateTime.now(clock.withZone(ZoneOffset.UTC));
         LocalDateTime notAfter = now.minusHours(config.getReenqueueMinAgeHours());
@@ -223,6 +248,10 @@ public class ReviewUploadJanitor {
      */
     @Scheduled(cron = "0 35 3 * * *", zone = "UTC")
     public void trashExpiredFailedVersions() {
+        jobLock.runExclusive(LOCK_TRASH_EXPIRED_FAILED, this::trashExpiredFailedVersionsLocked);
+    }
+
+    private void trashExpiredFailedVersionsLocked() {
         ReviewProperties.Upload config = properties.getUpload();
         LocalDateTime cutoff = LocalDateTime.now(clock).minusDays(config.getFailedRetentionDays());
         List<ReviewVersion> expired = versionRepository.findExpiredFailed(cutoff, Limit.of(config.getFailedSweepBatchSize()));

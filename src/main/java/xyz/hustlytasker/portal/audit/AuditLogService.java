@@ -49,7 +49,7 @@ package xyz.hustlytasker.portal.audit;
  *   <tr><td>{@code payroll.bonus_reverted}</td><td>✔</td><td>✔</td><td><b>TRẦN</b></td></tr>
  *   <tr><td>{@code finance.payment_deleted}</td><td>✔</td><td>✔ (OC D4)</td><td><b>TRẦN</b> — từ 2026-09-22</td></tr>
  *   <tr><td>{@code finance.billing_profile_deleted}</td><td>✔</td><td>✔ (OC D4)</td><td><b>TRẦN</b> — từ 2026-09-22</td></tr>
- *   <tr><td>{@code workspace.hard_deleted} (cron)</td><td>✔</td><td>✘</td><td>bọc — (b)</td></tr>
+ *   <tr><td>{@code workspace.hard_deleted} (cron)</td><td>✔</td><td>✔ (OC E1c)</td><td><b>TRẦN</b> — từ 2026-09-23</td></tr>
  *   <tr><td>{@code crm.share_link_revoked}</td><td>✘ ({@code revokedAt})</td><td>✔</td><td>bọc — (a)</td></tr>
  *   <tr><td>8 điểm ghi còn lại (create/update/soft-delete/restore/config)</td><td>✘ (hàng còn)</td><td>—</td><td>bọc — (a)</td></tr>
  *   <tr><td>{@code AuditPortAdapter} (điểm thứ 16 — OC D11 gộp 5 adapter port cũ)</td><td colspan="2">không quyết định</td><td>caller quyết</td></tr>
@@ -67,8 +67,10 @@ package xyz.hustlytasker.portal.audit;
  * <b>OC D4 (2026-09-22, OPEN_ITEMS N19, Q-OC-15 = b)</b> đã làm việc đó cho hai dòng {@code finance} (không có vết dự
  * phòng nào): {@code deletePayment}/{@code deleteBillingProfile} nay {@code @Transactional}, xoá + {@code flush()} rồi
  * {@code record()} TRẦN — audit hỏng ⇒ rollback ⇒ hàng còn (chứng minh ở {@code FinanceHardDeleteAuditIntegrationTest}).
- * Chỉ còn {@code workspace.hard_deleted} (cron) bọc — nó có vết dự phòng (dòng SLF4J {@code AUTH_AUDIT} ngay trước), và
- * bọc nó đổi ngữ nghĩa từng-workspace-một-transaction của ba listener; theo dõi ở OC checklist §3B.
+ * <b>OC E1c (2026-09-23)</b> làm nốt {@code workspace.hard_deleted} (cron): {@code WorkspaceHardDeleteWorker} xoá + {@code flush()}
+ * + {@code record()} TRẦN trong một transaction REQUIRES_NEW mỗi workspace; event dọn dẹp của ba listener cố ý vẫn ngoài
+ * transaction (task có {@code Rating} không được chặn cả workspace). Dòng này ghi {@code workspaceId = null} — ghi id thật trong
+ * transaction đang xoá hàng đó là treo (javadoc worker). Bảng không còn dòng "bọc — (b)" nào.
  *
  * <p>⚠️ Vế (b) chỉ có nghĩa vì {@code record()} là {@code REQUIRES_NEW} — xem
  * {@link AuditLogServiceImpl#record}. Gỡ annotation đó ra thì cả hai vế của luật này cùng sụp.

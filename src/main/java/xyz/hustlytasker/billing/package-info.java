@@ -49,7 +49,9 @@
                 "common::dto-response",
                 "common::repository",
                 "common::util",
-                "common::audit"
+                "common::audit",
+                // OC E1 (Q-OC-17 = a): ScheduledJobLock cho BillingJanitor.hourly.
+                "common::scheduling"
         }
 )
 package xyz.hustlytasker.billing;

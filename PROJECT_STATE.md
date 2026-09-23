@@ -7655,3 +7655,29 @@ trước khi tiêu): migration V29→V49 đã dùng, ErrorCode tới 1401, `@Sch
   là đo trôi đồng hồ container; (3) Testcontainers thỉnh thoảng không lên được Postgres (Connection refused sau 60 s) — chạy lại, không phải lỗi code.
 * **Số sau OC D:** migration kế **V52** · ErrorCode kế **1402** · `@Scheduled` **18** · OPEN_ITEMS kế **N60**. FE: checklist §5.4. Bàn giao: §6 Giai đoạn D.
 * **Kế tiếp:** OC Giai đoạn E (job nền) — Q-OC-17 trước E1 (ShedLock hay advisory; F16-D2 nghiêng advisory, D2 vừa thêm 2 key advisory nữa).
+
+## OC · Giai đoạn E 2026-09-23 — job nền (Q-OC-17 · Q-OC-18, E1 + E2 chưa commit; E3/E4 chờ số prod)
+
+Giai đoạn D đã commit `dc54251` (nhánh `review/invite-workspace`). Chi tiết + test ở [`OC_OPEN_CODE_CHECKLIST.md`](OC_OPEN_CODE_CHECKLIST.md) E1–E5, bàn giao §6 Giai đoạn E.
+
+* **Phép đo đổi cách hiểu cả giai đoạn:** trên Spring 7.0.9, pool 4 thread, cron mỗi giây, job 2,5 s ⇒ 9 s chỉ 3 lượt, không lúc nào 2 lượt cùng job. **Trong một
+  instance, cron không bao giờ tự chồng lên chính nó, pool bao nhiêu cũng vậy** — comment F16 D13 / H20 viết ngược lại là sai. Khoá chỉ cần cho ≥2 instance (H2); pool
+  > 1 chỉ làm job KHÁC NHAU cùng phút chạy song song.
+* **E1 (Q-OC-17 = a, H2):** `common.scheduling.ScheduledJobLock` — `pg_try_advisory_lock(LOCK_CLASS_ID, hashtext(tên))` mức session, khoá **2 số** (không trùng 9 khoá
+  1 số `hashtext` sẵn có), connection riêng `autoCommit`, nhả trong `finally`, nhả hỏng ⇒ evict khỏi Hikari; không lấy được ⇒ bỏ lượt + log. Gắn 11 entry
+  `@Scheduled` (phạm vi chủ dự án chọn: 5 job kế hoạch + hard-delete + digest). ⚠️ Chỉ đúng khi kết nối THẲNG Postgres (compose hôm nay đúng; PgBouncer transaction
+  mode ⇒ đổi ShedLock). Không dependency mới.
+* **E1c (N19 phần cron, chủ dự án chọn (a)):** hai phát hiện lúc lập kế hoạch — (1) kéo event dọn dẹp vào transaction từng workspace (kế hoạch §3B) làm một task có
+  `Rating` (FK RESTRICT duy nhất trên `Task`) chặn workspace **vĩnh viễn**, vì `TaskEventListener` bắt lỗi từng task; (2) audit REQUIRES_NEW mang `workspaceId` thật
+  sau khi transaction ngoài đã DELETE hàng đó ⇒ **treo** (kiểm FK chờ khoá của transaction ngoài; Postgres không thấy chu trình) — tái hiện bằng phá thử, timeout 60 s.
+  Làm: event vẫn ngoài tx; `WorkspaceHardDeleteWorker` REQUIRES_NEW xoá → `flush()` → audit TRẦN `workspaceId = null`. Audit hỏng ⇒ workspace còn, đêm sau thử lại.
+* **E2 (H20):** `spring.task.scheduling.pool.size: ${SCHEDULER_POOL_SIZE:2}` — ngân sách connection (mỗi job có khoá giữ thêm 1 connection; Hikari 10). Soát mọi
+  cặp cron cùng phút (prod `TZ=UTC`): không lớp race mới.
+* **E3/E4 (Q-OC-18 = chưa có số prod):** dừng; purge thùng rác review + retention audit giữ DRY_RUN. Khi mở lại: timeout Mux/R2 RIÊNG cho purge.
+* **Kiểm chứng:** đỏ trước từng ô (E1a 3/8 trên stub · E1b 12/12 · E1c 4/4 · E2 2/3) → phá thử **5/6** (M3 bỏ `evict` sống sót — Hikari tự loại connection khi
+  SQLState 57P01; `evict` là dự phòng) → selected E1d 20 lớp · 193 test · 0 fail → selected E5 **77 lớp · 762 test · 0 fail · 0 skip**. `detect_changes --scope all` 17 file · 49 symbol ·
+  **low**, không partial/truncated.
+* **Bài học:** (1) đo hành vi framework trước khi tin một comment "đang được dựa vào" — D13 đã sống 3 tuần với tiền đề sai; (2) audit REQUIRES_NEW + FK tới hàng
+  mà transaction gọi nó đang xoá = tự treo, không phải deadlock Postgres báo được; (3) `@Timeout` phải `SEPARATE_THREAD` mới bắt được lệnh JDBC đang chờ khoá.
+* **Số sau OC E:** không đổi — migration kế **V52** · ErrorCode kế **1402** · `@Scheduled` **18** · OPEN_ITEMS kế **N60**. FE: §5.4b (không đổi API).
+* **Kế tiếp:** OC Giai đoạn F (bảng giá BG6/BG7) — Q-OC-20 trước F1.

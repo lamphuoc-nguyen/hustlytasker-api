@@ -5,6 +5,15 @@ spring:
     allow-bean-definition-overriding: true
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:local}
+  # OC E2 (2026-09-23) — pool cho mọi @Scheduled. Trước đây không đặt ⇒ 1 thread, cron xếp hàng tuần tự và một job chậm
+  # (digest, đối soát Paddle, quét R2, purge) làm trễ reconcileStuckProcessingVersions. 2 = ngân sách connection (mỗi job có
+  # ScheduledJobLock giữ thêm 1 connection; Hikari mặc định 10). Pool lớn hơn KHÔNG làm một cron tự chồng lên chính nó — đọc
+  # javadoc HustlytaskerApiApplication trước khi đổi số này.
+  task:
+    scheduling:
+      pool:
+        size: ${SCHEDULER_POOL_SIZE:2}
+      thread-name-prefix: hustly-cron-
   servlet:
     multipart:
       # P8 F1a — MẶC ĐỊNH CỦA SPRING LÀ 1 MB. Không đặt hai dòng này thì giới hạn thật là 1 MB

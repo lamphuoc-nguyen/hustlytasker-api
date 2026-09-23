@@ -7,6 +7,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.common.scheduling.ScheduledJobLock;
 import xyz.hustlytasker.notification.entity.EmailDigestMode;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationPreference;
@@ -64,6 +65,9 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class NotificationDigestScheduler {
 
+    /** OC E1 — tên khoá {@code ScheduledJobLock}: hai instance chạy digest song song là hai lá thư cho cùng người. */
+    public static final String LOCK_DIGEST = "notification.digest";
+
     /** msg#61 — "và DAILY nếu UTC hour = 1". Giữ nguyên UTC theo diagram; 01:00 UTC = 08:00 giờ VN. */
     private static final int DAILY_DIGEST_UTC_HOUR = 1;
 
@@ -74,6 +78,7 @@ public class NotificationDigestScheduler {
     private final NotificationUnsubscribeTokenUtil unsubscribeTokenUtil;
     /** F05 A9 — xem javadoc cùng field ở {@code NotificationEmailGateImpl}. */
     private final Clock clock;
+    private final ScheduledJobLock jobLock;
 
     /** msg#64 vẽ "up to 50". Cấu hình được để một lượt vá gấp không phải build lại. */
     @Value("${app.notification.digest-batch-size:50}")
@@ -87,10 +92,12 @@ public class NotificationDigestScheduler {
 
     @Scheduled(cron = "0 5 * * * ?")
     public void sendDigestEmails() {
-        sendDigest(EmailDigestMode.HOURLY);
-        if (LocalDateTime.now(clock.withZone(ZoneOffset.UTC)).getHour() == DAILY_DIGEST_UTC_HOUR) {
-            sendDigest(EmailDigestMode.DAILY);
-        }
+        jobLock.runExclusive(LOCK_DIGEST, () -> {
+            sendDigest(EmailDigestMode.HOURLY);
+            if (LocalDateTime.now(clock.withZone(ZoneOffset.UTC)).getHour() == DAILY_DIGEST_UTC_HOUR) {
+                sendDigest(EmailDigestMode.DAILY);
+            }
+        });
     }
 
     /**

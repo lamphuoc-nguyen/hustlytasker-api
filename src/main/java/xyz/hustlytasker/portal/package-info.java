@@ -114,7 +114,9 @@
                 "common::repository",
                 "common::util",
                 // OC D11 (2026-09-22): `portal` implement port audit chung (`AuditPortAdapter`) — xem chú thích ở nhóm tenant.
-                "common::audit"
+                "common::audit",
+                // OC E1 (Q-OC-17 = a): ScheduledJobLock cho AuditLogRetentionJanitor.
+                "common::scheduling"
         }
 )
 package xyz.hustlytasker.portal;

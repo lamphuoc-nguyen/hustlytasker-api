@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import xyz.hustlytasker.common.scheduling.ScheduledJobLock;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService;
 
 /**
@@ -34,7 +35,11 @@ import xyz.hustlytasker.review.service.ReviewTrashPurgeService;
 @RequiredArgsConstructor
 public class ReviewTrashPurgeJanitor {
 
+    /** OC E1 — tên khoá {@code ScheduledJobLock}: một lượt purge trên toàn cụm. */
+    public static final String LOCK_PURGE = "review.trash-purge";
+
     private final ReviewTrashPurgeService purgeService;
+    private final ScheduledJobLock jobLock;
 
     /**
      * 20:00 UTC hằng ngày — đúng nhịp class diagram vẽ cho lượt {@code CronReviewJanitor}
@@ -47,6 +52,6 @@ public class ReviewTrashPurgeJanitor {
     @Scheduled(cron = "0 0 20 * * *", zone = "UTC")
     public void purgeExpiredTrash() {
         // KHÔNG đổi hằng này. Xem javadoc class và OPEN_ITEMS H16.
-        purgeService.purgeExpiredTrash(ReviewTrashPurgeService.PurgeMode.DRY_RUN);
+        jobLock.runExclusive(LOCK_PURGE, () -> purgeService.purgeExpiredTrash(ReviewTrashPurgeService.PurgeMode.DRY_RUN));
     }
 }

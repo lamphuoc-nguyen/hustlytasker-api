@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.common.scheduling.ScheduledJobLock;
 import xyz.hustlytasker.portal.config.AuditRetentionProperties;
 import xyz.hustlytasker.portal.config.AuditRetentionProperties.Mode;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
@@ -39,10 +40,14 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AuditLogRetentionJanitor {
 
+    /** OC E1 — tên khoá {@code ScheduledJobLock}: một lượt retention trên toàn cụm. */
+    public static final String LOCK_RETENTION = "portal.audit-log-retention";
+
     private final AuditLogRepository auditLogRepository;
     private final EntitlementsService entitlementsService;
     private final AuditRetentionProperties properties;
     private final Clock clock;
+    private final ScheduledJobLock jobLock;
 
     /** Kết quả một lượt — không có HTTP response nào, đây là thứ test và log đọc. */
     public record Report(Mode mode, int profilesSwept, long wouldDelete, int deleted, int failures) {
@@ -50,7 +55,7 @@ public class AuditLogRetentionJanitor {
 
     @Scheduled(cron = "0 40 3 * * *", zone = "UTC")
     public void purgeExpiredAuditLogs() {
-        sweep();
+        jobLock.runExclusive(LOCK_RETENTION, this::sweep);
     }
 
     public Report sweep() {
