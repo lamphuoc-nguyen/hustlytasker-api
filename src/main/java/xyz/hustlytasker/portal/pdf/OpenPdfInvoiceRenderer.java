@@ -80,9 +80,21 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         }
     }
 
+    /**
+     * OC F1 (BG6) — D-OC-4: tờ hoá đơn đứng tên agency phát hành. Trước đây ô này in cứng "Agency Manager" (tên sản
+     * phẩm cũ) cho mọi agency. Thiếu tên ⇒ tên người thụ hưởng trên khối thanh toán ⇒ để trống.
+     */
+    private static String issuer(InvoicePdfData inv) {
+        if (inv.issuerName() != null && !inv.issuerName().isBlank()) {
+            return inv.issuerName().trim();
+        }
+        String beneficiary = inv.billing() == null ? null : inv.billing().beneficiaryName();
+        return beneficiary == null ? "" : beneficiary.trim();
+    }
+
     private PdfPTable header(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{1f, 1f});
-        t.addCell(borderless(new Phrase("Agency Manager", BODY_BOLD), Element.ALIGN_LEFT));
+        t.addCell(borderless(new Phrase(issuer(inv), BODY_BOLD), Element.ALIGN_LEFT));
         t.addCell(borderless(new Phrase("INVOICE", H1), Element.ALIGN_RIGHT));
         t.setSpacingAfter(18f);
         return t;

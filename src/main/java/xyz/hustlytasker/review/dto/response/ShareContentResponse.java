@@ -49,6 +49,21 @@ public class ShareContentResponse {
 
     private List<Asset> assets;
 
+    /**
+     * OC F1 (BG6, Q-OC-20 = a) — agency sở hữu link: đúng các giá trị cổng khách đã trả ({@code PortalAppearanceView})
+     * cộng {@code hideProductMark}. Chỉ có ở đây, sau cổng; {@link ShareGateResponse} không mang gì của agency (D-OC-5).
+     */
+    private Brand brand;
+
+    /**
+     * @param showAgencyBranding lựa chọn của agency ở cài đặt cổng khách: hiện logo + tên hay dấu trung tính
+     * @param hideProductMark    true ⇒ không có "Sent via / Powered by HustlyTasker" nào trên trang, và dấu trung tính
+     *                           không được là logo HustlyTasker
+     */
+    public record Brand(String agencyName, String logoUrl, String accent, boolean showAgencyBranding,
+                        boolean hideProductMark) {
+    }
+
     @Getter
     @Setter
     @NoArgsConstructor

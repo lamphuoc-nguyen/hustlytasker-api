@@ -4,6 +4,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.billing.service.AgencyBrand;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
@@ -79,6 +81,7 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
     private final UserRepository userRepository;
     private final AuditLogService auditLogService;
     private final Clock clock;
+    private final AgencyBrandService agencyBrandService;
 
     @Override
     @Transactional(readOnly = true)
@@ -125,7 +128,7 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
         Export export = new Export(workspace.getName(), workspaceId, profileId, target, filterBasis,
                 vn(LocalDateTime.now(clock)),
                 exporter == null ? userId : firstNonBlank(exporter.getUsername(), exporter.getEmail(), userId),
-                byDeadline.size(), byCreatedAt.size(), rows);
+                byDeadline.size(), byCreatedAt.size(), rows, whiteLabelName(profileId));
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
@@ -213,6 +216,13 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
         return new Row(t.getId(), t.getTitle(), clientPath, project == null ? "" : project.getName(), assigneeLabel,
                 t.getStatus(), t.getType(), vn(t.getDeadline()), Boolean.TRUE.equals(t.getIsArchived()),
                 t.getWageVND(), t.getJobPriceUSD(), t.getValue(), vn(t.getCreatedAt()), vn(t.getUpdatedAt()));
+    }
+
+    /** OC F1 (BG6, D-OC-6): tên agency khi được white-label (luật D-OC-2), còn lại {@code null} ⇒ file như trước. */
+    private String whiteLabelName(String profileId) {
+        AgencyBrand brand = agencyBrandService.forProfile(profileId);
+        return brand.whiteLabel() && brand.agencyName() != null && !brand.agencyName().isBlank()
+                ? brand.agencyName().trim() : null;
     }
 
     private static String firstNonBlank(String... values) {

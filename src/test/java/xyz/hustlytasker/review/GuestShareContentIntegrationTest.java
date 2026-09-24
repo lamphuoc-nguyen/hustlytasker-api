@@ -42,6 +42,7 @@ import xyz.hustlytasker.user.repository.UserRepository;
 import xyz.hustlytasker.billing.config.BillingProperties;
 
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -340,5 +341,54 @@ class GuestShareContentIntegrationTest {
                         .with(csrf()).header("X-Forwarded-For", guestIp()))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(1161));
+    }
+
+    // ================================================================================ OC F1 (BG6)
+
+    /**
+     * OC F1 (BG6, Q-OC-20 = a): board {@code /r/} mang thương hiệu của agency sở hữu link — cùng các giá trị cổng khách
+     * đã trả — cộng cờ {@code hideProductMark} cho FE. Trước mốc thu phí mọi agency đều được giấu dấu (D-OC-2).
+     */
+    @Test
+    void contentCarriesTheAgencysBrandAndHidesTheProductMarkBeforeEnforcement() throws Exception {
+        Scene scene = newScene(false, null);
+        Profile profile = profileRepository.findById(scene.workspace().getProfileId()).orElseThrow();
+        profile.setLogoUrl("https://cdn.example/fox.png");
+        profile.setSettings(Map.of("portalAccent", "#112233", "portalShowAgencyBranding", false));
+        profileRepository.save(profile);
+
+        mockMvc.perform(get(BASE + scene.share().getSlug() + "/content").header("X-Forwarded-For", guestIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.brand.agencyName").value(profile.getName()))
+                .andExpect(jsonPath("$.data.brand.logoUrl").value("https://cdn.example/fox.png"))
+                .andExpect(jsonPath("$.data.brand.accent").value("#112233"))
+                .andExpect(jsonPath("$.data.brand.showAgencyBranding").value(false))
+                .andExpect(jsonPath("$.data.brand.hideProductMark").value(true));
+    }
+
+    /** Sau mốc cưỡng chế, agency không có gói (LOCKED — link /r/ vẫn chạy, AF A3) hiện dấu sản phẩm. */
+    @Test
+    void onceEnforcedALinkOfAnAgencyWithoutAPlanShowsTheProductMark() throws Exception {
+        String original = billingProperties.getEnforcementStart();
+        billingProperties.setEnforcementStart("2000-01-01T00:00:00");
+        try {
+            Scene scene = newScene(false, null);
+            mockMvc.perform(get(BASE + scene.share().getSlug() + "/content").header("X-Forwarded-For", guestIp()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.brand.hideProductMark").value(false));
+        } finally {
+            billingProperties.setEnforcementStart(original);
+        }
+    }
+
+    /** D-OC-5 (canh): cổng — trước mật khẩu — không cho biết agency nào, cũng không lộ cờ white-label. */
+    @Test
+    void theGateRevealsNoBrandBeforeTheGuestIsThrough() throws Exception {
+        Scene scene = newScene(false, "s3cret");
+        mockMvc.perform(get(BASE + scene.share().getSlug() + "/gate").header("X-Forwarded-For", guestIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.brand").doesNotExist())
+                .andExpect(jsonPath("$.data.agencyName").doesNotExist())
+                .andExpect(jsonPath("$.data.hideProductMark").doesNotExist());
     }
 }

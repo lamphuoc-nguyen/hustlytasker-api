@@ -12,6 +12,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import xyz.hustlytasker.auth.service.EmailDeliveryException;
 import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.auth.service.MailBrand;
 
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,8 @@ public class EmailServiceImpl implements EmailService {
 
     private final RestClient restClient;
     private final String fromAddress;
+    /** OC F1 (BG6): địa chỉ gửi trần — thư white-label chỉ đổi TÊN hiển thị đứng trước nó. */
+    private final String fromEmail;
     /** Chỉ để câu chữ trong email PIN khớp với hạn thật — nguồn sự thật là {@code ReviewProperties.Share}. */
     private final int pinTtlMinutes;
 
@@ -56,14 +59,17 @@ public class EmailServiceImpl implements EmailService {
             @Value("${resend.api-key}") String apiKey,
             @Value("${resend.from-email}") String fromEmail,
             @Value("${resend.sender-name}") String senderName,
-            @Value("${app.review.share.pin-ttl-minutes:10}") int pinTtlMinutes
+            @Value("${app.review.share.pin-ttl-minutes:10}") int pinTtlMinutes,
+            // OC F1: cấu hình được chỉ để test bắt đúng JSON gửi đi (HttpServer của JDK); prod không đặt ⇒ Resend thật.
+            @Value("${resend.base-url:https://api.resend.com}") String baseUrl
     ) {
         this.pinTtlMinutes = pinTtlMinutes;
         this.restClient = RestClient.builder()
-                .baseUrl("https://api.resend.com")
+                .baseUrl(baseUrl)
                 .defaultHeader("Authorization", "Bearer " + apiKey)
                 .build();
         this.fromAddress = senderName + " <" + fromEmail + ">";
+        this.fromEmail = fromEmail;
     }
 
     @Async
@@ -134,35 +140,36 @@ public class EmailServiceImpl implements EmailService {
 
     @Async
     @Override
-    public void sendGuestSubscriptionPin(String toEmail, String pin, String shareName) {
-        String subject = "Mã xác minh email - HustlyTasker";
+    public void sendGuestSubscriptionPin(String toEmail, String pin, String shareName, MailBrand brand) {
+        String subject = "Mã xác minh email" + subjectSuffix(brand);
         String html = "<p>Bạn vừa gửi phản hồi trên link <b>" + escape(shareName) + "</b>.</p>"
                 + "<p>Nhập mã sau để nhận email khi có bản mới: <b>" + escape(pin) + "</b>. "
                 + "Mã có hiệu lực trong " + pinTtlMinutes + " phút.</p>"
                 + "<p>Nếu bạn không muốn nhận thông báo, bỏ qua email này — chúng tôi sẽ không gửi gì thêm.</p>";
-        send(toEmail, subject, html, "GUEST_SUBSCRIPTION_PIN"); // KHÔNG log pin (D8)
+        send(toEmail, subject, html, "GUEST_SUBSCRIPTION_PIN", fromFor(brand)); // KHÔNG log pin (D8)
     }
 
     @Async
     @Override
-    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl) {
-        String subject = "Có bản mới để bạn xem - HustlyTasker";
+    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl,
+                                         MailBrand brand) {
+        String subject = "Có bản mới để bạn xem" + subjectSuffix(brand);
         String html = "<p>Đã có bản mới của <b>" + escape(assetName) + "</b> để bạn xem và phản hồi.</p>"
                 + "<p><a href=\"" + escape(reviewUrl) + "\">Xem ngay</a></p>"
                 + "<hr><p style=\"font-size:12px;color:#666\">Bạn nhận email này vì đã xác minh địa chỉ "
                 + "trên link chia sẻ. <a href=\"" + escape(unsubscribeUrl) + "\">Huỷ nhận thông báo</a>.</p>";
-        send(toEmail, subject, html, "GUEST_ASSET_READY");
+        send(toEmail, subject, html, "GUEST_ASSET_READY", fromFor(brand));
     }
 
     @Async
     @Override
-    public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName) {
-        String subject = "Mã xác minh email - HustlyTasker";
+    public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName, MailBrand brand) {
+        String subject = "Mã xác minh email" + subjectSuffix(brand);
         String html = "<p>Bạn vừa đăng ký nhận thông báo cho <b>" + escape(clientDisplayName) + "</b>.</p>"
                 + "<p>Nhập mã sau để xác minh: <b>" + escape(pin) + "</b>. "
                 + "Mã có hiệu lực trong " + pinTtlMinutes + " phút.</p>"
                 + "<p>Nếu bạn không yêu cầu mã này, bỏ qua email — chúng tôi sẽ không gửi gì thêm.</p>";
-        send(toEmail, subject, html, "PORTAL_NOTIFY_PIN"); // KHÔNG log pin, cùng lý do D8 của F08.
+        send(toEmail, subject, html, "PORTAL_NOTIFY_PIN", fromFor(brand)); // KHÔNG log pin, cùng lý do D8 của F08.
     }
 
     @Async
@@ -195,19 +202,26 @@ public class EmailServiceImpl implements EmailService {
     @Async
     @Override
     public void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue,
-                                        String currency) {
-        String subject = "Hoá đơn mới #" + invoiceNumber + " - HustlyTasker";
+                                        String currency, MailBrand brand) {
+        String subject = "Hoá đơn mới #" + invoiceNumber + subjectSuffix(brand);
         String amount = totalDue == null ? "" : totalDue.toPlainString();
-        String html = "<p>Một hoá đơn mới đã được phát hành: <b>#" + escape(invoiceNumber) + "</b>.</p>"
+        // D-OC-4 (mọi chế độ): khách phải biết AI phát hành — trước OC F1 thư không có tên agency nào, nên "chúng tôi"
+        // đọc thành HustlyTasker.
+        String agency = brand != null && brand.hasAgencyName() ? escape(oneLine(brand.agencyName())) : null;
+        String html = (agency == null
+                ? "<p>Một hoá đơn mới đã được phát hành: <b>#" + escape(invoiceNumber) + "</b>.</p>"
+                : "<p><b>" + agency + "</b> vừa phát hành hoá đơn mới: <b>#" + escape(invoiceNumber) + "</b>.</p>")
                 + "<p>Tổng tiền: <b>" + (currency == null ? "" : escape(currency)) + amount + "</b>.</p>"
-                + "<p>Vui lòng liên hệ chúng tôi nếu cần thêm chi tiết hoặc bản PDF của hoá đơn.</p>";
-        send(toEmail, subject, html, "INVOICE_CREATED");
+                + "<p>Vui lòng liên hệ " + (agency == null ? "chúng tôi" : agency)
+                + " nếu cần thêm chi tiết hoặc bản PDF của hoá đơn.</p>";
+        send(toEmail, subject, html, "INVOICE_CREATED", fromFor(brand));
     }
 
     @Async
     @Override
-    public void sendProjectGuestInvitationEmail(String toEmail, String projectName, String agencyName, String roleLabel,
-                                                String portalUrl, java.time.LocalDateTime expiresAt) {
+    public void sendProjectGuestInvitationEmail(String toEmail, String projectName, String roleLabel,
+                                                String portalUrl, java.time.LocalDateTime expiresAt, MailBrand brand) {
+        String agencyName = brand != null && brand.hasAgencyName() ? oneLine(brand.agencyName()) : "An agency";
         String subject = agencyName + " shared \"" + projectName + "\" with you";
         String expiry = expiresAt == null ? "This link doesn't expire."
                 : "This link works until " + expiresAt.toLocalDate() + ".";
@@ -216,7 +230,99 @@ public class EmailServiceImpl implements EmailService {
                 + "<p><a href=\"" + escape(portalUrl) + "\">Open the project</a></p>"
                 + "<p style=\"font-size:12px;color:#666\">" + expiry
                 + " The link is personal to you — don't forward it.</p>";
-        send(toEmail, subject, html, "PROJECT_GUEST_INVITATION");
+        send(toEmail, subject, html, "PROJECT_GUEST_INVITATION", fromFor(brand));
+    }
+
+    // ============================================================ OC F1 (BG6) — thư tới khách/guest mang tên agency
+
+    /**
+     * D-OC-3: tên hiển thị tối đa — đủ cho tên agency thật, đủ ngắn để không ai dựng được một "câu" lừa đảo dài ở ô
+     * người gửi. Đếm theo code point (tên tiếng Việt).
+     */
+    private static final int MAX_SENDER_NAME_CODE_POINTS = 64;
+
+    /** 45 byte UTF-8 → 60 ký tự base64 → encoded-word 72 ký tự, dưới trần 75 của RFC 2047 §2. */
+    private static final int ENCODED_WORD_MAX_BYTES = 45;
+
+    /**
+     * Ký tự bị thay bằng khoảng trắng trong tên agency trước khi vào header {@code From}: ký tự điều khiển/định dạng/
+     * ngắt dòng (CR/LF = chèn header; ký tự định dạng = đảo chiều chữ, zero-width) và {@code " \ < > @} — những ký tự
+     * làm một bộ phân tích địa chỉ đọc ra một địa chỉ thứ hai hoặc thoát khỏi chuỗi trong ngoặc kép.
+     */
+    private static final java.util.regex.Pattern UNSAFE_IN_SENDER_NAME =
+            java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\"\\\\<>@]");
+
+    private static final java.util.regex.Pattern LINE_BREAKING = java.util.regex.Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
+
+    /**
+     * Người gửi của một thư tới khách: {@code "Tên agency" <địa chỉ toàn cục>} khi gói cho white-label và tên dùng được
+     * (D-OC-3); còn lại là người gửi toàn cục y như mọi thư khác. Địa chỉ không bao giờ đổi — domain gửi thuộc N60.
+     */
+    private String fromFor(MailBrand brand) {
+        String name = brand != null && brand.whiteLabel() ? senderDisplayName(brand.agencyName()) : null;
+        return name == null ? fromAddress : name + " <" + fromEmail + ">";
+    }
+
+    /** Tên đã lọc, sẵn sàng đặt trước {@code <địa chỉ>}; {@code null} khi lọc xong không còn gì. */
+    static String senderDisplayName(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String cleaned = UNSAFE_IN_SENDER_NAME.matcher(raw).replaceAll(" ").replaceAll("\\s+", " ").trim();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        if (cleaned.codePointCount(0, cleaned.length()) > MAX_SENDER_NAME_CODE_POINTS) {
+            cleaned = cleaned.substring(0, cleaned.offsetByCodePoints(0, MAX_SENDER_NAME_CODE_POINTS)).trim();
+        }
+        boolean ascii = cleaned.chars().allMatch(c -> c < 0x80);
+        // ASCII ⇒ chuỗi trong ngoặc kép (dấu phẩy, dấu chấm, dấu hai chấm hợp lệ); ngoài ASCII ⇒ encoded-word RFC 2047
+        // (không để trong ngoặc kép), không phụ thuộc Resend có tự mã hoá hay không.
+        return ascii ? "\"" + cleaned + "\"" : encodedWords(cleaned);
+    }
+
+    /** RFC 2047 "B": cắt theo code point để không encoded-word nào quá 75 ký tự hay xẻ đôi một ký tự nhiều byte. */
+    private static String encodedWords(String text) {
+        StringBuilder out = new StringBuilder();
+        StringBuilder chunk = new StringBuilder();
+        int chunkBytes = 0;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            String ch = new String(Character.toChars(cp));
+            int bytes = ch.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (chunkBytes + bytes > ENCODED_WORD_MAX_BYTES && chunk.length() > 0) {
+                appendEncodedWord(out, chunk.toString());
+                chunk.setLength(0);
+                chunkBytes = 0;
+            }
+            chunk.append(ch);
+            chunkBytes += bytes;
+            i += Character.charCount(cp);
+        }
+        appendEncodedWord(out, chunk.toString());
+        return out.toString();
+    }
+
+    private static void appendEncodedWord(StringBuilder out, String chunk) {
+        if (!out.isEmpty()) {
+            out.append(' ');
+        }
+        out.append("=?UTF-8?B?")
+                .append(java.util.Base64.getEncoder().encodeToString(chunk.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .append("?=");
+    }
+
+    /** Đuôi tiêu đề thư tới khách: {@code " - {agency}"} khi white-label, {@code " - HustlyTasker"} như cũ khi không. */
+    private static String subjectSuffix(MailBrand brand) {
+        if (brand != null && brand.whiteLabel()) {
+            return brand.hasAgencyName() ? " - " + oneLine(brand.agencyName()) : "";
+        }
+        return " - HustlyTasker";
+    }
+
+    /** Tên agency trong tiêu đề/thân thư — không bao giờ mang ngắt dòng vào header {@code Subject}. */
+    private static String oneLine(String raw) {
+        return LINE_BREAKING.matcher(raw).replaceAll(" ").replaceAll("\\s+", " ").trim();
     }
 
     /**
@@ -255,11 +361,16 @@ public class EmailServiceImpl implements EmailService {
     }
 
     private void send(String toEmail, String subject, String html, String type) {
+        send(toEmail, subject, html, type, fromAddress);
+    }
+
+    /** OC F1: {@code from} theo từng thư — chỉ 5 thư tới khách/guest truyền khác {@link #fromAddress}. */
+    private void send(String toEmail, String subject, String html, String type, String from) {
         // Chỉ log loại email + người nhận, KHÔNG log nội dung (OTP, token, link chứa token).
         log.info("[EMAIL {}] Sending to: {}", type, toEmail);
 
         Map<String, Object> body = Map.of(
-                "from", fromAddress,
+                "from", from,
                 "to", List.of(toEmail),
                 "subject", subject,
                 "html", html,

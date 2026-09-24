@@ -2,13 +2,12 @@ package xyz.hustlytasker.crm.service.impl;
 
 import xyz.hustlytasker.billing.service.QuotaService;
 import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import lombok.RequiredArgsConstructor;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest;
-import xyz.hustlytasker.tenant.entity.Profile;
-import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import org.springframework.stereotype.Service;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
@@ -37,7 +36,7 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
     private final EntitlementsService entitlementsService;
     private final QuotaService quotaService;
     private final ClientRepository clientRepository;
-    private final ProfileRepository profileRepository;
+    private final AgencyBrandService agencyBrandService;
     private final EmailService emailService;
     private final java.time.Clock clock;
 
@@ -67,9 +66,9 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
         if (guestEmail != null) {
             // Async and best-effort (EmailService): the response still carries the link once, so it can be sent by hand.
             String projectName = clientRepository.findById(clientId).map(Client::getName).orElse("a project");
-            String agencyName = profileRepository.findById(profileId).map(Profile::getName).orElse("An agency");
-            emailService.sendProjectGuestInvitationEmail(guestEmail, projectName, agencyName, request.role().label(),
-                    portalBaseUrl + "/share/" + created.rawToken(), created.view().expiresAt());
+            emailService.sendProjectGuestInvitationEmail(guestEmail, projectName, request.role().label(),
+                    portalBaseUrl + "/share/" + created.rawToken(), created.view().expiresAt(),
+                    agencyBrandService.forProfile(profileId).toMailBrand());
         }
         return toResponse(created.view(), created.rawToken());
     }

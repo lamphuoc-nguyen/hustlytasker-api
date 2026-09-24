@@ -7681,3 +7681,26 @@ Giai đoạn D đã commit `dc54251` (nhánh `review/invite-workspace`). Chi ti�
   mà transaction gọi nó đang xoá = tự treo, không phải deadlock Postgres báo được; (3) `@Timeout` phải `SEPARATE_THREAD` mới bắt được lệnh JDBC đang chờ khoá.
 * **Số sau OC E:** không đổi — migration kế **V52** · ErrorCode kế **1402** · `@Scheduled` **18** · OPEN_ITEMS kế **N60**. FE: §5.4b (không đổi API).
 * **Kế tiếp:** OC Giai đoạn F (bảng giá BG6/BG7) — Q-OC-20 trước F1.
+
+## OC · Giai đoạn F — F1 2026-09-24 — BG6 white-label (Q-OC-20, chưa commit; F2 chờ Q-OC-21)
+
+Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECKLIST.md`](OC_OPEN_CODE_CHECKLIST.md) Giai đoạn F (F1a–F1f, D-OC-1…6), bàn giao §6 "Giai đoạn F — F1".
+
+* **Rà trước khi hỏi (3 nguồn):** hệ cũ **chưa từng** làm white-label (`WHITE_LABEL` 0 chỗ kiểm; "Sent via HustlyTasker" in cứng); Java đã có
+  `PortalAppearanceView` (tên/logo/màu agency, không gate); `hustlytasker-web` **chưa có trang khách nào** (`/r/`, `/share/` rơi 404); chỗ khách thấy
+  "HustlyTasker" hôm nay là 5 thư. **Q-OC-20 = (a)** mặt tiền khách, giữ domain; gate khuôn `requireFeature`.
+* **Làm:** `billing.service.AgencyBrandService` (billing đã đọc tenant; 5 module gọi đã khai `billing::service` ⇒ 0 phụ thuộc mới; `auth` nhận GIÁ TRỊ
+  `MailBrand`). `whiteLabel = !enforced || (!LOCKED && hasFeature(WHITE_LABEL))` — chưa đặt `BILLING_ENFORCEMENT_START` ⇒ mọi agency được white-label
+  ngay khi deploy. 5 thư tới khách/guest: người gửi `"{agency}" <địa chỉ toàn cục>` (lọc ký tự điều khiển/định dạng/ngắt dòng + `"<>@\`, ≤ 64 code
+  point, RFC 2047 cho tên ngoài ASCII), đuôi tiêu đề `- {agency}`. Cổng `appearance.hideProductMark`; `/r/` `content.brand` — cổng `/gate` KHÔNG lộ gì
+  (D-OC-5). Sửa kèm mọi gói: đầu PDF hoá đơn = tên agency (trước in cứng "Agency Manager"), thư hoá đơn nêu tên agency. XLSX tiêu đề + metadata.
+* **Kiểm chứng:** đỏ 18/126 trên nền F1a (chữ ký + resolver với `whiteLabel=false` cố định — để test email đỏ được mà không cần lượt stash) → xanh
+  135/135 → phá thử **17/17** (M2 sống sót lượt đầu: CR/LF bị `\s+` chặn lần hai; test mới NUL/ESC/U+2028/U+202E) → selected **80 lớp · 742 test ·
+  0 fail · 11 skip** (`EmailServiceLiveTest`). `detect_changes --scope all` 28 file · 135 symbol · **critical** (hub `EmailService`/`send`; `send` 4
+  tham số của 9 thư nhân viên không đổi) · không partial/truncated.
+* **Phát hiện:** **N60** Reply-To + domain gửi/link (ngoài phạm vi (a)); **N61** renderer PDF dùng Helvetica ⇒ ư/ơ/ạ… **mất im lặng** ("Công ty Ánh
+  Dương" → "Công ty Ánh Dng", probe jshell) — có sẵn từ F14, đụng mọi trường chữ, cần quyết thêm font Unicode.
+* **Bài học:** (1) bước gộp khoảng trắng che mất lớp lọc đứng trước nó — test lọc phải dùng ký tự mà `\s` không bắt; (2) ô bảng PDF tự xuống dòng ở
+  khoảng trắng ⇒ tên test chứa UUID dài làm `contains()` hỏng giả; (3) `ZipInputStream` đọc sai entry có data descriptor (fastexcel) — dùng `ZipFile`.
+* **Số sau OC F1:** không đổi — migration kế **V52** · ErrorCode kế **1402** · `@Scheduled` **18** · OPEN_ITEMS kế **N62**. FE: checklist §5.5.
+* **Kế tiếp:** chủ dự án chạy F1e (thư thật, tên tiếng Việt) · OC F2 — Q-OC-21 (BG7 MCP) trước F2.
