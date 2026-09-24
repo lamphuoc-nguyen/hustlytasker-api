@@ -7703,4 +7703,5 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * **Bài học:** (1) bước gộp khoảng trắng che mất lớp lọc đứng trước nó — test lọc phải dùng ký tự mà `\s` không bắt; (2) ô bảng PDF tự xuống dòng ở
   khoảng trắng ⇒ tên test chứa UUID dài làm `contains()` hỏng giả; (3) `ZipInputStream` đọc sai entry có data descriptor (fastexcel) — dùng `ZipFile`.
 * **Số sau OC F1:** không đổi — migration kế **V52** · ErrorCode kế **1402** · `@Scheduled` **18** · OPEN_ITEMS kế **N62**. FE: checklist §5.5.
-* **Kế tiếp:** chủ dự án chạy F1e (thư thật, tên tiếng Việt) · OC F2 — Q-OC-21 (BG7 MCP) trước F2.
+* **F1e (thư thật, chủ dự án chạy 2026-09-24):** Resend nhận `from` dạng encoded-word RFC 2047; hộp thư hiện đúng người gửi và tiêu đề tiếng Việt.
+* **Kế tiếp:** OC F2 — Q-OC-21 (BG7 MCP) trước F2.
