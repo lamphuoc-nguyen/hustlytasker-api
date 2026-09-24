@@ -184,6 +184,29 @@ class PortalInvoicePdfIntegrationTest {
                 new String(pdf, 0, 5, java.nio.charset.StandardCharsets.US_ASCII));
     }
 
+    /**
+     * OC F1 (BG6) — D-OC-4: tờ hoá đơn khách tải về đứng tên AGENCY phát hành (cùng tên cổng khách đang hiện), không phải
+     * chữ "Agency Manager" in cứng. Không phụ thuộc gói: đây là sửa lỗi, không phải tính năng white-label.
+     */
+    @Test
+    void theRenderedInvoiceIsHeadedByTheIssuingAgency() throws Exception {
+        Fixture f = fixture();
+        String agencyName = profileRepository.findById(f.profileId()).orElseThrow().getName();
+        String id = newInvoice(f.clientId(), f.workspaceId(), "SENT", null);
+
+        byte[] pdf = mockMvc.perform(get(BASE + f.token() + "/invoices/" + id + "/pdf")
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+
+        String text = new com.lowagie.text.pdf.parser.PdfTextExtractor(
+                new com.lowagie.text.pdf.PdfReader(pdf)).getTextFromPage(1);
+        org.junit.jupiter.api.Assertions.assertTrue(text.contains(agencyName),
+                "PDF phải đứng tên agency \"" + agencyName + "\" — chữ đọc được: " + text.replace('\n', '|'));
+        org.junit.jupiter.api.Assertions.assertFalse(text.contains("Agency Manager"),
+                "PDF còn in cứng \"Agency Manager\": " + text.replace('\n', '|'));
+    }
+
     /** `filePath` legacy chưa xác minh định dạng — một khoá tương đối không được đem làm Location. */
     @Test
     void aRelativeStoredPathIsNotUsedAsARedirectTarget() throws Exception {

@@ -185,6 +185,35 @@ class MonthlyTaskExportIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1272));
     }
 
+    /**
+     * OC F1 (BG6) — D-OC-6: agency được white-label (trước mốc thu phí: mọi agency) nhận file đứng tên chính mình —
+     * tiêu đề Summary lẫn metadata trong gói zip ({@code docProps/*.xml}) không còn chữ HustlyTasker.
+     */
+    @Test
+    void aWhiteLabelledAgencysWorkbookCarriesItsOwnNameNotHustlyTasker() throws Exception {
+        Tenant t = tenant("f1_brand", "WS");
+        task(t, "x", null, null, null, null);
+        byte[] bytes = export(t.admin(), t.ws(), "2030-01").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+
+        List<Row> summary = readSheet(bytes, "Summary");
+        assertEquals(t.profile().getName() + " - MONTHLY TASK BACKUP", summary.get(0).getCellAsString(0).orElse(""));
+        // ZipFile, không ZipInputStream: fastexcel ghi entry kèm data descriptor, ZipInputStream của JDK đọc sai kích thước.
+        java.nio.file.Path xlsx = java.nio.file.Files.createTempFile("f1-brand", ".xlsx");
+        try {
+            java.nio.file.Files.write(xlsx, bytes);
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(xlsx.toFile())) {
+                for (java.util.zip.ZipEntry e : java.util.Collections.list(zip.entries())) {
+                    String part = new String(zip.getInputStream(e).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    assertTrue(!part.toLowerCase(java.util.Locale.ROOT).contains("hustly"),
+                            e.getName() + " còn chữ HustlyTasker");
+                }
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(xlsx);
+        }
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------
 
     private record Tenant(Profile profile, Workspace workspace, User admin) {

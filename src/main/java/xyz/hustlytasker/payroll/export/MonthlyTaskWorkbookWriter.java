@@ -38,14 +38,20 @@ public final class MonthlyTaskWorkbookWriter {
                       String createdAt, String updatedAt) {
     }
 
-    /** Toàn bộ dữ liệu của một lượt xuất — sheet Summary dựng từ đây, không tính lại gì. */
+    /**
+     * Toàn bộ dữ liệu của một lượt xuất — sheet Summary dựng từ đây, không tính lại gì.
+     *
+     * @param brandName OC F1 (BG6, D-OC-6): tên agency khi được white-label ⇒ tiêu đề + metadata không còn HustlyTasker;
+     *                  {@code null} ⇒ file y như trước
+     */
     public record Export(String workspaceName, String workspaceId, String profileId, YearMonth month,
                          String filterBasis, String exportedAt, String exportedBy,
-                         int matchedByDeadline, int matchedByCreatedAt, List<Row> rows) {
+                         int matchedByDeadline, int matchedByCreatedAt, List<Row> rows, String brandName) {
     }
 
     public static void write(Export export, OutputStream out) throws IOException {
-        Workbook workbook = new Workbook(out, "HustlyTasker", "1.0");
+        // Metadata (docProps/app.xml) — trung tính khi white-label, không mang tên agency vào một trường "ứng dụng".
+        Workbook workbook = new Workbook(out, export.brandName() == null ? "HustlyTasker" : "Monthly Task Backup", "1.0");
         writeTasks(workbook.newWorksheet("Tasks"), export.rows());
         writeSummary(workbook.newWorksheet("Summary"), export);
         workbook.finish();
@@ -94,7 +100,7 @@ public final class MonthlyTaskWorkbookWriter {
         rows.stream().map(Row::status).forEach(s -> statusCounts.merge(s == null ? "" : s, 1, Integer::sum));
 
         int r = 0;
-        sheet.value(r, 0, "HUSTLYTASKER - MONTHLY TASK BACKUP");
+        sheet.value(r, 0, (e.brandName() == null ? "HUSTLYTASKER" : e.brandName()) + " - MONTHLY TASK BACKUP");
         sheet.style(r, 0).bold().fontSize(14).set();
         r += 2;
         r = kv(sheet, r, "Workspace", e.workspaceName());

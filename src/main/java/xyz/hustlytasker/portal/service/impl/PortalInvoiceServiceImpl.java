@@ -38,6 +38,7 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
     private final InvoicePortalQuery invoicePortalQuery;
+    private final xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
     // Jackson 3 — Spring Boot 4.1 auto-config bean MVC dùng là tools.jackson, KHÔNG phải com.fasterxml
     // (vốn còn trên classpath chỉ vì jjwt-jackson). Inject nhầm thì compile sạch, context chết lúc boot.
     private final ObjectMapper objectMapper;
@@ -69,6 +70,8 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
         PortalSnapshotResponse.PortalInvoice pi =
                 toPortalInvoice(invoice, invoicePortalQuery.findItemsByInvoiceIdIn(List.of(invoice.id())));
         return InvoicePdfData.builder()
+                // OC F1 (BG6) D-OC-4: agency của workspace hoá đơn — cùng tên cổng khách đang hiện.
+                .issuerName(agencyBrandService.forWorkspace(invoice.workspaceId()).agencyName())
                 .invoiceNumber(pi.invoiceNumber())
                 .issueDate(pi.issueDate())
                 .dueDate(pi.dueDate())

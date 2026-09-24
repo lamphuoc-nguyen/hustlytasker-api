@@ -128,6 +128,11 @@ public record PortalSnapshotResponse(
     /**
      * Velox (VX-D20): how the agency set its portal to look — name/logo for the top bar, accent, the theme a first visit
      * opens in, and the home header's visibility. Always present (defaults when the agency set nothing).
+     *
+     * <p>{@code hideProductMark} (OC F1, BG6 white-label): true ⇒ the portal shows no HustlyTasker mark anywhere — no
+     * "Sent via / Powered by HustlyTasker", and the neutral mark (when {@code showAgencyBranding} is off) must not be
+     * the HustlyTasker logo. Same rule as the plan gate: every agency before billing is enforced; after that a plan
+     * with {@code WHITE_LABEL} that isn't locked.
      */
     @Builder
     public record PortalAppearanceView(
@@ -137,7 +142,8 @@ public record PortalSnapshotResponse(
             String theme,
             boolean showProjectHeader,
             boolean headerCollapsed,
-            boolean showAgencyBranding
+            boolean showAgencyBranding,
+            boolean hideProductMark
     ) {
     }
 

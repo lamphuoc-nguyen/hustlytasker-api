@@ -91,7 +91,7 @@ class MonthlyTaskWorkbookWriterTest {
 
     private static Export export(List<MonthlyTaskWorkbookWriter.Row> rows) {
         return new Export("Tháng 9/2026", "ws-1", "profile-1", YearMonth.of(2026, 9), "workspace-fallback",
-                "15/09/2026 10:40", "owner", 0, 0, rows);
+                "15/09/2026 10:40", "owner", 0, 0, rows, null);
     }
 
     private static List<Row> read(Export export, String sheetName) throws Exception {

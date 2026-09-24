@@ -1,6 +1,7 @@
 package xyz.hustlytasker.portal.service.impl;
 
 import xyz.hustlytasker.review.portal.ClientDeliverableQuery;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import xyz.hustlytasker.portal.util.PortalTaskStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -51,6 +52,7 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
     private final ClientRepository clientRepository;
     private final ClientDeliverableQuery clientDeliverableQuery;
     private final ProfileRepository profileRepository;
+    private final AgencyBrandService agencyBrandService;
 
     @Override
     public PortalSnapshotResponse build(ShareLinkScope scope) {
@@ -161,6 +163,8 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .showProjectHeader(a.showProjectHeader())
                 .headerCollapsed(a.headerCollapsed())
                 .showAgencyBranding(a.showAgencyBranding())
+                // OC F1 (BG6): cùng luật gate WHITE_LABEL với thư gửi khách (AgencyBrandService, D-OC-2).
+                .hideProductMark(profile != null && agencyBrandService.forProfile(profileId).whiteLabel())
                 .build();
     }
 

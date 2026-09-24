@@ -427,4 +427,37 @@ class PortalSnapshotIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals(1, after.getAccessCount());
         org.junit.jupiter.api.Assertions.assertNotNull(after.getLastAccessedAt());
     }
+
+    // ---- OC F1 (BG6): cờ ẩn dấu sản phẩm — luật requireFeature(WHITE_LABEL), trả boolean thay vì ném ----------
+
+    @Autowired private xyz.hustlytasker.billing.config.BillingProperties billingProperties;
+
+    private String newPortalToken() {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        return newLink(newClient(profile.getId()), profile.getId());
+    }
+
+    @Test
+    void beforeEnforcementTheSnapshotTellsTheFrontendToHideTheProductMark() throws Exception {
+        mockMvc.perform(get(BASE + newPortalToken()).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appearance.hideProductMark").value(true));
+    }
+
+    /** Sau mốc cưỡng chế, agency không có gói (LOCKED — cổng khách vẫn chạy, AF A3) hiện dấu sản phẩm. */
+    @Test
+    void onceEnforcedAnAgencyWithoutAPlanShowsTheProductMark() throws Exception {
+        String original = billingProperties.getEnforcementStart();
+        billingProperties.setEnforcementStart("2000-01-01T00:00:00");
+        try {
+            mockMvc.perform(get(BASE + newPortalToken()).header("X-Forwarded-For", isolatedIp()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.appearance.hideProductMark").value(false));
+        } finally {
+            billingProperties.setEnforcementStart(original);
+        }
+    }
 }

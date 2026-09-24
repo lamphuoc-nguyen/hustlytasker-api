@@ -5,6 +5,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.billing.service.AgencyBrand;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.config.ReviewProperties;
@@ -54,6 +56,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     private final PasswordEncoder passwordEncoder;
     private final ReviewProperties reviewProperties;
     private final Clock clock;
+    private final AgencyBrandService agencyBrandService;
 
     /**
      * <b>KHÔNG có {@code @Transactional} — cố ý</b> (F08-2, vòng review 5). Đây là đường phục vụ một
@@ -170,11 +173,14 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
                 })
                 .toList();
 
+        AgencyBrand agency = agencyBrandService.forWorkspace(share.getWorkspaceId());
         return ShareContentResponse.builder()
                 .allowComments(share.isAllowComments())
                 .allowDownload(share.isAllowDownload())
                 .showAllVersions(share.isShowAllVersions())
                 .assets(payload)
+                .brand(new ShareContentResponse.Brand(agency.agencyName(), agency.logoUrl(), agency.accent(),
+                        agency.showAgencyBranding(), agency.whiteLabel()))
                 .build();
     }
 

@@ -37,12 +37,15 @@ class InvoicePdfServiceImplTest {
 
     @Mock private WorkspaceAccessService workspaceAccessService;
     @Mock private InvoicePdfRenderer invoicePdfRenderer;
+    @Mock private xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
 
     private InvoicePdfServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new InvoicePdfServiceImpl(workspaceAccessService, invoicePdfRenderer);
+        service = new InvoicePdfServiceImpl(workspaceAccessService, invoicePdfRenderer, agencyBrandService);
+        when(agencyBrandService.forWorkspace(WORKSPACE_ID)).thenReturn(
+                new xyz.hustlytasker.billing.service.AgencyBrand("Blue Fox Studio", null, null, true, true));
     }
 
     private GenerateInvoicePdfRequest.GenerateInvoicePdfRequestBuilder baseRequest() {
@@ -100,5 +103,17 @@ class InvoicePdfServiceImplTest {
         when(invoicePdfRenderer.render(any())).thenThrow(new AppException(ErrorCode.INTERNAL_SERVER_ERROR));
 
         assertThrows(AppException.class, () -> service.generateInvoicePDF(ADMIN_ID, baseRequest().build()));
+    }
+
+    /** OC F1 (BG6) D-OC-4: tên đầu tờ là agency của workspace request (đã qua guard), không phải một trường payload. */
+    @Test
+    void generateInvoicePDF_headsThePdfWithTheWorkspacesAgency() {
+        when(invoicePdfRenderer.render(any(InvoicePdfData.class))).thenReturn(new byte[]{1});
+
+        service.generateInvoicePDF(ADMIN_ID, baseRequest().build());
+
+        org.mockito.ArgumentCaptor<InvoicePdfData> data = org.mockito.ArgumentCaptor.forClass(InvoicePdfData.class);
+        verify(invoicePdfRenderer).render(data.capture());
+        assertEquals("Blue Fox Studio", data.getValue().issuerName());
     }
 }
