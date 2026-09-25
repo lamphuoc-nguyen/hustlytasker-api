@@ -762,6 +762,11 @@ public enum ErrorCode {
     DOCUMENT_COMMENT_NOT_AUTHOR(1399, "Chỉ người viết mới xoá được góp ý này", HttpStatus.FORBIDDEN),
     // VX-E07 — a page anchor only on a PDF version, from 1, never with a timecode, never on a reply.
     REVIEW_COMMENT_PAGE_INVALID(1401, "Trang của bình luận không hợp lệ", HttpStatus.BAD_REQUEST),
+    // BG7 B (OC F2, 2026-09-25) — token MCP. 1402 dùng chung cho "không tồn tại" và "không phải của bạn / không thuộc
+    // profile này" — cùng khuôn 404-generic của 1253/1254, không cho dò token của người khác bằng id.
+    MCP_TOKEN_NOT_FOUND(1402, "Không tìm thấy token MCP", HttpStatus.NOT_FOUND),
+    MCP_TOKEN_LIMIT_REACHED(1403, "Bạn đã có 5 token MCP còn hiệu lực trong profile này — thu hồi bớt trước khi tạo mới", HttpStatus.CONFLICT),
+    MCP_TOKEN_EXPIRY_INVALID(1404, "Hạn của token MCP chỉ được là 30, 90 hoặc 365 ngày", HttpStatus.BAD_REQUEST),
     DOCUMENT_SUGGESTION_DECIDE_DENIED(1400, "Chỉ quản trị workspace hoặc người đang được giao mới chấp nhận / từ chối được đề xuất sửa", HttpStatus.FORBIDDEN),
     DISCUSSION_CHANNEL_NOT_FOUND(1393, "Không tìm thấy cuộc trò chuyện", HttpStatus.NOT_FOUND),
     PORTAL_COMMENT_NOT_ALLOWED(1387, "Link này chỉ có quyền xem — không bình luận được", HttpStatus.FORBIDDEN),

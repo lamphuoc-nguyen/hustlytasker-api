@@ -239,6 +239,12 @@ public class RateLimitService {
         return checkRateLimit("ratelimit:pricing:write:" + userId, 60, Duration.ofMinutes(1));
     }
 
+    // BG7 C (D-BG7-12): mọi request tới /api/mcp của MỘT token, kể cả initialize/tools/list. Trần theo token chứ không theo
+    // user để một AI chạy vòng lặp chỉ tự khoá chính kết nối của nó; limit riêng của từng service (tạo task, bulk…) vẫn áp.
+    public boolean isMcpCallAllowed(String tokenId, int limitPerMinute) {
+        return checkRateLimit("ratelimit:mcp:token:" + tokenId, limitPerMinute, Duration.ofMinutes(1));
+    }
+
     // F05 A7/B2: chống admin bật/tắt phiên chợ liên tục (spam cả team), key theo workspaceId chứ
     // không theo userId — trần áp cho cả workspace, không phải cho riêng 1 admin.
     public boolean isMarketplaceToggleAllowed(String workspaceId) {

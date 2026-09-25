@@ -7704,4 +7704,85 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   khoảng trắng ⇒ tên test chứa UUID dài làm `contains()` hỏng giả; (3) `ZipInputStream` đọc sai entry có data descriptor (fastexcel) — dùng `ZipFile`.
 * **Số sau OC F1:** không đổi — migration kế **V52** · ErrorCode kế **1402** · `@Scheduled` **18** · OPEN_ITEMS kế **N62**. FE: checklist §5.5.
 * **F1e (thư thật, chủ dự án chạy 2026-09-24):** Resend nhận `from` dạng encoded-word RFC 2047; hộp thư hiện đúng người gửi và tiêu đề tiếng Việt.
-* **Kế tiếp:** OC F2 — Q-OC-21 (BG7 MCP) trước F2.
+* ~~**Kế tiếp:** OC F2 — Q-OC-21 (BG7 MCP) trước F2.~~ **2026-09-25: Q-OC-21 ✅ = build BG7 đọc + ghi · remote trong app Java (`/api/mcp`,
+  Streamable HTTP stateless) · token cá nhân gắn (user, profile), mọi thành viên tự tạo, OWNER/ADMIN xem + thu hồi.** Kế hoạch A→H trong
+  `BG7_MCP_SERVER_CHECKLIST.md` (gitignored, như mọi checklist) — **chưa code**. Hai ràng buộc rút ra khi rà: service suy profile từ workspace
+  nên tầng MCP phải tự rào profile của token (BG7-F1); `JwtAuthenticationFilter` là `@Component` nên có thể chạy cả ngoài chain (BG7-F2, xác minh ở A6).
+  Phát hiện **N62**: `TaskStatusHistory` chỉ luồng review ghi — đổi status thường/bulk/marketplace/restore không để lại dòng nào.
+* ~~**Kế tiếp:** chủ dự án duyệt kế hoạch BG7 → BG7 Giai đoạn A (spike thư viện + baseline); Q-BG7-1 trước B. OPEN_ITEMS kế **N63**.~~ Chủ dự án duyệt kế hoạch 2026-09-25.
+
+## BG7 · Giai đoạn A 2026-09-25 — spike thư viện MCP + baseline (không code sản phẩm)
+
+* **Thư viện:** **MCP Java SDK `io.modelcontextprotocol.sdk:mcp` 2.0.1 dùng trực tiếp**, không qua Spring AI.
+  - SDK chỉ thêm 7 jar mới; `reactor-core` đã có sẵn qua `lettuce-core`.
+  - Spring AI 2.0.1 kéo thêm hơn 20 jar (model LLM, ST4/antlr, jtokkit, victools…) và ghim SDK 2.0.0.
+  - Lớp dùng: `HttpServletStatelessServerTransport` (servlet riêng tại `/api/mcp`, Caddy/nginx chỉ chuyển `/api/*`) + `McpServer.sync(...)` + `JacksonMcpJsonMapper` bọc `JsonMapper` Jackson 3 của Boot. Spike ở scratchpad, không đụng repo.
+* **Điều kiện bắt buộc đo được:**
+  1. `immediateExecution(true)` — thiếu nó, tool chạy trên thread `boundedElastic`, mất SecurityContext, `RequestContextHolder` và MDC, nên mọi guard và cache entitlements theo request đều hỏng.
+  2. Exception lọt khỏi handler thành JSON-RPC `-32603` mang nguyên message ⇒ phải bọc và bắt mọi exception.
+  3. Entry point tự ghi 401. `sendError` rơi vào `/error`, chain app chặn ⇒ 403.
+  4. GET phải trả 405 (Claude Code gửi GET sau `initialize` và bỏ qua 405).
+* **Claude Code thật** (2.1.280, cấu hình tạm) chạy trọn `initialize` → `notifications/initialized` (202) → GET (405) → `tools/list` → `tools/call` trên server stateless. Client đề xuất protocol 2026-07-28, SDK thương lượng xuống 2025-11-25.
+* **BG7-F2 xác nhận:** `@Component` `OncePerRequestFilter` không có `FilterRegistrationBean` bị Boot đăng ký thêm thành servlet filter toàn cục ⇒ ở chain không chứa nó, filter chạy **sau** và ghi đè Authentication (token A + cookie B ⇒ chạy dưới tên B).
+  - Vá ở C2: `FilterRegistrationBean.setEnabled(false)`.
+  - Không đổi hành vi hiện có: chain duy nhất luôn chạy filter trước, bản servlet vốn luôn bị cờ "already filtered" bỏ qua.
+* **Impact:** `CustomUserDetails`, `AuditLogServiceImpl.record`, `RateLimitService`, `TaskRepository` đều CRITICAL ⇒ lần lượt: không đụng / chỉ thêm `afterData.via` / chỉ thêm method / chỉ thêm `@Query`.
+* **Log:** `AUDIT_FILE` chỉ in `%X{traceId}`, không in MDC nào khác ⇒ C4 thêm `via`/`mcpTokenId` vào pattern.
+* **Baseline selected** (task · tenant · analytics · auth · billing · portal + Modulith + Auth*): **113 lớp · 1022 test · 0 fail · 11 skip**, khoảng 57 phút.
+* ~~**Phát hiện N63:** OWASP báo `tomcat-embed-core` 11.0.24 (Boot 4.1.1) có 9 CVE ≥ 7, vá ở 11.0.25.~~ **N63 rút lại cùng ngày — sai:**
+  `pom.xml` đã override `tomcat.version` 11.0.25 (+ `netty.version` 4.2.17) từ 2026-08-30; spike không mang override này. OWASP trên repo =
+  BUILD SUCCESS. Bài học: phát hiện dependency từ project spike phải đối chiếu `pom.xml` của repo trước khi ghi.
+  - ~~Đề xuất override `tomcat.version` 11.0.26.~~ (bỏ — repo đã ở 11.0.25, sạch)
+  - `json-schema-validator` bị gắn CVE-2025-15104 là khớp nhầm CPE (Nu Html Checker) ⇒ C1 thêm suppression.
+  - Mạng dev bị CISA KEV trả 403 ⇒ chạy OWASP với `-DknownExploitedEnabled=false`.
+* **Q-BG7-1 ✅ (2026-09-25):** phạm vi token chọn lúc tạo (READ / READ_WRITE, API bắt buộc chọn tường minh) · hạn 30/90/365 ngày, mặc định 90,
+  không có token vĩnh viễn ⇒ V52 `scope` NOT NULL có CHECK, `expiresAt` NOT NULL.
+* ~~**Kế tiếp:** BG7 Giai đoạn B (V52 + API quản lý token), chờ chủ dự án bảo tiếp tục.~~ Chủ dự án bảo làm 2026-09-25.
+
+## BG7 · Giai đoạn B 2026-09-25 — token MCP cá nhân + API quản lý (chưa commit)
+
+* **Module mới `mcp`** (module lá, `allowedDependencies`: tenant entity/service, user entity/repository, billing service, common
+  exception/dto-response/audit — không module nào phụ thuộc ngược). **V52** `"McpAccessToken"`:
+  - lưu SHA-256 hex của token `htk_mcp_` + 32 byte base64url, plaintext trả đúng một lần;
+  - `scope` READ/READ_WRITE có CHECK; `expiresAt` NOT NULL, CHECK `expiresAt > createdAt`;
+  - `sessionVersion` chụp lúc tạo ⇒ đổi mật khẩu, khoá user hay đăng xuất mọi thiết bị đều giết token ở Giai đoạn C mà không cần event;
+  - index riêng cho token chưa thu hồi.
+* **API** `/api/v1/profiles/{profileId}/mcp-tokens` (GET · POST · DELETE `/{id}` · GET `/all` · DELETE `/all/{id}`):
+  - OWNER/ADMIN/USER tự quản token của mình; OWNER/ADMIN profile xem + thu hồi mọi token;
+  - quyền kiểm **trước** dữ liệu (người ngoài không biết hạn nào hợp lệ);
+  - chỉ `create` gọi `requireFeature(MCP)` ⇒ hạ gói vẫn xem + thu hồi được; LOCKED chặn cả quản lý qua `verifyAccess`.
+* **Trần 5 token còn hiệu lực mỗi (user, profile)**, đếm dưới `pg_advisory_xact_lock` (khuôn OC D2). Test đua hai lượt tạo song song
+  bắt được thật: bỏ khoá thì cả hai lọt, `[200, 200]`.
+* **Thu hồi** bằng UPDATE `WHERE revokedAt IS NULL`: lần hai không đổi `revokedAt` và không ghi thêm audit. `status` (ACTIVE/EXPIRED/REVOKED) tính lúc trả.
+* ErrorCode **1402** `MCP_TOKEN_NOT_FOUND` (404, dùng chung không-tồn-tại/không-phải-của-bạn) · **1403** `MCP_TOKEN_LIMIT_REACHED` (409) ·
+  **1404** `MCP_TOKEN_EXPIRY_INVALID` (400). 1405–1407 để C/E dùng tới mới khai.
+* **Test:** `mcp/McpTokenIntegrationTest` 12 ca — đỏ 12/12 trên khung (chưa có service/controller) → xanh → **phá thử 14/14**.
+  M14 lượt đầu viết sai (bị bắt nhờ exception, không nhờ assert) ⇒ sửa rồi chạy lại, bị bắt đúng assert hash.
+  Selected (mcp · tenant · billing · auth · common + Modulith · Schema · Auth*): **55 lớp · 554 test · 0 fail** (11 skip `EmailServiceLiveTest`).
+  `detect_changes`: `ErrorCode` + `PROJECT_STATE.md` · low.
+* **N63 rút lại** (xem Giai đoạn A): repo đã ở Tomcat 11.0.25; OWASP trên repo BUILD SUCCESS.
+* ~~**Kế tiếp:** BG7 Giai đoạn C~~ — xong ngay dưới. B đã commit `2295a49` (message dán nhầm dòng tiêu đề F1, chưa push).
+
+## BG7 · Giai đoạn C 2026-09-25 — máy chủ MCP `/api/mcp` (chưa commit)
+
+* **Server:** MCP Java SDK 2.0.1 stateless (`McpServerConfig`). Transport **không** đăng ký thành servlet riêng: `McpEndpointController`
+  (`@Hidden`) chuyển POST vào `transport.service(...)`, nên request đi qua DispatcherServlet như mọi API và MockMvc test được. GET/DELETE/PUT/PATCH
+  ⇒ tự ghi 405 + `Allow: POST` (401 ở đây sẽ đẩy client đi dò OAuth). `immediateExecution(true)` bắt buộc. Validator Origin của SDK ⇒ 403.
+* **Chain riêng** `McpSecurityConfig` `@Order(1)` cho `/api/mcp`: không cookie, CSRF, CORS, session.
+  - `McpTokenAuthenticationFilter` **cố ý không phải bean**. Thứ tự cổng: hash token → chưa thu hồi/hết hạn → user không khoá + `sessionVersion`
+    khớp → `verifyAccess(USER)` (mất quyền, thùng rác, hạ xuống CLIENT ⇒ 401) → `requireFeature(MCP)` / LOCKED (403 kèm 1272/1271) →
+    rate limit theo token (429 + `Retry-After`) → `touchLastUsed` (tối đa 5 phút một lần).
+  - 401 tự ghi kèm `WWW-Authenticate: Bearer realm="hustlytasker-mcp"`. Người gọi đi qua request attribute `McpCaller` → `McpTransportContext`.
+* **BG7-F2 vá** bằng `auth.security.JwtFilterRegistrationConfig` (`FilterRegistrationBean.setEnabled(false)`).
+  - Đo trên repo: lượt đầu xanh 14/14 dù chưa vá, vì tool đọc `McpCaller` chứ không đọc SecurityContext. Thêm bất biến trong `McpToolInvoker`
+    (principal phải là chủ token) ⇒ ca "token A + cookie B" đỏ đúng 1 ca, log "principal mismatch" ⇒ vá ⇒ xanh.
+  - `TraceIdFilter` là filter toàn cục có chủ đích; ngoài `JwtAuthenticationFilter` không có filter bean nào khác nằm trong chain.
+* **`McpToolInvoker`:** `AppException` ⇒ tool error `[mã] thông điệp` + `structuredContent {code, message}`; lỗi lạ ⇒ thông điệp chung (SDK vốn để lọt
+  nguyên message thành JSON-RPC -32603). **Tool `whoami`**. Mô tả tool bằng tiếng Anh vì người đọc là mô hình AI (D-BG7-20).
+* `RateLimitService.isMcpCallAllowed` (`app.mcp.calls-per-minute`, mặc định 60) · `McpAccessTokenRepository.findByTokenHash` + `touchLastUsed` ·
+  logback `AUDIT_FILE` thêm `[via=… mcpToken=…]` · suppression `CVE-2025-15104` cho `json-schema-validator` (khớp nhầm CPE).
+* **Dời:** rào profile `McpScope` sang D1, kiểm phạm vi token sang E1 — không viết code khi chưa có đường gọi.
+* **Test:** `mcp/McpEndpointIntegrationTest` 14 ca: đỏ 13/14 trên khung → xanh → **phá thử 17/17**. **Full suite: 214 lớp · 1906 test · 0 fail ·
+  15 skip** (`EmailServiceLiveTest` 11 + `ImageMagickLiveTest` 4, cần env), 1 giờ 53 phút. `detect_changes`: 6 file · 8 symbol · 0 luồng · low.
+* **Chậm:** full suite gần 2 giờ vì 144 lớp tự bật Postgres + Redis riêng ⇒ Spring không dùng lại context được. Đã đề xuất tách việc tăng tốc.
+* **Kế tiếp:** BG7 Giai đoạn D — **Q-BG7-2 (chốt danh sách tool) trước D1**. Số: migration kế **V53** · ErrorCode kế **1405** · `@Scheduled` 18 · OPEN_ITEMS kế **N64**.
