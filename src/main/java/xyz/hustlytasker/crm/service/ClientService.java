@@ -4,8 +4,8 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientRequireLinkPasswordRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
-import xyz.hustlytasker.crm.dto.request.SetClientGroupRequest;
 import xyz.hustlytasker.crm.dto.response.ClientBriefResponse;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
@@ -142,16 +142,45 @@ public interface ClientService {
      * submit endpoint rejects new requests for this client with {@code PORTAL_REQUESTS_DISABLED}; for a
      * root client that covers every sub-client brand under its links too.
      */
+    /**
+     * VX-R08 — turns this brand's "a client link needs a password" rule on or off. Same IDOR order, profile-admin rule,
+     * ACTIVE guard and plan write lock as {@link #setAcceptsRequests}. While on, a link of this brand that has no
+     * password set doesn't open for the client, and an existing password can't be cleared.
+     */
+    ClientResponse setRequireLinkPassword(String callerUserId, String workspaceId, Integer clientId,
+                                          SetClientRequireLinkPasswordRequest request);
+
     ClientResponse setAcceptsRequests(String callerUserId, String workspaceId, Integer clientId,
                                       SetClientAcceptsRequestsRequest request);
 
     /**
-     * Puts a root client under a sidebar group, or clears it ({@code group == null}). Same IDOR order,
-     * write entitlement and ACTIVE guard as {@link #renameClient}. A sub-client is rejected with
-     * {@code CRM_CLIENT_GROUP_ROOT_ONLY} — it always shows under its parent.
+     * VX-NAV-TIMELINE — sets (or, with both dates null, clears) a project's own period. Same guard and plan lock as
+     * {@link #setClientGroup}; unlike it, this one applies to a campaign as much as to a brand.
      */
-    ClientResponse setClientGroup(String callerUserId, String workspaceId, Integer clientId,
-                                  SetClientGroupRequest request);
+    ClientResponse setClientTimeline(String callerUserId, String workspaceId, Integer clientId,
+                                     xyz.hustlytasker.crm.dto.request.SetClientTimelineRequest request);
+
+    /**
+     * V57 — files a brand under a folder, or takes it out of one ({@code brandFolderId == null}). Same IDOR order,
+     * write entitlement and ACTIVE guard as {@link #renameClient}. A campaign is rejected with
+     * {@code CRM_CLIENT_GROUP_ROOT_ONLY} — it always shows under its brand.
+     */
+    ClientResponse setBrandFolder(String callerUserId, String workspaceId, Integer clientId,
+                                  xyz.hustlytasker.crm.dto.request.SetBrandFolderRequest request);
+
+    /** V57 — the agency's brand folders, in tree order. Same read gate as {@link #getClients}. */
+    java.util.List<xyz.hustlytasker.crm.dto.response.BrandFolderResponse> getBrandFolders(
+            String callerUserId, String workspaceId);
+
+    xyz.hustlytasker.crm.dto.response.BrandFolderResponse createBrandFolder(
+            String callerUserId, String workspaceId, xyz.hustlytasker.crm.dto.request.BrandFolderRequest request);
+
+    xyz.hustlytasker.crm.dto.response.BrandFolderResponse renameBrandFolder(
+            String callerUserId, String workspaceId, String folderId,
+            xyz.hustlytasker.crm.dto.request.BrandFolderRequest request);
+
+    /** Deletes the heading only; the brands under it return to the tree's top level. */
+    void deleteBrandFolder(String callerUserId, String workspaceId, String folderId);
 
     /** A project's brief. Read access matches {@link #getClients} (workspace ADMIN); any client status. */
     ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId);

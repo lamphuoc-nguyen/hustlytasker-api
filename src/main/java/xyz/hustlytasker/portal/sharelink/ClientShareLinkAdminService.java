@@ -105,7 +105,9 @@ public interface ClientShareLinkAdminService {
             Integer accessCount,
             boolean canComment,
             boolean canApprove,
-            String guestEmail
+            String guestEmail,
+            /** VX-R08 — a link with no password can't open while its brand requires one. */
+            boolean hasPassword
     ) {
     }
 }

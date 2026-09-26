@@ -50,7 +50,8 @@ public interface NotificationActionsService {
     // ==================================================== Cụm 2 — chuông (msg#29-42)
 
     /** msg#34-37. {@code cursor} null = trang đầu; {@code nextCursor} null trong response = hết trang. */
-    NotificationListResponse getNotifications(String userId, String cursor, int limit, boolean unreadOnly);
+    NotificationListResponse getNotifications(String userId, String cursor, int limit, boolean unreadOnly,
+                                             boolean archivedOnly);
 
     /** msg#30-32 — con số trên chuông. Không tính dòng đã lưu trữ. */
     long getUnreadCount(String userId);

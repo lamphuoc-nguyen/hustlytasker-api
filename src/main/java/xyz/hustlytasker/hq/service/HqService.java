@@ -33,6 +33,15 @@ public interface HqService {
     /** Creator or agency admin. */
     void deleteBoard(String callerUserId, String profileId, String boardId);
 
+    /** VX-R14 — who may open this board, plus the people the rule always lets in. Any teammate who may open it. */
+    xyz.hustlytasker.hq.dto.response.HqBoardAccessResponse boardAccess(String callerUserId, String profileId,
+                                                                      String boardId);
+
+    /** VX-R14 — save the board's access whole. The board's creator or an agency admin. */
+    xyz.hustlytasker.hq.dto.response.HqBoardAccessResponse setBoardAccess(
+            String callerUserId, String profileId, String boardId,
+            xyz.hustlytasker.hq.dto.request.SetHqBoardAccessRequest request);
+
     HqFolderResponse createFolder(String callerUserId, String profileId, HqFolderRequest request);
 
     /** Creator or agency admin. */

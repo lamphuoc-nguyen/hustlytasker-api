@@ -164,7 +164,7 @@ class ShareLinkAdminServiceImplTest {
 
     private static ClientShareLinkAdminService.ShareLinkView view(String id, Integer clientId) {
         return new ClientShareLinkAdminService.ShareLinkView(id, clientId, PROFILE_ID, "admin-1",
-                LocalDateTime.now(), null, null, null, 0, true, true, null);
+                LocalDateTime.now(), null, null, null, 0, true, true, null, false);
     }
 
     /** OC F1 (BG6): lời mời guest đi với thương hiệu của profile sở hữu workspace — đúng giá trị AgencyBrandService trả. */

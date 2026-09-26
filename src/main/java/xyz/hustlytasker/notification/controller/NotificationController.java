@@ -75,10 +75,11 @@ public class NotificationController {
             @AuthenticationPrincipal(expression = "id") String userId,
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false, defaultValue = "20") int limit,
-            @RequestParam(required = false, defaultValue = "false") boolean unreadOnly
+            @RequestParam(required = false, defaultValue = "false") boolean unreadOnly,
+            @RequestParam(required = false, defaultValue = "false") boolean archivedOnly
     ) {
         return ResponseEntity.ok(ApiResponse.success(
-                notificationActionsService.getNotifications(userId, cursor, limit, unreadOnly)));
+                notificationActionsService.getNotifications(userId, cursor, limit, unreadOnly, archivedOnly)));
     }
 
     @GetMapping("/api/v1/notifications/unread-count")

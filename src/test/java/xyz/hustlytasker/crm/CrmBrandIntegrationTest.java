@@ -95,6 +95,69 @@ class CrmBrandIntegrationTest {
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private ClientShareLinkAdminService linkAdmin;
 
+    /**
+     * VX-NAV-TIMELINE — a project's own period: both dates or neither, end never before start, and clearing both
+     * puts it back to automatic (described by its tasks' deadlines instead).
+     */
+    @Test
+    void aProjectsTimelineIsBothDatesOrNeitherAndNeverBackwards() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("Timeline_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("Timeline_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        User admin = userRepository.save(User.builder().username("tl_" + UUID.randomUUID())
+                .email("tl" + UUID.randomUUID() + "@example.com").role(UserRole.USER).sessionVersion(0).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        profileAccessRepository.save(ProfileAccess.builder()
+                .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        String auth = "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion());
+        String clients = "/api/v1/workspaces/" + ws.getId() + "/crm/clients";
+
+        // A brand created without dates is automatic.
+        String brand = mockMvc.perform(post(clients).with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"name\":\"Northstar\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.startDate").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        Integer brandId = com.jayway.jsonpath.JsonPath.read(brand, "$.data.id");
+
+        // Created WITH a period, on a campaign under it.
+        String campaign = mockMvc.perform(post(clients).with(csrf()).header("Authorization", auth)
+                        .contentType("application/json")
+                        .content("{\"name\":\"September campaign\",\"parentId\":" + brandId
+                                + ",\"startDate\":\"2026-09-01\",\"endDate\":\"2026-09-30\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.startDate").value("2026-09-01"))
+                .andExpect(jsonPath("$.data.endDate").value("2026-09-30"))
+                .andReturn().getResponse().getContentAsString();
+        Integer campaignId = com.jayway.jsonpath.JsonPath.read(campaign, "$.data.id");
+
+        String timeline = clients + "/" + campaignId + "/timeline";
+        // Backwards, and half a period: both refused, and neither is written.
+        mockMvc.perform(patch(timeline).with(csrf()).header("Authorization", auth).contentType("application/json")
+                        .content("{\"startDate\":\"2026-09-30\",\"endDate\":\"2026-09-01\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1411));
+        mockMvc.perform(patch(timeline).with(csrf()).header("Authorization", auth).contentType("application/json")
+                        .content("{\"startDate\":\"2026-10-01\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1411));
+        mockMvc.perform(get(clients).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].subsidiaries[0].startDate").value("2026-09-01"));
+
+        // Moved, then cleared back to automatic.
+        mockMvc.perform(patch(timeline).with(csrf()).header("Authorization", auth).contentType("application/json")
+                        .content("{\"startDate\":\"2026-10-01\",\"endDate\":\"2026-10-31\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.endDate").value("2026-10-31"));
+        mockMvc.perform(patch(timeline).with(csrf()).header("Authorization", auth).contentType("application/json")
+                        .content("{\"startDate\":null,\"endDate\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.startDate").doesNotExist())
+                .andExpect(jsonPath("$.data.endDate").doesNotExist());
+    }
+
     @Test
     void internalBrandsStayInternalAndBrandsHaveAnImage() throws Exception {
         Profile profile = profileRepository.save(Profile.builder().name("Brand_" + UUID.randomUUID()).build());

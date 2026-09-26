@@ -110,6 +110,12 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_SHARE_LINK_NOT_FOUND));
 
         boolean clearing = rawPassphrase == null || rawPassphrase.isBlank();
+        // VX-R08: the brand's rule outranks the link. Clearing here would leave a link the gate then refuses to open,
+        // which reads as a broken link rather than a policy — so refuse the clear and say why.
+        if (clearing && clientRepository.findById(link.getClientId())
+                .map(c -> Boolean.TRUE.equals(c.getRequireLinkPassword())).orElse(false)) {
+            throw new AppException(ErrorCode.CLIENT_REQUIRES_LINK_PASSWORD);
+        }
         link.setPassphraseHash(clearing ? null : passwordEncoder.encode(rawPassphrase));
         // OC A7 (OPEN_ITEMS N47-11 (b)): unlock sống 24h và không gắn với hash nào — không xoá thì người đã biết mật khẩu
         // cũ vẫn vào được tới hết hạn, tức "đổi mật khẩu" không đuổi được ai. Cả hai nhánh (đặt, gỡ) đều xoá.
@@ -177,7 +183,8 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 link.getAccessCount(),
                 link.isAllowVideoComments(),
                 link.isCanApprove(),
-                link.getGuestEmail()
+                link.getGuestEmail(),
+                link.getPassphraseHash() != null
         );
     }
 }

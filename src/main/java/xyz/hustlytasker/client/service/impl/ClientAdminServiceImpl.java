@@ -5,7 +5,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.client.entity.Client;
-import xyz.hustlytasker.client.entity.ClientGroup;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.client.service.ClientAdminService;
 
@@ -94,10 +93,22 @@ public class ClientAdminServiceImpl implements ClientAdminService {
         // rào phòng thủ, không phải guard nghiệp vụ (đúng ranh giới "cổng ghi thuần").
         Client client = clientRepository.findById(clientId).orElseThrow();
         client.setParentId(newParentId);
-        // V29: only root clients carry a sidebar group — becoming a sub-client drops it, so it can't resurface later.
+        // V29/V57: only root clients carry a sidebar folder — becoming a sub-client drops it, so it can't
+        // resurface later if the campaign is ever promoted back to a brand.
         if (newParentId != null) {
-            client.setClientGroup(null);
+            client.setBrandFolderId(null);
         }
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setTimeline(Integer clientId, java.time.LocalDate startDate, java.time.LocalDate endDate) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence and the range.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setStartDate(startDate);
+        client.setEndDate(endDate);
         client.setUpdatedAt(LocalDateTime.now());
         clientRepository.save(client);
     }
@@ -125,10 +136,20 @@ public class ClientAdminServiceImpl implements ClientAdminService {
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
-    public void setClientGroup(Integer clientId, ClientGroup group) {
+    public void setRequireLinkPassword(Integer clientId, boolean required) {
         // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
         Client client = clientRepository.findById(clientId).orElseThrow();
-        client.setClientGroup(group);
+        client.setRequireLinkPassword(required);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setBrandFolder(Integer clientId, String brandFolderId) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setBrandFolderId(brandFolderId);
         client.setUpdatedAt(LocalDateTime.now());
         clientRepository.save(client);
     }

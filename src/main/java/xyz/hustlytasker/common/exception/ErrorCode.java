@@ -711,8 +711,18 @@ public enum ErrorCode {
             HttpStatus.FORBIDDEN),
 
     // setClientGroup: only root clients sit under a sidebar group — a sub-client shows under its parent.
-    CRM_CLIENT_GROUP_ROOT_ONLY(1359, "Chỉ khách hàng gốc mới được xếp vào nhóm", HttpStatus.BAD_REQUEST),
+    CRM_CLIENT_GROUP_ROOT_ONLY(1359, "Chỉ brand gốc mới được xếp vào folder", HttpStatus.BAD_REQUEST),
+
+    // VX-NAV-FOLDER-CREATE (V57) — brand folders.
+    BRAND_FOLDER_NOT_FOUND(1412, "Không tìm thấy folder brand", HttpStatus.NOT_FOUND),
+    BRAND_FOLDER_NAME_TAKEN(1413, "Đã có folder trùng tên", HttpStatus.CONFLICT),
+    BRAND_FOLDER_NAME_REQUIRED(1415, "Tên folder không được để trống", HttpStatus.BAD_REQUEST),
+
+    BRAND_FOLDER_LIMIT(1414, "Mỗi agency tối đa 50 folder brand", HttpStatus.BAD_REQUEST),
     // Velox project links (V30). NOT_FOUND also covers another profile's link id (probe-safe).
+    CRM_CLIENT_TIMELINE_INVALID(1411,
+            "Ngày kết thúc phải sau ngày bắt đầu, và phải đặt cả hai hoặc bỏ trống cả hai", HttpStatus.BAD_REQUEST),
+
     CRM_CLIENT_LINK_NOT_FOUND(1360, "Không tìm thấy link", HttpStatus.NOT_FOUND),
     CRM_CLIENT_LINK_INVALID_URL(1361, "Link phải là địa chỉ http(s) hợp lệ", HttpStatus.BAD_REQUEST),
     CRM_CLIENT_LINK_LIMIT(1362, "Project đã đủ 50 link", HttpStatus.BAD_REQUEST),
@@ -762,6 +772,20 @@ public enum ErrorCode {
     DOCUMENT_COMMENT_NOT_AUTHOR(1399, "Chỉ người viết mới xoá được góp ý này", HttpStatus.FORBIDDEN),
     // VX-E07 — a page anchor only on a PDF version, from 1, never with a timecode, never on a reply.
     REVIEW_COMMENT_PAGE_INVALID(1401, "Trang của bình luận không hợp lệ", HttpStatus.BAD_REQUEST),
+    REVIEW_CLIENT_LINK_NOT_ALLOWED(1402, "Quyền nhóm không cho bạn đưa việc này tới khách — nhờ quản trị workspace gửi",
+            HttpStatus.FORBIDDEN),
+    GUEST_DOWNLOAD_NOT_GRANTED(1403, "Đội ngũ chưa mở tải về cho việc này", HttpStatus.FORBIDDEN),
+    // VX-TASK-COLUMN-MENU-001 — cột tự đặt của danh sách task một project (V55).
+    TASK_COLUMN_NOT_FOUND(1406, "Không tìm thấy cột", HttpStatus.NOT_FOUND),
+    TASK_COLUMN_NAME_TAKEN(1407, "Project này đã có cột trùng tên", HttpStatus.CONFLICT),
+    TASK_COLUMN_LIMIT(1408, "Một project tối đa 12 cột tự đặt", HttpStatus.BAD_REQUEST),
+    TASK_COLUMN_VALUE_INVALID(1409, "Giá trị không đúng kiểu của cột", HttpStatus.BAD_REQUEST),
+    TASK_COLUMN_WRONG_PROJECT(1410, "Cột này không thuộc project của task", HttpStatus.BAD_REQUEST),
+    // VX-R14 — một board HQ giới hạn thành viên: nói thẳng "không có quyền" thay vì giả vờ board không tồn tại;
+    // cả hai bên đều là người trong cùng agency, và câu trả lời mơ hồ chỉ khiến người ta đi hỏi vòng.
+    HQ_BOARD_NO_ACCESS(1405, "Board này chỉ mở cho một số thành viên", HttpStatus.FORBIDDEN),
+    CLIENT_REQUIRES_LINK_PASSWORD(1404, "Brand này yêu cầu link khách phải có mật khẩu — đặt mật khẩu mới thay vì gỡ",
+            HttpStatus.BAD_REQUEST),
     DOCUMENT_SUGGESTION_DECIDE_DENIED(1400, "Chỉ quản trị workspace hoặc người đang được giao mới chấp nhận / từ chối được đề xuất sửa", HttpStatus.FORBIDDEN),
     DISCUSSION_CHANNEL_NOT_FOUND(1393, "Không tìm thấy cuộc trò chuyện", HttpStatus.NOT_FOUND),
     PORTAL_COMMENT_NOT_ALLOWED(1387, "Link này chỉ có quyền xem — không bình luận được", HttpStatus.FORBIDDEN),

@@ -534,6 +534,47 @@ class ReviewUploadIntegrationTest {
         return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
     }
 
+    /**
+     * VX-OUTPUTS-001 — một task có thể giao nhiều output rời (main video + hai opening clip). Mở đích danh một output phải ra
+     * chính nó, không phải bản upload sau cùng của cả task — và assetId của task KHÁC thì không đọc được qua task này.
+     */
+    @Test
+    void oneOutputOfATaskOpensThatOutputAndNotWhicheverWasUploadedLast() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User assignee = newUser("outputs");
+        addMember(workspace, assignee, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, assignee);
+
+        JsonNode mainVideo = handoff(assignee, workspace, task, "main-video.mp4");
+        JsonNode openingClip = handoff(assignee, workspace, task, "opening-clip-a.mp4");
+        assertNotEquals(mainVideo.path("assetId").asString(), openingClip.path("assetId").asString(),
+                "tên khác nhau trên cùng task = hai output rời, không phải hai version");
+
+        // Không nêu assetId: giữ nguyên luật cũ — bản nộp sau cùng của cả task.
+        assertEquals(openingClip.path("assetId").asString(),
+                taskReviewAsset(assignee, task).path("assetId").asString());
+
+        JsonNode opened = taskReviewAsset(assignee, task, mainVideo.path("assetId").asString());
+        assertEquals(mainVideo.path("assetId").asString(), opened.path("assetId").asString());
+        assertEquals(mainVideo.path("versionId").asString(), opened.path("versionId").asString());
+
+        // Asset của task khác ⇒ không khớp ⇒ null, giống task chưa nộp gì — không phải một đường đọc vòng qua guard.
+        Task otherTask = newTask(workspace, assignee);
+        JsonNode elsewhere = handoff(assignee, workspace, otherTask, "someone-elses.mp4");
+        JsonNode refused = taskReviewAsset(assignee, task, elsewhere.path("assetId").asString());
+        assertEquals(true, refused.isNull() || refused.isMissingNode(),
+                "data rỗng — không có output nào của task này mang assetId đó");
+    }
+
+    private JsonNode taskReviewAsset(User user, Task task, String assetId) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/v1/tasks/" + task.getId() + "/review-asset")
+                        .param("assetId", assetId)
+                        .header("Authorization", bearerFor(user)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+    }
+
     private JsonNode taskReviewAsset(User user, Task task) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/tasks/" + task.getId() + "/review-asset")
                         .header("Authorization", bearerFor(user)))

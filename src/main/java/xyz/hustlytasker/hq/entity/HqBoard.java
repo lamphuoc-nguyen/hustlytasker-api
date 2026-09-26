@@ -2,6 +2,8 @@ package xyz.hustlytasker.hq.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -44,6 +46,15 @@ public class HqBoard implements ProfileScopedEntity {
 
     @Column(name = "description", columnDefinition = "text")
     private String description;
+
+    /**
+     * VX-R14 (V54) — who may open it. {@code TEAM} is every agency teammate, as HQ has always been;
+     * {@code MEMBERS} is the people in {@code HqBoardMember}, plus the agency's admins and this board's creator.
+     */
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "\"visibility\"", nullable = false, columnDefinition = "text")
+    private HqBoardVisibility visibility = HqBoardVisibility.TEAM;
 
     @Column(name = "\"createdById\"", columnDefinition = "text")
     private String createdById;

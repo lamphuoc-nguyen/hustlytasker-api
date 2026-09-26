@@ -27,4 +27,12 @@ public class CreateClientRequest {
 
     /** VX-E01 — a brand's kind (root only; null = CLIENT). A campaign follows its brand, so it's ignored there. */
     private xyz.hustlytasker.client.entity.BrandKind brandKind;
+
+    /**
+     * VX-NAV-TIMELINE — the project's period, set at creation. Both null (the default) = automatic, i.e. described
+     * by its tasks' deadlines. Giving only one of the two is refused, as is an end before the start.
+     */
+    private java.time.LocalDate startDate;
+
+    private java.time.LocalDate endDate;
 }

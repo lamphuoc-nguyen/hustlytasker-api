@@ -91,8 +91,8 @@ public class HqItemServiceImpl implements HqItemService {
     @Transactional(readOnly = true)
     public HqItemDetailResponse detail(String callerUserId, String profileId, String itemId) {
         Caller caller = support.team(callerUserId, profileId);
-        HqItem item = support.loadItem(profileId, itemId);
-        HqBoard board = support.loadBoard(profileId, item.getBoardId());
+        HqItem item = support.loadItem(caller, profileId, itemId);
+        HqBoard board = support.loadBoard(caller, profileId, item.getBoardId());
         Map<String, User> people = support.people(Stream.of(item.getAssigneeId(), item.getCreatedById(),
                 item.getDocumentUpdatedById(), item.getAnnouncedById()).toList());
         return new HqItemDetailResponse(
@@ -115,8 +115,8 @@ public class HqItemServiceImpl implements HqItemService {
     @Transactional
     public HqDocumentSavedResponse saveDocument(String callerUserId, String profileId, String itemId,
                                                 SaveHqDocumentRequest request) {
-        support.teamWriting(callerUserId, profileId);
-        support.loadItem(profileId, itemId);
+        Caller caller = support.teamWriting(callerUserId, profileId);
+        support.loadItem(caller, profileId, itemId);
         LocalDateTime now = LocalDateTime.now(clock);
         // Stored as sent; every reader sanitizes it before showing (the same rule as task notes).
         String document = request.html().isBlank() ? null : request.html();
@@ -124,19 +124,19 @@ public class HqItemServiceImpl implements HqItemService {
             throw new AppException(ErrorCode.HQ_DOCUMENT_CONFLICT);
         }
         support.recordDocumentEdit(profileId, itemId, callerUserId, now);
-        HqItem saved = support.loadItem(profileId, itemId);
+        HqItem saved = support.loadItem(caller, profileId, itemId);
         return new HqDocumentSavedResponse(saved.getDocumentVersion(), saved.getDocumentUpdatedAt(), unannounced(saved));
     }
 
     @Override
     @Transactional
     public HqAnnounceResponse announce(String callerUserId, String profileId, String itemId) {
-        support.teamWriting(callerUserId, profileId);
-        HqItem item = support.loadItem(profileId, itemId);
+        Caller caller = support.teamWriting(callerUserId, profileId);
+        HqItem item = support.loadItem(caller, profileId, itemId);
         if (!unannounced(item)) {
             throw new AppException(ErrorCode.HQ_NOTHING_TO_ANNOUNCE);
         }
-        HqBoard board = support.loadBoard(profileId, item.getBoardId());
+        HqBoard board = support.loadBoard(caller, profileId, item.getBoardId());
         LocalDateTime now = LocalDateTime.now(clock);
         item.setAnnouncedAt(now);
         item.setAnnouncedById(callerUserId);
@@ -150,7 +150,12 @@ public class HqItemServiceImpl implements HqItemService {
         commentRepository.findByProfileIdAndItemIdOrderByCreatedAtAsc(profileId, itemId).stream()
                 .map(HqItemComment::getAuthorId).filter(Objects::nonNull).forEach(recipients::add);
         recipients.remove(callerUserId);
-        List<String> notify = recipients.stream().filter(id -> support.onTeam(profileId, id)).toList();
+        // VX-R14: the notice carries the item's title and the board's name, so it goes only to people who could
+        // open that board — someone dropped from a members-only board stops hearing about it.
+        List<String> notify = recipients.stream()
+                .filter(id -> support.onTeam(profileId, id))
+                .filter(id -> support.canOpen(profileId, id, board))
+                .toList();
         if (!notify.isEmpty()) {
             User actor = support.people(List.of(callerUserId)).get(callerUserId);
             String who = actor == null ? "A teammate" : displayName(actor);
@@ -171,7 +176,7 @@ public class HqItemServiceImpl implements HqItemService {
     @Transactional(readOnly = true)
     public List<HqCommentResponse> comments(String callerUserId, String profileId, String itemId) {
         Caller caller = support.team(callerUserId, profileId);
-        support.loadItem(profileId, itemId);
+        support.loadItem(caller, profileId, itemId);
         List<HqItemComment> comments = commentRepository.findByProfileIdAndItemIdOrderByCreatedAtAsc(profileId, itemId);
         Map<String, User> people = support.people(comments.stream().map(HqItemComment::getAuthorId).toList());
         return comments.stream().map(c -> toComment(c, people, caller)).toList();
@@ -181,7 +186,7 @@ public class HqItemServiceImpl implements HqItemService {
     @Transactional
     public HqCommentResponse addComment(String callerUserId, String profileId, String itemId, HqCommentRequest request) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        support.loadItem(profileId, itemId);
+        support.loadItem(caller, profileId, itemId);
         if (commentRepository.countByProfileIdAndItemId(profileId, itemId) >= MAX_COMMENTS_PER_ITEM) {
             throw new AppException(ErrorCode.HQ_LIMIT);
         }
@@ -205,8 +210,8 @@ public class HqItemServiceImpl implements HqItemService {
     @Override
     @Transactional(readOnly = true)
     public List<HqActivityResponse> history(String callerUserId, String profileId, String itemId) {
-        support.team(callerUserId, profileId);
-        support.loadItem(profileId, itemId);
+        Caller caller = support.team(callerUserId, profileId);
+        support.loadItem(caller, profileId, itemId);
         List<HqItemActivity> lines = activityRepository.findByProfileIdAndItemIdOrderByCreatedAtDesc(
                 profileId, itemId, PageRequest.of(0, HISTORY_LIMIT));
         Map<String, User> people = support.people(lines.stream().map(HqItemActivity::getActorId).toList());
@@ -222,7 +227,7 @@ public class HqItemServiceImpl implements HqItemService {
     @Transactional(readOnly = true)
     public List<HqFileResponse> files(String callerUserId, String profileId, String itemId) {
         Caller caller = support.team(callerUserId, profileId);
-        support.loadItem(profileId, itemId);
+        support.loadItem(caller, profileId, itemId);
         List<HqItemFile> files = fileRepository.findByProfileIdAndItemIdAndStatusOrderByCreatedAtDesc(profileId, itemId, READY);
         Map<String, User> people = support.people(files.stream().map(HqItemFile::getUploadedById).toList());
         return files.stream().map(f -> toFile(f, people, caller)).toList();
@@ -232,7 +237,7 @@ public class HqItemServiceImpl implements HqItemService {
     @Transactional(readOnly = true)
     public List<HqBoardFileResponse> boardFiles(String callerUserId, String profileId, String boardId) {
         Caller caller = support.team(callerUserId, profileId);
-        support.loadBoard(profileId, boardId);
+        support.loadBoard(caller, profileId, boardId);
         Map<String, HqItem> items = itemRepository.findByProfileIdAndBoardIdOrderBySortOrderAscCreatedAtAsc(profileId, boardId)
                 .stream().collect(Collectors.toMap(HqItem::getId, Function.identity()));
         if (items.isEmpty()) {
@@ -250,8 +255,8 @@ public class HqItemServiceImpl implements HqItemService {
     @Transactional
     public HqFileUploadResponse initiateFile(String callerUserId, String profileId, String itemId,
                                              InitiateHqFileRequest request) {
-        support.teamWriting(callerUserId, profileId);
-        support.loadItem(profileId, itemId);
+        Caller caller = support.teamWriting(callerUserId, profileId);
+        support.loadItem(caller, profileId, itemId);
         if (request.sizeBytes() > MAX_FILE_BYTES) {
             throw new AppException(ErrorCode.HQ_FILE_TOO_LARGE);
         }

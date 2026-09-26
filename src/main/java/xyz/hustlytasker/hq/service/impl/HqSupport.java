@@ -8,8 +8,10 @@ import xyz.hustlytasker.hq.dto.response.HqBoardResponse;
 import xyz.hustlytasker.hq.dto.response.HqItemResponse;
 import xyz.hustlytasker.hq.entity.HqActivityKind;
 import xyz.hustlytasker.hq.entity.HqBoard;
+import xyz.hustlytasker.hq.entity.HqBoardVisibility;
 import xyz.hustlytasker.hq.entity.HqItem;
 import xyz.hustlytasker.hq.entity.HqItemActivity;
+import xyz.hustlytasker.hq.repository.HqBoardMemberRepository;
 import xyz.hustlytasker.hq.repository.HqBoardRepository;
 import xyz.hustlytasker.hq.repository.HqItemActivityRepository;
 import xyz.hustlytasker.hq.repository.HqItemRepository;
@@ -44,6 +46,7 @@ class HqSupport {
     private final ProfileAccessRepository profileAccessRepository;
     private final ProfileQuotaPort profileQuotaPort;
     private final HqBoardRepository boardRepository;
+    private final HqBoardMemberRepository boardMemberRepository;
     private final HqItemRepository itemRepository;
     private final HqItemActivityRepository activityRepository;
     private final UserRepository userRepository;
@@ -76,14 +79,57 @@ class HqSupport {
         }
     }
 
-    HqBoard loadBoard(String profileId, String boardId) {
-        return boardRepository.findByIdAndProfileId(boardId, profileId)
-                .orElseThrow(() -> new AppException(ErrorCode.HQ_BOARD_NOT_FOUND));
+    /**
+     * VX-R14 — the one answer to "may this person open this board", asked by every board and item path through
+     * {@link #loadBoard} / {@link #loadItem}. Keeping it here rather than at the call sites is the point: the
+     * repeated bug in this codebase is a rule enforced on one road and forgotten on the other.
+     *
+     * <p>A {@code MEMBERS} board is open to the people named on it, to the agency's admins (they administer every
+     * board, and the screen says so) and to whoever created it. Nothing subtracts from that list — there is no deny
+     * layer, so the answer here is the whole answer.
+     */
+    boolean canOpen(Caller caller, HqBoard board) {
+        return canOpen(caller.userId(), caller.admin(), board);
     }
 
-    HqItem loadItem(String profileId, String itemId) {
-        return itemRepository.findByIdAndProfileId(itemId, profileId)
+    /** The same question about someone who isn't the caller — a notification's recipient, say. */
+    boolean canOpen(String profileId, String userId, HqBoard board) {
+        boolean admin = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
+                .map(access -> access.getRole().isAtLeast(ProfileRole.ADMIN))
+                .orElse(false);
+        return canOpen(userId, admin, board);
+    }
+
+    private boolean canOpen(String userId, boolean admin, HqBoard board) {
+        if (board.getVisibility() != HqBoardVisibility.MEMBERS || admin || userId.equals(board.getCreatedById())) {
+            return true;
+        }
+        return boardMemberRepository.existsByBoardIdAndUserId(board.getId(), userId);
+    }
+
+    HqBoard loadBoard(Caller caller, String profileId, String boardId) {
+        HqBoard board = boardRepository.findByIdAndProfileId(boardId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.HQ_BOARD_NOT_FOUND));
+        if (!canOpen(caller, board)) {
+            throw new AppException(ErrorCode.HQ_BOARD_NO_ACCESS);
+        }
+        return board;
+    }
+
+    /** An item is only reachable through its board, so it answers to the board's rule. */
+    HqItem loadItem(Caller caller, String profileId, String itemId) {
+        HqItem item = itemRepository.findByIdAndProfileId(itemId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.HQ_ITEM_NOT_FOUND));
+        loadBoard(caller, profileId, item.getBoardId());
+        return item;
+    }
+
+    /** VX-R14 — the agency's admins and owners: they administer every board, restricted or not. */
+    List<String> agencyAdminIds(String profileId) {
+        return profileAccessRepository.findByProfileId(profileId).stream()
+                .filter(access -> access.getRole().isAtLeast(ProfileRole.ADMIN))
+                .map(ProfileAccess::getUserId)
+                .toList();
     }
 
     /** Whether {@code userId} is on this agency's team (USER and up). */

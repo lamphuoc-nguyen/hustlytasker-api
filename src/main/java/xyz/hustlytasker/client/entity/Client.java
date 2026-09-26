@@ -149,13 +149,23 @@ public class Client implements xyz.hustlytasker.common.entity.ProfileScopedEntit
     private Boolean acceptsRequests = true;
 
     /**
-     * V29 migration — the sidebar group a root client sits under; {@code null} = none. Nullable text with a
-     * CHECK constraint, so no {@code @Builder.Default}. Only write path is
-     * {@code ClientAdminService#setClientGroup}; sub-clients never carry one (see {@code ClientService#setClientGroup}).
+     * V57 — the sidebar folder this brand is filed under, or null for one at the tree's top level. Root clients
+     * only: a campaign shows under its brand, never under a heading of its own.
+     *
+     * <p>Replaces the pre-V57 {@code clientGroup} enum, whose column is still in the database as the record of
+     * what these rows were, and is deliberately not mapped here — one source of truth in the code.
      */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "\"clientGroup\"")
-    private ClientGroup clientGroup;
+    @Column(name = "\"brandFolderId\"", columnDefinition = "text")
+    private String brandFolderId;
+
+    /**
+     * V53 (VX-R08) — this brand's own rule: a client link that shows its work must carry a password. Request-time
+     * only: a link with no password set doesn't open while this is on, and an existing one can't be cleared. Only
+     * write path is {@code ClientAdminService#setRequireLinkPassword}.
+     */
+    @Builder.Default
+    @Column(name = "\"requireLinkPassword\"", nullable = false)
+    private Boolean requireLinkPassword = false;
 
     /** V43 (VX-E01) — a client's brand or the agency's own; read on the root. Written by ClientAdminService only. */
     @Builder.Default
@@ -177,6 +187,16 @@ public class Client implements xyz.hustlytasker.common.entity.ProfileScopedEntit
      * {@code ClientResponse}: {@code getClients} returns every client, and briefs can be long — the project
      * page reads it through {@code ClientService#getBrief}. Only write path is {@code ClientAdminService#setBrief}.
      */
+    /**
+     * VX-NAV-TIMELINE (V56) — the project's own period. Both null = automatic: the project is described by its
+     * tasks' deadlines instead, which is what {@code ProjectProgressResponse} reports.
+     */
+    @Column(name = "\"startDate\"")
+    private java.time.LocalDate startDate;
+
+    @Column(name = "\"endDate\"")
+    private java.time.LocalDate endDate;
+
     @Column(name = "brief", columnDefinition = "text")
     private String brief;
 

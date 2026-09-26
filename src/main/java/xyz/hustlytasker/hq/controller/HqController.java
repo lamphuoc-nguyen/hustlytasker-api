@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,6 +23,8 @@ import xyz.hustlytasker.hq.dto.request.HqStageRequest;
 import xyz.hustlytasker.hq.dto.request.MoveHqItemRequest;
 import xyz.hustlytasker.hq.dto.request.UpdateHqBoardRequest;
 import xyz.hustlytasker.hq.dto.request.UpdateHqItemRequest;
+import xyz.hustlytasker.hq.dto.request.SetHqBoardAccessRequest;
+import xyz.hustlytasker.hq.dto.response.HqBoardAccessResponse;
 import xyz.hustlytasker.hq.dto.response.HqBoardContentResponse;
 import xyz.hustlytasker.hq.dto.response.HqBoardResponse;
 import xyz.hustlytasker.hq.dto.response.HqFolderResponse;
@@ -87,6 +90,30 @@ public class HqController {
     ) {
         hqService.deleteBoard(userId, profileId, boardId);
         return ResponseEntity.ok(ApiResponse.success(null));
+    }
+
+    // ─── VX-R14: ai mở được board này
+
+    @GetMapping("/boards/{boardId}/access")
+    @Operation(summary = "VX-R14: phạm vi của board + danh sách thành viên + những người luôn mở được (admin agency, "
+            + "người tạo). Ai mở được board thì đọc được.")
+    public ResponseEntity<ApiResponse<HqBoardAccessResponse>> boardAccess(
+            @PathVariable String profileId,
+            @PathVariable String boardId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(hqService.boardAccess(userId, profileId, boardId)));
+    }
+
+    @PutMapping("/boards/{boardId}/access")
+    @Operation(summary = "VX-R14: đặt phạm vi của board; memberIds thay cả danh sách (người tạo board hoặc ADMIN+)")
+    public ResponseEntity<ApiResponse<HqBoardAccessResponse>> setBoardAccess(
+            @PathVariable String profileId,
+            @PathVariable String boardId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody SetHqBoardAccessRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(hqService.setBoardAccess(userId, profileId, boardId, request)));
     }
 
     // ─── VX-D22: cột (stage) + item của một board
