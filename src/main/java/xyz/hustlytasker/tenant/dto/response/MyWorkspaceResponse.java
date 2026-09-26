@@ -1,0 +1,33 @@
+package xyz.hustlytasker.tenant.dto.response;
+
+import lombok.Builder;
+import lombok.Data;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+
+import java.time.LocalDateTime;
+
+/** BG7 D1 — một workspace mà người gọi là thành viên, kèm vai trò CỦA NGƯỜI GỌI trong đó. */
+@Data
+@Builder
+public class MyWorkspaceResponse {
+    private String id;
+    private String name;
+    private WorkspaceRole myRole;
+    private Boolean marketplaceOpen;
+    private Integer cycleMonth;
+    private Integer cycleYear;
+    private LocalDateTime createdAt;
+
+    public static MyWorkspaceResponse of(Workspace workspace, WorkspaceRole myRole) {
+        return MyWorkspaceResponse.builder()
+                .id(workspace.getId())
+                .name(workspace.getName())
+                .myRole(myRole)
+                .marketplaceOpen(workspace.getMarketplaceOpen())
+                .cycleMonth(workspace.getCycleMonth())
+                .cycleYear(workspace.getCycleYear())
+                .createdAt(workspace.getCreatedAt())
+                .build();
+    }
+}

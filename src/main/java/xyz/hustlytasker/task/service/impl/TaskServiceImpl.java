@@ -450,6 +450,32 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional(readOnly = true)
+    public Page<TaskListItemResponse> searchTasks(String callerUserId, String workspaceId, String text, Pageable pageable) {
+        // Cùng guard của getTasks: một query WorkspaceMember vừa kiểm MEMBER+ vừa cho biết có che tiền không.
+        WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        if (!member.getRole().isAtLeast(WorkspaceRole.MEMBER)) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
+        assertStaffAccess(workspaceId);
+        boolean isAdmin = isAdmin(member.getRole());
+
+        String trimmed = text == null ? "" : text.trim();
+        if (trimmed.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        String pattern = "%" + escapeLike(trimmed.toLowerCase(java.util.Locale.ROOT)) + "%";
+        return taskRepository.searchByTitle(workspaceId, pattern, pageable)
+                .map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin));
+    }
+
+    /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
+    private static String escapeLike(String s) {
+        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public TaskResponse getTask(String callerUserId, String taskId) {
         TaskAccessGuard.TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
         // C1-mask (audit F05 2026-08-19): endpoint này chỉ đòi MEMBER của workspace, không đòi caller

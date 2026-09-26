@@ -7,6 +7,17 @@
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",
+                // BG7 D (2026-09-26): tool đọc — list_members gộp WorkspaceMemberResponse + ProfileMemberResponse.
+                "tenant::dto-response",
+                // BG7 D: tool task chỉ GỌI service (che tiền, CAS, khoá ghi ở đó); repository chỉ để McpScope đọc profileId (D-BG7-6).
+                "task::service",
+                "task::repository",
+                "task::entity",
+                "task::util",
+                // BG7 D: get_task_activity — TaskCommentActionsService (NamedInterface mới portal::service).
+                "portal::service",
+                // BG7 D: get_my_performance / get_leaderboard (NamedInterface mới analytics::service).
+                "analytics::service",
                 "auth::service",
                 "auth::security",
                 "user::entity",

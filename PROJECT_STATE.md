@@ -7793,3 +7793,22 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   - migration `V52__mcp_access_token.sql` ⇒ **`V58__mcp_access_token.sql`** (DB dev đã chạy V52 cũ phải dựng lại hoặc sửa `flyway_schema_history`);
   - `MCP_TOKEN_NOT_FOUND` 1402 ⇒ **1416** · `MCP_TOKEN_LIMIT_REACHED` 1403 ⇒ **1417** · `MCP_TOKEN_EXPIRY_INVALID` 1404 ⇒ **1418** (test `mcp/*` sửa theo).
 * **Số sau merge:** migration kế **V59** · ErrorCode kế **1419** · `@Scheduled` 18 · OPEN_ITEMS kế **N64**.
+
+## BG7 · Giai đoạn D 2026-09-26 — 11 tool đọc + rào profile (chưa commit)
+
+* **Q-BG7-2 ✅ (2026-09-26, chủ dự án chọn đủ 4 đề xuất):** danh sách tool đúng bảng D2 + E1 — giữ 3 tool bulk (trần 50), `set_marketplace_open`
+  (destructiveHint), 3 tool phân tích; `add_comment` chỉ INTERNAL; bỏ `createTaskBatch` (gate VELOX) và `get_status_history` (N62).
+* **Rào profile `mcp.server.McpScope`** (D-BG7-6, BG7-F1): mọi `workspaceId`/`taskId` của tool phải thuộc profile của token, tra qua `Workspace.profileId`.
+  Sai ⇒ đúng mã như không có quyền (`WORKSPACE_ACCESS_DENIED` / `TASK_NOT_FOUND`), không lộ id có tồn tại ở profile khác.
+* **Tool đọc (12 kể cả `whoami`):** `list_my_workspaces` · `list_tasks` (`assignee` = `me`/`UNASSIGNED`/id, status, client, kinds) · `search_tasks`
+  (chỉ title) · `get_task` · `get_task_activity` · `list_members` (không email) · `list_marketplace_tasks` · `list_task_statuses` (13 status + ai được đặt gì)
+  · `get_my_performance` · `get_leaderboard` · `get_production_analytics`. Chỉ gọi service ⇒ che tiền, quyền, gate `ANALYTICS`, khoá LOCKED như app.
+* **`McpArgs`:** JSON Schema + phân trang trần 50, sort chỉ `createdAt/updatedAt/deadline/title`; SDK kiểm schema ⇒ tham số sai là tool error `isError=true`.
+* **Service mới:** `WorkspaceService.listMyWorkspaces` (+ `MyWorkspaceResponse`), `TaskService.searchTasks` + `TaskRepository.searchByTitle`
+  (`LIKE … ESCAPE '\'`, `%`/`_` là chữ thường). `@NamedInterface("service")` mới cho `analytics.service` và `portal.service`.
+* **Test:** `mcp/McpReadToolsIntegrationTest` 16 ca — đỏ 16/16 trên main cũ → xanh → **phá thử 12/12**. Selected (`mcp` · `tenant` · `task` · `analytics`
+  + `BillingGateRuleByPathIntegrationTest` · `ModulithTest` · `SchemaEntityAlignmentTest`): **76 lớp · 630 test · 0 fail · 0 skip**, 25 phút.
+  `detect_changes --scope all`: 6 file · 16 symbol · 0 luồng · low (diff chỉ thêm dòng).
+* Không migration, ErrorCode, cron hay dependency mới.
+* **Kế tiếp:** BG7 Giai đoạn E (tool ghi + kiểm phạm vi token + `isMcpWriteAllowed` + audit `via=mcp`) — không còn câu hỏi trước E.
+  Số: migration kế **V59** · ErrorCode kế **1419** (E dự kiến 1419–1421) · `@Scheduled` 18 · OPEN_ITEMS kế **N64**.

@@ -2,6 +2,7 @@ package xyz.hustlytasker.tenant.service;
 
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
+import xyz.hustlytasker.tenant.dto.response.MyWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
@@ -14,6 +15,13 @@ public interface WorkspaceService {
     LandingResponse getLanding(String userId, String profileId);
 
     List<WorkspaceMemberResponse> getMembers(String userId, String workspaceId);
+
+    /**
+     * BG7 D1 — mọi workspace ACTIVE trong {@code profileId} mà {@code userId} là thành viên, kèm vai trò của họ, mới nhất trước.
+     * Khác {@code ProfileService.getProfileWorkspaces} (mọi workspace của profile) và {@link #getLanding} (chỉ một). Cần
+     * ProfileAccess từ USER trở lên, profile ACTIVE, không LOCKED.
+     */
+    List<MyWorkspaceResponse> listMyWorkspaces(String userId, String profileId);
 
     void deleteWorkspace(String userId, String workspaceId);
 

@@ -37,6 +37,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                              @Param("assigneeId") String assigneeId,
                                              Pageable pageable);
 
+    // BG7 D1 (search_tasks của MCP): chỉ tìm theo title, cùng luật "bỏ task lưu trữ" của danh sách trên. {@code pattern} do service
+    // dựng sẵn (đã hạ chữ thường, đã escape {@code \ % _}) — {@code ESCAPE '\'} ở đây là nửa còn lại của hợp đồng đó.
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND lower(t.title) LIKE :pattern ESCAPE '\\'")
+    Page<Task> searchByTitle(@Param("workspaceId") String workspaceId, @Param("pattern") String pattern, Pageable pageable);
+
     /** VX-E10 — every live task of a project (a brand plus its campaigns), for its progress figure. */
     List<Task> findByWorkspaceIdAndIsArchivedFalseAndClientIdIn(String workspaceId, Collection<Integer> clientIds);
 

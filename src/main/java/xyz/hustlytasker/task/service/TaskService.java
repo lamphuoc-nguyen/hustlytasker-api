@@ -44,6 +44,12 @@ public interface TaskService {
     Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
                                         Integer clientId, TaskListFilter filter, Pageable pageable);
 
+    /**
+     * BG7 D1 — tìm task trong workspace theo title (chứa {@code text}, không phân biệt hoa thường; {@code %} và {@code _} là chữ
+     * thường, không phải wildcard). Cùng guard + che tiền như {@link #getTasks}; bỏ task lưu trữ. {@code text} trống ⇒ trang rỗng.
+     */
+    Page<TaskListItemResponse> searchTasks(String callerUserId, String workspaceId, String text, Pageable pageable);
+
     TaskResponse getTask(String callerUserId, String taskId);
 
     // A4: version của client là bắt buộc cho cả 2 đường — CAS mà so version vừa đọc trong cùng

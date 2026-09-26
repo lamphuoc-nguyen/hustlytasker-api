@@ -14,6 +14,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
+import xyz.hustlytasker.tenant.dto.response.MyWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
@@ -116,6 +117,24 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         return workspaceMemberRepository.findByWorkspaceId(workspaceId).stream()
                 .map(WorkspaceMemberResponse::fromEntity)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<MyWorkspaceResponse> listMyWorkspaces(String userId, String profileId) {
+        // BG7 D1: quyền profile + profile ACTIVE + không LOCKED, một chỗ (đọc nhân viên, không nằm trong allowlist LOCKED).
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.USER);
+
+        java.util.Map<String, WorkspaceRole> roleByWorkspace = new java.util.HashMap<>();
+        workspaceMemberRepository.findByUserIdInProfileWithWorkspaceStatus(userId, profileId, WorkspaceStatus.ACTIVE)
+                .forEach(member -> roleByWorkspace.put(member.getWorkspaceId(), member.getRole()));
+        if (roleByWorkspace.isEmpty()) {
+            return List.of();
+        }
+        return workspaceRepository.findAllById(roleByWorkspace.keySet()).stream()
+                .sorted(Comparator.comparing(Workspace::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
+                .map(workspace -> MyWorkspaceResponse.of(workspace, roleByWorkspace.get(workspace.getId())))
                 .toList();
     }
 
