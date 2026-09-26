@@ -205,6 +205,49 @@ class ReviewTaskActionsIntegrationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A5, taskRepository.findById(s.task().getId()).orElseThrow().getStatus());
     }
 
+    /**
+     * VX-R01 — the client link is the client's access, so it follows the same permissions as Approve & send: an editor
+     * stopped at internal review can't mint it (or a staff link holding the same cut), and can once the work has been
+     * sent. Otherwise "Editors stop at internal review" would only stop the button, not the editor.
+     */
+    @Test
+    void theClientLinkFollowsTheSameSendPermissionsAsApproveAndSend() throws Exception {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A2);
+        String clientLink = "/api/v1/review/assets/" + s.asset().getId() + "/share";
+        String staffLinks = "/api/v1/review/shares";
+        String staffBody = "{\"workspaceId\":\"" + s.workspace().getId() + "\",\"assetIds\":[\"" + s.asset().getId() + "\"]}";
+        String settings = "/api/v1/workspaces/" + s.workspace().getId() + "/settings";
+
+        // Default (admin-only sending): the assigned editor gets neither link; the admin gets both.
+        mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1402));
+        mockMvc.perform(post(staffLinks).with(csrf()).header("Authorization", bearerFor(s.editor()))
+                        .contentType("application/json").content(staffBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1402));
+        mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.admin())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url").isNotEmpty());
+
+        // Extended editor permissions: the editor may send this round, so the link is theirs too.
+        mockMvc.perform(patch(settings).with(csrf()).header("Authorization", bearerFor(s.admin()))
+                        .contentType("application/json").content("{\"extendedEditorPermissions\":true}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk());
+
+        // Off again, but the work has been with the client: the link is already out there, so it stays readable.
+        mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/approve-send")
+                        .with(csrf()).header("Authorization", bearerFor(s.admin())))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch(settings).with(csrf()).header("Authorization", bearerFor(s.admin()))
+                        .contentType("application/json").content("{\"extendedEditorPermissions\":false}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk());
+    }
+
     // ================================================================================ C1 feedback-done
 
     @Test
@@ -605,6 +648,27 @@ class ReviewTaskActionsIntegrationTest {
         assertEquals(TaskStatusCatalog.COMPLETED, entries.get(0).path("meta").path("toStatus").asString());
         assertEquals(ReviewActivityTypes.TASK_COMPLETED_FROM_ASSET, entries.get(1).path("type").asString());
         assertEquals(s.admin().getId(), entries.get(1).path("actorUserId").asString());
+    }
+
+    /**
+     * VX-R12 — the history is what the review page's History tab reads, so the send has to be in it: without that line
+     * the list would show the client's verdict with no sign of when the cut reached them.
+     */
+    @Test
+    void statusHistoryIncludesTheMomentTheCutWentToTheClient() throws Exception {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A2);
+        mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/approve-send")
+                        .with(csrf()).header("Authorization", bearerFor(s.admin())))
+                .andExpect(status().isOk());
+
+        MvcResult result = mockMvc.perform(get("/api/v1/review/assets/" + s.asset().getId() + "/status-history")
+                        .header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode entries = dataOf(result);
+        assertEquals(1, entries.size());
+        assertEquals(ReviewActivityTypes.TASK_SENT_TO_CLIENT, entries.get(0).path("type").asString());
+        assertEquals(s.admin().getId(), entries.get(0).path("actorUserId").asString());
     }
 
     // ================================================================================ fixtures

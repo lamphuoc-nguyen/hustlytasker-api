@@ -318,6 +318,25 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
                                               @Param("taskId") String taskId,
                                               Limit limit);
 
+    /**
+     * VX-OUTPUTS-001 — the same rule as {@link #findLatestLiveForTask}, narrowed to ONE of the task's outputs: a task
+     * can carry several separate deliverables (a main video and its opening clips), and opening one of them must not
+     * land on whichever was uploaded last across all of them. The taskId stays in the query so an assetId from another
+     * task can't be read through a task the caller does have.
+     */
+    @Query("""
+            SELECT v FROM ReviewVersion v
+            WHERE v.workspaceId = :workspaceId AND v.deletedAt IS NULL AND v.assetId = :assetId
+              AND EXISTS (SELECT 1 FROM ReviewAsset a
+                          WHERE a.id = :assetId AND a.workspaceId = :workspaceId
+                            AND a.taskId = :taskId AND a.deletedAt IS NULL)
+            ORDER BY v.createdAt DESC, v.id DESC
+            """)
+    List<ReviewVersion> findLatestLiveForTaskAsset(@Param("workspaceId") String workspaceId,
+                                                   @Param("taskId") String taskId,
+                                                   @Param("assetId") String assetId,
+                                                   Limit limit);
+
     /** Janitor F2 (edge7): version kẹt ở UPLOADED quá lâu vì không ai gọi được driveCompletion. */
     @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
     List<ReviewVersion> findByPipelineStatusAndUpdatedAtBefore(ReviewPipelineStatus status, LocalDateTime before);

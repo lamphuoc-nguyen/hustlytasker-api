@@ -318,8 +318,8 @@ class McpEndpointIntegrationTest {
         Fixture f = fixture("c_berr", McpTokenScope.READ);
         mcp(f.token, call("test_business_error")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.isError").value(true))
-                .andExpect(jsonPath("$.result.structuredContent.code").value(1402))
-                .andExpect(jsonPath("$.result.content[0].text").value(org.hamcrest.Matchers.startsWith("[1402]")));
+                .andExpect(jsonPath("$.result.structuredContent.code").value(1416))
+                .andExpect(jsonPath("$.result.content[0].text").value(org.hamcrest.Matchers.startsWith("[1416]")));
     }
 
     @Test

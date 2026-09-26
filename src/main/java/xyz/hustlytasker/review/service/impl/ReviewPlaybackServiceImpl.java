@@ -17,6 +17,7 @@ import xyz.hustlytasker.review.entity.ShareLink;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.service.GuestShareGateService;
 import xyz.hustlytasker.review.service.ReviewPlaybackService;
+import xyz.hustlytasker.review.util.ClientDownloadRule;
 import xyz.hustlytasker.review.util.GuestShareVersionResolver;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.storage.ReviewMediaTypes;
@@ -32,6 +33,7 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
     private final MuxPlaybackTokenIssuer tokenIssuer;
     private final GuestShareGateService guestShareGateService;
     private final GuestShareVersionResolver guestShareVersionResolver;
+    private final ClientDownloadRule clientDownloadRule;
     private final R2Storage r2Storage;
     private final java.time.Clock clock;
     private final ReviewImagePreviewGenerator previewGenerator;
@@ -127,17 +129,11 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
     public SignedUrlResponse issueGuestViewUrl(String slug, String unlockToken, String versionId) {
         ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
         ReviewVersion version = guestShareVersionResolver.resolve(share, versionId).version();
-        boolean original = guestMayDownload(share, version);
+        boolean original = clientDownloadRule.forGuestVersion(share, version) == ClientDownloadRule.Outcome.ALLOWED;
         SignedUrlResponse response = original ? signedImageUrl(version) : signedPreviewUrl(version);
         AUDIT_LOG.info("event=REVIEW_GUEST_VIEW_URL shareLinkId={} workspaceId={} versionId={} original={}",
                 share.getId(), version.getWorkspaceId(), versionId, original);
         return response;
-    }
-
-    /** D-AF-10 — đúng cặp cờ {@link #issueGuestDownloadUrl} kiểm: xem bản gốc là tải bản gốc. */
-    private static boolean guestMayDownload(ShareLink share, ReviewVersion version) {
-        return share.isAllowDownload()
-                && (!share.isDownloadOnlyWhenApproved() || version.getReviewState() == ReviewState.APPROVED);
     }
 
     private SignedUrlResponse signedPreviewUrl(ReviewVersion version) {
@@ -170,14 +166,13 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
     @Transactional(readOnly = true)
     public SignedUrlResponse issueGuestDownloadUrl(String slug, String unlockToken, String versionId) {
         ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
-        // Cờ link kiểm TRƯỚC resolver: "link này không cho tải" không phụ thuộc bản nào, và trả lời nó trước không lộ gì.
-        if (!share.isAllowDownload()) {
+        // VX-R02: a staff link's own flag still answers before the resolver ("this link doesn't allow downloads" tells
+        // the client nothing about which versions exist); a task's client link is decided by the agency's policy below.
+        if (share.getTaskId() == null && !share.isAllowDownload()) {
             throw new AppException(ErrorCode.GUEST_DOWNLOAD_DISABLED);
         }
         ReviewVersion version = guestShareVersionResolver.resolve(share, versionId).version();
-        if (share.isDownloadOnlyWhenApproved() && version.getReviewState() != ReviewState.APPROVED) {
-            throw new AppException(ErrorCode.GUEST_DOWNLOAD_NOT_APPROVED);
-        }
+        clientDownloadRule.require(clientDownloadRule.forGuestVersion(share, version));
         if (version.getPipelineStatus() != ReviewPipelineStatus.READY || version.getR2Key() == null) {
             throw new AppException(ErrorCode.REVIEW_VERSION_NOT_READY);
         }

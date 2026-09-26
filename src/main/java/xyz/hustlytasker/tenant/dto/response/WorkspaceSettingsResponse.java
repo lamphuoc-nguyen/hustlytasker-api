@@ -1,5 +1,6 @@
 package xyz.hustlytasker.tenant.dto.response;
 
+import xyz.hustlytasker.tenant.entity.ClientDownloadPolicy;
 import xyz.hustlytasker.tenant.entity.WorkspaceSettings;
 
 import java.time.LocalDateTime;
@@ -12,12 +13,13 @@ public record WorkspaceSettingsResponse(
         boolean advanceParentOnOutputsApproved,
         boolean reopenAfterClientFeedback,
         boolean autoSubmitRevisedVersions,
+        ClientDownloadPolicy clientDownloadPolicy,
         String updatedById,
         LocalDateTime updatedAt
 ) {
     public static WorkspaceSettingsResponse from(WorkspaceSettings s) {
         return new WorkspaceSettingsResponse(s.getWorkspaceId(), s.isExtendedEditorPermissions(),
                 s.isSupervisorReviewEveryRound(), s.isAdvanceParentOnOutputsApproved(), s.isReopenAfterClientFeedback(),
-                s.isAutoSubmitRevisedVersions(), s.getUpdatedById(), s.getUpdatedAt());
+                s.isAutoSubmitRevisedVersions(), s.getClientDownloadPolicy(), s.getUpdatedById(), s.getUpdatedAt());
     }
 }

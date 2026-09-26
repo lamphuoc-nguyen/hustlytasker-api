@@ -17,7 +17,7 @@ import lombok.Setter;
 import java.time.LocalDateTime;
 
 /**
- * Token cá nhân cho máy chủ MCP ({@code V52__mcp_access_token.sql}). Chỉ lưu hash; plaintext trả đúng một lần lúc tạo.
+ * Token cá nhân cho máy chủ MCP ({@code V58__mcp_access_token.sql}). Chỉ lưu hash; plaintext trả đúng một lần lúc tạo.
  *
  * <p>Còn hiệu lực = {@code revokedAt IS NULL} và {@code expiresAt > now}. Ngoài ra lúc dùng (Giai đoạn C) còn phải khớp
  * {@code User.sessionVersion}, user không bị khoá, còn {@code ProfileAccess} — những điều kiện đó kiểm ở filter, không

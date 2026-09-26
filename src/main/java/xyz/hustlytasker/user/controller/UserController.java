@@ -14,7 +14,10 @@ import xyz.hustlytasker.user.dto.response.DashboardLayoutResponse;
 import xyz.hustlytasker.user.dto.response.UserPublicResponse;
 import xyz.hustlytasker.user.dto.response.UserResponse;
 import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.dto.request.SaveUserPreferencesRequest;
+import xyz.hustlytasker.user.dto.response.UserPreferencesResponse;
 import xyz.hustlytasker.user.service.DashboardLayoutService;
+import xyz.hustlytasker.user.service.UserPreferencesService;
 import xyz.hustlytasker.user.service.UserService;
 
 @RestController
@@ -25,6 +28,7 @@ public class UserController {
 
     private final UserService userService;
     private final DashboardLayoutService dashboardLayoutService;
+    private final UserPreferencesService userPreferencesService;
 
     @GetMapping("/me")
     @Operation(summary = "Lấy thông tin đầy đủ của chính user đang đăng nhập")
@@ -108,6 +112,21 @@ public class UserController {
     ) {
         User updated = userService.updatePaymentQr(user.getId(), impersonatorId, file, bankName, accountNum);
         return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
+    }
+
+    @GetMapping("/me/preferences")
+    @Operation(summary = "VX-R02 — tuỳ chọn giao diện của chính mình (chưa lưu thì defaultProjectView = null)")
+    public ResponseEntity<ApiResponse<UserPreferencesResponse>> getMyPreferences(
+            @AuthenticationPrincipal(expression = "user") User user) {
+        return ResponseEntity.ok(ApiResponse.success(userPreferencesService.getMyPreferences(user.getId())));
+    }
+
+    @PutMapping("/me/preferences")
+    @Operation(summary = "VX-R02 — lưu tuỳ chọn giao diện của chính mình; null = quay về mặc định của trang")
+    public ResponseEntity<ApiResponse<UserPreferencesResponse>> saveMyPreferences(
+            @AuthenticationPrincipal(expression = "user") User user,
+            @Valid @RequestBody SaveUserPreferencesRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(userPreferencesService.saveMyPreferences(user.getId(), request)));
     }
 
     @GetMapping("/me/dashboard-layout")

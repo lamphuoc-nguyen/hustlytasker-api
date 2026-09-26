@@ -195,6 +195,17 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"clientFeedback\"", columnDefinition = "text")
     private String clientFeedback;
 
+    /** VX-R02 (V52) — under the MANUAL download policy, the team opened downloads of this task for the client. */
+    @Builder.Default
+    @Column(name = "\"clientDownloadGranted\"", nullable = false)
+    private boolean clientDownloadGranted = false;
+
+    @Column(name = "\"clientDownloadGrantedAt\"")
+    private LocalDateTime clientDownloadGrantedAt;
+
+    @Column(name = "\"clientDownloadGrantedById\"", columnDefinition = "text")
+    private String clientDownloadGrantedById;
+
     @Column(name = "\"clientReview\"", columnDefinition = "text")
     private String clientReview;
 

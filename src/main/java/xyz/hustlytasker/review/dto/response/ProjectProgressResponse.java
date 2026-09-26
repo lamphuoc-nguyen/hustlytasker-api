@@ -1,5 +1,6 @@
 package xyz.hustlytasker.review.dto.response;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -19,6 +20,13 @@ public record ProjectProgressResponse(
         double doneUnits,
         int taskCount,
         int completedTasks,
+        /**
+         * VX-NAV-PROJECT-CREATE — the automatic period: the earliest and latest deadline among the project's live
+         * tasks, or null when none of them has one. This is what a project without its own dates is described by,
+         * and the tasks are already loaded here to count progress, so it costs nothing to answer.
+         */
+        LocalDate firstDeadline,
+        LocalDate lastDeadline,
         List<ParentProgress> parents
 ) {
     /** A parent that is part-way: which one, and how many of its outputs the client approved. */

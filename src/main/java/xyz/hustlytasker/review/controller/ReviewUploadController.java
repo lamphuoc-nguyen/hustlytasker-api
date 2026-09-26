@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.review.dto.request.CompleteUploadRequest;
@@ -120,11 +121,14 @@ public class ReviewUploadController {
 
     @GetMapping("/api/v1/tasks/{taskId}/review-asset")
     @Operation(summary = "Asset review hiện tại của một task, nếu có — xem javadoc TaskReviewAssetResponse. "
-            + "data=null nghĩa là task chưa có video nào được nộp (yêu cầu MEMBER+ của Workspace tương ứng)")
+            + "data=null nghĩa là task chưa có video nào được nộp (yêu cầu MEMBER+ của Workspace tương ứng). "
+            + "VX-OUTPUTS-001: assetId (tùy chọn) mở đúng MỘT output của task thay vì bản nộp sau cùng của cả task")
     public ResponseEntity<ApiResponse<TaskReviewAssetResponse>> getReviewAssetForTask(
             @AuthenticationPrincipal(expression = "id") String userId,
-            @PathVariable String taskId
+            @PathVariable String taskId,
+            @RequestParam(required = false) String assetId
     ) {
-        return ResponseEntity.ok(ApiResponse.success(reviewUploadService.getReviewAssetForTask(userId, taskId)));
+        return ResponseEntity.ok(
+                ApiResponse.success(reviewUploadService.getReviewAssetForTask(userId, taskId, assetId)));
     }
 }

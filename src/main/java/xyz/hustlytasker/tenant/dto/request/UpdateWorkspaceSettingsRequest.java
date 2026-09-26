@@ -5,6 +5,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import xyz.hustlytasker.tenant.entity.ClientDownloadPolicy;
 
 /** PATCH semantics: a null field keeps its current value. */
 @Getter
@@ -24,4 +25,7 @@ public class UpdateWorkspaceSettingsRequest {
     private Boolean reopenAfterClientFeedback;
 
     private Boolean autoSubmitRevisedVersions;
+
+    /** VX-R02 — ALWAYS | AFTER_APPROVAL | MANUAL. */
+    private ClientDownloadPolicy clientDownloadPolicy;
 }

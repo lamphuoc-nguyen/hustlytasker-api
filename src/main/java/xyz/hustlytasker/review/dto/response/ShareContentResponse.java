@@ -44,7 +44,13 @@ import java.util.List;
 public class ShareContentResponse {
 
     private boolean allowComments;
+    /** Whether a download can happen on this link at all right now (VX-R02: the agency's policy, for a task's link). */
     private boolean allowDownload;
+    /**
+     * VX-R02 — why, in the client's words: {@code ALWAYS} (anything they can see), {@code AFTER_APPROVAL} (once they
+     * approve that version), {@code GRANTED} (the team opened this task), {@code OFF} (no downloads here).
+     */
+    private String downloadRule;
     private boolean showAllVersions;
 
     private List<Asset> assets;

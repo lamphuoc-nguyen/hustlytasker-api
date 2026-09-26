@@ -152,8 +152,8 @@ class McpTokenIntegrationTest {
         assertExpiryDays(create(u, p, "thirty", "READ", 30), 30);
         assertExpiryDays(create(u, p, "year", "READ", 365), 365);
 
-        create(u, p, "week", "READ", 7).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1404));
-        create(u, p, "forever", "READ", 0).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1404));
+        create(u, p, "week", "READ", 7).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1418));
+        create(u, p, "forever", "READ", 0).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1418));
         assertEquals(3, tokenRepository.findByUserIdAndProfileIdOrderByCreatedAtDesc(u.getId(), p.getId()).size());
     }
 
@@ -180,7 +180,7 @@ class McpTokenIntegrationTest {
         for (int i = 1; i <= 5; i++) {
             create(u, p, "t" + i, "READ", null).andExpect(status().isOk());
         }
-        create(u, p, "t6", "READ", null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1403));
+        create(u, p, "t6", "READ", null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1417));
     }
 
     @Test
@@ -208,7 +208,7 @@ class McpTokenIntegrationTest {
                 statuses.add(f.get());
             }
             assertEquals(1, statuses.stream().filter(s -> s == 200).count(), "đúng một lượt lọt: " + statuses);
-            assertEquals(1, statuses.stream().filter(s -> s == 409).count(), "lượt còn lại 1403: " + statuses);
+            assertEquals(1, statuses.stream().filter(s -> s == 409).count(), "lượt còn lại 1417: " + statuses);
         } finally {
             pool.shutdownNow();
         }
@@ -270,7 +270,7 @@ class McpTokenIntegrationTest {
         User bob = member(p, "b6_revoke_bob", ProfileRole.USER);
         String bobs = JsonPath.read(create(bob, p, "bob", "READ", null).andReturn().getResponse().getContentAsString(), "$.data.meta.id");
 
-        revokeMine(alice, p, bobs).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1402));
+        revokeMine(alice, p, bobs).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1416));
         mockMvc.perform(delete(base(p) + "/all/" + bobs).with(csrf()).header("Authorization", bearer(alice)))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1102));
         assertNull(tokenRepository.findById(bobs).orElseThrow().getRevokedAt());
@@ -309,7 +309,7 @@ class McpTokenIntegrationTest {
         String inA = JsonPath.read(create(u, a, "in A", "READ", null).andReturn().getResponse().getContentAsString(), "$.data.meta.id");
 
         listMine(u, b).andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(0));
-        revokeMine(u, b, inA).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1402));
+        revokeMine(u, b, inA).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1416));
         assertNull(tokenRepository.findById(inA).orElseThrow().getRevokedAt());
     }
 

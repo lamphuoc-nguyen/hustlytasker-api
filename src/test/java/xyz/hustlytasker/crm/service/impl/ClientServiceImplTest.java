@@ -81,7 +81,11 @@ class ClientServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new ClientServiceImpl(workspaceRepository, workspaceAccessService, clientRepository,
-                clientAdminService, projectRepository, auditLogService, FIXED_CLOCK,
+                clientAdminService,
+                // V57 — brand folders; this class tests none of them, so both are plain no-op mocks.
+                org.mockito.Mockito.mock(xyz.hustlytasker.client.repository.BrandFolderRepository.class),
+                org.mockito.Mockito.mock(xyz.hustlytasker.client.service.BrandFolderAdminService.class),
+                projectRepository, auditLogService, FIXED_CLOCK,
                 // F17 E: gate gói — mock no-op (trước enforcement-start mọi gate cho qua, test này không kiểm gói)
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                 // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest

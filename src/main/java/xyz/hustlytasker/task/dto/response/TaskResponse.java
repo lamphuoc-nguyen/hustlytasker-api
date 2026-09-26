@@ -55,6 +55,8 @@ public class TaskResponse {
     private String clientFeedback;
     private String clientReview;
     private LocalDateTime clientReviewedAt;
+    /** VX-R02 — the team opened client downloads for this task (only decides anything under the MANUAL policy). */
+    private boolean clientDownloadGranted;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -96,6 +98,7 @@ public class TaskResponse {
                 .assignedById(task.getAssignedById())
                 .clientFeedback(task.getClientFeedback())
                 .clientReview(task.getClientReview())
+                .clientDownloadGranted(task.isClientDownloadGranted())
                 .clientReviewedAt(task.getClientReviewedAt())
                 .createdAt(task.getCreatedAt())
                 .updatedAt(task.getUpdatedAt())

@@ -834,12 +834,16 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      */
     @Override
     @Transactional(readOnly = true)
-    public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId) {
+    public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId, String assetId) {
         var context = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
 
         // Version tạo gần nhất trên mọi asset của task, không theo asset mới nhất — lý do ở javadoc findLatestLiveForTask.
-        Optional<ReviewVersion> latest = versionRepository
-                .findLatestLiveForTask(context.task().getWorkspaceId(), taskId, Limit.of(1))
+        // VX-OUTPUTS-001: assetId (tùy chọn) thu phạm vi về ĐÚNG một output của task — mở "Opening clip A" phải ra chính nó,
+        // không phải bản upload sau cùng của cả task. assetId thuộc task khác ⇒ không khớp ⇒ null, như task chưa nộp gì.
+        Optional<ReviewVersion> latest = (assetId == null || assetId.isBlank()
+                ? versionRepository.findLatestLiveForTask(context.task().getWorkspaceId(), taskId, Limit.of(1))
+                : versionRepository.findLatestLiveForTaskAsset(
+                        context.task().getWorkspaceId(), taskId, assetId, Limit.of(1)))
                 .stream().findFirst();
         if (latest.isEmpty()) {
             return null;

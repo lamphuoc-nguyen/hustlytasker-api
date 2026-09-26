@@ -158,6 +158,7 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
                 .accessCount(v.accessCount())
                 .role(ShareLinkAccessRequest.PortalLinkRole.of(v.canComment(), v.canApprove()).name())
                 .guestEmail(v.guestEmail())
+                .hasPassword(v.hasPassword())
                 .build();
     }
 }

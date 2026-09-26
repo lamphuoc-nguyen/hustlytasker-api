@@ -16,8 +16,10 @@ import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.ReorderClientsRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientRequireLinkPasswordRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
-import xyz.hustlytasker.crm.dto.request.SetClientGroupRequest;
+import xyz.hustlytasker.crm.dto.request.BrandFolderRequest;
+import xyz.hustlytasker.crm.dto.request.SetBrandFolderRequest;
 import xyz.hustlytasker.crm.dto.response.ClientBriefResponse;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
@@ -195,20 +197,107 @@ public class ClientController {
                 clientService.setAcceptsRequests(userId, workspaceId, clientId, request)));
     }
 
-    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/group")
-    @Operation(summary = "Xếp một client gốc vào nhóm sidebar (RETAINER/ONE_OFF), hoặc bỏ nhóm với group = null")
-    public ResponseEntity<ApiResponse<ClientResponse>> setClientGroup(
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/require-link-password")
+    @Operation(summary = "VX-R08 — bật/tắt luật 'link của brand này phải có mật khẩu' (ADMIN của profile)")
+    public ResponseEntity<ApiResponse<ClientResponse>> setRequireLinkPassword(
             @PathVariable String workspaceId,
             @PathVariable Integer clientId,
             @AuthenticationPrincipal(expression = "id") String userId,
-            @RequestBody SetClientGroupRequest request
+            @Valid @RequestBody SetClientRequireLinkPasswordRequest request
+    ) {
+        // Single-field edit, shares rename's limiter — same precedent as accepts-requests.
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.setRequireLinkPassword(userId, workspaceId, clientId, request)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/timeline")
+    @Operation(summary = "VX-NAV-TIMELINE: đặt khoảng ngày riêng của project (cả hai null = tự động theo deadline task)")
+    public ResponseEntity<ApiResponse<ClientResponse>> setClientTimeline(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestBody xyz.hustlytasker.crm.dto.request.SetClientTimelineRequest request
+    ) {
+        // Single-field edit, shares rename's limiter — same precedent as setClientGroup.
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.setClientTimeline(userId, workspaceId, clientId, request)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/brand-folder")
+    @Operation(summary = "V57: xếp một brand vào folder sidebar, hoặc đưa về cấp gốc với brandFolderId = null")
+    public ResponseEntity<ApiResponse<ClientResponse>> setBrandFolder(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestBody SetBrandFolderRequest request
     ) {
         // Single-field edit, shares rename's limiter — same precedent as setAcceptsRequests.
         if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
         return ResponseEntity.ok(ApiResponse.success(
-                clientService.setClientGroup(userId, workspaceId, clientId, request)));
+                clientService.setBrandFolder(userId, workspaceId, clientId, request)));
+    }
+
+    // ── Brand folders (V57) ───────────────────────────────────────────────────────
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/crm/brand-folders")
+    @Operation(summary = "V57: các folder brand của agency, theo thứ tự hiển thị trên cây")
+    public ResponseEntity<ApiResponse<java.util.List<xyz.hustlytasker.crm.dto.response.BrandFolderResponse>>>
+            getBrandFolders(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.getBrandFolders(userId, workspaceId)));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/crm/brand-folders")
+    @Operation(summary = "V57: tạo folder brand (tên duy nhất trong agency, tối đa 50 folder)")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.crm.dto.response.BrandFolderResponse>> createBrandFolder(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody BrandFolderRequest request
+    ) {
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.createBrandFolder(userId, workspaceId, request)));
+    }
+
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/brand-folders/{folderId}")
+    @Operation(summary = "V57: đổi tên folder brand")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.crm.dto.response.BrandFolderResponse>> renameBrandFolder(
+            @PathVariable String workspaceId,
+            @PathVariable String folderId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody BrandFolderRequest request
+    ) {
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.renameBrandFolder(userId, workspaceId, folderId, request)));
+    }
+
+    @DeleteMapping("/api/v1/workspaces/{workspaceId}/crm/brand-folders/{folderId}")
+    @Operation(summary = "V57: xoa folder brand - chi cai tieu de; brand ben trong quay ve cap goc")
+    public ResponseEntity<ApiResponse<Void>> deleteBrandFolder(
+            @PathVariable String workspaceId,
+            @PathVariable String folderId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        clientService.deleteBrandFolder(userId, workspaceId, folderId);
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 
     @PostMapping(value = "/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/logo",

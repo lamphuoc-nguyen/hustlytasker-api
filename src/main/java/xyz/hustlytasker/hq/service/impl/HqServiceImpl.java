@@ -26,10 +26,15 @@ import xyz.hustlytasker.hq.entity.HqActivityKind;
 import xyz.hustlytasker.hq.entity.HqField;
 import xyz.hustlytasker.hq.entity.HqItem;
 import xyz.hustlytasker.hq.entity.HqStage;
+import xyz.hustlytasker.hq.entity.HqBoardMember;
+import xyz.hustlytasker.hq.entity.HqBoardVisibility;
+import xyz.hustlytasker.hq.repository.HqBoardMemberRepository;
 import xyz.hustlytasker.hq.repository.HqBoardRepository;
 import xyz.hustlytasker.hq.repository.HqFolderRepository;
 import xyz.hustlytasker.hq.repository.HqItemRepository;
 import xyz.hustlytasker.hq.repository.HqStageRepository;
+import xyz.hustlytasker.hq.dto.request.SetHqBoardAccessRequest;
+import xyz.hustlytasker.hq.dto.response.HqBoardAccessResponse;
 import xyz.hustlytasker.hq.service.HqService;
 import xyz.hustlytasker.hq.service.impl.HqSupport.Caller;
 import xyz.hustlytasker.user.entity.User;
@@ -40,9 +45,11 @@ import static xyz.hustlytasker.hq.service.impl.HqSupport.requireEditor;
 import static xyz.hustlytasker.hq.service.impl.HqSupport.toItem;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -64,6 +71,7 @@ public class HqServiceImpl implements HqService {
 
     private final HqSupport support;
     private final HqBoardRepository boardRepository;
+    private final HqBoardMemberRepository boardMemberRepository;
     private final HqFolderRepository folderRepository;
     private final HqStageRepository stageRepository;
     private final HqItemRepository itemRepository;
@@ -72,7 +80,17 @@ public class HqServiceImpl implements HqService {
     @Transactional(readOnly = true)
     public HqOverviewResponse overview(String callerUserId, String profileId) {
         Caller caller = support.team(callerUserId, profileId);
-        List<HqBoard> boards = boardRepository.findByProfileIdOrderByUpdatedAtDesc(profileId);
+        // VX-R14: a members-only board isn't on this list for anyone else — one query for the caller's memberships,
+        // then the same rule HqSupport.canOpen applies, so the list and the board page can't disagree.
+        Set<String> myBoardIds = boardMemberRepository.findByProfileIdAndUserId(profileId, callerUserId).stream()
+                .map(HqBoardMember::getBoardId).collect(Collectors.toSet());
+        List<HqBoard> boards = boardRepository.findByProfileIdOrderByUpdatedAtDesc(profileId).stream()
+                .filter(b -> b.getVisibility() != HqBoardVisibility.MEMBERS
+                        || caller.admin()
+                        || callerUserId.equals(b.getCreatedById())
+                        || myBoardIds.contains(b.getId()))
+                .toList();
+        Map<String, Integer> memberCounts = memberCounts(profileId, boards);
         Map<String, Long> perFolder = boards.stream()
                 .filter(b -> b.getFolderId() != null)
                 .collect(Collectors.groupingBy(HqBoard::getFolderId, Collectors.counting()));
@@ -85,7 +103,8 @@ public class HqServiceImpl implements HqService {
                         .map(f -> toFolder(f, perFolder.getOrDefault(f.getId(), 0L).intValue(), caller))
                         .toList(),
                 boards.stream()
-                        .map(b -> toBoard(b, people, caller, itemsPerBoard.getOrDefault(b.getId(), 0L).intValue()))
+                        .map(b -> toBoard(b, people, caller, itemsPerBoard.getOrDefault(b.getId(), 0L).intValue(),
+                                memberCounts.getOrDefault(b.getId(), 0)))
                         .toList());
     }
 
@@ -93,8 +112,9 @@ public class HqServiceImpl implements HqService {
     @Transactional(readOnly = true)
     public HqBoardResponse getBoard(String callerUserId, String profileId, String boardId) {
         Caller caller = support.team(callerUserId, profileId);
-        HqBoard board = support.loadBoard(profileId, boardId);
-        return toBoard(board, support.people(List.of(Objects.toString(board.getCreatedById(), ""))), caller, itemCount(profileId, boardId));
+        HqBoard board = support.loadBoard(caller, profileId, boardId);
+        return toBoard(board, support.people(List.of(Objects.toString(board.getCreatedById(), ""))), caller,
+                itemCount(profileId, boardId), memberCount(profileId, boardId));
     }
 
     @Override
@@ -115,19 +135,38 @@ public class HqServiceImpl implements HqService {
                 .description(blankToNull(request.description()))
                 .createdById(callerUserId)
                 .build());
-        for (int i = 0; i < DEFAULT_STAGES.size(); i++) {
+        List<String> stages = requestedStages(request.stages());
+        for (int i = 0; i < stages.size(); i++) {
             stageRepository.save(HqStage.builder()
-                    .profileId(profileId).boardId(board.getId()).name(DEFAULT_STAGES.get(i)).sortOrder(i).build());
+                    .profileId(profileId).boardId(board.getId()).name(stages.get(i)).sortOrder(i).build());
         }
         AUDIT_LOG.info("event=HQ_BOARD_CREATE userId={} profileId={} boardId={}", callerUserId, profileId, board.getId());
-        return toBoard(board, support.people(List.of(callerUserId)), caller, 0);
+        return toBoard(board, support.people(List.of(callerUserId)), caller, 0, 0);
+    }
+
+    /**
+     * VX-R13 — the columns a new board starts with. A caller may name its own (the create screen's starting points);
+     * anything blank is dropped and the board falls back to the default three, so a bad list can't make a column-less
+     * board that {@code deleteStage}'s "at least one column" rule would then refuse to repair.
+     */
+    private static List<String> requestedStages(List<String> requested) {
+        if (requested == null || requested.isEmpty()) {
+            return DEFAULT_STAGES;
+        }
+        List<String> names = requested.stream()
+                .map(name -> name == null ? "" : name.trim())
+                .filter(name -> !name.isEmpty())
+                .distinct()
+                .limit(MAX_STAGES_PER_BOARD)
+                .toList();
+        return names.isEmpty() ? DEFAULT_STAGES : names;
     }
 
     @Override
     @Transactional
     public HqBoardResponse updateBoard(String callerUserId, String profileId, String boardId, UpdateHqBoardRequest request) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        HqBoard board = support.loadBoard(profileId, boardId);
+        HqBoard board = support.loadBoard(caller, profileId, boardId);
         requireEditor(caller, board.getCreatedById());
         if (request.isNameProvided()) {
             String name = request.getName() == null ? "" : request.getName().trim();
@@ -148,17 +187,78 @@ public class HqServiceImpl implements HqService {
         }
         HqBoard saved = boardRepository.saveAndFlush(board);
         return toBoard(saved, support.people(List.of(Objects.toString(saved.getCreatedById(), ""))), caller,
-                itemCount(profileId, saved.getId()));
+                itemCount(profileId, saved.getId()), memberCount(profileId, saved.getId()));
     }
 
     @Override
     @Transactional
     public void deleteBoard(String callerUserId, String profileId, String boardId) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        HqBoard board = support.loadBoard(profileId, boardId);
+        HqBoard board = support.loadBoard(caller, profileId, boardId);
         requireEditor(caller, board.getCreatedById());
         boardRepository.delete(board);
         AUDIT_LOG.info("event=HQ_BOARD_DELETE userId={} profileId={} boardId={}", callerUserId, profileId, boardId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public HqBoardAccessResponse boardAccess(String callerUserId, String profileId, String boardId) {
+        Caller caller = support.team(callerUserId, profileId);
+        // loadBoard applies the board's own rule: someone who can't open the board can't read its member list either.
+        HqBoard board = support.loadBoard(caller, profileId, boardId);
+        return accessResponse(profileId, board, caller);
+    }
+
+    @Override
+    @Transactional
+    public HqBoardAccessResponse setBoardAccess(String callerUserId, String profileId, String boardId,
+                                                SetHqBoardAccessRequest request) {
+        Caller caller = support.teamWriting(callerUserId, profileId);
+        HqBoard board = support.loadBoard(caller, profileId, boardId);
+        requireEditor(caller, board.getCreatedById());
+
+        List<String> wanted = request.visibility() == HqBoardVisibility.MEMBERS && request.memberIds() != null
+                ? request.memberIds().stream().map(HqSupport::blankToNull).filter(Objects::nonNull).distinct().toList()
+                : List.of();
+        // Someone who isn't on the agency's team can't open HQ at all, so naming them would be a promise the login
+        // screen breaks. Same guard as an item's assignee.
+        wanted.forEach(userId -> support.requireTeammate(profileId, userId));
+
+        board.setVisibility(request.visibility());
+        boardRepository.saveAndFlush(board);
+
+        // The list is saved whole: drop whoever left it, add whoever is new, leave the rest (and their createdAt) alone.
+        List<HqBoardMember> existing = boardMemberRepository.findByProfileIdAndBoardId(profileId, boardId);
+        Set<String> keep = new LinkedHashSet<>(wanted);
+        List<String> gone = existing.stream().map(HqBoardMember::getUserId).filter(id -> !keep.contains(id)).toList();
+        if (!gone.isEmpty()) {
+            boardMemberRepository.deleteByBoardIdAndUserIdIn(boardId, gone);
+        }
+        Set<String> already = existing.stream().map(HqBoardMember::getUserId).collect(Collectors.toSet());
+        keep.stream().filter(id -> !already.contains(id)).forEach(id -> boardMemberRepository.save(HqBoardMember.builder()
+                .profileId(profileId).boardId(boardId).userId(id).build()));
+
+        AUDIT_LOG.info("event=HQ_BOARD_ACCESS userId={} profileId={} boardId={} visibility={} members={}",
+                callerUserId, profileId, boardId, request.visibility(), keep.size());
+        return accessResponse(profileId, support.loadBoard(caller, profileId, boardId), caller);
+    }
+
+    /**
+     * The member list plus everyone the rule lets in anyway. Both are shown, because a board whose creator believes it
+     * is private while two admins can read it is exactly the misunderstanding this screen exists to prevent.
+     */
+    private HqBoardAccessResponse accessResponse(String profileId, HqBoard board, Caller caller) {
+        List<String> memberIds = boardMemberRepository.findByProfileIdAndBoardId(profileId, board.getId()).stream()
+                .map(HqBoardMember::getUserId).toList();
+        List<String> alwaysIds = Stream.concat(support.agencyAdminIds(profileId).stream(),
+                        Stream.ofNullable(board.getCreatedById()))
+                .distinct().toList();
+        Map<String, User> people = support.people(Stream.concat(memberIds.stream(), alwaysIds.stream()).toList());
+        return new HqBoardAccessResponse(
+                board.getId(), board.getName(), board.getVisibility(),
+                memberIds.stream().map(id -> person(id, people)).filter(Objects::nonNull).toList(),
+                alwaysIds.stream().map(id -> person(id, people)).filter(Objects::nonNull).toList(),
+                caller.mayEdit(board.getCreatedById()));
     }
 
     @Override
@@ -201,14 +301,14 @@ public class HqServiceImpl implements HqService {
     @Transactional(readOnly = true)
     public HqBoardContentResponse content(String callerUserId, String profileId, String boardId) {
         Caller caller = support.team(callerUserId, profileId);
-        HqBoard board = support.loadBoard(profileId, boardId);
+        HqBoard board = support.loadBoard(caller, profileId, boardId);
         List<HqItem> items = itemRepository.findByProfileIdAndBoardIdOrderBySortOrderAscCreatedAtAsc(profileId, boardId);
         Map<String, User> people = support.people(Stream.concat(
                         items.stream().flatMap(i -> Stream.of(i.getAssigneeId(), i.getCreatedById())),
                         Stream.of(board.getCreatedById()))
                 .toList());
         return new HqBoardContentResponse(
-                toBoard(board, people, caller, items.size()),
+                toBoard(board, people, caller, items.size(), memberCount(profileId, boardId)),
                 stageRepository.findByProfileIdAndBoardIdOrderBySortOrderAscCreatedAtAsc(profileId, boardId).stream()
                         .map(HqServiceImpl::toStage).toList(),
                 items.stream().map(i -> toItem(i, people, caller)).toList());
@@ -218,7 +318,7 @@ public class HqServiceImpl implements HqService {
     @Transactional
     public HqStageResponse addStage(String callerUserId, String profileId, String boardId, HqStageRequest request) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        HqBoard board = support.loadBoard(profileId, boardId);
+        HqBoard board = support.loadBoard(caller, profileId, boardId);
         requireEditor(caller, board.getCreatedById());
         List<HqStage> stages = stageRepository.findByProfileIdAndBoardIdOrderBySortOrderAscCreatedAtAsc(profileId, boardId);
         if (stages.size() >= MAX_STAGES_PER_BOARD) {
@@ -233,7 +333,7 @@ public class HqServiceImpl implements HqService {
     public HqStageResponse renameStage(String callerUserId, String profileId, String stageId, HqStageRequest request) {
         Caller caller = support.teamWriting(callerUserId, profileId);
         HqStage stage = loadStage(profileId, stageId);
-        requireEditor(caller, support.loadBoard(profileId, stage.getBoardId()).getCreatedById());
+        requireEditor(caller, support.loadBoard(caller, profileId, stage.getBoardId()).getCreatedById());
         stage.setName(request.name().trim());
         return toStage(stageRepository.saveAndFlush(stage));
     }
@@ -243,7 +343,7 @@ public class HqServiceImpl implements HqService {
     public void deleteStage(String callerUserId, String profileId, String stageId) {
         Caller caller = support.teamWriting(callerUserId, profileId);
         HqStage stage = loadStage(profileId, stageId);
-        requireEditor(caller, support.loadBoard(profileId, stage.getBoardId()).getCreatedById());
+        requireEditor(caller, support.loadBoard(caller, profileId, stage.getBoardId()).getCreatedById());
         List<HqStage> stages = stageRepository.findByProfileIdAndBoardIdOrderBySortOrderAscCreatedAtAsc(
                 profileId, stage.getBoardId());
         if (stages.size() <= 1) {
@@ -273,7 +373,7 @@ public class HqServiceImpl implements HqService {
     @Transactional
     public HqItemResponse createItem(String callerUserId, String profileId, String boardId, CreateHqItemRequest request) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        support.loadBoard(profileId, boardId);
+        support.loadBoard(caller, profileId, boardId);
         HqStage stage = loadStage(profileId, request.stageId());
         if (!stage.getBoardId().equals(boardId)) {
             throw new AppException(ErrorCode.HQ_STAGE_NOT_FOUND);
@@ -296,7 +396,7 @@ public class HqServiceImpl implements HqService {
     @Transactional
     public HqItemResponse updateItem(String callerUserId, String profileId, String itemId, UpdateHqItemRequest request) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        HqItem item = support.loadItem(profileId, itemId);
+        HqItem item = support.loadItem(caller, profileId, itemId);
         if (request.isTitleProvided()) {
             String title = request.getTitle() == null ? "" : request.getTitle().trim();
             if (title.isEmpty()) {
@@ -341,7 +441,7 @@ public class HqServiceImpl implements HqService {
     @Transactional
     public HqItemResponse moveItem(String callerUserId, String profileId, String itemId, MoveHqItemRequest request) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        HqItem item = support.loadItem(profileId, itemId);
+        HqItem item = support.loadItem(caller, profileId, itemId);
         HqStage stage = loadStage(profileId, request.stageId());
         if (!stage.getBoardId().equals(item.getBoardId())) {
             throw new AppException(ErrorCode.HQ_STAGE_NOT_FOUND);
@@ -377,7 +477,7 @@ public class HqServiceImpl implements HqService {
     @Transactional
     public void deleteItem(String callerUserId, String profileId, String itemId) {
         Caller caller = support.teamWriting(callerUserId, profileId);
-        HqItem item = support.loadItem(profileId, itemId);
+        HqItem item = support.loadItem(caller, profileId, itemId);
         requireEditor(caller, item.getCreatedById());
         itemRepository.delete(item);
         AUDIT_LOG.info("event=HQ_ITEM_DELETE userId={} profileId={} itemId={}", callerUserId, profileId, itemId);
@@ -408,10 +508,30 @@ public class HqServiceImpl implements HqService {
         }
     }
 
-    private static HqBoardResponse toBoard(HqBoard b, Map<String, User> people, Caller caller, int itemCount) {
+    private static HqBoardResponse toBoard(HqBoard b, Map<String, User> people, Caller caller, int itemCount,
+                                           int memberCount) {
         return new HqBoardResponse(
                 b.getId(), b.getName(), b.getDescription(), b.getFolderId(), person(b.getCreatedById(), people),
-                b.getCreatedAt(), b.getUpdatedAt(), itemCount, caller.mayEdit(b.getCreatedById()));
+                b.getCreatedAt(), b.getUpdatedAt(), itemCount, caller.mayEdit(b.getCreatedById()),
+                b.getVisibility(), memberCount);
+    }
+
+    /** 0 for a TEAM board — the list is only meaningful while the board is members-only. */
+    private int memberCount(String profileId, String boardId) {
+        return boardMemberRepository.findByProfileIdAndBoardId(profileId, boardId).size();
+    }
+
+    /** How many people are named on each members-only board, in one query for the whole list. */
+    private Map<String, Integer> memberCounts(String profileId, List<HqBoard> boards) {
+        List<String> restricted = boards.stream()
+                .filter(b -> b.getVisibility() == HqBoardVisibility.MEMBERS)
+                .map(HqBoard::getId)
+                .toList();
+        if (restricted.isEmpty()) {
+            return Map.of();
+        }
+        return boardMemberRepository.findByProfileIdAndBoardIdIn(profileId, restricted).stream()
+                .collect(Collectors.groupingBy(HqBoardMember::getBoardId, Collectors.summingInt(m -> 1)));
     }
 
     private static HqStageResponse toStage(HqStage s) {

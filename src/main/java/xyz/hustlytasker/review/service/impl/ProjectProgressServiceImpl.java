@@ -46,13 +46,29 @@ public class ProjectProgressServiceImpl implements ProjectProgressService {
         List<Integer> scope = clientScope(workspaceId, clientId);
         if (scope.isEmpty()) {
             // Unknown or someone else's project: the same empty answer, so the endpoint can't probe client ids.
-            return new ProjectProgressResponse(0, 0, 0, 0, List.of());
+            return new ProjectProgressResponse(0, 0, 0, 0, null, null, List.of());
         }
         List<Task> tasks = taskRepository.findByWorkspaceIdAndIsArchivedFalseAndClientIdIn(workspaceId, scope).stream()
                 .filter(t -> !TaskStatusCatalog.CANCELLED_ANY.contains(t.getStatus()))
                 .toList();
         if (tasks.isEmpty()) {
-            return new ProjectProgressResponse(0, 0, 0, 0, List.of());
+            return new ProjectProgressResponse(0, 0, 0, 0, null, null, List.of());
+        }
+
+        // The automatic period, from the same task list the progress is counted over.
+        java.time.LocalDate first = null;
+        java.time.LocalDate last = null;
+        for (Task task : tasks) {
+            if (task.getDeadline() == null) {
+                continue;
+            }
+            java.time.LocalDate day = task.getDeadline().toLocalDate();
+            if (first == null || day.isBefore(first)) {
+                first = day;
+            }
+            if (last == null || day.isAfter(last)) {
+                last = day;
+            }
         }
 
         Map<String, List<ReviewAsset>> outputsByTask = assetRepository.findByWorkspaceIdInAndTaskIdInAndDeletedAtIsNull(
@@ -85,7 +101,7 @@ public class ProjectProgressServiceImpl implements ProjectProgressService {
         }
         int percent = (int) Math.round(100.0 * done / tasks.size());
         double rounded = Math.round(done * 100.0) / 100.0;
-        return new ProjectProgressResponse(percent, rounded, tasks.size(), completed, parents);
+        return new ProjectProgressResponse(percent, rounded, tasks.size(), completed, first, last, parents);
     }
 
     /** The project page's scope, as the task list reads it: a brand includes its ACTIVE campaigns; a campaign is itself. */

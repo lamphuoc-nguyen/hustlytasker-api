@@ -1,6 +1,7 @@
 package xyz.hustlytasker.tenant.service;
 
 import xyz.hustlytasker.tenant.dto.request.UpdateWorkspaceSettingsRequest;
+import xyz.hustlytasker.tenant.entity.ClientDownloadPolicy;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceSettingsResponse;
 
 /**
@@ -15,6 +16,9 @@ public interface WorkspaceSettingsService {
 
     /** For other modules' guards: the policies in force, defaults when none were saved. No access check — callers have done theirs. */
     ReviewPolicy reviewPolicy(String workspaceId);
+
+    /** VX-R02 — when this workspace's clients may download a deliverable. Same no-access-check contract as above. */
+    ClientDownloadPolicy clientDownloadPolicy(String workspaceId);
 
     record ReviewPolicy(boolean extendedEditorPermissions, boolean supervisorReviewEveryRound,
                         boolean advanceParentOnOutputsApproved, boolean reopenAfterClientFeedback,

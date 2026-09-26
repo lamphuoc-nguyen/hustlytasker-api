@@ -1,6 +1,8 @@
 package xyz.hustlytasker.tenant.entity;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
@@ -56,6 +58,12 @@ public class WorkspaceSettings implements WorkspaceScopedEntity {
     @Builder.Default
     @Column(name = "\"autoSubmitRevisedVersions\"", nullable = false)
     private boolean autoSubmitRevisedVersions = false;
+
+    /** V52 (VX-R02) — when a client may download a deliverable. */
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "\"clientDownloadPolicy\"", nullable = false, columnDefinition = "text")
+    private ClientDownloadPolicy clientDownloadPolicy = ClientDownloadPolicy.AFTER_APPROVAL;
 
     @Column(name = "\"updatedById\"", columnDefinition = "text")
     private String updatedById;

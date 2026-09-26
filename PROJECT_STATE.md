@@ -7786,3 +7786,10 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   15 skip** (`EmailServiceLiveTest` 11 + `ImageMagickLiveTest` 4, cần env), 1 giờ 53 phút. `detect_changes`: 6 file · 8 symbol · 0 luồng · low.
 * **Chậm:** full suite gần 2 giờ vì 144 lớp tự bật Postgres + Redis riêng ⇒ Spring không dùng lại context được. Đã đề xuất tách việc tăng tốc.
 * **Kế tiếp:** BG7 Giai đoạn D — **Q-BG7-2 (chốt danh sách tool) trước D1**. Số: migration kế **V53** · ErrorCode kế **1405** · `@Scheduled` 18 · OPEN_ITEMS kế **N64**.
+
+## Merge `feature/task-list-columns-and-discussion-polish` vào `feature/mcp` 2026-09-26
+
+* Nhánh kia (đã push) giữ số của nó: V52–V57 · ErrorCode 1402–1415. Phần BG7 (chỉ ở local) dời số:
+  - migration `V52__mcp_access_token.sql` ⇒ **`V58__mcp_access_token.sql`** (DB dev đã chạy V52 cũ phải dựng lại hoặc sửa `flyway_schema_history`);
+  - `MCP_TOKEN_NOT_FOUND` 1402 ⇒ **1416** · `MCP_TOKEN_LIMIT_REACHED` 1403 ⇒ **1417** · `MCP_TOKEN_EXPIRY_INVALID` 1404 ⇒ **1418** (test `mcp/*` sửa theo).
+* **Số sau merge:** migration kế **V59** · ErrorCode kế **1419** · `@Scheduled` 18 · OPEN_ITEMS kế **N64**.

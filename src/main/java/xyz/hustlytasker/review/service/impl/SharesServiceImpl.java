@@ -24,6 +24,7 @@ import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.repository.ShareLinkUnlockRepository;
 import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.util.ReviewSendPolicy;
 import xyz.hustlytasker.review.util.ReviewShareCursor;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -37,6 +38,7 @@ import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -71,9 +73,11 @@ public class SharesServiceImpl implements SharesService {
     private final ShareLinkUnlockRepository shareLinkUnlockRepository;
     private final ReviewAssetRepository assetRepository;
     private final TaskRepository taskRepository;
+    private final xyz.hustlytasker.client.repository.ClientRepository clientRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceAccessService workspaceAccessService;
     private final ReviewAccessGuard accessGuard;
+    private final ReviewSendPolicy reviewSendPolicy;
     private final EntitlementsService entitlementsService;
     private final PasswordEncoder passwordEncoder;
     private final ReviewProperties reviewProperties;
@@ -118,6 +122,9 @@ public class SharesServiceImpl implements SharesService {
         }
         Workspace workspace = accessGuard.requireActiveWorkspace(asset.getWorkspaceId());
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        // VX-R01: the link IS the client's access, so it follows the team's send permissions — otherwise an editor
+        // stopped at internal review could hand the client the link themselves.
+        reviewSendPolicy.requireMayRevealClientLink(callerUserId, isAdmin(callerUserId, asset.getWorkspaceId()), task);
 
         ShareLink share = getOrCreatePrimaryShareForAsset(asset.getWorkspaceId(), task.getId(), assetId, callerUserId);
         return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl());
@@ -152,6 +159,8 @@ public class SharesServiceImpl implements SharesService {
             throw new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND);
         }
 
+        requireMayShareAll(callerUserId, workspace.getId(), assets.values());
+
         ShareLink share = shareLinkRepository.save(ShareLink.builder()
                 .slug(UUID.randomUUID().toString())
                 .workspaceId(workspace.getId())
@@ -176,6 +185,44 @@ public class SharesServiceImpl implements SharesService {
         AUDIT_LOG.info("event=REVIEW_SHARE_CREATED userId={} workspaceId={} shareId={} items={} password={} expiresAt={}",
                 callerUserId, workspace.getId(), share.getId(), assetIds.size(), passwordHash != null, request.getExpiresAt());
         return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl(), items);
+    }
+
+    /** VX-R08 — the brand behind this link, through its task; a staff-made link has no task and no brand to ask. */
+    private boolean brandRequiresPassword(ShareLink share) {
+        if (share.getTaskId() == null) {
+            return false;
+        }
+        Integer clientId = taskRepository.findById(share.getTaskId()).map(Task::getClientId).orElse(null);
+        return clientId != null && clientRepository.findById(clientId)
+                .map(c -> Boolean.TRUE.equals(c.getRequireLinkPassword()))
+                .orElse(false);
+    }
+
+    /** Whether the caller administers this workspace (OWNER/ADMIN) — membership itself is already checked. */
+    private boolean isAdmin(String callerUserId, String workspaceId) {
+        return workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .map(WorkspaceMember::getRole)
+                .map(TaskAccessGuard::isAdmin)
+                .orElse(false);
+    }
+
+    /**
+     * VX-R01 — a link puts work in front of the client, so every asset that belongs to a task follows that task's send
+     * permissions. Media with no task behind it (workspace files) isn't a deliverable under review and isn't gated here.
+     */
+    private void requireMayShareAll(String callerUserId, String workspaceId, Collection<ReviewAsset> assets) {
+        boolean admin = isAdmin(callerUserId, workspaceId);
+        if (admin) {
+            return;
+        }
+        for (ReviewAsset asset : assets) {
+            if (asset.getTaskId() == null) {
+                continue;
+            }
+            Task task = taskRepository.findByIdAndWorkspaceId(asset.getTaskId(), workspaceId)
+                    .orElseThrow(() -> new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND));
+            reviewSendPolicy.requireMayRevealClientLink(callerUserId, false, task);
+        }
     }
 
     /** F2. Đường ĐỌC: chỉ kiểm tư cách thành viên, không đòi ACTIVE — cùng ranh giới {@code listTrash}. */
@@ -250,6 +297,10 @@ public class SharesServiceImpl implements SharesService {
         boolean passwordChanged = false;
         if (request.getPassword() != null) {
             if (request.getPassword().isBlank()) {
+                // VX-R08 — a brand that requires a password keeps it: clearing would leave a link its own gate shuts.
+                if (passwordHash != null && brandRequiresPassword(share)) {
+                    throw new AppException(ErrorCode.CLIENT_REQUIRES_LINK_PASSWORD);
+                }
                 passwordChanged = passwordHash != null;
                 passwordHash = null;
             } else {

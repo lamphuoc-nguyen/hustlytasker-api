@@ -37,6 +37,7 @@ import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.tenant.service.WorkspaceSettingsService;
 
 /**
  * F08 B2/B3/B5. Đối chiếu sequence cụm 1 (#1-16) + msg#34-35 (requireShare trong cụm quyết định).
@@ -52,6 +53,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     private final ReviewVersionRepository versionRepository;
     private final TaskRepository taskRepository;
     private final ClientRepository clientRepository;
+    private final WorkspaceSettingsService workspaceSettingsService;
     private final RateLimitService rateLimitService;
     private final PasswordEncoder passwordEncoder;
     private final ReviewProperties reviewProperties;
@@ -79,6 +81,11 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
         if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
             return new GateResult(GateStatus.EXPIRED, share);
         }
+        if (share.getPasswordHash() == null && brandRequiresPassword(share)) {
+            // VX-R08 — the brand demands a password and this link has none: not a working link (asking for a
+            // password nobody set would leave the client nowhere).
+            return new GateResult(GateStatus.UNAVAILABLE, null);
+        }
         if (share.getPasswordHash() != null && !isUnlocked(share.getId(), unlockToken)) {
             return new GateResult(GateStatus.PASSWORD_REQUIRED, share);
         }
@@ -99,6 +106,9 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
                 .orElseThrow(() -> new AppException(ErrorCode.SHARE_UNAVAILABLE));
         if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.SHARE_EXPIRED);
+        }
+        if (share.getPasswordHash() == null && brandRequiresPassword(share)) {
+            throw new AppException(ErrorCode.SHARE_UNAVAILABLE);
         }
         if (share.getPasswordHash() != null && !isUnlocked(share.getId(), unlockToken)) {
             throw new AppException(ErrorCode.SHARE_PASSWORD_REQUIRED);
@@ -147,6 +157,20 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
      * cùng lý do F08-2 đã gỡ {@code @Transactional} khỏi {@code resolveGate}. Lượt xem đã được đếm
      * ở {@code /gate}; endpoint này không đếm lần thứ hai, nếu không mỗi lần mở trang cộng 2.
      */
+    /**
+     * VX-R08 — does the brand behind this link require a password? Read through the link's task, which is the only
+     * thing that names a brand: a link the team made by hand on the Files page has no task and no brand to ask.
+     */
+    private boolean brandRequiresPassword(ShareLink share) {
+        if (share.getTaskId() == null) {
+            return false;
+        }
+        Integer clientId = taskRepository.findById(share.getTaskId()).map(Task::getClientId).orElse(null);
+        return clientId != null && clientRepository.findById(clientId)
+                .map(c -> Boolean.TRUE.equals(c.getRequireLinkPassword()))
+                .orElse(false);
+    }
+
     @Override
     @Transactional(readOnly = true)
     public ShareContentResponse getContent(String slug, String unlockToken) {
@@ -174,14 +198,36 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
                 .toList();
 
         AgencyBrand agency = agencyBrandService.forWorkspace(share.getWorkspaceId());
+        String downloadRule = downloadRule(share, tasks);
         return ShareContentResponse.builder()
                 .allowComments(share.isAllowComments())
-                .allowDownload(share.isAllowDownload())
+                .allowDownload(!"OFF".equals(downloadRule))
+                .downloadRule(downloadRule)
                 .showAllVersions(share.isShowAllVersions())
                 .assets(payload)
                 .brand(new ShareContentResponse.Brand(agency.agencyName(), agency.logoUrl(), agency.accent(),
                         agency.showAgencyBranding(), agency.whiteLabel()))
                 .build();
+    }
+
+    /**
+     * VX-R02 — what the board may say about downloads. A task's client link follows the agency's policy (and, under
+     * MANUAL, whether this task was opened); a staff-made link keeps its own flags. Per-version approval is left to the
+     * page: it already knows each version's decision.
+     */
+    private String downloadRule(ShareLink share, Map<String, Task> tasks) {
+        if (share.getTaskId() == null) {
+            if (!share.isAllowDownload()) {
+                return "OFF";
+            }
+            return share.isDownloadOnlyWhenApproved() ? "AFTER_APPROVAL" : "ALWAYS";
+        }
+        Task task = tasks.get(share.getTaskId());
+        return switch (workspaceSettingsService.clientDownloadPolicy(share.getWorkspaceId())) {
+            case ALWAYS -> "ALWAYS";
+            case AFTER_APPROVAL -> "AFTER_APPROVAL";
+            case MANUAL -> task != null && task.isClientDownloadGranted() ? "GRANTED" : "OFF";
+        };
     }
 
     /**

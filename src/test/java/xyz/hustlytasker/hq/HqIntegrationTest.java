@@ -180,6 +180,36 @@ class HqIntegrationTest {
                 .andExpect(status().isOk());
     }
 
+    /**
+     * VX-R13 — the create screen's starting points are column names and nothing else. A list of blanks must not be able
+     * to make a board with no columns, since the board would then have nothing to add an item to.
+     */
+    @Test
+    void aNewBoardTakesItsOwnColumnNamesAndFallsBackToTheDefaultThree() throws Exception {
+        Profile agency = profileRepository.save(Profile.builder().name("HQs_" + UUID.randomUUID()).build());
+        User owner = member(agency, ProfileRole.USER);
+        String base = "/api/v1/profiles/" + agency.getId() + "/hq";
+
+        String chosen = idOf(mockMvc.perform(post(base + "/boards").with(csrf()).header("Authorization", auth(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Handbook\",\"stages\":[\"Draft\",\" In review \",\"Published\",\"Draft\"]}"))
+                .andExpect(status().isOk()));
+        mockMvc.perform(get(base + "/boards/" + chosen + "/content").header("Authorization", auth(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stages.length()").value(3))
+                .andExpect(jsonPath("$.data.stages[0].name").value("Draft"))
+                .andExpect(jsonPath("$.data.stages[1].name").value("In review"))
+                .andExpect(jsonPath("$.data.stages[2].name").value("Published"));
+
+        String blanks = idOf(mockMvc.perform(post(base + "/boards").with(csrf()).header("Authorization", auth(owner))
+                        .contentType("application/json").content("{\"name\":\"Empty list\",\"stages\":[\"\",\"   \"]}"))
+                .andExpect(status().isOk()));
+        mockMvc.perform(get(base + "/boards/" + blanks + "/content").header("Authorization", auth(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stages.length()").value(3))
+                .andExpect(jsonPath("$.data.stages[0].name").value("To do"));
+    }
+
     @Test
     void theItemPageSavesTheDocumentSafelyAndOnlyNotifyTeamTellsAnyone() throws Exception {
         Profile agency = profileRepository.save(Profile.builder().name("HQi_" + UUID.randomUUID()).build());
@@ -291,6 +321,82 @@ class HqIntegrationTest {
                 .filter(n -> user.getId().equals(n.getUserId()))
                 .filter(n -> n.getType() == xyz.hustlytasker.notification.entity.NotificationType.HQ_ITEM_UPDATED)
                 .toList();
+    }
+
+    /**
+     * VX-R14 — a members-only board. The rule has to hold on every road into it, not just the board page: the HQ list,
+     * the board's contents, its items and its files all answer the same way, and the agency's admins are never locked
+     * out (which is exactly what the screen promises).
+     */
+    @Test
+    void aMembersOnlyBoardIsInvisibleToTheRestOfTheTeamButNeverToAnAgencyAdmin() throws Exception {
+        Profile agency = profileRepository.save(Profile.builder().name("HQm_" + UUID.randomUUID()).build());
+        User creator = member(agency, ProfileRole.USER);
+        User outsider = member(agency, ProfileRole.USER);
+        User invited = member(agency, ProfileRole.USER);
+        User admin = member(agency, ProfileRole.ADMIN);
+        String base = "/api/v1/profiles/" + agency.getId() + "/hq";
+
+        String boardId = idOf(mockMvc.perform(post(base + "/boards").with(csrf()).header("Authorization", auth(creator))
+                        .contentType("application/json").content("{\"name\":\"Pay review\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.visibility").value("TEAM")));
+        String stageId = com.jayway.jsonpath.JsonPath.read(
+                mockMvc.perform(get(base + "/boards/" + boardId + "/content").header("Authorization", auth(creator)))
+                        .andReturn().getResponse().getContentAsString(),
+                "$.data.stages[0].id");
+        String itemId = idOf(mockMvc.perform(post(base + "/boards/" + boardId + "/items").with(csrf())
+                        .header("Authorization", auth(creator)).contentType("application/json")
+                        .content("{\"stageId\":\"" + stageId + "\",\"title\":\"Bands\"}"))
+                .andExpect(status().isOk()));
+
+        // While it's a team board, everyone on the team sees it.
+        mockMvc.perform(get(base).header("Authorization", auth(outsider)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.boards[?(@.id == '" + boardId + "')]").isNotEmpty());
+
+        mockMvc.perform(put(base + "/boards/" + boardId + "/access").with(csrf())
+                        .header("Authorization", auth(creator)).contentType("application/json")
+                        .content("{\"visibility\":\"MEMBERS\",\"memberIds\":[\"" + invited.getId() + "\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.visibility").value("MEMBERS"))
+                .andExpect(jsonPath("$.data.members.length()").value(1))
+                // The admin exception the screen states, as data: the people who can open it whatever the list says.
+                .andExpect(jsonPath("$.data.alwaysAllowed[?(@.id == '" + admin.getId() + "')]").isNotEmpty())
+                .andExpect(jsonPath("$.data.alwaysAllowed[?(@.id == '" + creator.getId() + "')]").isNotEmpty());
+
+        // Every road in, for someone left off the list.
+        mockMvc.perform(get(base).header("Authorization", auth(outsider)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.boards[?(@.id == '" + boardId + "')]").isEmpty());
+        for (String path : java.util.List.of("/boards/" + boardId, "/boards/" + boardId + "/content",
+                "/boards/" + boardId + "/files", "/boards/" + boardId + "/access", "/items/" + itemId)) {
+            mockMvc.perform(get(base + path).header("Authorization", auth(outsider)))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value(1405));
+        }
+        mockMvc.perform(post(base + "/boards/" + boardId + "/items").with(csrf())
+                        .header("Authorization", auth(outsider))
+                        .contentType("application/json")
+                        .content("{\"stageId\":\"" + stageId + "\",\"title\":\"Sneaking in\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1405));
+
+        // The named member, and the agency's admin, both open it.
+        mockMvc.perform(get(base + "/boards/" + boardId + "/content").header("Authorization", auth(invited)))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(base + "/boards/" + boardId + "/content").header("Authorization", auth(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.board.memberCount").value(1));
+
+        // Back to the whole team, and the board is everyone's again.
+        mockMvc.perform(put(base + "/boards/" + boardId + "/access").with(csrf())
+                        .header("Authorization", auth(creator)).contentType("application/json")
+                        .content("{\"visibility\":\"TEAM\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.members.length()").value(0));
+        mockMvc.perform(get(base + "/boards/" + boardId + "/content").header("Authorization", auth(outsider)))
+                .andExpect(status().isOk());
     }
 
     @Test
