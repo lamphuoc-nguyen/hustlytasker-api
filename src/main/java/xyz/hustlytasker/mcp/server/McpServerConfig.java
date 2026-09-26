@@ -8,6 +8,7 @@ import io.modelcontextprotocol.server.McpStatelessSyncServer;
 import io.modelcontextprotocol.server.transport.DefaultServerTransportSecurityValidator;
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport;
 import io.modelcontextprotocol.spec.McpSchema;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.json.JsonMapper;
@@ -31,8 +32,37 @@ public class McpServerConfig {
     static final String SERVER_NAME = "hustlytasker";
     static final String SERVER_VERSION = "1.0";
 
-    @Bean
+    /** Máy chủ cho token {@code READ_WRITE}: mọi tool. */
+    public static final String READ_WRITE_TRANSPORT = "mcpTransport";
+    /**
+     * BG7 E (D-BG7-10): máy chủ cho token {@code READ} — chỉ đăng ký tool {@code readOnly()}, nên {@code tools/list} không bày tool ghi
+     * cho AI và gọi thẳng tên tool ghi ra "unknown tool". Hai máy chủ dùng chung bộ tool + invoker; controller chọn theo phạm vi token.
+     */
+    public static final String READ_ONLY_TRANSPORT = "mcpReadOnlyTransport";
+
+    @Bean(READ_WRITE_TRANSPORT)
     public HttpServletStatelessServerTransport mcpTransport(JsonMapper jsonMapper) {
+        return transport(jsonMapper);
+    }
+
+    @Bean(READ_ONLY_TRANSPORT)
+    public HttpServletStatelessServerTransport mcpReadOnlyTransport(JsonMapper jsonMapper) {
+        return transport(jsonMapper);
+    }
+
+    @Bean
+    public McpStatelessSyncServer mcpServer(@Qualifier(READ_WRITE_TRANSPORT) HttpServletStatelessServerTransport transport,
+                                            JsonMapper jsonMapper, List<McpTool> tools, McpToolInvoker invoker) {
+        return server(transport, jsonMapper, tools, invoker);
+    }
+
+    @Bean
+    public McpStatelessSyncServer mcpReadOnlyServer(@Qualifier(READ_ONLY_TRANSPORT) HttpServletStatelessServerTransport transport,
+                                                    JsonMapper jsonMapper, List<McpTool> tools, McpToolInvoker invoker) {
+        return server(transport, jsonMapper, tools.stream().filter(McpTool::readOnly).toList(), invoker);
+    }
+
+    private static HttpServletStatelessServerTransport transport(JsonMapper jsonMapper) {
         return HttpServletStatelessServerTransport.builder()
                 .jsonMapper(new JacksonMcpJsonMapper(jsonMapper))
                 .messageEndpoint(McpSecurityConfig.ENDPOINT)
@@ -45,9 +75,8 @@ public class McpServerConfig {
                 .build();
     }
 
-    @Bean
-    public McpStatelessSyncServer mcpServer(HttpServletStatelessServerTransport transport, JsonMapper jsonMapper,
-                                            List<McpTool> tools, McpToolInvoker invoker) {
+    private static McpStatelessSyncServer server(HttpServletStatelessServerTransport transport, JsonMapper jsonMapper,
+                                                 List<McpTool> tools, McpToolInvoker invoker) {
         List<McpStatelessServerFeatures.SyncToolSpecification> specs = tools.stream()
                 .map(tool -> McpStatelessServerFeatures.SyncToolSpecification.builder()
                         .tool(McpSchema.Tool.builder()

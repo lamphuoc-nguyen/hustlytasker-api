@@ -7812,3 +7812,26 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * Không migration, ErrorCode, cron hay dependency mới.
 * **Kế tiếp:** BG7 Giai đoạn E (tool ghi + kiểm phạm vi token + `isMcpWriteAllowed` + audit `via=mcp`) — không còn câu hỏi trước E.
   Số: migration kế **V59** · ErrorCode kế **1419** (E dự kiến 1419–1421) · `@Scheduled` 18 · OPEN_ITEMS kế **N64**.
+
+## BG7 · Giai đoạn E 2026-09-26 — 13 tool ghi + phạm vi token + trần ghi + `via=mcp` (chưa commit)
+
+* D đã commit `7e44a36`. E bắt đầu khi chủ dự án bảo "continue".
+* **Phạm vi token (D-BG7-10) = hai máy chủ MCP** dùng chung bộ tool + invoker: token READ vào máy chủ chỉ đăng ký tool `readOnly()` ⇒ `tools/list`
+  không bày tool ghi, gọi thẳng tên ⇒ "unknown tool" của SDK. `McpToolInvoker` chặn thêm tool ghi khi phạm vi ≠ READ_WRITE (`MCP_WRITE_SCOPE_REQUIRED`
+  1419) và trần ghi theo USER gộp mọi token (`RateLimitService.isMcpWriteAllowed`, `app.mcp.writes-per-minute` = 30 ⇒ `TOO_MANY_REQUESTS`), cả hai
+  trước khi tool chạy.
+* **13 tool ghi:** `create_task` (`idempotencyKey`: Redis `SET NX` 24h, gửi lại trả task cũ, hỏng thì nhả khoá, đang chạy ⇒ 1421) · `update_task` ·
+  `update_task_status` · `assign_task` · `unassign_task` · `restore_task` · `bulk_update_status` / `bulk_assign` / `bulk_update` (≤ 50 kiểm trong Java ⇒
+  1420) · `claim_task` / `return_task` (luôn cho chính mình) · `set_marketplace_open` · `add_comment` (luôn INTERNAL qua default method mới
+  `TaskCommentActionsService.createInternal`). `destructiveHint` cho đổi trạng thái, giao/bỏ giao, bulk, marketplace. DTO request chạy `Validator`.
+* **`AuditLogServiceImpl.record`:** trong lượt MCP (MDC `via=mcp`) `afterData` thêm `via` + `mcpTokenId`; đường web không đổi. Hôm nay chưa tool ghi nào sinh
+  dòng `AuditLog` (task chỉ ghi `AUTH_AUDIT`, dòng đó mang `via` qua logback từ C4).
+* **Test:** `mcp/McpWriteToolsIntegrationTest` 18 ca — đỏ 16/17 trên main cũ → xanh 18/18 → **phá thử 20/20** (W10 sống ở lượt đầu: ca "hỏng thì nhả khoá"
+  bị schema SDK chặn trước khi tool chạy ⇒ sửa ca cho hỏng bên trong `createTask`). Selected (`mcp` · `portal` · `auth` · `task` · `tenant` · `billing` +
+  `ModulithTest` · `SchemaEntityAlignmentTest`): **111 lớp · 1007 test · 0 fail · 11 skip** (`EmailServiceLiveTest`). `detect_changes --scope all`: 10 file ·
+  37 symbol · 3 luồng (qua `AuditLogServiceImpl.record`) · medium.
+* **N64:** chạy thêm `crm/**` cho luồng `RevokeClientShareLink → record` ⇒ `ClientServiceImplTest.getClients_returnsRootsWithOneLevelOfSubsidiaries` đỏ
+  **ngay trên HEAD, không do BG7** — test stub query cũ sau khi `e183dc1` đổi `getClients` sang query gộp. Ghi `OPEN_ITEMS`, không tự vá.
+* Không migration, cron hay dependency mới. ErrorCode **1419–1421** đã tiêu.
+* **Kế tiếp:** BG7 Giai đoạn F (phá thử toàn bộ + OWASP + `/security-review` + rà mô tả tool). Số: migration kế **V59** · ErrorCode kế **1422** ·
+  `@Scheduled` 18 · OPEN_ITEMS kế **N65**.

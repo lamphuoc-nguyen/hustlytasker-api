@@ -791,6 +791,11 @@ public enum ErrorCode {
     MCP_TOKEN_NOT_FOUND(1416, "Không tìm thấy token MCP", HttpStatus.NOT_FOUND),
     MCP_TOKEN_LIMIT_REACHED(1417, "Bạn đã có 5 token MCP còn hiệu lực trong profile này — thu hồi bớt trước khi tạo mới", HttpStatus.CONFLICT),
     MCP_TOKEN_EXPIRY_INVALID(1418, "Hạn của token MCP chỉ được là 30, 90 hoặc 365 ngày", HttpStatus.BAD_REQUEST),
+    // BG7 E (D-BG7-10/11/14) — chỉ đi ra dưới dạng tool error của /api/mcp, không qua REST.
+    MCP_WRITE_SCOPE_REQUIRED(1419, "Token MCP này chỉ đọc — tạo token \"Đọc + ghi\" để dùng tool ghi", HttpStatus.FORBIDDEN),
+    MCP_BULK_LIMIT_EXCEEDED(1420, "Qua MCP mỗi lượt chỉ được tối đa 50 task", HttpStatus.BAD_REQUEST),
+    MCP_IDEMPOTENCY_IN_PROGRESS(1421, "Lượt tạo task với cùng idempotencyKey đang chạy — đợi vài giây rồi gọi lại",
+            HttpStatus.CONFLICT),
     DOCUMENT_SUGGESTION_DECIDE_DENIED(1400, "Chỉ quản trị workspace hoặc người đang được giao mới chấp nhận / từ chối được đề xuất sửa", HttpStatus.FORBIDDEN),
     DISCUSSION_CHANNEL_NOT_FOUND(1393, "Không tìm thấy cuộc trò chuyện", HttpStatus.NOT_FOUND),
     PORTAL_COMMENT_NOT_ALLOWED(1387, "Link này chỉ có quyền xem — không bình luận được", HttpStatus.FORBIDDEN),

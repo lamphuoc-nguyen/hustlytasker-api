@@ -14,4 +14,7 @@ public class McpProperties {
 
     /** Trần request mỗi phút cho MỘT token (D-BG7-12). */
     private int callsPerMinute = 60;
+
+    /** Trần lượt gọi tool GHI mỗi phút cho MỘT user, gộp mọi token của họ (D-BG7-12). */
+    private int writesPerMinute = 30;
 }

@@ -1,6 +1,7 @@
 package xyz.hustlytasker.portal.audit;
 
 import lombok.RequiredArgsConstructor;
+import org.slf4j.MDC;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -13,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -70,12 +72,25 @@ public class AuditLogServiceImpl implements AuditLogService {
 
         String afterDataJson = null;
         try {
+            Map<String, Object> afterData = new LinkedHashMap<>();
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
             if (auth != null && auth.getPrincipal() instanceof CustomUserDetails userDetails) {
                 String impId = userDetails.getImpersonatorId();
                 if (impId != null) {
-                    afterDataJson = objectMapper.writeValueAsString(Map.of("impersonatorId", impId));
+                    afterData.put("impersonatorId", impId);
                 }
+            }
+            // BG7 E2 (D-BG7-13): thao tác đi qua máy chủ MCP — filter của /api/mcp đặt MDC via=mcp + mcpTokenId. Đọc MDC chứ không
+            // import `mcp` (module lá, không ai được phụ thuộc vào nó). Cùng khuôn impersonatorId: không đổi schema.
+            if ("mcp".equals(MDC.get("via"))) {
+                afterData.put("via", "mcp");
+                String tokenId = MDC.get("mcpTokenId");
+                if (tokenId != null) {
+                    afterData.put("mcpTokenId", tokenId);
+                }
+            }
+            if (!afterData.isEmpty()) {
+                afterDataJson = objectMapper.writeValueAsString(afterData);
             }
         } catch (Exception e) {
             // Ignore if security context is not available

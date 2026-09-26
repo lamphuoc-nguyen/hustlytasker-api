@@ -9,8 +9,11 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 import xyz.hustlytasker.auth.security.CustomUserDetails;
+import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.mcp.config.McpProperties;
+import xyz.hustlytasker.mcp.entity.McpTokenScope;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -19,6 +22,10 @@ import java.util.Map;
  * Bọc MỌI lượt gọi tool (D-BG7-8). Exception lọt khỏi handler của SDK thành JSON-RPC {@code -32603} mang NGUYÊN message
  * (A1-8) ⇒ ở đây bắt hết: {@link AppException} ⇒ tool error {@code [mã] thông điệp} + {@code structuredContent {code,
  * message}} để AI tự sửa; lỗi lạ ⇒ thông điệp chung, chi tiết chỉ nằm trong log.
+ *
+ * <p>Tool GHI ({@code !readOnly()}, BG7 E): token phải là {@code READ_WRITE} (D-BG7-10) — token READ vốn chỉ thấy tool đọc
+ * trong {@code tools/list} ({@code McpServerConfig}), đây là lớp chặn thứ hai khi gọi thẳng tên — rồi trần ghi theo user
+ * (D-BG7-12). Cả hai kiểm TRƯỚC khi tool chạy, nên không lượt ghi nào lọt qua dù tool quên kiểm.
  */
 @Slf4j
 @Component
@@ -26,6 +33,8 @@ import java.util.Map;
 public class McpToolInvoker {
 
     private final JsonMapper jsonMapper;
+    private final RateLimitService rateLimitService;
+    private final McpProperties mcpProperties;
 
     public McpSchema.CallToolResult invoke(McpTool tool, McpTransportContext transportContext, McpSchema.CallToolRequest request) {
         Object caller = transportContext.get(McpCaller.ATTRIBUTE);
@@ -39,6 +48,14 @@ public class McpToolInvoker {
                 || !mcpCaller.userId().equals(principal.getId())) {
             log.error("MCP principal mismatch for token {}: SecurityContext does not hold the token owner", mcpCaller.tokenId());
             return error(ErrorCode.UNAUTHORIZED.getCode(), ErrorCode.UNAUTHORIZED.getMessage());
+        }
+        if (!tool.readOnly()) {
+            if (mcpCaller.scope() != McpTokenScope.READ_WRITE) {
+                return error(ErrorCode.MCP_WRITE_SCOPE_REQUIRED.getCode(), ErrorCode.MCP_WRITE_SCOPE_REQUIRED.getMessage());
+            }
+            if (!rateLimitService.isMcpWriteAllowed(mcpCaller.userId(), mcpProperties.getWritesPerMinute())) {
+                return error(ErrorCode.TOO_MANY_REQUESTS.getCode(), ErrorCode.TOO_MANY_REQUESTS.getMessage());
+            }
         }
         Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
         try {

@@ -11,6 +11,9 @@
                 "tenant::dto-response",
                 // BG7 D: tool task chỉ GỌI service (che tiền, CAS, khoá ghi ở đó); repository chỉ để McpScope đọc profileId (D-BG7-6).
                 "task::service",
+                // BG7 E: tool ghi dựng DTO request của app (CreateTaskRequest, UpdateTaskStatusRequest, Bulk*…) rồi gọi service.
+                "task::dto-request",
+                "task::dto-response",
                 "task::repository",
                 "task::entity",
                 "task::util",

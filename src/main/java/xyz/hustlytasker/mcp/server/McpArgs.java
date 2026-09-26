@@ -4,6 +4,12 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +43,53 @@ public final class McpArgs {
 
     public static Integer integer(Map<String, Object> args, String name) {
         return args.get(name) instanceof Number n ? n.intValue() : null;
+    }
+
+    public static Boolean bool(Map<String, Object> args, String name) {
+        return args.get(name) instanceof Boolean b ? b : null;
+    }
+
+    /** Số tiền/số thực: nhận số JSON hoặc chuỗi số (AI hay gửi {@code "120.5"}). Sai dạng ⇒ {@code BAD_REQUEST}. */
+    public static BigDecimal decimal(Map<String, Object> args, String name) {
+        Object value = args.get(name);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return new BigDecimal(value.toString().trim());
+        } catch (NumberFormatException e) {
+            throw new AppException(ErrorCode.BAD_REQUEST, name + " phải là số");
+        }
+    }
+
+    /** {@code YYYY-MM-DDTHH:mm[:ss]} giờ địa phương như app lưu. Sai dạng ⇒ {@code BAD_REQUEST}. */
+    public static LocalDateTime dateTime(Map<String, Object> args, String name) {
+        String value = string(args, name);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(value);
+        } catch (DateTimeParseException e) {
+            throw new AppException(ErrorCode.BAD_REQUEST, name + " phải có dạng YYYY-MM-DDTHH:mm:ss");
+        }
+    }
+
+    public static Integer requiredInteger(Map<String, Object> args, String name) {
+        Integer value = integer(args, name);
+        if (value == null) {
+            throw new AppException(ErrorCode.BAD_REQUEST, "thiếu " + name);
+        }
+        return value;
+    }
+
+    /** Danh sách object (ví dụ {@code items} của tool bulk). Phần tử không phải object bị bỏ (schema đã chặn trước). */
+    @SuppressWarnings("unchecked")
+    public static List<Map<String, Object>> objects(Map<String, Object> args, String name) {
+        if (!(args.get(name) instanceof List<?> list)) {
+            return List.of();
+        }
+        return list.stream().filter(Map.class::isInstance).map(v -> (Map<String, Object>) v).toList();
     }
 
     public static List<String> strings(Map<String, Object> args, String name) {
@@ -123,6 +176,24 @@ public final class McpArgs {
     public static Map<String, Object> enumArray(String description, Set<String> values) {
         return Map.of("type", "array", "description", description, "uniqueItems", true,
                 "items", Map.of("type", "string", "enum", List.copyOf(values)));
+    }
+
+    public static Map<String, Object> number(String description) {
+        return Map.of("type", "number", "description", description, "minimum", 0);
+    }
+
+    public static Map<String, Object> dateTime(String description) {
+        return Map.of("type", "string", "description", description + " Format YYYY-MM-DDTHH:mm:ss, local time.");
+    }
+
+    public static Map<String, Object> bool(String description) {
+        return Map.of("type", "boolean", "description", description);
+    }
+
+    /** {@code version} hiện tại của task (đọc từ get_task / list_tasks) — mọi thao tác ghi là CAS theo nó. */
+    public static Map<String, Object> version() {
+        return integer("The task's current version from get_task or list_tasks. A stale version fails with a conflict: read the "
+                + "task again and retry.", 0, Integer.MAX_VALUE);
     }
 
     public static Map<String, Object> integer(String description, int minimum, int maximum) {
