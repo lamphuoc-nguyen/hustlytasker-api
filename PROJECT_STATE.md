@@ -7875,4 +7875,17 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   **9 lớp · 92 test · 0 fail**. `impact McpToolInvoker.invoke` LOW (1 người gọi: `McpServerConfig.server`). `detect_changes --scope all`: 2 file · 3 symbol ·
   0 luồng · low.
 * Không migration, ErrorCode, cron hay dependency mới.
-* **Kế tiếp:** BG7 Giai đoạn G (báo FE + hướng dẫn kết nối). Số: migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N66**.
+* ~~**Kế tiếp:** BG7 Giai đoạn G (báo FE + hướng dẫn kết nối).~~ F4 đã commit `5e28bd9`.
+
+## BG7 · Giai đoạn G 2026-09-27 — báo FE + hướng dẫn kết nối (chưa commit)
+
+* **`BG7_FE_REPORT.md`** (mới, repo root): API quản lý token rà lại trên HEAD `5e28bd9` (thêm 1252 khi tạo trong phiên đóng vai, danh sách "của tôi" gồm
+  cả token hết hạn/thu hồi, `lastUsedAt` trễ ≤ 5 phút, cổng gói qua `…/billing/entitlements`) · trang "Kết nối AI (MCP)" trong cài đặt profile ·
+  hướng dẫn kết nối Claude Code / Cursor / VS Code / claude.ai · khi nào token ngừng chạy · bảng lỗi khi không kết nối được · 25 tool kèm vai trò.
+* Hướng dẫn đối chiếu tài liệu chính thức của Claude Code, Cursor, VS Code, claude.ai ngày 2026-09-27. **Sửa hiểu biết cũ:** header connector của
+  claude.ai là beta theo tổ chức, không riêng Team/Enterprise — Pro/Max tự thêm được; chỉ connector mức tổ chức mới dùng chung token.
+* **BG7-G1 (chưa kiểm):** mọi request có header `Origin` bị 403 (D-BG7-3). Claude Code/Cursor/VS Code không gửi; chưa biết backend connector của
+  claude.ai có gửi không ⇒ kiểm ở H1 nếu có tài khoản được bật beta. Không đổi code.
+* Không code, không migration/ErrorCode/cron/dependency.
+* **Kế tiếp:** BG7 Giai đoạn H — H1 chủ dự án chạy Claude Code thật; H2 selected + full suite; H3 tài liệu; H4 bàn giao.
+  Số: migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N66**.
