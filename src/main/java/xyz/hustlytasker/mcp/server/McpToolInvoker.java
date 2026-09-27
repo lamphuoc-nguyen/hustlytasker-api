@@ -7,7 +7,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.exception.AppException;
@@ -17,6 +19,7 @@ import xyz.hustlytasker.mcp.entity.McpTokenScope;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Bọc MỌI lượt gọi tool (D-BG7-8). Exception lọt khỏi handler của SDK thành JSON-RPC {@code -32603} mang NGUYÊN message
@@ -59,7 +62,7 @@ public class McpToolInvoker {
         }
         Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
         try {
-            Object result = tool.call(new McpCallContext(mcpCaller, arguments));
+            Object result = withoutHiddenFields(tool.call(new McpCallContext(mcpCaller, arguments)));
             return McpSchema.CallToolResult.builder()
                     .structuredContent(result)
                     .addTextContent(jsonMapper.writeValueAsString(result))
@@ -70,6 +73,33 @@ public class McpToolInvoker {
         } catch (RuntimeException e) {
             log.error("MCP tool {} failed for token {}", tool.name(), mcpCaller.tokenId(), e);
             return error(ErrorCode.INTERNAL_SERVER_ERROR.getCode(), "Lỗi hệ thống khi chạy tool — thử lại sau");
+        }
+    }
+
+    /**
+     * Q-BG7-3 (chủ dự án 2026-09-27, "no frame io"): trường Frame.io không bao giờ ra qua MCP — kể cả với admin và người nhận
+     * task, dù app vẫn trả cho họ ({@code TaskFieldMasker}) — vì kết quả tool vào ngữ cảnh AI và tới nhà cung cấp mô hình. Gỡ
+     * theo tên khoá ở mọi độ sâu, trên CÙNG một cây dùng cho cả {@code structuredContent} lẫn bản text, nên tool sau này trả task
+     * lồng trong list/map cũng được che. Không dùng mixin Jackson: {@code McpServerConfig} bọc chính {@link JsonMapper} dùng chung
+     * của app, mixin sẽ gỡ luôn ở REST.
+     */
+    static final Set<String> HIDDEN_FIELDS = Set.of("framePassword", "frameUsername", "frameNote");
+
+    private Object withoutHiddenFields(Object result) {
+        if (result == null) {
+            return null;
+        }
+        JsonNode tree = jsonMapper.valueToTree(result);
+        strip(tree);
+        return tree;
+    }
+
+    private static void strip(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            object.remove(HIDDEN_FIELDS);
+        }
+        if (node.isContainer()) {
+            node.forEach(McpToolInvoker::strip);
         }
     }
 

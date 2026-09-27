@@ -7856,6 +7856,23 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   "Đã hủy" ⇒ dùng `ListTaskStatusesTool.ORDERED`. Ghim bằng test đọc `tools/list`.
 * **Test:** selected `clean test` (4 lớp MCP + `McpArgsTest` + `ModulithTest` + `ImpersonationIntegrationTest`) **7 lớp · 84 test · 0 fail**.
   `detect_changes --scope all`: 27 file · 73 symbol · 0 luồng · LOW.
-* **Câu hỏi mở Q-BG7-3:** tool trả `framePassword`/`frameUsername` cho admin + người nhận task như app ⇒ mật khẩu đi vào ngữ cảnh AI. Che ở đầu ra MCP hay giữ?
+* ~~**Câu hỏi mở Q-BG7-3:** tool trả `framePassword`/`frameUsername` cho admin + người nhận task như app ⇒ mật khẩu đi vào ngữ cảnh AI. Che ở đầu ra MCP hay giữ?~~ ⇒ đã chốt, xem dưới.
 * Không migration, ErrorCode, cron hay dependency mới.
-* **Kế tiếp:** Q-BG7-3 → BG7 Giai đoạn G (báo FE + hướng dẫn kết nối). Số: migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N66**.
+* ~~**Kế tiếp:** Q-BG7-3 → BG7 Giai đoạn G.~~ F đã commit `64dda1d`.
+
+## BG7 · Giai đoạn F4 2026-09-27 — MCP không trả trường Frame.io (Q-BG7-3) (chưa commit)
+
+* **Q-BG7-3 ✅ — chủ dự án chọn che, và "no frame io":** `framePassword`, `frameUsername`, `frameNote` bị gỡ khỏi MỌI đầu ra MCP, kể cả khi người
+  gọi là admin hay người nhận task. App và portal không đổi (`TaskFieldMasker` giữ nguyên). Đầu vào MCP vốn không nhận trường `frame*`.
+* **`McpToolInvoker.invoke`:** kết quả tool ⇒ cây JSON (`jsonMapper.valueToTree`), gỡ `HIDDEN_FIELDS` ở mọi độ sâu, dùng CÙNG cây cho `structuredContent`
+  lẫn bản text. SDK chỉ serialize `structuredContent` (không tool nào khai `outputSchema`). Không dùng mixin Jackson: `McpServerConfig` bọc chính
+  `JsonMapper` dùng chung của app ⇒ mixin sẽ gỡ luôn ở REST.
+* **Test `mcp/McpFrameFieldsIntegrationTest` 5 ca — đỏ 4/5 trên code cũ** (ca ghim "không tool nào nhận `frame*`" vốn xanh): `get_task` (admin) ·
+  `claim_task` (người nhận mới) · `update_task_status` (người nhận) — không khoá, không chuỗi bí mật, trường khác giữ nguyên (`value` BigDecimal) ·
+  invoker với tool giả trả task lồng trong map/list, kiểm cả hai đầu ra. Tool bulk chỉ trả trạng thái từng dòng (không có task) ⇒ ca "lồng" dùng tool giả.
+* **Phá thử 5/5 bị bắt** (`scratchpad/bg7f4_mutate.py`): bỏ bước gỡ · chỉ gỡ tầng ngoài · `structuredContent` chưa gỡ · text chưa gỡ · bỏ `frameNote`.
+* **Selected `clean test`:** 4 lớp MCP + lớp mới + `McpArgsTest` + `ModulithTest` + `TaskFrameCredentialMaskingIntegrationTest` + `ImpersonationIntegrationTest`
+  **9 lớp · 92 test · 0 fail**. `impact McpToolInvoker.invoke` LOW (1 người gọi: `McpServerConfig.server`). `detect_changes --scope all`: 2 file · 3 symbol ·
+  0 luồng · low.
+* Không migration, ErrorCode, cron hay dependency mới.
+* **Kế tiếp:** BG7 Giai đoạn G (báo FE + hướng dẫn kết nối). Số: migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N66**.
