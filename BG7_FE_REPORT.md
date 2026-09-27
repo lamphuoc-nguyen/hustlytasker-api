@@ -164,6 +164,9 @@ khi chạy tool MCP.
   trong tổ chức sẽ đọc/ghi HustlyTasker **dưới tên và quyền của bạn**. Chỉ làm khi hiểu điều đó; nên dùng token **"Chỉ đọc"**.
 - Claude Desktop đăng nhập claude.ai dùng chung các connector này. File `claude_desktop_config.json` chỉ chạy máy chủ cục bộ, không dùng cho
   máy chủ này.
+- ⚠️ **Chưa chạy thật (OPEN_ITEMS N66, 2026-09-27):** đường Claude Code đã chạy thật (BG7 H1: đọc, ghi phải được cho phép, thu hồi ⇒ 401);
+  đường claude.ai thì chưa — máy chủ trả 403 cho mọi request có header `Origin`, chưa biết connector của claude.ai có gửi không. FE gắn nhãn
+  **"Thử nghiệm"** cho tab này cho tới khi có người thêm connector thật và `whoami` chạy.
 
 ### Lưu ý an toàn (hiện dưới các tab)
 

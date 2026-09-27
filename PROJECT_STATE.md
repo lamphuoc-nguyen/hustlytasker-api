@@ -7887,5 +7887,28 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * **BG7-G1 (chưa kiểm):** mọi request có header `Origin` bị 403 (D-BG7-3). Claude Code/Cursor/VS Code không gửi; chưa biết backend connector của
   claude.ai có gửi không ⇒ kiểm ở H1 nếu có tài khoản được bật beta. Không đổi code.
 * Không code, không migration/ErrorCode/cron/dependency.
-* **Kế tiếp:** BG7 Giai đoạn H — H1 chủ dự án chạy Claude Code thật; H2 selected + full suite; H3 tài liệu; H4 bàn giao.
-  Số: migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N66**.
+* ~~**Kế tiếp:** BG7 Giai đoạn H — H1 chủ dự án chạy Claude Code thật; H2 selected + full suite; H3 tài liệu; H4 bàn giao.~~ G đã commit `72803cc`.
+  Số lúc đó: migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N66**.
+
+## BG7 · Giai đoạn H 2026-09-27 — chạy thật + full suite + đóng sổ (chưa commit) — ✅ BG7 ĐÓNG
+
+* G đã commit `72803cc`. Chủ dự án giao H1 cho Claude ("run real Claude Code against local server").
+* **H1 — Claude Code 2.1.282 thật nối `/api/mcp` trên máy local** (`java -jar`, profile `local`, Postgres/Redis của `docker-compose.local.yml`; seed qua
+  API thật: signup → verify → profile → workspace → task → token READ_WRITE). **Cả 3 ý đạt:**
+  * `whoami` + `list_tasks`: server `connected`, đủ 25 tool, dữ liệu đúng (Claude tự gọi `list_my_workspaces` lấy id).
+  * Ghi phải được cho phép: `create_task` chưa cho phép ⇒ Claude Code chặn trước khi gọi server (`permission_denials`), DB không đổi, không dòng audit;
+    cho phép ⇒ tạo được, `audit.log` `event=TASK_CREATE [via=mcp mcpToken=…]` đúng người.
+  * Thu hồi ⇒ `/api/mcp` **401** + `WWW-Authenticate: Bearer … error="invalid_token"`; Claude Code báo server `failed`, 0 tool.
+  * Kèm: plaintext token không vào transcript; không khoá `frame*` trong đầu ra; `lastUsedAt` ghi đúng.
+  * **claude.ai (tuỳ chọn) không làm** — không có tài khoản thấy mục Request headers, phải mở API local ra internet ⇒ BG7-G1 ghi `OPEN_ITEMS` **N66**;
+    `BG7_FE_REPORT.md` §3 thêm dòng "chưa chạy thật" cho tab claude.ai.
+* **H2:** selected `clean test` (5 lớp MCP + `McpArgsTest` + `ModulithTest` + `TaskFrameCredentialMaskingIntegrationTest` + `ImpersonationIntegrationTest`)
+  **9 lớp · 92 test · 0 fail**. **Full suite** `clean test` một mình: **222 lớp · 1966 test · 1 fail · 0 error · 15 skip** (1h59, `scratchpad/h2_full.log`). Fail duy nhất = **N64** `ClientServiceImplTest.getClients_returnsRootsWithOneLevelOfSubsidiaries:148` (`expected: <1> but was: <0>`, test crm lỗi thời từ `e183dc1`, đỏ từ trước BG7 E, ngoài phạm vi) ⇒ BUILD FAILURE chỉ vì N64. 6 lớp MCP 69 test xanh. `detect_changes --scope all` = 0 (cây sạch sau `72803cc`, không partial/truncated).
+  Index GitNexus chạy lại (đang chậm 3 commit). So `e183dc1..HEAD` (cả BG7): 77 file · 102 symbol, không partial/truncated; nhãn "critical · 1479 luồng" là
+  **giả**: cả 1479 luồng chỉ khớp qua một nút `@Transactional` dùng chung (từ `McpAccessTokenRepository`), 0 luồng khớp symbol thật nào của BG7.
+* **H3:** `OPEN_ITEMS` BG7 gạch (cách (a)) · N44 (4) gạch `MCP` · thêm N66 · thêm **N67** (chủ dự án hỏi CI có mất 2h không: `ci.yml` mới từ `26fc032` —
+  job `unit-test` chạy cả 145 lớp tích hợp với trần 10 phút, job `integration-test` chạy 0 test; suite chậm vì mỗi lớp một container Postgres + một context) · `OUTSTANDING_REPORT` · OC F2 ✅.
+* **BG7 tổng:** máy chủ MCP `/api/mcp` trong app Java · token cá nhân (V58) · 25 tool (12 đọc · 13 ghi) · gate `MCP` · rào profile · trần gọi/ghi ·
+  audit `via=mcp` · không trả Frame.io. Commit `e77eebb` · `7e44a36` · `c739709` · `64dda1d` · `5e28bd9` · `72803cc` · H chưa commit.
+* Không migration, ErrorCode, cron hay dependency mới ở H. Số kế: migration **V59** · ErrorCode **1422** · `@Scheduled` 18 · OPEN_ITEMS **N68** (N67 = CI, ghi lúc chủ dự án hỏi về thời gian CI).
+* **Kế tiếp:** OC **F3** (đóng Giai đoạn F: selected theo module + báo FE §5.5 + bàn giao) theo `OC_OPEN_CODE_CHECKLIST.md`.
