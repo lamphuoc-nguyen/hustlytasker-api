@@ -324,6 +324,28 @@ class McpTokenIntegrationTest {
         assertEquals(0, tokenRepository.findByProfileIdOrderByCreatedAtDesc(p.getId()).size());
     }
 
+    /**
+     * BG7 F2 (/security-review): một admin hệ thống đang đóng vai không được đúc token MCP cho nạn nhân — token sống tới 365 ngày,
+     * sống qua revert (revert không tăng {@code sessionVersion}) và qua việc admin bị hạ quyền, mọi lượt gọi sau đó đứng tên nạn
+     * nhân với {@code impersonatorId = null}. Cùng luật {@code IMPERSONATE_ACTION_BLOCKED} với đổi mật khẩu / sửa hồ sơ. Xem vẫn được.
+     */
+    @Test
+    void anImpersonationSessionCannotCreateATokenForItsTarget() throws Exception {
+        Profile p = profile("f2_imp");
+        User victim = member(p, "f2_imp_victim", ProfileRole.USER);
+        User sysAdmin = newUser("f2_imp_admin");
+        String impersonating = "Bearer " + jwtUtil.generateAccessToken(victim.getId(), victim.getRole().name(),
+                victim.getSessionVersion(), null, sysAdmin.getId());
+
+        mockMvc.perform(post(base(p)).with(csrf()).header("Authorization", impersonating)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"x\",\"scope\":\"READ_WRITE\",\"expiresInDays\":365}"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1252));
+        assertEquals(0, tokenRepository.findByProfileIdOrderByCreatedAtDesc(p.getId()).size());
+
+        mockMvc.perform(get(base(p)).header("Authorization", impersonating)).andExpect(status().isOk());
+        create(victim, p, "own", "READ", null).andExpect(status().isOk());
+    }
+
     @Test
     void expiredTokensAreListedAsExpired() throws Exception {
         Profile p = profile("b6_listexp");

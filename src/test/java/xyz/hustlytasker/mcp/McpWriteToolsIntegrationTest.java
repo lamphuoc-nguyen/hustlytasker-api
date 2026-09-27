@@ -287,6 +287,22 @@ class McpWriteToolsIntegrationTest {
         assertEquals(2, count(title));
     }
 
+    /** BG7 F1 (mutant F-6 sống sót): khoá theo USER — hai admin trùng khoá thì mỗi người một task, không ai nhận lại task người kia. */
+    @Test
+    void twoUsersWithTheSameIdempotencyKeyEachGetTheirOwnTask() throws Exception {
+        User admin2 = user("e_adm2_" + tag);
+        grant(admin2, profile, ProfileRole.ADMIN);
+        join(admin2, ws, WorkspaceRole.ADMIN);
+        Token admin2Token = token(admin2, profile, McpTokenScope.READ_WRITE);
+        String key = "shared-" + tag;
+
+        Object mineId = ok(adminToken.value, "create_task", Map.of("workspaceId", ws.getId(), "title", "First " + tag, "idempotencyKey", key)).get("id");
+        Map<String, Object> theirs = ok(admin2Token.value, "create_task", Map.of("workspaceId", ws.getId(), "title", "Second " + tag, "idempotencyKey", key));
+        assertNotEquals(mineId, theirs.get("id"));
+        assertEquals("Second " + tag, theirs.get("title"));
+        assertEquals(1, count("Second " + tag));
+    }
+
     @Test
     void aFailedCreateReleasesItsIdempotencyKey() throws Exception {
         String title = "Retry " + tag;
@@ -478,6 +494,33 @@ class McpWriteToolsIntegrationTest {
         assertTrue(after.replace(" ", "").contains("\"via\":\"mcp\""), after);
         assertTrue(after.contains(adminToken.id), after);
         assertNull(rows.get(viaWeb).getAfterData(), "đường web không đổi");
+    }
+
+    // ---- mô tả tool (BG7 F3) --------------------------------------------------------------------------------------
+
+    /** Tool trả chữ do người/khách viết (title, notes, tên, bình luận) — mô tả phải bảo AI coi đó là dữ liệu không đáng tin (D-BG7-11 (6)). */
+    static final Set<String> RETURNS_PEOPLES_TEXT = Set.of("whoami", "list_my_workspaces", "list_members", "list_tasks", "search_tasks",
+            "list_marketplace_tasks", "get_task", "get_task_activity", "get_leaderboard", "get_production_analytics", "create_task",
+            "update_task", "update_task_status", "assign_task", "unassign_task", "restore_task", "claim_task", "return_task");
+    static final int MAX_DESCRIPTION = 450;
+
+    @Test
+    void toolDescriptionsStayShortWarnAboutUntrustedTextAndListOnlyLiveStatuses() throws Exception {
+        String body = rpc(adminToken.value, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
+        List<String> names = JsonPath.read(body, "$.result.tools[*].name");
+        assertEquals(25, names.size(), names.toString());
+        for (String tool : names) {
+            String description = JsonPath.<List<String>>read(body, "$.result.tools[?(@.name == '" + tool + "')].description").get(0);
+            assertTrue(description.length() <= MAX_DESCRIPTION, tool + " dài " + description.length() + ": " + description);
+            assertEquals(RETURNS_PEOPLES_TEXT.contains(tool), description.contains("untrusted"), tool + ": " + description);
+        }
+        // Enum status của list_tasks = đúng danh mục list_task_statuses — không có chính tả di sản "Đã hủy" (V7 đã chuẩn hoá hết).
+        List<String> listTasksStatuses = JsonPath.<List<List<String>>>read(body,
+                "$.result.tools[?(@.name == 'list_tasks')].inputSchema.properties.status.enum").get(0);
+        List<String> catalog = JsonPath.<List<List<String>>>read(body,
+                "$.result.tools[?(@.name == 'update_task_status')].inputSchema.properties.status.enum").get(0);
+        assertEquals(Set.copyOf(catalog), Set.copyOf(listTasksStatuses));
+        assertFalse(listTasksStatuses.contains(TaskStatusCatalog.CANCELLED_LEGACY));
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import xyz.hustlytasker.mcp.server.McpCallContext;
 import xyz.hustlytasker.mcp.server.McpScope;
 import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
@@ -26,7 +27,8 @@ public class RestoreTaskTool implements McpTool {
     @Override
     public String description() {
         return "Restores a cancelled task (workspace admins only); it goes back to waiting or assigned depending on its "
-                + "assignee. Needs the task's current version.";
+                + "assignee. Cancelled tasks are archived, so list_tasks and search_tasks do not show them. Needs the task's "
+                + "current version. " + McpArgs.RETURNS_TASK;
     }
 
     @Override

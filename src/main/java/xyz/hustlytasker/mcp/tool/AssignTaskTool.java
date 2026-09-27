@@ -9,6 +9,7 @@ import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.mcp.server.McpValidation;
 import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
 import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
@@ -28,8 +29,10 @@ public class AssignTaskTool implements McpTool {
 
     @Override
     public String description() {
-        return "Assigns a task to a workspace member (workspace admins only); the status follows the assignee. Needs the "
-                + "task's current version. Use list_members for user ids.";
+        return "Assigns or reassigns a task to a workspace member (workspace admins only; user ids from list_members). The "
+                + "status is always reset to '" + TaskStatusCatalog.ASSIGNED + "', even if work had started or the task was "
+                + "done. Fails for a member ranked D or unavailable on the deadline. Needs the task's current version. "
+                + McpArgs.RETURNS_TASK;
     }
 
     @Override

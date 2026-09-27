@@ -8,6 +8,7 @@ import xyz.hustlytasker.mcp.server.McpArgs;
 import xyz.hustlytasker.mcp.server.McpCallContext;
 import xyz.hustlytasker.mcp.server.McpScope;
 import xyz.hustlytasker.mcp.server.McpTool;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.service.WorkspaceService;
 
 import java.util.Map;
@@ -27,8 +28,9 @@ public class SetMarketplaceOpenTool implements McpTool {
 
     @Override
     public String description() {
-        return "Opens or closes a workspace's task marketplace (workspace admins only). While open, every member of the "
-                + "workspace can claim its unassigned tasks.";
+        return "Opens or closes a workspace's task marketplace (workspace admins only; opening needs the MARKETPLACE_PUBLISH "
+                + "plan feature, and toggling is rate-limited). While open, members not ranked D can claim its unassigned '"
+                + TaskStatusCatalog.WAITING_FOR_ASSIGN + "' tasks.";
     }
 
     @Override

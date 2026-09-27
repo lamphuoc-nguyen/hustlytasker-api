@@ -42,6 +42,6 @@ final class BulkItems {
     static String description(String action) {
         return action + " for up to " + LIMIT + " tasks of one workspace in one call (workspace admins only). Each task needs "
                 + "its current version. The result has one row per task: a row can fail (for example a stale version) while "
-                + "the others succeed.";
+                + "the others succeed. List each taskId once.";
     }
 }

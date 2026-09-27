@@ -43,9 +43,10 @@ public class McpTokenController {
     public ResponseEntity<ApiResponse<CreatedMcpTokenResponse>> create(
             @PathVariable String profileId,
             @AuthenticationPrincipal(expression = "id") String userId,
+            @AuthenticationPrincipal(expression = "impersonatorId") String impersonatorId,
             @Valid @RequestBody CreateMcpTokenRequest request
     ) {
-        return ResponseEntity.ok(ApiResponse.success(mcpTokenService.create(userId, profileId, request)));
+        return ResponseEntity.ok(ApiResponse.success(mcpTokenService.create(userId, impersonatorId, profileId, request)));
     }
 
     @DeleteMapping("/{tokenId}")

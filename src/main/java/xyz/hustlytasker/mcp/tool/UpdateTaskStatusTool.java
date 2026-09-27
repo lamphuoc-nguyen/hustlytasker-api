@@ -32,11 +32,12 @@ public class UpdateTaskStatusTool implements McpTool {
 
     @Override
     public String description() {
-        return "Moves a task to another status. Statuses (exact Vietnamese text): " + String.join(" | ", ListTaskStatusesTool.ORDERED)
-                + ". A member can only move tasks assigned to them and cannot set '" + TaskStatusCatalog.COMPLETED + "', '"
-                + TaskStatusCatalog.CANCELLED + "' or '" + TaskStatusCatalog.REVIEW_A5 + "'. '" + TaskStatusCatalog.CANCELLED
-                + "' cancels and archives the task. Moving '" + TaskStatusCatalog.IN_PROGRESS + "' to '" + TaskStatusCatalog.REVISION
-                + "' needs productLink. Call list_task_statuses to see what you may set. Needs the task's current version.";
+        return "Moves a task to another status (exact values in the enum; list_task_statuses shows which you may set). A "
+                + "member may only move their own tasks, cannot set '" + TaskStatusCatalog.COMPLETED + "', '"
+                + TaskStatusCatalog.CANCELLED + "' or '" + TaskStatusCatalog.REVIEW_A5 + "', and cannot move a task out of '"
+                + TaskStatusCatalog.COMPLETED + "' or '" + TaskStatusCatalog.CANCELLED + "'. '" + TaskStatusCatalog.CANCELLED
+                + "' archives. '" + TaskStatusCatalog.IN_PROGRESS + "' to '" + TaskStatusCatalog.REVISION + "' needs "
+                + "productLink. Needs the current version. " + McpArgs.RETURNS_TASK;
     }
 
     @Override

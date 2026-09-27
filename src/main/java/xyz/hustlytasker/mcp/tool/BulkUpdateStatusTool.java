@@ -9,6 +9,7 @@ import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.mcp.server.McpValidation;
 import xyz.hustlytasker.task.dto.request.BulkTaskStatusRequest;
 import xyz.hustlytasker.task.service.TaskBulkService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
@@ -28,7 +29,9 @@ public class BulkUpdateStatusTool implements McpTool {
 
     @Override
     public String description() {
-        return BulkItems.description("Moves tasks to one status") + " Statuses are listed by list_task_statuses.";
+        return BulkItems.description("Moves tasks to one status") + " Statuses are listed by list_task_statuses. '"
+                + TaskStatusCatalog.CANCELLED + "' archives. '" + TaskStatusCatalog.IN_PROGRESS + "' to '"
+                + TaskStatusCatalog.REVISION + "' fails unless the task already has a productLink (use update_task_status).";
     }
 
     @Override

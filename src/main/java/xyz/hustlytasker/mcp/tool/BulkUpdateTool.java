@@ -28,8 +28,9 @@ public class BulkUpdateTool implements McpTool {
 
     @Override
     public String description() {
-        return BulkItems.description("Sets the same details (deadline, type, money, notes, links) on tasks")
-                + " Only the fields you pass change. Money cannot change once the month's payroll is locked.";
+        return BulkItems.description("Sets the same details (deadline, type, money, notes, file links) on tasks")
+                + " Pass at least one field; fields cannot be cleared. Money cannot change once the month's payroll is locked "
+                + "or the assignee was paid.";
     }
 
     @Override

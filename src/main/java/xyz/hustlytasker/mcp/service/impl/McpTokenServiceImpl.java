@@ -1,6 +1,7 @@
 package xyz.hustlytasker.mcp.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.billing.service.EntitlementsService;
@@ -27,6 +28,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class McpTokenServiceImpl implements McpTokenService {
@@ -46,7 +48,12 @@ public class McpTokenServiceImpl implements McpTokenService {
 
     @Override
     @Transactional
-    public CreatedMcpTokenResponse create(String userId, String profileId, CreateMcpTokenRequest request) {
+    public CreatedMcpTokenResponse create(String userId, String impersonatorId, String profileId, CreateMcpTokenRequest request) {
+        if (impersonatorId != null) {
+            log.warn("event=IMPERSONATE_ACTION_BLOCKED action=createMcpToken impersonatorId={} targetUserId={} profileId={}",
+                    impersonatorId, userId, profileId);
+            throw new AppException(ErrorCode.IMPERSONATE_ACTION_BLOCKED);
+        }
         // Quyền trước, dữ liệu sau: người ngoài profile không được biết hạn nào hợp lệ.
         profileAccessService.verifyAccess(userId, profileId, ProfileRole.USER);
         entitlementsService.requireFeature(profileId, MCP_FEATURE);

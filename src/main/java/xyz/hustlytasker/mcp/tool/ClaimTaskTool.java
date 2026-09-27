@@ -30,7 +30,7 @@ public class ClaimTaskTool implements McpTool {
     public String description() {
         return "Claims an open marketplace task for yourself (never for someone else). Needs the task's current version from "
                 + "list_marketplace_tasks. Fails if the marketplace is closed, the task was taken, or your rank does not allow "
-                + "claiming.";
+                + "claiming. " + McpArgs.RETURNS_TASK;
     }
 
     @Override

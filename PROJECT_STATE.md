@@ -7833,5 +7833,29 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * **N64:** chạy thêm `crm/**` cho luồng `RevokeClientShareLink → record` ⇒ `ClientServiceImplTest.getClients_returnsRootsWithOneLevelOfSubsidiaries` đỏ
   **ngay trên HEAD, không do BG7** — test stub query cũ sau khi `e183dc1` đổi `getClients` sang query gộp. Ghi `OPEN_ITEMS`, không tự vá.
 * Không migration, cron hay dependency mới. ErrorCode **1419–1421** đã tiêu.
-* **Kế tiếp:** BG7 Giai đoạn F (phá thử toàn bộ + OWASP + `/security-review` + rà mô tả tool). Số: migration kế **V59** · ErrorCode kế **1422** ·
+* ~~**Kế tiếp:** BG7 Giai đoạn F (phá thử toàn bộ + OWASP + `/security-review` + rà mô tả tool).~~ E đã commit `c739709`. Số lúc đó: migration kế **V59** · ErrorCode kế **1422** ·
   `@Scheduled` 18 · OPEN_ITEMS kế **N65**.
+
+## BG7 · Giai đoạn F 2026-09-27 — phá thử toàn bộ + OWASP + `/security-review` + rà mô tả tool (chưa commit)
+
+* E đã commit `c739709`. F bắt đầu khi chủ dự án bảo làm F.
+* **Phá thử toàn bộ BG7: 77 mutant ⇒ 74 bị bắt, 3 tương đương.** 63 mutant của B/C/D/E chạy lại trên code hiện tại (vẫn bị bắt hết), mỗi mutant chạy cả 4
+  lớp MCP. 14 mutant mới: cookie/JWT ở `/api/mcp`, token MCP ở `/api/v1`, chain `permitAll`, `claim_task` nhận `userId`, bulk bỏ kiểm workspace từng dòng,
+  tạo token khi đóng vai, enum `list_tasks`, câu "untrusted"… Hai mutant sống lượt đầu ⇒ thêm test: trần cỡ trang trong Java (schema SDK chặn trước ⇒ unit
+  test `McpArgsTest`) và khoá idempotency không theo user. Tương đương: `activeProfileId` (đường MCP không đọc), `MDC.remove("via")` (`TraceIdFilter`
+  `MDC.clear()`), `setImpersonatorId(null)` (principal dựng mới).
+* **OWASP** (NVD cập nhật 2026-09-27): **BUILD SUCCESS**, 7 jar của SDK MCP 0 CVE. Mới: `netty-transport` 4.2.17 `CVE-2026-89044` 6.5 — không khai thác
+  được (không có `netty-codec-http`, netty chỉ qua lettuce) ⇒ **N65** theo dõi.
+* **`/security-review`** (skill hỏng vì `origin/HEAD` không có merge base sau lần viết lại lịch sử 2026-09-11 ⇒ chạy cùng phương pháp bằng subagent trên
+  `e183dc1..HEAD`): **BG7-F3 MEDIUM — admin hệ thống đang đóng vai tạo được token MCP cho nạn nhân** (365 ngày, sống qua revert và qua việc admin bị hạ
+  quyền, mọi lượt gọi đứng tên nạn nhân). Đỏ trước: 200. Vá: controller truyền claim `impersonatorId`, `McpTokenService.create` chặn bằng
+  `IMPERSONATE_ACTION_BLOCKED` (1252) như đổi mật khẩu / sửa hồ sơ. Rà log: header `Authorization` và plaintext token không vào log/exception/`AuditLog`.
+* **Mô tả tool:** rà 25, sửa 20 — 5 lời hứa sai (`assign_task` "status follows the assignee" nhưng luôn về "Nhận task"; `get_task_activity` "recorded
+  events" luôn rỗng; `get_task` "money hidden"; `return_task` "shortly after" = 10 phút; deadline "local time" = đồng hồ máy chủ), thêm điều kiện AI cần
+  biết, câu "untrusted" chung cho 18 tool trả chữ do người viết (trước 6), mọi mô tả ≤ 450 ký tự. Lỗi nhỏ: enum status của `list_tasks` có chính tả di sản
+  "Đã hủy" ⇒ dùng `ListTaskStatusesTool.ORDERED`. Ghim bằng test đọc `tools/list`.
+* **Test:** selected `clean test` (4 lớp MCP + `McpArgsTest` + `ModulithTest` + `ImpersonationIntegrationTest`) **7 lớp · 84 test · 0 fail**.
+  `detect_changes --scope all`: 27 file · 73 symbol · 0 luồng · LOW.
+* **Câu hỏi mở Q-BG7-3:** tool trả `framePassword`/`frameUsername` cho admin + người nhận task như app ⇒ mật khẩu đi vào ngữ cảnh AI. Che ở đầu ra MCP hay giữ?
+* Không migration, ErrorCode, cron hay dependency mới.
+* **Kế tiếp:** Q-BG7-3 → BG7 Giai đoạn G (báo FE + hướng dẫn kết nối). Số: migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N66**.

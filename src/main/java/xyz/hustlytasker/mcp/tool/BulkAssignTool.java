@@ -9,6 +9,7 @@ import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.mcp.server.McpValidation;
 import xyz.hustlytasker.task.dto.request.BulkTaskAssignRequest;
 import xyz.hustlytasker.task.service.TaskBulkService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
@@ -28,7 +29,9 @@ public class BulkAssignTool implements McpTool {
 
     @Override
     public String description() {
-        return BulkItems.description("Assigns tasks to one member, or removes their assignee when assigneeId is omitted,");
+        return BulkItems.description("Assigns tasks to one member, or removes their assignee when assigneeId is omitted,")
+                + " Assigning sets '" + TaskStatusCatalog.ASSIGNED + "' and unassigning '" + TaskStatusCatalog.WAITING_FOR_ASSIGN
+                + "', whatever the current status.";
     }
 
     @Override

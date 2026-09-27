@@ -35,9 +35,10 @@ public class CreateTaskTool implements McpTool {
 
     @Override
     public String description() {
-        return "Creates a task in a workspace (workspace admins only). Optionally assign it right away and link it to a client. "
-                + "Always pass an idempotencyKey you generate (for example a UUID): if the call times out and you send it "
-                + "again with the same key, the task is created only once and the same task is returned.";
+        return "Creates a task in a workspace (workspace admins only), optionally assigned right away and linked to a client "
+                + "(use the clientId of an existing task). Always pass a new idempotencyKey you generate (e.g. a UUID) for each "
+                + "task: resending the same key within 24 hours returns the task already created, never a duplicate. "
+                + McpArgs.RETURNS_TASK;
     }
 
     @Override

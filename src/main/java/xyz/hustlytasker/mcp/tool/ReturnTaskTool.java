@@ -7,6 +7,7 @@ import xyz.hustlytasker.mcp.server.McpCallContext;
 import xyz.hustlytasker.mcp.server.McpScope;
 import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.task.service.TaskMarketplaceService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
@@ -25,8 +26,9 @@ public class ReturnTaskTool implements McpTool {
 
     @Override
     public String description() {
-        return "Gives back a task you claimed from the marketplace, shortly after claiming it and before starting work, so "
-                + "others can claim it. Needs the task's current version.";
+        return "Gives back a task you claimed from the marketplace, within 10 minutes of claiming and while it is still '"
+                + TaskStatusCatalog.ASSIGNED + "', so others can claim it. Tasks an admin assigned cannot be returned. Needs "
+                + "the task's current version. " + McpArgs.RETURNS_TASK;
     }
 
     @Override

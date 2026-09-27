@@ -29,7 +29,7 @@ public class AddCommentTool implements McpTool {
     @Override
     public String description() {
         return "Adds an INTERNAL comment to a task, visible to staff only, never to the client. Optionally reply to a comment "
-                + "of the same task with parentId (see get_task_activity). Mentions work as in the app.";
+                + "of the same task with parentId (see get_task_activity). Write @username (see list_members) to notify a colleague.";
     }
 
     @Override

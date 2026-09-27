@@ -9,6 +9,7 @@ import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.mcp.server.McpValidation;
 import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
 import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
@@ -28,9 +29,11 @@ public class UpdateTaskTool implements McpTool {
 
     @Override
     public String description() {
-        return "Changes a task's details (workspace admins only). Only the fields you pass change. Needs the task's current "
-                + "version. Money fields cannot change once the month's payroll is locked or the assignee was paid. Use "
-                + "update_task_status, assign_task and unassign_task for status and assignee.";
+        return "Changes a task's details (workspace admins only). Only the fields you pass change; a field cannot be cleared "
+                + "(an empty value keeps the old one). A deadline is ignored while the task is in '" + TaskStatusCatalog.REVISION
+                + "' or '" + TaskStatusCatalog.COMPLETED + "'. Money cannot change once the month's payroll is locked or the "
+                + "assignee was paid. Needs the current version. Status and assignee have their own tools. "
+                + McpArgs.RETURNS_TASK;
     }
 
     @Override

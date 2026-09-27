@@ -14,7 +14,12 @@ import java.util.List;
  */
 public interface McpTokenService {
 
-    CreatedMcpTokenResponse create(String userId, String profileId, CreateMcpTokenRequest request);
+    /**
+     * {@code impersonatorId} (claim của phiên đóng vai, {@code null} khi không đóng vai) khác {@code null} ⇒
+     * {@code IMPERSONATE_ACTION_BLOCKED} (BG7 F2): token sống tới 365 ngày, qua cả revert lẫn việc admin bị hạ quyền, và mọi lượt gọi
+     * sau đó đứng tên người bị đóng vai — cùng luật đổi mật khẩu / sửa hồ sơ trong phiên đóng vai.
+     */
+    CreatedMcpTokenResponse create(String userId, String impersonatorId, String profileId, CreateMcpTokenRequest request);
 
     List<McpTokenResponse> listMine(String userId, String profileId);
 
