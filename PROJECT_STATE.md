@@ -7910,6 +7910,41 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * **H3:** `OPEN_ITEMS` BG7 gạch (cách (a)) · N44 (4) gạch `MCP` · thêm N66 · thêm **N67** (chủ dự án hỏi CI có mất 2h không: `ci.yml` mới từ `26fc032` —
   job `unit-test` chạy cả 145 lớp tích hợp với trần 10 phút, job `integration-test` chạy 0 test; suite chậm vì mỗi lớp một container Postgres + một context) · `OUTSTANDING_REPORT` · OC F2 ✅.
 * **BG7 tổng:** máy chủ MCP `/api/mcp` trong app Java · token cá nhân (V58) · 25 tool (12 đọc · 13 ghi) · gate `MCP` · rào profile · trần gọi/ghi ·
-  audit `via=mcp` · không trả Frame.io. Commit `e77eebb` · `7e44a36` · `c739709` · `64dda1d` · `5e28bd9` · `72803cc` · H chưa commit.
+  audit `via=mcp` · không trả Frame.io. Commit `e77eebb` · `7e44a36` · `c739709` · `64dda1d` · `5e28bd9` · `72803cc` · `59d7e13` (H).
 * Không migration, ErrorCode, cron hay dependency mới ở H. Số kế: migration **V59** · ErrorCode **1422** · `@Scheduled` 18 · OPEN_ITEMS **N68** (N67 = CI, ghi lúc chủ dự án hỏi về thời gian CI).
-* **Kế tiếp:** OC **F3** (đóng Giai đoạn F: selected theo module + báo FE §5.5 + bàn giao) theo `OC_OPEN_CODE_CHECKLIST.md`.
+* ~~**Kế tiếp:** OC **F3** (đóng Giai đoạn F: selected theo module + báo FE §5.5 + bàn giao) theo `OC_OPEN_CODE_CHECKLIST.md`.~~ H đã commit `59d7e13`, N64 `136a1bb`; F3 xong 2026-09-28 (mục dưới).
+
+## OC · Giai đoạn F — F3 2026-09-28 — selected theo module + báo FE + bàn giao (chưa commit) — ✅ Giai đoạn F ĐÓNG
+
+* Chủ dự án đã commit BG7 H `59d7e13` + N64 `136a1bb`; `feature/mcp` = `origin/feature/mcp`. F3 không đụng code.
+* **Selected `clean test` một mình:** chọn theo đồ thị file — mọi lớp test nhắc tới một trong 84 lớp main mà các commit Giai đoạn F đổi
+  (`dd11350` F1 · `e77eebb` `7e44a36` `c739709` `64dda1d` `5e28bd9` BG7 · `136a1bb` N64; 12 module: mcp 52 file, portal 9, auth 6, …) + `ModulithTest`,
+  context, `ProdProfileSafeDefaultsTest`, `AuthIntegrationTest`, `AuthSecurityIntegrationTest`, `SchemaEntityAlignmentTest`, `WorkspaceScopedRepositoryTest`
+  ⇒ **140 lớp · 1269 test · 0 fail · 0 error · 11 skip** (chỉ `EmailServiceLiveTest`, cần env) · 1h12. N64 xanh trong lượt này ⇒ HEAD không còn test đỏ đã biết
+  trong phạm vi F (full suite gần nhất: BG7 H2, 1 fail = N64).
+* **Báo FE:** `OC_OPEN_CODE_CHECKLIST.md` §5.5 thêm F2 — tóm tắt, trỏ `BG7_FE_REPORT.md` (trang "Kết nối AI (MCP)", 5 route token, cổng `MCP`, 1252 khi đóng vai,
+  tab claude.ai nhãn "Thử nghiệm" vì N66).
+* **Đính chính tài liệu (đo bằng `git merge-base --is-ancestor`):** `origin/dev` `323f197` **đã có** G10 `c44c869` + N33 `d396349` + N42 `5b4f64e` (PR #30) và
+  AF A–G + payroll-lock `9201639` (PR #33) — `OPEN_ITEMS` ưu tiên (1) và `OUTSTANDING_REPORT` §0/§1 ghi "dev chưa có G10/N42/AF" là sai từ 2026-09-15.
+  Chưa có trên `dev`: BG3–BG5 · OC A–F · Velox D/E · BG7 · N64 · `ci.yml` `26fc032` (`feature/mcp` hơn `dev` 25 commit).
+* **N67 đính chính:** job `integration-test` (`verify -Dsurefire.skip=true`) KHÔNG chạy 0 test — surefire 3.5.6 không có thuộc tính `surefire.skip`
+  (`skip` ⇐ `maven.test.skip`, `skipTests` ⇐ `skipTests`; đọc `plugin.xml`), pom không cấu hình surefire ⇒ chạy cả suite với trần 20 phút ⇒ bị huỷ như
+  `unit-test`. Hai job test của `ci.yml` mới không bao giờ xong; thêm nữa `dev` bắt buộc check tên `Build & test` (strict, `gh api` branch protection) mà
+  `ci.yml` mới không còn job tên đó ⇒ PR vào `dev` kẹt tới khi chủ dự án chọn cách sửa N67.
+* Số (đo lại trên đĩa): migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N68** · dependency OC: `io.modelcontextprotocol.sdk:mcp` 2.0.1.
+* ~~**Kế tiếp:** chủ dự án chọn cách sửa **N67** (chặn mọi PR vào `dev`); sau đó OC **Giai đoạn G** — hỏi **Q-OC-22** (color retag) trước G1.~~ Chủ dự án chốt cách 1; đã sửa `ci.yml` (mục dưới).
+
+## N67 2026-09-28 — `ci.yml` trả về một job `Build & test` (chưa commit)
+
+* Chủ dự án chốt **cách 1**. Chỉ đổi `.github/workflows/ci.yml` trên `feature/mcp`; không đổi branch protection, không đụng code Java.
+* Bỏ `unit-test` (`test`, trần 10 phút) và `integration-test` (`verify -Dsurefire.skip=true`, trần 20 phút) — cả hai bị huỷ mọi lần.
+  Thay bằng job `build-test`, **tên `Build & test`** (đúng check bắt buộc của `dev`), chạy `./mvnw -B verify` như `origin/dev`, `timeout-minutes: 150`.
+* Bỏ luôn bước "Restore Maven Build Cache" (`~/.m2/build-cache`): `.mvn/` không có `extensions.xml` ⇒ không có extension build-cache, thư mục đó không bao giờ được ghi.
+* `push` chạy lại trên `[main, dev]`. Giữ nguyên: job OWASP (`-DfailBuildOnCVSS=7.0`; plugin không bind lifecycle ⇒ `verify` không chạy lại nó), job CodeQL,
+  lịch thứ Hai 03:00 UTC, `concurrency`.
+* Hệ quả đã báo chủ dự án, giữ nguyên theo lựa chọn: lịch tuần giờ chạy cả `Build & test` (~1–2h); push `dev` dùng chung nhóm `concurrency` với
+  `cancel-in-progress` ⇒ hai lần merge trong ~2h thì lượt đầu bị huỷ (không chặn PR vì protection đọc lượt PR).
+* Kiểm: YAML parse được, 3 job `Build & test` · `OWASP Dependency-Check` · `CodeQL Analysis`. Không có `actionlint` trên máy. Lượt thật = PR kế tiếp vào `dev`.
+  GitNexus `detect_changes --scope all`: 2 file (`ci.yml`, `PROJECT_STATE.md`), 0 symbol.
+* Tăng tốc suite (container Postgres dùng chung + gom `@MockitoBean`) vẫn là việc riêng cỡ M, không làm ở đây.
+* **Kế tiếp:** chủ dự án commit + mở PR `feature/mcp` → `dev` (xem CI); sau đó OC **Giai đoạn G** — hỏi **Q-OC-22** (color retag) trước G1.

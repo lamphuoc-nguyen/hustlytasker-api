@@ -2,7 +2,7 @@ name: CI Build & Security Check
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
     branches: [main, dev]
   schedule:
@@ -18,12 +18,17 @@ permissions:
 
 jobs:
   # -----------------------------------------------------------
-  # JOB 1: UNIT TEST
+  # JOB 1: BUILD & TEST
+  # Một job chạy cả suite (unit + integration) bằng `verify`, giống
+  # khuôn cũ trên dev. Tên "Build & test" là check bắt buộc của branch
+  # protection `dev` - đổi tên job là PR vào dev kẹt "Expected" mãi.
+  # Suite hiện ~1-2h (mỗi lớp test một container Postgres + một context)
+  # nên trần 150 phút; tăng tốc suite là việc riêng (N67).
   # -----------------------------------------------------------
-  unit-test:
-    name: Unit Tests
+  build-test:
+    name: Build & test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -34,53 +39,13 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Restore Maven Build Cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.m2/build-cache
-          key: ${{ runner.os }}-maven-build-cache-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            ${{ runner.os }}-maven-build-cache-
-
-      - name: Run Unit Tests
-        run: ./mvnw -B test
+      # Testcontainers (Postgres) cần Docker - runner ubuntu-latest có sẵn.
+      - name: Build and run tests
+        run: ./mvnw -B verify
 
   # -----------------------------------------------------------
-  # JOB 2: INTEGRATION TEST
-  # Chạy song song với unit-test (không dùng "needs") vì volume
-  # PR thấp (~1/ngày) nên ưu tiên feedback nhanh hơn là tiết kiệm
-  # CI-minutes. Nếu sau này volume PR tăng cao và muốn tiết kiệm
-  # phút chạy khi unit-test hay fail, thêm lại "needs: unit-test".
-  # -----------------------------------------------------------
-  integration-test:
-    name: Integration Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-
-      - name: Restore Maven Build Cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.m2/build-cache
-          key: ${{ runner.os }}-maven-build-cache-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            ${{ runner.os }}-maven-build-cache-
-
-      - name: Run Integration Tests
-        run: ./mvnw -B verify -Dsurefire.skip=true
-
-  # -----------------------------------------------------------
-  # JOB 3: OWASP DEPENDENCY-CHECK (SCA)
-  # Chạy song song ngay từ đầu vì đây là job dài nhất - không để
-  # nó chờ unit-test mới bắt đầu.
+  # JOB 2: OWASP DEPENDENCY-CHECK (SCA)
+  # Chạy song song với build-test (không dùng "needs").
   # -----------------------------------------------------------
   dependency-check:
     name: OWASP Dependency-Check
@@ -130,7 +95,7 @@ jobs:
           retention-days: 30
 
   # -----------------------------------------------------------
-  # JOB 4: CODEQL (SAST)
+  # JOB 3: CODEQL (SAST)
   # Bổ sung cho dependency-check: quét lỗ hổng logic trong chính
   # mã nguồn (SQLi, path traversal, hardcoded secrets...) thay vì
   # lỗ hổng trong thư viện bên thứ 3.
