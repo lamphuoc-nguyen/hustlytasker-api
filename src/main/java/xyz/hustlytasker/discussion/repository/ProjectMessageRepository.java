@@ -23,8 +23,9 @@ public interface ProjectMessageRepository extends JpaRepository<ProjectMessage, 
     String IN_CHANNEL = "m.profileId = :profileId AND m.deletedAt IS NULL AND ("
             + "(:dm = false AND m.clientId = :clientId AND m.audience = :audience) OR (:dm = true AND m.dmKey = :dmKey))";
 
+    /** Every project/client channel, the agency's Global channel (dmKey 'global'), and the caller's own DMs. */
     String VISIBLE = "m.profileId = :profileId AND m.deletedAt IS NULL AND ("
-            + "m.clientId IS NOT NULL OR m.dmKey LIKE :meFirst OR m.dmKey LIKE :meLast)";
+            + "m.clientId IS NOT NULL OR m.dmKey = 'global' OR m.dmKey LIKE :meFirst OR m.dmKey LIKE :meLast)";
 
     /** Newest first, older than {@code before} — a page of history (the caller reverses it for display). */
     @Query("SELECT m FROM ProjectMessage m WHERE " + IN_CHANNEL
@@ -95,7 +96,8 @@ public interface ProjectMessageRepository extends JpaRepository<ProjectMessage, 
     /** Messages that @mention {@code meJson} (a one-element JSON array), newest first — the Threads feed. */
     @Query(value = "SELECT * FROM \"ProjectMessage\" m WHERE m.\"profileId\" = :profileId AND m.\"deletedAt\" IS NULL "
             + "AND m.mentions @> CAST(:meJson AS jsonb) AND m.\"createdAt\" < :before "
-            + "AND (m.\"clientId\" IS NOT NULL OR m.\"dmKey\" LIKE :meFirst OR m.\"dmKey\" LIKE :meLast) "
+            + "AND (m.\"clientId\" IS NOT NULL OR m.\"dmKey\" = 'global' OR m.\"dmKey\" LIKE :meFirst "
+            + "OR m.\"dmKey\" LIKE :meLast) "
             + "ORDER BY m.\"createdAt\" DESC, m.id DESC LIMIT :limit", nativeQuery = true)
     List<ProjectMessage> findMentions(@Param("profileId") String profileId,
                                       @Param("meJson") String meJson,

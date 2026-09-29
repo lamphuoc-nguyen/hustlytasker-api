@@ -65,6 +65,12 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
     private static final int POLL_LIMIT = 100;
     private static final int FEED = 30;
     private static final LocalDateTime EPOCH = LocalDateTime.of(1970, 1, 1, 0, 0);
+    /**
+     * The agency-wide team channel ("Global"). It is keyed like a direct message — by dmKey, with no client — under a
+     * key no DM can have (a DM key is always two ids joined by ':'), so it needs no schema of its own.
+     */
+    static final String GLOBAL_KEY = "global";
+    private static final String GLOBAL_TITLE = "Global";
 
     private final ProfileAccessService profileAccessService;
     private final ProfileAccessRepository profileAccessRepository;
@@ -84,8 +90,9 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
      * repository.
      */
     private record Ch(ChannelKind kind, Integer clientId, String audience, String dmKey, String otherUserId, String title) {
+        /** Keyed by dmKey rather than a client: a direct message, or the agency's Global channel. */
         boolean dm() {
-            return kind == ChannelKind.DIRECT;
+            return kind == ChannelKind.DIRECT || kind == ChannelKind.GLOBAL;
         }
 
         Integer qClient() {
@@ -101,8 +108,13 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
                 case PROJECT -> "project:" + clientId;
                 case CLIENT -> "client:" + clientId;
                 case DIRECT -> "dm:" + otherUserId;
+                case GLOBAL -> GLOBAL_KEY;
             };
         }
+    }
+
+    private static Ch globalChannel() {
+        return new Ch(ChannelKind.GLOBAL, null, TEAM, GLOBAL_KEY, null, GLOBAL_TITLE);
     }
 
     // ─── channels
@@ -115,14 +127,16 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         Map<Integer, Client> clients = clientsById(profileId, rows.stream()
                 .map(r -> (Integer) r[0]).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<String, User> users = usersById(rows.stream().map(r -> (String) r[2]).filter(Objects::nonNull)
-                .map(k -> other(k, callerUserId)).collect(Collectors.toSet()));
+                .filter(k -> !GLOBAL_KEY.equals(k)).map(k -> other(k, callerUserId)).collect(Collectors.toSet()));
 
         List<DiscussionDtos.Channel> out = new ArrayList<>();
         for (Object[] r : rows) {
             Integer clientId = (Integer) r[0];
             String dmKey = (String) r[2];
             Ch ch;
-            if (dmKey != null) {
+            if (GLOBAL_KEY.equals(dmKey)) {
+                ch = globalChannel();
+            } else if (dmKey != null) {
                 String other = other(dmKey, callerUserId);
                 ch = new Ch(ChannelKind.DIRECT, null, TEAM, dmKey, other, name(users.get(other)));
             } else {
@@ -190,7 +204,7 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         // teammate is never pointed at a conversation they can't open. Anything else is dropped, not refused.
         List<String> mentions = distinct(request.mentionIds()).stream()
                 .filter(id -> !id.equals(callerUserId))
-                .filter(id -> ch.dm() ? id.equals(ch.otherUserId()) : onTeam(profileId, id))
+                .filter(id -> ch.kind() == ChannelKind.DIRECT ? id.equals(ch.otherUserId()) : onTeam(profileId, id))
                 .toList();
         List<String> taskIds = distinct(request.taskIds());
         if (!taskIds.isEmpty() && referencable(profileId, ch, taskIds).size() != taskIds.size()) {
@@ -225,6 +239,7 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
                 case PROJECT -> "in " + ch.title();
                 case CLIENT -> "in the " + ch.title() + " client conversation";
                 case DIRECT -> "in a direct message";
+                case GLOBAL -> "in Global";
             };
             notificationActionsService.createBulkInternal(mentions, new CreateNotificationParams(
                     null, NotificationType.DISCUSSION_MENTION, who + " mentioned you " + where, preview(body),
@@ -357,6 +372,9 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         if (key == null) {
             throw new AppException(ErrorCode.DISCUSSION_CHANNEL_NOT_FOUND);
         }
+        if (GLOBAL_KEY.equals(key)) {
+            return globalChannel();
+        }
         int colon = key.indexOf(':');
         String kind = colon < 0 ? "" : key.substring(0, colon);
         String id = colon < 0 ? "" : key.substring(colon + 1);
@@ -484,13 +502,15 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         Map<Integer, Client> clients = clientsById(profileId, page.stream().map(ProjectMessage::getClientId)
                 .filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<String, User> others = usersById(page.stream().map(ProjectMessage::getDmKey).filter(Objects::nonNull)
-                .map(k -> other(k, callerUserId)).collect(Collectors.toSet()));
+                .filter(k -> !GLOBAL_KEY.equals(k)).map(k -> other(k, callerUserId)).collect(Collectors.toSet()));
         List<DiscussionDtos.Message> messages = toMessages(profileId, page, callerUserId);
         List<DiscussionDtos.FeedItem> items = new ArrayList<>();
         for (int i = 0; i < page.size(); i++) {
             ProjectMessage m = page.get(i);
             DiscussionDtos.Channel channel;
-            if (m.getDmKey() != null) {
+            if (GLOBAL_KEY.equals(m.getDmKey())) {
+                channel = new DiscussionDtos.Channel(GLOBAL_KEY, ChannelKind.GLOBAL, GLOBAL_TITLE, false, null, null, 0);
+            } else if (m.getDmKey() != null) {
                 String other = other(m.getDmKey(), callerUserId);
                 channel = new DiscussionDtos.Channel("dm:" + other, ChannelKind.DIRECT, name(others.get(other)), false,
                         null, null, 0);
@@ -602,6 +622,8 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         meta.put("profileId", profileId);
         if (ch.kind() == ChannelKind.PROJECT) {
             meta.put("clientId", ch.clientId());
+        } else if (ch.kind() == ChannelKind.GLOBAL) {
+            meta.put("channel", GLOBAL_KEY);
         } else {
             // The mentioned person opens the channel from their side: a DM is keyed by its other member — the author.
             meta.put("channel", ch.kind() == ChannelKind.CLIENT ? "client:" + ch.clientId() : "dm:" + authorId);
