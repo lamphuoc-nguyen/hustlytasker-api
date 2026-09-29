@@ -730,6 +730,9 @@ public enum ErrorCode {
     CRM_CLIENT_PAGE_NOT_FOUND(1500, "Không tìm thấy trang", HttpStatus.NOT_FOUND),
     CRM_CLIENT_PAGE_LIMIT(1501, "Project đã đủ 20 trang", HttpStatus.BAD_REQUEST),
     CRM_CLIENT_PAGE_INVALID(1502, "Trang cần loại (DOCUMENT hoặc LINKS) và nội dung hợp lệ", HttpStatus.BAD_REQUEST),
+    // V60 — the Project Level View's stage.
+    CRM_CLIENT_STAGE_INVALID(1503,
+            "Giai đoạn phải là IN_PROGRESS, IN_REVISIONS, CLIENT_APPROVAL, DONE hoặc ARCHIVED", HttpStatus.BAD_REQUEST),
     // Velox project folders (V32). NOT_FOUND also covers another workspace's folder id (probe-safe).
     PROJECT_FOLDER_NOT_FOUND(1363, "Không tìm thấy thư mục", HttpStatus.NOT_FOUND),
     PROJECT_FOLDER_NAME_TAKEN(1364, "Project đã có thư mục trùng tên", HttpStatus.CONFLICT),

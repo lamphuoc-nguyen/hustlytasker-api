@@ -229,6 +229,22 @@ public class ClientController {
                 clientService.setClientTimeline(userId, workspaceId, clientId, request)));
     }
 
+    @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/stage")
+    @Operation(summary = "V60: đặt giai đoạn của project trên Project Level View (null = đọc theo task)")
+    public ResponseEntity<ApiResponse<ClientResponse>> setClientStage(
+            @PathVariable String workspaceId,
+            @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestBody xyz.hustlytasker.crm.dto.request.SetClientStageRequest request
+    ) {
+        // Single-field edit, shares rename's limiter — same precedent as setClientTimeline.
+        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                clientService.setClientStage(userId, workspaceId, clientId, request)));
+    }
+
     @PatchMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/brand-folder")
     @Operation(summary = "V57: xếp một brand vào folder sidebar, hoặc đưa về cấp gốc với brandFolderId = null")
     public ResponseEntity<ApiResponse<ClientResponse>> setBrandFolder(

@@ -234,6 +234,42 @@ public class ClientServiceImpl implements ClientService {
         return toResponse(target, null);
     }
 
+    /** V60 — the Project Level View's stages; null clears the hand-set stage. */
+    private static final java.util.Set<String> PROJECT_STAGES =
+            java.util.Set.of("IN_PROGRESS", "IN_REVISIONS", "CLIENT_APPROVAL", "DONE", "ARCHIVED");
+
+    @Override
+    @Transactional
+    public ClientResponse setClientStage(String callerUserId, String workspaceId, Integer clientId,
+                                         xyz.hustlytasker.crm.dto.request.SetClientStageRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setClientTimeline.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+        String stage = request == null ? null : request.getStage();
+        if (stage != null && !PROJECT_STAGES.contains(stage)) {
+            throw new AppException(ErrorCode.CRM_CLIENT_STAGE_INVALID);
+        }
+
+        clientAdminService.setProjectStage(clientId, stage);
+        target.setProjectStage(stage);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_stage_changed",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=stage_changed clientId={}", clientId, e);
+        }
+        return toResponse(target, null);
+    }
+
     // ── Brand folders (V57) ────────────────────────────────────────────────────────────────────────────────
     //
     // Read is the client list's gate (workspace ADMIN); writing a folder is the same profile-admin + plan-lock rule
@@ -1094,6 +1130,7 @@ public class ClientServiceImpl implements ClientService {
                 .brandFolderId(c.getBrandFolderId())
                 .startDate(c.getStartDate())
                 .endDate(c.getEndDate())
+                .projectStage(c.getProjectStage())
                 .brandKind(c.getBrandKind() == null ? null : c.getBrandKind().name())
                 .logoUrl(c.getLogoUrl())
                 .sample(Boolean.TRUE.equals(c.getIsSample()))
