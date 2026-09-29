@@ -726,6 +726,10 @@ public enum ErrorCode {
     CRM_CLIENT_LINK_NOT_FOUND(1360, "Không tìm thấy link", HttpStatus.NOT_FOUND),
     CRM_CLIENT_LINK_INVALID_URL(1361, "Link phải là địa chỉ http(s) hợp lệ", HttpStatus.BAD_REQUEST),
     CRM_CLIENT_LINK_LIMIT(1362, "Project đã đủ 50 link", HttpStatus.BAD_REQUEST),
+    // V59 — "+ New page" on a project. NOT_FOUND also covers another profile's page id (probe-safe).
+    CRM_CLIENT_PAGE_NOT_FOUND(1500, "Không tìm thấy trang", HttpStatus.NOT_FOUND),
+    CRM_CLIENT_PAGE_LIMIT(1501, "Project đã đủ 20 trang", HttpStatus.BAD_REQUEST),
+    CRM_CLIENT_PAGE_INVALID(1502, "Trang cần loại (DOCUMENT hoặc LINKS) và nội dung hợp lệ", HttpStatus.BAD_REQUEST),
     // Velox project folders (V32). NOT_FOUND also covers another workspace's folder id (probe-safe).
     PROJECT_FOLDER_NOT_FOUND(1363, "Không tìm thấy thư mục", HttpStatus.NOT_FOUND),
     PROJECT_FOLDER_NAME_TAKEN(1364, "Project đã có thư mục trùng tên", HttpStatus.CONFLICT),
