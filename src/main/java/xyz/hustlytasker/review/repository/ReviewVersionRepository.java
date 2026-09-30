@@ -671,6 +671,25 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             """)
     long sumOldVersionBytes(@Param("workspaceIds") Collection<String> workspaceIds);
 
+    /**
+     * "Where your storage goes" — live bytes and live files per client: the asset's own (a project's raw files), else its
+     * task's (a deliverable); null = on neither. Rows of {@code [clientId, bytes, files]}; the service rolls projects up
+     * into their brand.
+     */
+    @Query("""
+            SELECT COALESCE(a.clientId, CAST(t.clientId AS String)), COALESCE(SUM(v.sizeBytes), 0), COUNT(DISTINCT a.id)
+              FROM ReviewVersion v JOIN ReviewAsset a ON v.assetId = a.id LEFT JOIN Task t ON t.id = a.taskId
+             WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL AND a.deletedAt IS NULL
+               AND v.pipelineStatus <> :excluded
+             GROUP BY COALESCE(a.clientId, CAST(t.clientId AS String))
+            """)
+    List<Object[]> liveBytesByClient(@Param("workspaceIds") Collection<String> workspaceIds,
+                                     @Param("excluded") ReviewPipelineStatus excluded);
+
+    default List<Object[]> liveBytesByClient(Collection<String> workspaceIds) {
+        return liveBytesByClient(workspaceIds, ReviewPipelineStatus.FAILED);
+    }
+
     /** Versions in the trash (soft-deleted, not yet purged) — not counted against the plan, but still stored. */
     @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NOT NULL")
     long sumTrashBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
