@@ -70,6 +70,26 @@ public final class MagicByteSniffer {
         return matchesAscii(head, 0, "OggS");
     }
 
+    /**
+     * Voice notes on review comments (Timeliner's mic): WebM/Matroska and Ogg (what browsers record), ISO-BMFF (m4a),
+     * MP3 and WAV. Same idea as video — keep out what isn't media at all, not police codecs.
+     */
+    public static boolean looksLikeAudio(byte[] head) {
+        if (head == null || head.length < 4) {
+            return false;
+        }
+        if (matches(head, 0, 0x1A, 0x45, 0xDF, 0xA3) || matchesAscii(head, 0, "OggS")) {
+            return true; // WebM / Matroska, Ogg
+        }
+        if (head.length >= 8 && matchesAscii(head, 4, "ftyp")) {
+            return true; // m4a / mp4 audio
+        }
+        if (matchesAscii(head, 0, "ID3") || ((head[0] & 0xFF) == 0xFF && (head[1] & 0xE0) == 0xE0)) {
+            return true; // MP3 (tagged, or a bare frame sync)
+        }
+        return matchesAscii(head, 0, "RIFF") && head.length >= 12 && matchesAscii(head, 8, "WAVE");
+    }
+
     private static boolean looksLikeImage(byte[] head) {
         if (matches(head, 0, 0xFF, 0xD8, 0xFF)) {
             return true; // JPEG

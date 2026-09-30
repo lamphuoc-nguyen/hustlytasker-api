@@ -973,7 +973,8 @@ public enum ErrorCode {
     // D3/D6 ảnh đính kèm.
     REVIEW_ATTACHMENT_NOT_UPLOADED(1297, "Ảnh đính kèm chưa được tải lên", HttpStatus.BAD_REQUEST),
     REVIEW_ATTACHMENT_TOO_LARGE(1298, "Ảnh đính kèm vượt quá 10MB", HttpStatus.PAYLOAD_TOO_LARGE),
-    REVIEW_ATTACHMENT_NOT_IMAGE(1299, "Chỉ đính kèm được ảnh (JPEG, PNG, WebP, GIF)", HttpStatus.BAD_REQUEST),
+    REVIEW_ATTACHMENT_NOT_IMAGE(1299, "Chỉ đính kèm được ảnh (JPEG, PNG, WebP, GIF) hoặc ghi âm (WebM, Ogg, M4A, MP3, WAV)",
+            HttpStatus.BAD_REQUEST),
     REVIEW_ATTACHMENT_ALREADY_CLAIMED(1300, "Ảnh đính kèm này đã được gắn vào một comment khác", HttpStatus.CONFLICT),
     // D4 sửa/xoá.
     REVIEW_COMMENT_NOT_AUTHOR(1301, "Chỉ tác giả được sửa comment này", HttpStatus.FORBIDDEN),

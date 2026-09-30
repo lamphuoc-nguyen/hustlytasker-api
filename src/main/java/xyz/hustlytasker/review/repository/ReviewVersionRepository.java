@@ -683,11 +683,11 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
                AND v.pipelineStatus <> :excluded
              GROUP BY COALESCE(a.clientId, CAST(t.clientId AS String))
             """)
-    List<Object[]> liveBytesByClient(@Param("workspaceIds") Collection<String> workspaceIds,
+    List<Object[]> liveBytesByClientInWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds,
                                      @Param("excluded") ReviewPipelineStatus excluded);
 
-    default List<Object[]> liveBytesByClient(Collection<String> workspaceIds) {
-        return liveBytesByClient(workspaceIds, ReviewPipelineStatus.FAILED);
+    default List<Object[]> liveBytesByClientInWorkspaceIds(Collection<String> workspaceIds) {
+        return liveBytesByClientInWorkspaceIds(workspaceIds, ReviewPipelineStatus.FAILED);
     }
 
     /** Versions in the trash (soft-deleted, not yet purged) — not counted against the plan, but still stored. */

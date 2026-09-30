@@ -85,7 +85,7 @@ public class StorageOverviewServiceImpl implements StorageOverviewService {
 
     /** Live bytes per brand: a project's files count towards the brand it sits under (Client.parentId). */
     private List<StorageBreakdownResponse.BrandUsage> byBrand(List<String> workspaces) {
-        List<Object[]> rows = versionRepository.liveBytesByClient(workspaces);
+        List<Object[]> rows = versionRepository.liveBytesByClientInWorkspaceIds(workspaces);
         Map<Integer, Client> clients = new HashMap<>();
         clientRepository.findAllById(rows.stream().map(r -> (String) r[0]).filter(Objects::nonNull)
                         .map(StorageOverviewServiceImpl::parseClientId).filter(Objects::nonNull).distinct().toList())

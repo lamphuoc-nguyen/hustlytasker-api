@@ -13,7 +13,7 @@ import lombok.Setter;
 import java.time.LocalDateTime;
 
 /**
- * RV D1 — ảnh đính kèm một {@link ReviewComment}. Đối chiếu V1__baseline.sql ({@code attachment_image_only}:
+ * RV D1 — ảnh đính kèm một {@link ReviewComment}. Đối chiếu V1__baseline.sql ({@code attachment_image_only}, từ V62 là {@code attachment_image_or_voice} — cho phép cả ghi âm):
  * {@code mimeType LIKE 'image/%'}).
  *
  * <p><b>{@code id} KHÔNG tự sinh</b> — nó là {@code attachmentId} mà {@code POST comment-attachments/initiate} đã phát
