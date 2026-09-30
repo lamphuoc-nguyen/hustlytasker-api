@@ -13,7 +13,9 @@ import java.util.Optional;
  * <ul>
  *   <li>{@link #readHead(String, int)} — vài chục byte đầu để sniff magic-bytes, range-request.</li>
  *   <li>{@link #openObjectStream(String)} — stream (không nạp vào heap) cho zip tải về (F09 E3) và cho preview ảnh review
- *       (AF C2, N45 (2): stream ra file tạm rồi thu nhỏ, một thread, trần byte nguồn).</li>
+ *       (AF C2, N45 (2): stream ra file tạm rồi thu nhỏ, một thread, trần byte nguồn). V61: gói bàn giao của task
+ *       ({@code TaskProjectFileServiceImpl#writePackage}) — cùng kiểu zip store-mode, đúng MỘT file project ≤ 1 GB,
+ *       file lớn hơn thì chỉ ghi tên vào HANDOFF.txt để tải riêng bằng presigned URL.</li>
  *   <li>{@link #putObject(String, java.nio.file.Path, String)} — chỉ ghi ảnh ĐÃ XỬ LÝ nhỏ do server tạo (preview webp vài
  *       trăm KB), không bao giờ là file người dùng.</li>
  * </ul>

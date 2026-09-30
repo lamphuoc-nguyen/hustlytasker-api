@@ -733,6 +733,15 @@ public enum ErrorCode {
     // V60 — the Project Level View's stage.
     CRM_CLIENT_STAGE_INVALID(1503,
             "Giai đoạn phải là IN_PROGRESS, IN_REVISIONS, CLIENT_APPROVAL, DONE hoặc ARCHIVED", HttpStatus.BAD_REQUEST),
+    // V61 — a task's "Project file" tab. NOT_FOUND also covers another task's or agency's file id (probe-safe).
+    TASK_PROJECT_FILE_NOT_FOUND(1504, "Không tìm thấy file project", HttpStatus.NOT_FOUND),
+    TASK_PROJECT_FILE_TOO_LARGE(1505, "File project vượt quá 2 GB", HttpStatus.BAD_REQUEST),
+    TASK_PROJECT_FILE_NOT_UPLOADED(1506, "File project chưa được tải lên xong", HttpStatus.BAD_REQUEST),
+    TASK_PROJECT_FILE_LIMIT(1507, "Task đã có 20 bản sao lưu — xoá bớt bản cũ trước", HttpStatus.BAD_REQUEST),
+    TASK_PROJECT_FILE_EDIT_DENIED(1508, "Chỉ admin hoặc người được giao task mới sửa được phần bàn giao",
+            HttpStatus.FORBIDDEN),
+    TASK_HANDOFF_LINK_INVALID(1509, "Link phải là địa chỉ http(s) hợp lệ", HttpStatus.BAD_REQUEST),
+    TASK_HANDOFF_PACKAGE_FAILED(1510, "Không tạo được gói bàn giao", HttpStatus.INTERNAL_SERVER_ERROR),
     // Velox project folders (V32). NOT_FOUND also covers another workspace's folder id (probe-safe).
     PROJECT_FOLDER_NOT_FOUND(1363, "Không tìm thấy thư mục", HttpStatus.NOT_FOUND),
     PROJECT_FOLDER_NAME_TAKEN(1364, "Project đã có thư mục trùng tên", HttpStatus.CONFLICT),
