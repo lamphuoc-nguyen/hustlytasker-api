@@ -56,6 +56,8 @@ class TaskStatusInvariantTest {
     private static final String TASK_ID = "task-1";
 
     @Mock private TaskRepository taskRepository;
+
+    @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
     @Mock private UserRepository userRepository;
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;

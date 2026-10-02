@@ -1,0 +1,11 @@
+-- Task Pricing in the client's own currency. "jobPriceUSD" stays what every report, invoice and payroll figure reads —
+-- the client price in US dollars — and these two keep what was actually quoted: the currency and the amount in it.
+-- "exchangeRate" keeps its meaning (VND per US dollar), so profit = jobPriceUSD × exchangeRate − wage holds as before.
+ALTER TABLE "Task"
+    ADD COLUMN "clientCurrency" text NOT NULL DEFAULT 'USD'
+        CONSTRAINT "Task_clientCurrency_check"
+            CHECK ("clientCurrency" IN ('USD', 'AUD', 'CAD', 'SGD', 'HKD', 'NZD', 'EUR', 'GBP', 'CNY')),
+    ADD COLUMN "clientPrice" numeric(65, 30);
+
+-- Every price so far was quoted in dollars.
+UPDATE "Task" SET "clientPrice" = "jobPriceUSD" WHERE "clientPrice" IS NULL;

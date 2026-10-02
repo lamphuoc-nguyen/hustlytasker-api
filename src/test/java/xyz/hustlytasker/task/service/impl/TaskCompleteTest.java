@@ -68,6 +68,8 @@ class TaskCompleteTest {
     private static final BigDecimal WAGE = new BigDecimal("800000");
 
     @Mock private TaskRepository taskRepository;
+
+    @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
     @Mock private UserRepository userRepository;
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;

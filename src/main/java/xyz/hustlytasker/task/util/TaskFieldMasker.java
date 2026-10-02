@@ -24,6 +24,7 @@ public class TaskFieldMasker {
         if (!isAdmin) {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
+            res.setClientPrice(null);
         }
         if (!isAdmin && !isOwner) {
             res.setFramePassword(null);
@@ -51,6 +52,7 @@ public class TaskFieldMasker {
         if (!isAdmin) {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
+            res.setClientPrice(null);
             boolean isOwner = callerUserId != null && callerUserId.equals(res.getAssigneeId());
             if (!isOwner) {
                 res.setWageVND(null);

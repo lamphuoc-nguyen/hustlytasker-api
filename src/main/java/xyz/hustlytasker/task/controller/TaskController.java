@@ -30,6 +30,7 @@ import xyz.hustlytasker.task.service.TaskService;
 public class TaskController {
 
     private final TaskService taskService;
+    private final xyz.hustlytasker.common.fx.FxRateService fxRateService;
 
     /** The assignee filter's "nobody" choice. */
     private static final String UNASSIGNED = "UNASSIGNED";
@@ -100,6 +101,23 @@ public class TaskController {
     ) {
         TaskResponse response = taskService.updateTask(userId, taskId, request);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/api/v1/tasks/{taskId}/pricing")
+    @Operation(summary = "Sửa giá task — giá khách theo đơn vị tiền của khách (quy đổi theo tỉ giá hiện hành) và thù lao editor (VND) (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskResponse>> updatePricing(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody xyz.hustlytasker.task.dto.request.UpdateTaskPricingRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskService.updatePricing(userId, taskId, request)));
+    }
+
+    @GetMapping("/api/v1/exchange-rates")
+    @Operation(summary = "Tỉ giá quy đổi sang VND của các đơn vị tiền tính giá cho khách (cache 30 phút)")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.task.dto.response.ExchangeRatesResponse>> exchangeRates() {
+        return ResponseEntity.ok(ApiResponse.success(
+                xyz.hustlytasker.task.dto.response.ExchangeRatesResponse.from(fxRateService.current())));
     }
 
     @PatchMapping("/api/v1/tasks/{taskId}/assignee")

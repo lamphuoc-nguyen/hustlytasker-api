@@ -274,7 +274,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "t.exchangeRate = :exchangeRate, t.profitVND = :profitVND, t.references = :references, " +
             "t.resources = :resources, " +
             "t.notesVi = :notesVi, t.notesEn = :notesEn, t.fileLink = :fileLink, " +
-            "t.collectFilesLink = :collectFilesLink, t.version = t.version + 1 " +
+            "t.collectFilesLink = :collectFilesLink, " +
+            // V63: a dollar price set through this generic path replaces a price quoted in another currency. SET
+            // reads the row's old values, so an unchanged jobPriceUSD keeps whatever currency the price was quoted in.
+            "t.clientCurrency = CASE WHEN t.jobPriceUSD = :jobPriceUSD THEN t.clientCurrency ELSE 'USD' END, " +
+            "t.clientPrice = CASE WHEN t.jobPriceUSD = :jobPriceUSD THEN t.clientPrice ELSE :jobPriceUSD END, " +
+            "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion")
     int casUpdateDetails(@Param("id") String id,
                           @Param("title") String title,
@@ -292,6 +297,23 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                           @Param("fileLink") String fileLink,
                           @Param("collectFilesLink") String collectFilesLink,
                           @Param("expectedVersion") int expectedVersion);
+
+    // Task Pricing (V63): the client price in its own currency, its US-dollar equivalent, the VND rate it was converted at,
+    // and the editor's pay — value and wageVND both, since payroll counts value. Same CAS contract as casUpdateDetails.
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.clientCurrency = :clientCurrency, t.clientPrice = :clientPrice, " +
+            "t.jobPriceUSD = :jobPriceUSD, t.exchangeRate = :exchangeRate, t.value = :editorVND, " +
+            "t.wageVND = :editorVND, t.profitVND = :profitVND, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion")
+    int casUpdatePricing(@Param("id") String id,
+                         @Param("clientCurrency") String clientCurrency,
+                         @Param("clientPrice") BigDecimal clientPrice,
+                         @Param("jobPriceUSD") BigDecimal jobPriceUSD,
+                         @Param("exchangeRate") BigDecimal exchangeRate,
+                         @Param("editorVND") BigDecimal editorVND,
+                         @Param("profitVND") BigDecimal profitVND,
+                         @Param("expectedVersion") int expectedVersion);
 
     // F07 C2 bridge (#30): ghi clientReview/productLink SAU KHI flip A5 đã commit ở transaction khác
     // (xem TaskSyncServiceImpl.onTaskSentToClient) — CAS riêng, KHÔNG gộp vào casUpdateStatus, vì 2

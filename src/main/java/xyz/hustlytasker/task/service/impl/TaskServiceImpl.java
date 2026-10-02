@@ -56,6 +56,11 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import xyz.hustlytasker.common.fx.BillingCurrency;
+import xyz.hustlytasker.common.fx.FxRateService;
+import xyz.hustlytasker.common.fx.FxRates;
+import xyz.hustlytasker.task.dto.request.UpdateTaskPricingRequest;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -108,6 +113,8 @@ public class TaskServiceImpl implements TaskService {
     private final java.time.Clock clock;
     private final EntitlementsService entitlementsService;
     private final AgencyNotificationDefaults agencyNotificationDefaults;
+    // Task Pricing: the one source of exchange rates (live, cached, with a fallback table) — no path invents a rate.
+    private final FxRateService fxRateService;
     @Override
     @Transactional
     public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
@@ -142,10 +149,13 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // Build entity
-        BigDecimal value = request.getValue() != null ? request.getValue() : BigDecimal.ZERO;
         BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : BigDecimal.ZERO;
         BigDecimal wageVND = request.getWageVND() != null ? request.getWageVND() : BigDecimal.ZERO;
-        BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : new BigDecimal("25300");
+        // HustlyTasker's rule: `value` IS the editor's pay (payroll counts it). A caller that sends only wageVND — the
+        // create-task wizard — used to leave value at 0, and the editor's pay out of payroll.
+        BigDecimal value = request.getValue() != null ? request.getValue() : wageVND;
+        // No caller-side rate any more: the wizard's fixed 26078 and the server's fixed 25300 disagreed.
+        BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : currentUsdRate();
         Task.TaskBuilder builder = Task.builder()
                 .title(request.getTitle().trim())
                 .clientId(request.getClientId())
@@ -157,6 +167,8 @@ public class TaskServiceImpl implements TaskService {
                 .jobPriceUSD(jobPriceUSD)
                 .wageVND(wageVND)
                 .exchangeRate(exchangeRate)
+                .clientCurrency(BillingCurrency.USD.name())
+                .clientPrice(jobPriceUSD)
                 .profitVND(TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, wageVND, value))
                 .references(request.getReferences())
                 .resources(request.getResources())
@@ -278,6 +290,58 @@ public class TaskServiceImpl implements TaskService {
         return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
     }
 
+    @Override
+    @Transactional
+    public TaskResponse updatePricing(String callerUserId, String taskId, UpdateTaskPricingRequest request) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        Workspace workspace = loadActiveWorkspace(task);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+
+        BillingCurrency currency = BillingCurrency.of(request.getClientCurrency())
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
+        BigDecimal clientPrice = request.getClientPrice().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal editorVND = request.getEditorVND().setScale(0, RoundingMode.HALF_UP);
+
+        // The quote unchanged (only the editor's pay edited) keeps the rate it was converted at — re-converting at
+        // today's rate would move the client price and the profit without anyone touching them.
+        BigDecimal quoted = task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD();
+        boolean sameQuote = currency.name().equals(task.getClientCurrency())
+                && quoted != null && quoted.compareTo(clientPrice) == 0;
+        BigDecimal jobPriceUSD;
+        BigDecimal exchangeRate;
+        if (sameQuote) {
+            jobPriceUSD = task.getJobPriceUSD();
+            exchangeRate = task.getExchangeRate();
+        } else {
+            FxRates rates = fxRateService.current();
+            exchangeRate = rates.vnd(BillingCurrency.USD);
+            jobPriceUSD = currency == BillingCurrency.USD
+                    ? clientPrice
+                    : clientPrice.multiply(rates.vnd(currency)).divide(exchangeRate, 2, RoundingMode.HALF_UP);
+        }
+        BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, editorVND, editorVND);
+
+        requireMoneyEditableInPayrollCycle(workspace, task, editorVND, jobPriceUSD, editorVND, exchangeRate);
+
+        int updatedRows = taskRepository.casUpdatePricing(taskId, currency.name(), clientPrice, jobPriceUSD,
+                exchangeRate, editorVND, profitVND, request.getVersion());
+        if (updatedRows == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        AUDIT_LOG.info("event=TASK_PRICING userId={} taskId={} workspaceId={} currency={}",
+                callerUserId, taskId, task.getWorkspaceId(), currency.name());
+
+        Task updated = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
+    }
+
+    /** VND per US dollar right now; the calculator's fallback if the rate service has nothing (a bare test mock). */
+    private BigDecimal currentUsdRate() {
+        BigDecimal rate = fxRateService.usdToVnd();
+        return rate != null ? rate : TaskProfitCalculator.DEFAULT_EXCHANGE_RATE;
+    }
+
     /**
      * AF F4 (AF-16, Q-AF-8 = (a)) — sửa tiền task khi kỳ lương của workspace đã đóng. Payroll tính lương/thưởng SỐNG từ {@code Task.value}
      * ({@code TaskRepository.sumValueByAssigneeIdForStatuses}), nên sửa sau khi chốt thưởng/trả lương làm bảng lương lệch số đã trả. Bulk
@@ -344,10 +408,11 @@ public class TaskServiceImpl implements TaskService {
             }
 
             // Build entity
-            BigDecimal rowValue = row.getValue() != null ? row.getValue() : BigDecimal.ZERO;
             BigDecimal rowJobPriceUSD = row.getJobPriceUSD() != null ? row.getJobPriceUSD() : BigDecimal.ZERO;
             BigDecimal rowWageVND = row.getWageVND() != null ? row.getWageVND() : BigDecimal.ZERO;
-            BigDecimal rowExchangeRate = row.getExchangeRate() != null ? row.getExchangeRate() : new BigDecimal("25300");
+            // Same rules as createTask: value is the editor's pay, the rate comes from FxRateService.
+            BigDecimal rowValue = row.getValue() != null ? row.getValue() : rowWageVND;
+            BigDecimal rowExchangeRate = row.getExchangeRate() != null ? row.getExchangeRate() : currentUsdRate();
             Task.TaskBuilder builder = Task.builder()
                     .title(row.getTitle().trim())
                     .clientId(row.getClientId())
@@ -359,6 +424,8 @@ public class TaskServiceImpl implements TaskService {
                     .jobPriceUSD(rowJobPriceUSD)
                     .wageVND(rowWageVND)
                     .exchangeRate(rowExchangeRate)
+                    .clientCurrency(BillingCurrency.USD.name())
+                    .clientPrice(rowJobPriceUSD)
                     .profitVND(TaskProfitCalculator.calculate(rowJobPriceUSD, rowExchangeRate, rowWageVND, rowValue))
                     .workspaceId(workspaceId)
                     .profileId(workspace.getProfileId())

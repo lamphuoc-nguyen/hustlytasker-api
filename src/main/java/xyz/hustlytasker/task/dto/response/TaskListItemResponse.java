@@ -32,6 +32,10 @@ public class TaskListItemResponse {
      * was synced from on older rows. Masked like {@link TaskResponse}: the caller sees it as an admin or as the assignee.
      */
     private BigDecimal wageVND;
+    /** V63: the billing currency and the client price in it (masked like jobPriceUSD); VND per US dollar used. */
+    private String clientCurrency;
+    private BigDecimal clientPrice;
+    private BigDecimal exchangeRate;
     private Boolean isArchived;
     private Boolean isPenalized;
     private Integer version;
@@ -55,6 +59,9 @@ public class TaskListItemResponse {
                 .jobPriceUSD(task.getJobPriceUSD())
                 .profitVND(task.getProfitVND())
                 .wageVND(task.getWageVND() != null ? task.getWageVND() : task.getValue())
+                .clientCurrency(task.getClientCurrency())
+                .clientPrice(task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD())
+                .exchangeRate(task.getExchangeRate())
                 .isArchived(task.getIsArchived())
                 .isPenalized(task.getIsPenalized())
                 .version(task.getVersion())

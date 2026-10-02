@@ -1089,6 +1089,7 @@ public enum ErrorCode {
 
     // AF F4 (AF-16, Q-AF-8 = (a)): assignee của task đã được trả lương kỳ này (Payroll PAID) ⇒ không sửa được số tiền của task đó, ở cả
     // PATCH lẻ lẫn bulk/update. Khoá cả kỳ dùng lại PAYROLL_CYCLE_LOCKED (1197). 400 như 1197.
+    TASK_CURRENCY_UNSUPPORTED(1511, "Đơn vị tiền này chưa được hỗ trợ — chọn USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP hoặc CNY", HttpStatus.BAD_REQUEST),
     TASK_ASSIGNEE_ALREADY_PAID(1348, "Nhân sự của task này đã được trả lương kỳ này — không sửa được số tiền", HttpStatus.BAD_REQUEST),
 
     // ---- AF G (N48 (4)): bảng giá PricingRule + mẫu giá PriceTemplate của màn Velox ----

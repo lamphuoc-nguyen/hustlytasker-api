@@ -37,6 +37,9 @@ public class TaskResponse {
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
     private BigDecimal wageVND;
+    /** V63: the currency the client is billed in, and the price in it (masked like jobPriceUSD). */
+    private String clientCurrency;
+    private BigDecimal clientPrice;
     private Integer clientId;
     private String collectFilesLink;
     private Integer version;
@@ -79,6 +82,8 @@ public class TaskResponse {
                 .isPenalized(task.getIsPenalized())
                 .exchangeRate(task.getExchangeRate())
                 .jobPriceUSD(task.getJobPriceUSD())
+                .clientCurrency(task.getClientCurrency())
+                .clientPrice(task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD())
                 .profitVND(task.getProfitVND())
                 .wageVND(task.getWageVND())
                 .clientId(task.getClientId())

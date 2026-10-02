@@ -62,6 +62,8 @@ class TaskRestoreTest {
     private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 8, 1, 10, 0);
 
     @Mock private TaskRepository taskRepository;
+
+    @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
     @Mock private UserRepository userRepository;
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;

@@ -37,6 +37,8 @@
                 "common::exception",
                 "common::dto-response",
                 "common::repository",
+                // Task Pricing (V63): exchange rates to VND for the client's billing currency.
+                "common::fx",
                 // OC D11 (2026-09-22): port audit chung thay `task::audit` (AF G) — `portal` implement một lần (common/audit).
                 "common::audit"
         }

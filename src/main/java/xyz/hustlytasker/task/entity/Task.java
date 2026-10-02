@@ -114,6 +114,15 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"wageVND\"", precision = 65, scale = 30)
     private BigDecimal wageVND = BigDecimal.ZERO;
 
+    // V63 — the currency the client is billed in (common.fx.BillingCurrency) and the price in it. jobPriceUSD stays the
+    // same price in US dollars, which is what every report reads. B5: clientPrice is masked like jobPriceUSD.
+    @Builder.Default
+    @Column(name = "\"clientCurrency\"", nullable = false)
+    private String clientCurrency = "USD";
+
+    @Column(name = "\"clientPrice\"", precision = 65, scale = 30)
+    private BigDecimal clientPrice;
+
     // A5: hoãn có chủ đích — map nhưng không set ở bất kỳ code path F04 nào (Project chưa có entity).
     @Column(name = "\"projectId\"")
     private Integer projectId;

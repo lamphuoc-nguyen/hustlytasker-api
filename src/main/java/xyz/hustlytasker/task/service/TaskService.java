@@ -21,6 +21,9 @@ public interface TaskService {
     // trong request nghĩa là "giữ nguyên", không phải "xoá" — merge với giá trị hiện có trước khi CAS.
     TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request);
 
+    /** Task Pricing: client price in its currency (converted at the current rate) and the editor's pay. ADMIN+. */
+    TaskResponse updatePricing(String callerUserId, String taskId, xyz.hustlytasker.task.dto.request.UpdateTaskPricingRequest request);
+
     /** V32 — file the task into a folder of its own project; {@code folderId} null = back to the top level. ADMIN+. */
     TaskResponse setProjectFolder(String callerUserId, String taskId, String folderId, Integer version);
 

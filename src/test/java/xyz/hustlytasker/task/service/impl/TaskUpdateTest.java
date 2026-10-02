@@ -63,6 +63,8 @@ class TaskUpdateTest {
     private static final LocalDateTime EXISTING_DEADLINE = LocalDateTime.of(2026, 9, 1, 0, 0);
 
     @Mock private TaskRepository taskRepository;
+
+    @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
     @Mock private UserRepository userRepository;
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;

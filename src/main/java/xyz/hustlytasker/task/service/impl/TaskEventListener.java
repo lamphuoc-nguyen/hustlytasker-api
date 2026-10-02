@@ -55,6 +55,9 @@ public class TaskEventListener {
                     // D7: identical inputs (jobPriceUSD/exchangeRate/wageVND all copied unchanged) ⇒
                     // identical profitVND — copy verbatim rather than recomputing.
                     .profitVND(sourceTask.getProfitVND())
+                    // V63: the price as quoted, in the client's currency, carries on with the task.
+                    .clientCurrency(sourceTask.getClientCurrency())
+                    .clientPrice(sourceTask.getClientPrice())
                     .references(sourceTask.getReferences())
                     .resources(sourceTask.getResources())
                     .notesVi(sourceTask.getNotesVi())
