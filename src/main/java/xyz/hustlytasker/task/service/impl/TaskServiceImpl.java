@@ -422,7 +422,7 @@ public class TaskServiceImpl implements TaskService {
         }
         return tasks.map(task -> {
             TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
-            return TaskFieldMasker.mask(res, isAdmin);
+            return TaskFieldMasker.mask(res, isAdmin, callerUserId);
         });
     }
 
@@ -466,7 +466,7 @@ public class TaskServiceImpl implements TaskService {
         }
         String pattern = "%" + escapeLike(trimmed.toLowerCase(java.util.Locale.ROOT)) + "%";
         return taskRepository.searchByTitle(workspaceId, pattern, pageable)
-                .map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin));
+                .map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin, callerUserId));
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */

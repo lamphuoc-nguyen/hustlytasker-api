@@ -27,6 +27,11 @@ public class TaskListItemResponse {
     private String workspaceId;
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
+    /**
+     * The editor's pay for this task (VND) — the list's Pricing column. {@code wageVND}, or the legacy {@code value} it
+     * was synced from on older rows. Masked like {@link TaskResponse}: the caller sees it as an admin or as the assignee.
+     */
+    private BigDecimal wageVND;
     private Boolean isArchived;
     private Boolean isPenalized;
     private Integer version;
@@ -49,6 +54,7 @@ public class TaskListItemResponse {
                 .workspaceId(task.getWorkspaceId())
                 .jobPriceUSD(task.getJobPriceUSD())
                 .profitVND(task.getProfitVND())
+                .wageVND(task.getWageVND() != null ? task.getWageVND() : task.getValue())
                 .isArchived(task.getIsArchived())
                 .isPenalized(task.getIsPenalized())
                 .version(task.getVersion())
