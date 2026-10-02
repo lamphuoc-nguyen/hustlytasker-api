@@ -279,6 +279,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             // reads the row's old values, so an unchanged jobPriceUSD keeps whatever currency the price was quoted in.
             "t.clientCurrency = CASE WHEN t.jobPriceUSD = :jobPriceUSD THEN t.clientCurrency ELSE 'USD' END, " +
             "t.clientPrice = CASE WHEN t.jobPriceUSD = :jobPriceUSD THEN t.clientPrice ELSE :jobPriceUSD END, " +
+            // V64: likewise a dong wage set here replaces a pay agreed in another currency.
+            "t.editorCurrency = CASE WHEN t.wageVND = :wageVND THEN t.editorCurrency ELSE 'VND' END, " +
+            "t.editorAmount = CASE WHEN t.wageVND = :wageVND THEN t.editorAmount ELSE :wageVND END, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion")
     int casUpdateDetails(@Param("id") String id,
@@ -304,11 +307,14 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.clientCurrency = :clientCurrency, t.clientPrice = :clientPrice, " +
             "t.jobPriceUSD = :jobPriceUSD, t.exchangeRate = :exchangeRate, t.value = :editorVND, " +
-            "t.wageVND = :editorVND, t.profitVND = :profitVND, t.version = t.version + 1 " +
+            "t.wageVND = :editorVND, t.editorCurrency = :editorCurrency, t.editorAmount = :editorAmount, " +
+            "t.profitVND = :profitVND, t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion")
     int casUpdatePricing(@Param("id") String id,
                          @Param("clientCurrency") String clientCurrency,
                          @Param("clientPrice") BigDecimal clientPrice,
+                         @Param("editorCurrency") String editorCurrency,
+                         @Param("editorAmount") BigDecimal editorAmount,
                          @Param("jobPriceUSD") BigDecimal jobPriceUSD,
                          @Param("exchangeRate") BigDecimal exchangeRate,
                          @Param("editorVND") BigDecimal editorVND,

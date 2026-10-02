@@ -30,6 +30,7 @@ public class TaskFieldMasker {
             res.setFramePassword(null);
             res.setFrameUsername(null);
             res.setWageVND(null);
+            res.setEditorAmount(null);
         }
         return res;
     }
@@ -56,6 +57,7 @@ public class TaskFieldMasker {
             boolean isOwner = callerUserId != null && callerUserId.equals(res.getAssigneeId());
             if (!isOwner) {
                 res.setWageVND(null);
+            res.setEditorAmount(null);
             }
         }
         return res;

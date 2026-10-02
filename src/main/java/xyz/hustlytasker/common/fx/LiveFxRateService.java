@@ -103,6 +103,10 @@ public class LiveFxRateService implements FxRateService {
         }
         Map<BillingCurrency, BigDecimal> table = new EnumMap<>(BillingCurrency.class);
         for (BillingCurrency currency : BillingCurrency.values()) {
+            if (currency == BillingCurrency.VND) {
+                table.put(currency, BigDecimal.ONE);
+                continue;
+            }
             BigDecimal unitsPerUsd = currency == BillingCurrency.USD ? BigDecimal.ONE : perUsd.get(currency.name());
             if (unitsPerUsd == null || unitsPerUsd.signum() <= 0) {
                 continue; // that one currency keeps its fallback (FxRates.vnd)

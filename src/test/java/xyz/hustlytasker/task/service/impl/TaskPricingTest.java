@@ -106,7 +106,7 @@ class TaskPricingTest {
                 .version(4)
                 .build();
         when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task));
-        when(taskRepository.casUpdatePricing(anyString(), anyString(), any(), any(), any(), any(), any(), any(Integer.class)))
+        when(taskRepository.casUpdatePricing(anyString(), anyString(), any(), anyString(), any(), any(), any(), any(), any(), any(Integer.class)))
                 .thenReturn(1);
         when(fxRateService.current()).thenReturn(new FxRates(Map.of(
                 BillingCurrency.USD, new BigDecimal("26000"),
@@ -118,12 +118,12 @@ class TaskPricingTest {
         givenTask("USD", "50", "50", "25300");
 
         taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder()
-                .clientCurrency("aud").clientPrice(new BigDecimal("100")).editorVND(new BigDecimal("400000")).version(4)
+                .clientCurrency("aud").clientPrice(new BigDecimal("100")).editorAmount(new BigDecimal("400000")).version(4)
                 .build());
 
         // 100 AUD × 17000 / 26000 = 65.38 USD; profit = 65.38 × 26000 − 400000.
-        verify(taskRepository).casUpdatePricing(TASK_ID, "AUD", new BigDecimal("100.00"), new BigDecimal("65.38"),
-                new BigDecimal("26000"), new BigDecimal("400000"), new BigDecimal("1299880.00"), 4);
+        verify(taskRepository).casUpdatePricing(TASK_ID, "AUD", new BigDecimal("100.00"), "VND", new BigDecimal("400000.00"),
+                new BigDecimal("65.38"), new BigDecimal("26000"), new BigDecimal("400000"), new BigDecimal("1299880.00"), 4);
     }
 
     @Test
@@ -134,11 +134,11 @@ class TaskPricingTest {
                 BillingCurrency.AUD, new BigDecimal("18000")), Instant.parse("2026-10-04T00:00:00Z"), true));
 
         taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder()
-                .clientCurrency("AUD").clientPrice(new BigDecimal("100")).editorVND(new BigDecimal("500000")).version(4)
+                .clientCurrency("AUD").clientPrice(new BigDecimal("100")).editorAmount(new BigDecimal("500000")).version(4)
                 .build());
 
-        verify(taskRepository).casUpdatePricing(TASK_ID, "AUD", new BigDecimal("100.00"), new BigDecimal("65.38"),
-                new BigDecimal("26000"), new BigDecimal("500000"), new BigDecimal("1199880.00"), 4);
+        verify(taskRepository).casUpdatePricing(TASK_ID, "AUD", new BigDecimal("100.00"), "VND", new BigDecimal("500000.00"),
+                new BigDecimal("65.38"), new BigDecimal("26000"), new BigDecimal("500000"), new BigDecimal("1199880.00"), 4);
     }
 
     @Test
@@ -146,11 +146,11 @@ class TaskPricingTest {
         givenTask("USD", "50", "50", "25300");
 
         taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder()
-                .clientCurrency("USD").clientPrice(new BigDecimal("80")).editorVND(new BigDecimal("0")).version(4)
+                .clientCurrency("USD").clientPrice(new BigDecimal("80")).editorAmount(new BigDecimal("0")).version(4)
                 .build());
 
-        verify(taskRepository).casUpdatePricing(TASK_ID, "USD", new BigDecimal("80.00"), new BigDecimal("80.00"),
-                new BigDecimal("26000"), new BigDecimal("0"), new BigDecimal("2080000.00"), 4);
+        verify(taskRepository).casUpdatePricing(TASK_ID, "USD", new BigDecimal("80.00"), "VND", new BigDecimal("0.00"),
+                new BigDecimal("80.00"), new BigDecimal("26000"), new BigDecimal("0"), new BigDecimal("2080000.00"), 4);
     }
 
     @Test
@@ -159,10 +159,25 @@ class TaskPricingTest {
 
         AppException ex = assertThrows(AppException.class, () -> taskService.updatePricing(ADMIN_ID, TASK_ID,
                 UpdateTaskPricingRequest.builder()
-                        .clientCurrency("JPY").clientPrice(new BigDecimal("100")).editorVND(BigDecimal.ZERO).version(4)
+                        .clientCurrency("JPY").clientPrice(new BigDecimal("100")).editorAmount(BigDecimal.ZERO).version(4)
                         .build()));
         assertEquals(ErrorCode.TASK_CURRENCY_UNSUPPORTED, ex.getErrorCode());
-        verify(taskRepository, never()).casUpdatePricing(anyString(), anyString(), any(), any(), any(), any(), any(),
-                any(Integer.class));
+        verify(taskRepository, never()).casUpdatePricing(anyString(), anyString(), any(), anyString(), any(), any(), any(),
+                any(), any(), any(Integer.class));
+    }
+
+    @Test
+    void aDongPriceAndAnEditorPaidInDollarsAreBothConvertedToTheRightUnits() {
+        givenTask("USD", "50", "50", "25300");
+
+        taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder()
+                .clientCurrency("VND").clientPrice(new BigDecimal("2600000"))
+                .editorCurrency("USD").editorAmount(new BigDecimal("40")).version(4)
+                .build());
+
+        // 2,600,000 đ / 26000 = 100.00 USD; the editor's 40 USD = 1,040,000 đ, which payroll counts.
+        verify(taskRepository).casUpdatePricing(TASK_ID, "VND", new BigDecimal("2600000.00"), "USD",
+                new BigDecimal("40.00"), new BigDecimal("100.00"), new BigDecimal("26000"), new BigDecimal("1040000"),
+                new BigDecimal("1560000.00"), 4);
     }
 }

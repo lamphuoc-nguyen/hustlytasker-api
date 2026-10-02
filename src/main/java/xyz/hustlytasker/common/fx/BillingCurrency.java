@@ -5,11 +5,12 @@ import java.util.Arrays;
 import java.util.Optional;
 
 /**
- * The currencies a client can be billed in. {@code fallbackVnd} is an approximate VND value of one unit, used only
- * when no live rate can be fetched — the live rate always wins. The {@code Task.clientCurrency} CHECK constraint
- * (V63) lists the same codes; add one in both places.
+ * The currencies a client can be billed in and an editor can be paid in (dong included, at 1). {@code fallbackVnd} is
+ * an approximate VND value of one unit, used only when no live rate can be fetched — the live rate always wins. The {@code Task.clientCurrency} CHECK constraint
+ * (V63/V64, and editorCurrency) lists the same codes; add one in every place.
  */
 public enum BillingCurrency {
+    VND("Vietnamese Dong", "₫", "1"),
     USD("US Dollar", "$", "26300"),
     AUD("Australian Dollar", "A$", "17200"),
     CAD("Canadian Dollar", "C$", "18800"),

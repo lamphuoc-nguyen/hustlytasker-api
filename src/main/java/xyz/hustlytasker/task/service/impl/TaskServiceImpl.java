@@ -169,6 +169,8 @@ public class TaskServiceImpl implements TaskService {
                 .exchangeRate(exchangeRate)
                 .clientCurrency(BillingCurrency.USD.name())
                 .clientPrice(jobPriceUSD)
+                .editorCurrency(BillingCurrency.VND.name())
+                .editorAmount(wageVND)
                 .profitVND(TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, wageVND, value))
                 .references(request.getReferences())
                 .resources(request.getResources())
@@ -299,8 +301,13 @@ public class TaskServiceImpl implements TaskService {
 
         BillingCurrency currency = BillingCurrency.of(request.getClientCurrency())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
+        BillingCurrency editorCurrency = request.getEditorCurrency() == null
+                ? BillingCurrency.VND
+                : BillingCurrency.of(request.getEditorCurrency())
+                        .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
         BigDecimal clientPrice = request.getClientPrice().setScale(2, RoundingMode.HALF_UP);
-        BigDecimal editorVND = request.getEditorVND().setScale(0, RoundingMode.HALF_UP);
+        BigDecimal editorAmount = request.getEditorAmount().setScale(2, RoundingMode.HALF_UP);
+        FxRates rates = null;
 
         // The quote unchanged (only the editor's pay edited) keeps the rate it was converted at — re-converting at
         // today's rate would move the client price and the profit without anyone touching them.
@@ -313,23 +320,40 @@ public class TaskServiceImpl implements TaskService {
             jobPriceUSD = task.getJobPriceUSD();
             exchangeRate = task.getExchangeRate();
         } else {
-            FxRates rates = fxRateService.current();
+            rates = fxRateService.current();
             exchangeRate = rates.vnd(BillingCurrency.USD);
             jobPriceUSD = currency == BillingCurrency.USD
                     ? clientPrice
                     : clientPrice.multiply(rates.vnd(currency)).divide(exchangeRate, 2, RoundingMode.HALF_UP);
         }
+        // The editor's pay in dong — what payroll counts. Same rule as the quote: an unchanged agreement keeps the dong
+        // amount it was converted to; dong itself is taken as is.
+        BigDecimal agreed = task.getEditorAmount() != null ? task.getEditorAmount()
+                : (task.getWageVND() != null ? task.getWageVND() : task.getValue());
+        boolean samePay = editorCurrency.name().equals(task.getEditorCurrency())
+                && agreed != null && agreed.compareTo(editorAmount) == 0;
+        BigDecimal editorVND;
+        if (editorCurrency == BillingCurrency.VND) {
+            editorVND = editorAmount.setScale(0, RoundingMode.HALF_UP);
+        } else if (samePay && task.getWageVND() != null) {
+            editorVND = task.getWageVND();
+        } else {
+            if (rates == null) {
+                rates = fxRateService.current();
+            }
+            editorVND = editorAmount.multiply(rates.vnd(editorCurrency)).setScale(0, RoundingMode.HALF_UP);
+        }
         BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, editorVND, editorVND);
 
         requireMoneyEditableInPayrollCycle(workspace, task, editorVND, jobPriceUSD, editorVND, exchangeRate);
 
-        int updatedRows = taskRepository.casUpdatePricing(taskId, currency.name(), clientPrice, jobPriceUSD,
-                exchangeRate, editorVND, profitVND, request.getVersion());
+        int updatedRows = taskRepository.casUpdatePricing(taskId, currency.name(), clientPrice,
+                editorCurrency.name(), editorAmount, jobPriceUSD, exchangeRate, editorVND, profitVND, request.getVersion());
         if (updatedRows == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
-        AUDIT_LOG.info("event=TASK_PRICING userId={} taskId={} workspaceId={} currency={}",
-                callerUserId, taskId, task.getWorkspaceId(), currency.name());
+        AUDIT_LOG.info("event=TASK_PRICING userId={} taskId={} workspaceId={} clientCurrency={} editorCurrency={}",
+                callerUserId, taskId, task.getWorkspaceId(), currency.name(), editorCurrency.name());
 
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
@@ -426,6 +450,8 @@ public class TaskServiceImpl implements TaskService {
                     .exchangeRate(rowExchangeRate)
                     .clientCurrency(BillingCurrency.USD.name())
                     .clientPrice(rowJobPriceUSD)
+                    .editorCurrency(BillingCurrency.VND.name())
+                    .editorAmount(rowWageVND)
                     .profitVND(TaskProfitCalculator.calculate(rowJobPriceUSD, rowExchangeRate, rowWageVND, rowValue))
                     .workspaceId(workspaceId)
                     .profileId(workspace.getProfileId())

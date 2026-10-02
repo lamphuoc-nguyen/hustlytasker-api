@@ -12,8 +12,8 @@ import lombok.NoArgsConstructor;
 import java.math.BigDecimal;
 
 /**
- * The task list's Pricing cell: what the client pays, in their currency, and what the editor earns, in VND. The server
- * converts the client price at the current rate — the caller never sends a rate.
+ * The task list's Pricing cell: what the client pays and what the editor earns, each in its own currency (any of
+ * common.fx.BillingCurrency, dong included). The server converts both at the current rate — the caller never sends one.
  */
 @Data
 @Builder
@@ -21,19 +21,22 @@ import java.math.BigDecimal;
 @AllArgsConstructor
 public class UpdateTaskPricingRequest {
 
-    /** One of common.fx.BillingCurrency: USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP, CNY. */
+    /** VND, USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP or CNY. */
     @NotBlank
     private String clientCurrency;
 
     @NotNull
     @DecimalMin("0")
-    @Digits(integer = 12, fraction = 2)
+    @Digits(integer = 15, fraction = 2)
     private BigDecimal clientPrice;
+
+    /** Same list; dong when absent. */
+    private String editorCurrency;
 
     @NotNull
     @DecimalMin("0")
-    @Digits(integer = 15, fraction = 0)
-    private BigDecimal editorVND;
+    @Digits(integer = 15, fraction = 2)
+    private BigDecimal editorAmount;
 
     @NotNull
     private Integer version;

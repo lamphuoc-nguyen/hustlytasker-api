@@ -123,6 +123,15 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"clientPrice\"", precision = 65, scale = 30)
     private BigDecimal clientPrice;
 
+    // V64 — the currency the editor is paid in and the pay in it. value/wageVND stay the pay in VND (payroll counts
+    // them), converted when the pay is agreed in another currency. Masked like wageVND.
+    @Builder.Default
+    @Column(name = "\"editorCurrency\"", nullable = false)
+    private String editorCurrency = "VND";
+
+    @Column(name = "\"editorAmount\"", precision = 65, scale = 30)
+    private BigDecimal editorAmount;
+
     // A5: hoãn có chủ đích — map nhưng không set ở bất kỳ code path F04 nào (Project chưa có entity).
     @Column(name = "\"projectId\"")
     private Integer projectId;

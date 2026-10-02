@@ -58,6 +58,8 @@ public class TaskEventListener {
                     // V63: the price as quoted, in the client's currency, carries on with the task.
                     .clientCurrency(sourceTask.getClientCurrency())
                     .clientPrice(sourceTask.getClientPrice())
+                    .editorCurrency(sourceTask.getEditorCurrency())
+                    .editorAmount(sourceTask.getEditorAmount())
                     .references(sourceTask.getReferences())
                     .resources(sourceTask.getResources())
                     .notesVi(sourceTask.getNotesVi())

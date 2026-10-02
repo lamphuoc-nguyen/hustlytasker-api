@@ -36,6 +36,9 @@ public class TaskListItemResponse {
     private String clientCurrency;
     private BigDecimal clientPrice;
     private BigDecimal exchangeRate;
+    /** V64: the editor's pay as agreed — its currency and amount (masked like wageVND). */
+    private String editorCurrency;
+    private BigDecimal editorAmount;
     private Boolean isArchived;
     private Boolean isPenalized;
     private Integer version;
@@ -62,6 +65,9 @@ public class TaskListItemResponse {
                 .clientCurrency(task.getClientCurrency())
                 .clientPrice(task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD())
                 .exchangeRate(task.getExchangeRate())
+                .editorCurrency(task.getEditorCurrency())
+                .editorAmount(task.getEditorAmount() != null ? task.getEditorAmount()
+                        : (task.getWageVND() != null ? task.getWageVND() : task.getValue()))
                 .isArchived(task.getIsArchived())
                 .isPenalized(task.getIsPenalized())
                 .version(task.getVersion())
