@@ -5,21 +5,45 @@ import xyz.hustlytasker.tenant.entity.WorkspaceSettings;
 
 import java.time.LocalDateTime;
 
-/** A workspace's review policies; {@code updatedAt} is null while the workspace still runs on the defaults. */
+/**
+ * A workspace's review policies and automation switches; {@code updatedAt} is null while the workspace still runs on
+ * the defaults. {@code reopenAfterClientFeedback} is the stored T2 value; {@code reopenAfterClientFeedbackEffective}
+ * says whether T2 actually acts (it needs C2, {@code moveOnClientChanges}) — the screen greys T2 out when they differ.
+ */
 public record WorkspaceSettingsResponse(
         String workspaceId,
         boolean extendedEditorPermissions,
         boolean supervisorReviewEveryRound,
         boolean advanceParentOnOutputsApproved,
         boolean reopenAfterClientFeedback,
+        boolean reopenAfterClientFeedbackEffective,
+        LocalDateTime reopenAfterClientFeedbackSince,
         boolean autoSubmitRevisedVersions,
         ClientDownloadPolicy clientDownloadPolicy,
+        boolean moveToReviewWhenReady,
+        boolean moveOnClientChanges,
+        boolean markOverdueAndRemind,
+        boolean lockStatusForEditors,
+        boolean remindWhenIdle,
+        boolean idleManagerReviewEnabled,
+        int idleManagerReviewDays,
+        boolean idleEditorFixEnabled,
+        int idleEditorFixDays,
+        boolean idleClientEnabled,
+        int idleClientDays,
         String updatedById,
         LocalDateTime updatedAt
 ) {
     public static WorkspaceSettingsResponse from(WorkspaceSettings s) {
         return new WorkspaceSettingsResponse(s.getWorkspaceId(), s.isExtendedEditorPermissions(),
                 s.isSupervisorReviewEveryRound(), s.isAdvanceParentOnOutputsApproved(), s.isReopenAfterClientFeedback(),
-                s.isAutoSubmitRevisedVersions(), s.getClientDownloadPolicy(), s.getUpdatedById(), s.getUpdatedAt());
+                s.isReopenAfterClientFeedback() && s.isMoveOnClientChanges(), s.getReopenAfterClientFeedbackSince(),
+                s.isAutoSubmitRevisedVersions(), s.getClientDownloadPolicy(),
+                s.isMoveToReviewWhenReady(), s.isMoveOnClientChanges(), s.isMarkOverdueAndRemind(),
+                s.isLockStatusForEditors(), s.isRemindWhenIdle(),
+                s.isIdleManagerReviewEnabled(), s.getIdleManagerReviewDays(),
+                s.isIdleEditorFixEnabled(), s.getIdleEditorFixDays(),
+                s.isIdleClientEnabled(), s.getIdleClientDays(),
+                s.getUpdatedById(), s.getUpdatedAt());
     }
 }

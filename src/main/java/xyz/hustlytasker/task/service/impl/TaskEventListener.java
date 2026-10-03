@@ -8,11 +8,15 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskStatusChange;
+import xyz.hustlytasker.task.util.TaskStatusRecorder;
 import xyz.hustlytasker.tenant.event.WorkspaceHardDeletedEvent;
 import xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -22,6 +26,7 @@ import java.util.Set;
 public class TaskEventListener {
 
     private final TaskRepository taskRepository;
+    private final TaskStatusRecorder taskStatusRecorder;
 
     @EventListener
     @Transactional
@@ -34,7 +39,7 @@ public class TaskEventListener {
                 Set.of(TaskStatusCatalog.COMPLETED, TaskStatusCatalog.CANCELLED)
         );
 
-        int count = 0;
+        List<Task> copies = new ArrayList<>(activeTasks.size());
         for (Task sourceTask : activeTasks) {
             // Copy Task sang Workspace mới với version = 0, reset claimedAt
             Task copiedTask = Task.builder()
@@ -79,9 +84,28 @@ public class TaskEventListener {
                     .version(0) // Mới tinh
                     .build();
 
-            taskRepository.save(copiedTask);
-            count++;
+            copies.add(copiedTask);
         }
+        // One insert batch, one flush (at the recorder below) — not one flush per copy: each flush re-checks every task
+        // loaded so far, which made a big rollover quadratic inside rollover's 30-second transaction.
+        List<Task> saved = taskRepository.saveAll(copies);
+
+        // Spec v2 §14: each copy's first row (from = null), pointing back at the task it carries on, so its history
+        // starts with "rolled over" rather than nothing. Same transaction: no copy without its row.
+        List<TaskStatusChange> rows = new ArrayList<>(saved.size());
+        for (int i = 0; i < saved.size(); i++) {
+            rows.add(TaskStatusChange.builder()
+                    .taskId(saved.get(i).getId())
+                    .from(null)
+                    .to(saved.get(i).getStatus())
+                    .trigger(TaskStatusHistory.Trigger.ROLLOVER)
+                    .actorType(event.getUserId() != null ? TaskStatusHistory.ActorType.USER : TaskStatusHistory.ActorType.SYSTEM)
+                    .actorUserId(event.getUserId())
+                    .reason("rolledOverFrom:" + activeTasks.get(i).getId())
+                    .build());
+        }
+        taskStatusRecorder.changedAll(rows);
+        int count = saved.size();
 
         // Ghi nhận số lượng task đã copy ngược lại cho event publisher đọc đồng bộ
         event.setTasksCopied(count);

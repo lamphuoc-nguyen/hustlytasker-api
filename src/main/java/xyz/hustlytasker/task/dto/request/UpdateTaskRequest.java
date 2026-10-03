@@ -23,6 +23,10 @@ public class UpdateTaskRequest {
 
     private LocalDateTime deadline;
 
+    // null ở trên nghĩa là "giữ nguyên" (partial update), nên xoá deadline cần cờ riêng: true = bỏ deadline, bỏ qua
+    // field deadline. Thiếu cờ này nút "Clear" ở danh sách task và ở chi tiết task gửi null rồi deadline vẫn còn.
+    private Boolean clearDeadline;
+
     private String type;
 
     // Cùng ngưỡng với CreateTaskRequest (F04-11) và validateRow của batch: 3 đường ghi tiền vào

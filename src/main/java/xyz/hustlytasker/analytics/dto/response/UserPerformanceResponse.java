@@ -33,7 +33,7 @@ import lombok.NoArgsConstructor;
 @Builder
 public class UserPerformanceResponse {
 
-    /** Số task {@code Hoàn tất} + {@code Revision} được giao cho người này trong workspace. */
+    /** Số task {@code Hoàn tất} (spec v2 R10) được giao cho người này trong workspace. */
     private long taskCount;
 
     /** Tổng điểm phạt thô — KHÔNG phải tỉ lệ, không phải hạng. */

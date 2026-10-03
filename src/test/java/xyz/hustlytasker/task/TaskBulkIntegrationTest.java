@@ -308,14 +308,39 @@ class TaskBulkIntegrationTest {
     @Test
     void movingToRevisionWithoutAProductLinkFailsThatRowOnly() throws Exception {
         Ws ws = newWorkspace("bulk_revision");
-        Task noLink = newTask(ws, TaskStatusCatalog.IN_PROGRESS, null);
-        Task withLink = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.IN_PROGRESS, null).productLink("https://p.example").build());
+        // R4 (W1-B): the tasks have an editor — an unassigned task cannot be moved to a working status at all.
+        User editor = newMember(ws, "bulk_revision_editor", WorkspaceRole.MEMBER);
+        LocalDateTime deadline = LocalDateTime.of(2026, 10, 25, 18, 0);
+        Task noLink = newTask(ws, TaskStatusCatalog.IN_PROGRESS, editor.getId());
+        Task withLink = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.IN_PROGRESS, editor.getId())
+                .productLink("https://p.example").deadline(deadline).build());
 
         bulk(ws.admin(), ws, "status", statusBody(List.of(item(noLink, 0), item(withLink, 0)), TaskStatusCatalog.REVISION))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.results[0].code").value(ErrorCode.TASK_PRODUCT_LINK_REQUIRED.getCode()))
                 .andExpect(jsonPath("$.data.results[1].ok").value(true));
-        assertEquals(TaskStatusCatalog.REVISION, reload(withLink).getStatus());
+        Task revised = reload(withLink);
+        assertEquals(TaskStatusCatalog.REVISION, revised.getStatus());
+        // Spec v2 R3' (replaces D2/RV 2026-09-10): a bulk move to Revision keeps the deadline.
+        assertEquals(deadline, revised.getDeadline());
+    }
+
+    /** Spec v2 R4: a bulk move of an unassigned task into a working status fails that row only (assign first). */
+    @Test
+    void movingAnUnassignedTaskToAWorkingStatusFailsThatRowOnly_R4() throws Exception {
+        Ws ws = newWorkspace("bulk_r4");
+        User editor = newMember(ws, "bulk_r4_editor", WorkspaceRole.MEMBER);
+        Task queued = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
+        Task assigned = newTask(ws, TaskStatusCatalog.ASSIGNED, editor.getId());
+
+        bulk(ws.admin(), ws, "status", statusBody(List.of(item(queued, 0), item(assigned, 0)), TaskStatusCatalog.IN_PROGRESS))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.results[0].code").value(ErrorCode.TASK_ASSIGNEE_REQUIRED.getCode()))
+                .andExpect(jsonPath("$.data.results[1].ok").value(true));
+        Task stillQueued = reload(queued);
+        assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, stillQueued.getStatus());
+        assertNull(stillQueued.getAssigneeId());
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(assigned).getStatus());
     }
 
     @Test
@@ -327,7 +352,8 @@ class TaskBulkIntegrationTest {
                 .workspaceId(ws.id()).profileId(ws.profile().getId())
                 .totalTasks(1).totalPenalty(3).errorRate(1d).rank("D").build());
         User stranger = newUser("bulk_assign_stranger", UserRole.USER);
-        Task t1 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
+        LocalDateTime deadline = LocalDateTime.of(2026, 10, 25, 18, 0);
+        Task t1 = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null).deadline(deadline).build());
         Task t2 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
         Task t3 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
 
@@ -353,6 +379,8 @@ class TaskBulkIntegrationTest {
         Task unassigned = reload(t1);
         assertNull(unassigned.getAssigneeId());
         assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, unassigned.getStatus());
+        // Spec v2 R3': back in the queue = no assignee AND no deadline (the assignment itself had kept it).
+        assertNull(unassigned.getDeadline(), "bulk unassign clears the deadline with the assignee");
     }
 
     @Test

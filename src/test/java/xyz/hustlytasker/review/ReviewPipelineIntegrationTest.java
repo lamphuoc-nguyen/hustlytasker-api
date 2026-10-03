@@ -134,9 +134,13 @@ class ReviewPipelineIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
     }
 
+    /**
+     * Editor scope: these tests upload at the workspace root, which an editor (MEMBER) can't; the pipeline itself is
+     * role-agnostic, so the uploader joins as a workspace ADMIN.
+     */
     private void addMember(Workspace workspace, User user) {
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(user.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(user.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
     }
 
     /**
@@ -345,6 +349,10 @@ class ReviewPipelineIntegrationTest {
 
         awaitUntil("webhook " + eventId + " được đánh dấu processedAt",
                 () -> webhookEventRepository.findById(eventId).map(e -> e.getProcessedAt() != null).orElse(false));
+        // Spec v2 §15: the uploader's notice is written right AFTER the READY commit (it can no longer roll READY back),
+        // so wait for it — then make sure the duplicate delivery did not add a second one.
+        awaitUntil("uploader được báo", () -> notificationRepository.findAll().stream()
+                .anyMatch(n -> editor.getId().equals(n.getUserId()) && n.getType() == NotificationType.VIDEO_VERSION_UPLOADED));
         assertEquals(1, notificationRepository.findAll().stream()
                 .filter(n -> editor.getId().equals(n.getUserId()))
                 .filter(n -> n.getType() == NotificationType.VIDEO_VERSION_UPLOADED)
@@ -365,6 +373,25 @@ class ReviewPipelineIntegrationTest {
 
         ReviewVersion version = awaitPipelineStatus(versionId, ReviewPipelineStatus.FAILED);
         assertEquals("Input file is corrupted", version.getErrorMessage());
+
+        // AC20 / spec v2 §11: the uploader is told to upload again — in-app, once.
+        awaitUntil("người up được báo xử lý thất bại", () -> failedNoticesFor(editor).size() == 1);
+        assertEquals("Bản v1 xử lý thất bại, vui lòng tải lại", failedNoticesFor(editor).get(0).getTitle());
+
+        // R8: a redelivered errored webhook (a new event id from Mux) changes nothing and tells nobody again.
+        String again = "evt_" + UUID.randomUUID();
+        sendWebhook(fakeMuxService.erroredWebhookPayload(again, muxAssetId, "Input file is corrupted"),
+                Instant.now().getEpochSecond());
+        awaitUntil("webhook lỗi lần hai đã xử lý", () -> webhookEventRepository.findById(again)
+                .map(e -> e.getProcessedAt() != null).orElse(false));
+        assertEquals(1, failedNoticesFor(editor).size());
+    }
+
+    private List<Notification> failedNoticesFor(User user) {
+        return notificationRepository.findAll().stream()
+                .filter(n -> user.getId().equals(n.getUserId()))
+                .filter(n -> n.getTitle() != null && n.getTitle().endsWith("xử lý thất bại, vui lòng tải lại"))
+                .toList();
     }
 
     @Test

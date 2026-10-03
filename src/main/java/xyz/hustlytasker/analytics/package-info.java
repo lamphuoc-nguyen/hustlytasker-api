@@ -21,7 +21,7 @@
 // Giai đoạn C (leaderboard) thêm ba cạnh mới:
 // - `task::repository` — `TaskRepository.sumValueByAssigneeIdForStatuses` (F13), TÁI DÙNG nguyên vẹn
 //   cho cả doanh thu bảng vàng lẫn doanh thu đang chờ, không viết query mới (P4 checklist `C2`).
-// - `task::util` — `TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES`/`SALARY_PENDING`: mọi tập trạng
+// - `task::util` — `TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES`/`PENDING_PAY`: mọi tập trạng
 //   thái phải đọc từ nguồn `task` sở hữu, không string literal rải rác (cùng luật payroll đã theo).
 // - `tenant::service` — `WorkspaceAccessService.verifyAccess(MEMBER)` cho GET/POST leaderboard: bảng
 //   vàng hiển thị cho MỌI thành viên workspace (kiểm chứng trên hệ cũ — `Leaderboard.tsx` xuất hiện ở

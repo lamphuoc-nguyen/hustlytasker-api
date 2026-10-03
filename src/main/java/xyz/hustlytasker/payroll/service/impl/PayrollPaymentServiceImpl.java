@@ -6,14 +6,20 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.common.fx.BillingCurrency;
+import xyz.hustlytasker.common.fx.FxRateService;
 import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
+import xyz.hustlytasker.payroll.dto.response.PayoutCurrencyResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
+import xyz.hustlytasker.payroll.entity.PayoutCurrency;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
+import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
+import xyz.hustlytasker.payroll.util.PayoutMoney;
 import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -52,6 +58,8 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
     private final ProfileAccessService profileAccessService;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final MonthlyBonusRepository monthlyBonusRepository;
+    private final PayoutCurrencyRepository payoutCurrencyRepository;
+    private final FxRateService fxRateService;
 
     @Override
     @Transactional
@@ -97,6 +105,30 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
             throw new AppException(ErrorCode.PAYROLL_BONUS_MISMATCH);
         }
 
+        // V65 — what is actually paid. The three figures above stay dong; the payout is the member's currency (the
+        // request's, else their chosen one, else dong), the amount in it, and today's VND per unit of it.
+        String requestedCurrency = request.getPayoutCurrency();
+        BillingCurrency payoutCurrency = requestedCurrency != null && !requestedCurrency.isBlank()
+                ? BillingCurrency.of(requestedCurrency)
+                        .orElseThrow(() -> new AppException(ErrorCode.PAYROLL_CURRENCY_UNSUPPORTED))
+                : payoutCurrencyRepository.findByWorkspaceIdAndUserId(workspaceId, request.getUserId())
+                        .map(choice -> PayoutMoney.currencyOf(choice.getCurrency()))
+                        .orElse(BillingCurrency.VND);
+        BigDecimal payoutRate = payoutCurrency == BillingCurrency.VND
+                ? BigDecimal.ONE
+                : fxRateService.current().vnd(payoutCurrency);
+        BigDecimal payoutAmount = request.getPayoutAmount() != null
+                ? request.getPayoutAmount()
+                : payoutCurrency == BillingCurrency.VND
+                        ? request.getTotalAmount()
+                        : PayoutMoney.fromVnd(request.getTotalAmount(), payoutCurrency, payoutRate);
+        // Paid in dong, the payout is the dong total itself; elsewhere it can't carry more places than the currency has.
+        if (payoutCurrency == BillingCurrency.VND
+                ? payoutAmount.compareTo(request.getTotalAmount()) != 0
+                : payoutAmount.stripTrailingZeros().scale() > 2) {
+            throw new AppException(ErrorCode.PAYROLL_AMOUNT_INVALID);
+        }
+
         // msg#38 — upsert by unique key (userId, month, year, workspaceId).
         LocalDateTime now = LocalDateTime.now(clock);
         Payroll payroll = payrollRepository
@@ -111,6 +143,9 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
         payroll.setBaseSalary(request.getBaseSalary());
         payroll.setBonus(request.getBonus());
         payroll.setTotalAmount(request.getTotalAmount());
+        payroll.setPayoutCurrency(payoutCurrency.name());
+        payroll.setPayoutAmount(payoutAmount);
+        payroll.setPayoutRate(payoutRate);
         payroll.setStatus(Payroll.STATUS_PAID);
         payroll.setPaidAt(now);
         payroll = payrollRepository.save(payroll);
@@ -168,6 +203,39 @@ public class PayrollPaymentServiceImpl implements PayrollPaymentService {
         // Đổi từ best-effort sang trần ngày 2026-09-03 khi luật được viết ra; xem HISTORY §13.16.
         auditLogService.record(workspaceId, workspace.getProfileId(), callerUserId,
                 "payroll.payment_reverted", "Payroll", payrollId);
+    }
+
+    @Override
+    @Transactional
+    public PayoutCurrencyResponse setPayoutCurrency(String callerUserId, String workspaceId, String targetUserId,
+                                                    String currency) {
+        // Same guards, in the same order, as confirm/revert: it changes what a member is paid in.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        Workspace workspace = payrollCycleResolver.loadActiveWorkspace(workspaceId);
+        profileAccessService.verifyAccess(callerUserId, workspace.getProfileId(), ProfileRole.ADMIN);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        entitlementsService.requireFeature(workspace.getProfileId(), "PAYROLL_FULL");
+
+        BillingCurrency chosen = BillingCurrency.of(currency)
+                .orElseThrow(() -> new AppException(ErrorCode.PAYROLL_CURRENCY_UNSUPPORTED));
+        if (!workspaceMemberRepository.existsByUserIdAndWorkspaceId(targetUserId, workspaceId)) {
+            throw new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND);
+        }
+
+        // No lock check: a recorded payment keeps the currency and rate it was paid at; only unpaid figures follow.
+        PayoutCurrency choice = payoutCurrencyRepository.findByWorkspaceIdAndUserId(workspaceId, targetUserId)
+                .orElseGet(() -> PayoutCurrency.builder().workspaceId(workspaceId).userId(targetUserId).build());
+        choice.setCurrency(chosen.name());
+        choice = payoutCurrencyRepository.save(choice);
+
+        try {
+            auditLogService.record(workspaceId, workspace.getProfileId(), callerUserId,
+                    "payroll.payout_currency_changed", "PayoutCurrency", choice.getId());
+        } catch (RuntimeException e) {
+            log.warn("payroll.payout_currency.audit_write_failed", e);
+        }
+
+        return PayoutCurrencyResponse.builder().userId(targetUserId).currency(chosen.name()).build();
     }
 
     private void requireCycleLocked(PayrollCycleResolver.Cycle cycle, String workspaceId) {

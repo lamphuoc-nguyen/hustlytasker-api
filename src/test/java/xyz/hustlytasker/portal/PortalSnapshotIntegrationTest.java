@@ -193,6 +193,59 @@ class PortalSnapshotIntegrationTest {
                 .andExpect(jsonPath("$.data.appearance.showAgencyBranding").value(true));
     }
 
+    /** A video output of {@code task} with one READY version per {@code readyAts} entry (v1, v2…), the last one the head. */
+    private String newOutputReadyAt(Workspace ws, Task task, LocalDateTime... readyAts) {
+        var uploader = userRepository.save(xyz.hustlytasker.user.entity.User.builder()
+                .username("up_" + UUID.randomUUID()).email(UUID.randomUUID() + "@example.com")
+                .role(xyz.hustlytasker.user.entity.UserRole.USER).sessionVersion(0).build());
+        var root = folderPathResolver.ensureRootFolder(ws.getId(), uploader.getId());
+        var asset = assetRepository.saveAndFlush(xyz.hustlytasker.review.entity.ReviewAsset.builder()
+                .folderId(root.getId()).workspaceId(ws.getId()).taskId(task.getId()).name("a_" + UUID.randomUUID())
+                .mediaKind(xyz.hustlytasker.review.entity.ReviewMediaKind.VIDEO).createdById(uploader.getId()).build());
+        String head = null;
+        for (int i = 0; i < readyAts.length; i++) {
+            head = versionRepository.saveAndFlush(xyz.hustlytasker.review.entity.ReviewVersion.builder()
+                    .assetId(asset.getId()).versionNumber(i + 1).workspaceId(ws.getId()).fileName("v.mp4")
+                    .mediaKind(xyz.hustlytasker.review.entity.ReviewMediaKind.VIDEO).mimeType("video/mp4")
+                    .sizeBytes(1_000_000L * (i + 1))
+                    .pipelineStatus(xyz.hustlytasker.review.entity.ReviewPipelineStatus.READY).readyAt(readyAts[i])
+                    .muxPlaybackId("pb-" + UUID.randomUUID()).durationMs(42_000)
+                    .reviewState(xyz.hustlytasker.review.entity.ReviewState.AWAITING_REVIEW)
+                    .uploaderId(uploader.getId()).build()).getId();
+        }
+        assetRepository.setCurrentVersion(asset.getId(), head);
+        return asset.getId();
+    }
+
+    /**
+     * Spec v2 R5 / R1 (W1 fix): a closed task is never pulled back by a new cut, so its head can move past what the client
+     * was given. Its card keeps the newest cut that was ready when the task went Hoàn tất — not v2 uploaded afterwards, and
+     * not an output created after it closed (the newest output, which would otherwise be the one shown).
+     */
+    @Test
+    void aCompletedTasksCardNeverShowsACutUploadedAfterItClosed() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        Integer client = newClient(profile.getId());
+        LocalDateTime closedAt = LocalDateTime.now().minusDays(1).withNano(0);
+        Task done = newTask(ws.getId(), client, TaskStatusCatalog.COMPLETED, "APPROVED", false);
+        jdbc.update("UPDATE \"Task\" SET \"completedAt\" = ? WHERE id = ?", closedAt, done.getId());
+        newOutputReadyAt(ws, done, closedAt.minusDays(1), closedAt.plusHours(2));
+        String later = newOutputReadyAt(ws, done, closedAt.plusHours(3));
+        jdbc.update("UPDATE \"ReviewAsset\" SET \"createdAt\" = ? WHERE id = ?", LocalDateTime.now().plusMinutes(1), later);
+        // An open task keeps showing its head: V7 already takes a task with a new cut off the client's side.
+        Task open = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A5, "AWAITING", false);
+        newOutputReadyAt(ws, open, closedAt.minusDays(1), closedAt.plusHours(2));
+
+        mockMvc.perform(get(BASE + newLink(client, profile.getId())).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + done.getId() + "')].deliverable.versionNumber").value(1))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + done.getId() + "')].deliverable.sizeBytes").value(1_000_000))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + open.getId() + "')].deliverable.versionNumber").value(2));
+    }
+
     @Test
     void internalStatusesCollapseToInProgressAndNeverLeakTheirRealNames() throws Exception {
         Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());

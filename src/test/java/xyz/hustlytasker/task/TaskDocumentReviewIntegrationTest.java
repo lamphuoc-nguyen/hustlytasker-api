@@ -16,6 +16,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -71,6 +74,7 @@ class TaskDocumentReviewIntegrationTest {
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private TaskRepository taskRepository;
 
     private User member(Workspace ws, WorkspaceRole role) {
         User user = userRepository.save(User.builder().username("dr_" + UUID.randomUUID()).displayName("Dr " + role)
@@ -83,6 +87,11 @@ class TaskDocumentReviewIntegrationTest {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
     }
 
+    /**
+     * Editor scope: a MEMBER only sees a task they hold or one still in the marketplace pool. So the "member who reads
+     * but doesn't hold it" is played while the document waits in the pool (an admin drafts it); once it is assigned,
+     * every other editor loses it entirely (TASK_NOT_FOUND) and only its holder (and admins) decide.
+     */
     @Test
     void aDocumentIsReviewedAgainstItsWords() throws Exception {
         Profile profile = profileRepository.save(Profile.builder().name("DR_" + UUID.randomUUID()).build());
@@ -92,23 +101,24 @@ class TaskDocumentReviewIntegrationTest {
         User writer = member(ws, WorkspaceRole.MEMBER);
         User reviewer = member(ws, WorkspaceRole.MEMBER);
 
+        // Unassigned: the document sits in the marketplace pool, so every member sees it.
         String created = mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/tasks")
                         .with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Launch video script\",\"kind\":\"DOCUMENT\",\"assigneeId\":\"" + writer.getId() + "\"}"))
+                        .content("{\"title\":\"Launch video script\",\"kind\":\"DOCUMENT\"}"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         String taskId = JsonPath.read(created, "$.data.id");
         String base = "/api/v1/tasks/" + taskId + "/document";
 
         // Nothing to freeze yet.
-        mockMvc.perform(post(base + "/versions").with(csrf()).header("Authorization", auth(writer)))
+        mockMvc.perform(post(base + "/versions").with(csrf()).header("Authorization", auth(admin)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1397));
 
-        mockMvc.perform(put(base).with(csrf()).header("Authorization", auth(writer)).contentType(MediaType.APPLICATION_JSON)
+        mockMvc.perform(put(base).with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"html\":\"<p>Make your next launch impossible to miss.</p>\",\"baseVersion\":0}"))
                 .andExpect(status().isOk());
-        mockMvc.perform(post(base + "/versions").with(csrf()).header("Authorization", auth(writer)))
+        mockMvc.perform(post(base + "/versions").with(csrf()).header("Authorization", auth(admin)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.number").value(1));
         // Unchanged text: the same version, not a copy. A reviewer who doesn't hold the task can't freeze one.
@@ -146,15 +156,6 @@ class TaskDocumentReviewIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"ACCEPTED\"}"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(1400));
-        mockMvc.perform(patch(base + "/comments/" + suggestionId + "/status").with(csrf()).header("Authorization", auth(writer))
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"ACCEPTED\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.resolvedBy.userId").value(writer.getId()));
-        // Decided once.
-        mockMvc.perform(patch(base + "/comments/" + suggestionId + "/status").with(csrf()).header("Authorization", auth(writer))
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"REJECTED\"}"))
-                .andExpect(jsonPath("$.code").value(1398));
 
         // Malformed notes: a suggestion without a quote, a comment on a version that doesn't exist, a reply to a reply.
         mockMvc.perform(post(base + "/comments").with(csrf()).header("Authorization", auth(reviewer))
@@ -173,8 +174,8 @@ class TaskDocumentReviewIntegrationTest {
                         .content("{\"parentId\":\"" + JsonPath.read(reply, "$.data.id") + "\",\"body\":\"again\"}"))
                 .andExpect(jsonPath("$.code").value(1398));
 
-        // Resolved by the writer; only the author deletes, and the replies go with it.
-        mockMvc.perform(patch(base + "/comments/" + commentId + "/status").with(csrf()).header("Authorization", auth(writer))
+        // Resolved by someone who may edit the text; only the author deletes, and the replies go with it.
+        mockMvc.perform(patch(base + "/comments/" + commentId + "/status").with(csrf()).header("Authorization", auth(admin))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"RESOLVED\"}"))
                 .andExpect(jsonPath("$.data.status").value("RESOLVED"));
         mockMvc.perform(delete(base + "/comments/" + commentId).with(csrf()).header("Authorization", auth(writer)))
@@ -182,6 +183,30 @@ class TaskDocumentReviewIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1399));
         mockMvc.perform(delete(base + "/comments/" + commentId).with(csrf()).header("Authorization", auth(reviewer)))
                 .andExpect(status().isOk());
+
+        // The writer picks the task up: from now on it is theirs, and gone for every other editor.
+        Task held = taskRepository.findById(taskId).orElseThrow();
+        held.setAssigneeId(writer.getId());
+        held.setStatus(TaskStatusCatalog.IN_PROGRESS);
+        taskRepository.saveAndFlush(held);
+        mockMvc.perform(get(base + "/comments").header("Authorization", auth(reviewer)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+        mockMvc.perform(patch(base + "/comments/" + suggestionId + "/status").with(csrf()).header("Authorization", auth(reviewer))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"REJECTED\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+
+        // The holder decides the suggestion — once.
+        mockMvc.perform(patch(base + "/comments/" + suggestionId + "/status").with(csrf()).header("Authorization", auth(writer))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"ACCEPTED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.data.resolvedBy.userId").value(writer.getId()));
+        mockMvc.perform(patch(base + "/comments/" + suggestionId + "/status").with(csrf()).header("Authorization", auth(writer))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"REJECTED\"}"))
+                .andExpect(jsonPath("$.code").value(1398));
+
         mockMvc.perform(get(base + "/comments").header("Authorization", auth(admin)))
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].id").value(suggestionId));

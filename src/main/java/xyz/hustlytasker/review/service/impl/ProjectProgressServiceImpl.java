@@ -14,9 +14,11 @@ import xyz.hustlytasker.review.service.ProjectProgressService;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
@@ -38,6 +40,7 @@ public class ProjectProgressServiceImpl implements ProjectProgressService {
     private final TaskRepository taskRepository;
     private final ReviewAssetRepository assetRepository;
     private final ReviewVersionRepository versionRepository;
+    private final WorkspaceMemberRepository workspaceMemberRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -48,8 +51,13 @@ public class ProjectProgressServiceImpl implements ProjectProgressService {
             // Unknown or someone else's project: the same empty answer, so the endpoint can't probe client ids.
             return new ProjectProgressResponse(0, 0, 0, 0, null, null, List.of());
         }
+        // Editor scope: an editor's progress is counted over their own tasks in the project.
+        boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .map(member -> TaskAccessGuard.isAdmin(member.getRole()))
+                .orElse(false);
         List<Task> tasks = taskRepository.findByWorkspaceIdAndIsArchivedFalseAndClientIdIn(workspaceId, scope).stream()
                 .filter(t -> !TaskStatusCatalog.CANCELLED_ANY.contains(t.getStatus()))
+                .filter(t -> admin || callerUserId.equals(t.getAssigneeId()))
                 .toList();
         if (tasks.isEmpty()) {
             return new ProjectProgressResponse(0, 0, 0, 0, null, null, List.of());

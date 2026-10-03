@@ -6,7 +6,8 @@ import xyz.hustlytasker.tenant.dto.response.WorkspaceSettingsResponse;
 
 /**
  * Velox agency settings — a workspace's review policies (V33). Every member reads them (the review page shows what they
- * may do); only workspace ADMIN+ changes them, under the plan write lock.
+ * may do); only workspace ADMIN+ changes them, under the plan write lock. Each save writes one admin-log row per changed
+ * setting (none when nothing changed). Automation decisions read the switches through {@link AutomationSwitches}.
  */
 public interface WorkspaceSettingsService {
 

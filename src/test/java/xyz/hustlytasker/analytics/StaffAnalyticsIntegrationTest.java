@@ -164,12 +164,12 @@ class StaffAnalyticsIntegrationTest {
     // ────────────────────────────────────────────── E1/E3 · performance
 
     /**
-     * {@code E1}/{@code E3} — {@code taskCount} đếm {@code COMPLETED} + {@code REVISION} (KHÔNG mượn
-     * {@code SALARY_COMPLETED}, {@code P4-12}), {@code totalPenalty} là tổng thô. Không trường nào
+     * {@code E1}/{@code E3} — {@code taskCount} đếm CHỈ {@code COMPLETED} (spec v2 R10; trước W1-B đếm cả
+     * {@code REVISION}), {@code totalPenalty} là tổng thô. Không trường nào
      * khác: {@code Q-P4-1} = (a) nên KHÔNG {@code errorRate}, KHÔNG {@code rank}.
      */
     @Test
-    void performance_countsCompletedAndRevision_sumsPenalty_andCarriesNoRankFields() throws Exception {
+    void performance_countsOnlyCompleted_R10_sumsPenalty_andCarriesNoRankFields() throws Exception {
         Workspace ws = newWorkspace("perf");
         User admin = newMember(ws, "perf_admin", WorkspaceRole.ADMIN);
         User staff = newMember(ws, "perf_staff", WorkspaceRole.MEMBER);
@@ -185,7 +185,7 @@ class StaffAnalyticsIntegrationTest {
         mockMvc.perform(get(performanceUrl(ws.getId(), staff.getId()))
                         .header("Authorization", bearerFor(admin)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.taskCount").value(2))
+                .andExpect(jsonPath("$.data.taskCount").value(1))
                 .andExpect(jsonPath("$.data.totalPenalty").value(12))
                 .andExpect(jsonPath("$.data.errorRate").doesNotExist())
                 .andExpect(jsonPath("$.data.rank").doesNotExist());

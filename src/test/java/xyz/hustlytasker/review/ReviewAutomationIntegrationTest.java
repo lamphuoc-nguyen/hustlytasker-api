@@ -234,6 +234,14 @@ class ReviewAutomationIntegrationTest {
         decide(editor, vertical, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.parentAdvance").value("NEEDS_SENDER"));
         assertEquals(TaskStatusCatalog.REVIEW_A2, reload(parent).getStatus());
+        // Spec v2 §14 / R11: T1 looked and did not act — one skip row saying why, which must not read as "sent".
+        TaskStatusHistory skip = lastHistory(parent);
+        assertEquals(TaskStatusHistory.Outcome.SKIPPED, skip.getOutcome());
+        assertEquals(TaskStatusHistory.SkipReason.NOT_PERMITTED, skip.getSkipReason());
+        assertEquals(TaskStatusHistory.SwitchCode.T1, skip.getSwitchCode());
+        assertEquals(TaskStatusCatalog.REVIEW_A5, skip.getToStatus());
+        assertEquals(editor.getId(), skip.getChangedByUserId());
+        assertEquals(false, historyRepository.existsByTaskIdAndToStatus(parent.getId(), TaskStatusCatalog.REVIEW_A5));
 
         // An admin's approval of the last output carries it.
         decide(admin, wide, null).andExpect(status().isOk());
@@ -243,6 +251,10 @@ class ReviewAutomationIntegrationTest {
 
         assertEquals(TaskStatusCatalog.REVIEW_A5, reload(parent).getStatus());
         assertEquals("advanceParentOnOutputsApproved", lastHistory(parent).getReason());
+        assertEquals(TaskStatusHistory.Outcome.CHANGED, lastHistory(parent).getOutcome());
+        assertEquals(TaskStatusHistory.SwitchCode.T1, lastHistory(parent).getSwitchCode());
+        assertEquals(TaskStatusHistory.ActorType.SYSTEM, lastHistory(parent).getActorType());
+        assertEquals(admin.getId(), lastHistory(parent).getChangedByUserId());
         // Output decisions reset for the client's round; the task's one client link holds every output.
         assertNull(assetRepository.findById(wide.getId()).orElseThrow().getStatusId());
         assertNull(assetRepository.findById(vertical.getId()).orElseThrow().getStatusId());
@@ -316,6 +328,8 @@ class ReviewAutomationIntegrationTest {
         TaskStatusHistory last = lastHistory(sent);
         assertEquals(TaskStatusHistory.Source.SYSTEM, last.getSource());
         assertEquals("reopenAfterClientFeedback", last.getReason());
+        assertEquals(TaskStatusHistory.Trigger.CLIENT_SILENCE, last.getTrigger());
+        assertEquals(TaskStatusHistory.SwitchCode.T2, last.getSwitchCode());
 
         // Running again changes nothing (idempotent).
         reopenJob.reopenQuietFeedback();
@@ -336,10 +350,16 @@ class ReviewAutomationIntegrationTest {
         TaskStatusHistory last = lastHistory(revising);
         assertEquals("autoSubmitRevisedVersions", last.getReason());
         assertEquals(editorOn.getId(), last.getChangedByUserId());
-        // A replayed READY event doesn't submit twice (the existing A4 -> A2 re-upload edge may still apply).
+        // §7.2 T3 item 7: "v1 ready, uploaded by <name>" — the row carries the version.
+        assertEquals(TaskStatusHistory.SwitchCode.T3, last.getSwitchCode());
+        assertEquals(TaskStatusHistory.Trigger.VIDEO_READY, last.getTrigger());
+        assertEquals(cutOn.getCurrentVersionId(), last.getVersionId());
+        assertEquals(1, last.getVersionNumber());
+        // R8 / AC2: a replayed READY event changes nothing — it neither submits twice nor (spec v2) lets C1 take the
+        // task on from A4 to A2: this READY already moved the task once.
         taskSyncService.syncTaskOnVersionReady(on.getId(), cutOn.getId(), cutOn.getCurrentVersionId(), editorOn.getId());
-        assertEquals(1, historyRepository.findByTaskIdOrderByCreatedAtAsc(revising.getId()).stream()
-                .filter(h -> "autoSubmitRevisedVersions".equals(h.getReason())).count());
+        assertEquals(TaskStatusCatalog.REVIEW_A4, reload(revising).getStatus());
+        assertEquals(1, historyRepository.findByTaskIdOrderByCreatedAtAsc(revising.getId()).size());
 
         Workspace off = newWorkspace(false, false, false);
         User editorOff = member(off, WorkspaceRole.MEMBER);
@@ -347,5 +367,12 @@ class ReviewAutomationIntegrationTest {
         ReviewAsset cutOff = output(off, folder(off, waiting), waiting, editorOff);
         taskSyncService.syncTaskOnVersionReady(off.getId(), cutOff.getId(), cutOff.getCurrentVersionId(), editorOff.getId());
         assertEquals(TaskStatusCatalog.REVIEW_A3, reload(waiting).getStatus());
+        // AC53: the skip is on the record once, naming T3 — and a replayed READY (R8) does not add a second row.
+        taskSyncService.syncTaskOnVersionReady(off.getId(), cutOff.getId(), cutOff.getCurrentVersionId(), editorOff.getId());
+        List<TaskStatusHistory> offRows = historyRepository.findByTaskIdOrderByCreatedAtAsc(waiting.getId());
+        assertEquals(1, offRows.size());
+        assertEquals(TaskStatusHistory.Outcome.SKIPPED, offRows.get(0).getOutcome());
+        assertEquals(TaskStatusHistory.SkipReason.SWITCH_OFF, offRows.get(0).getSkipReason());
+        assertEquals(TaskStatusHistory.SwitchCode.T3, offRows.get(0).getSwitchCode());
     }
 }

@@ -135,6 +135,7 @@ class McpWriteToolsIntegrationTest {
     @Autowired WorkspaceRepository workspaceRepository;
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
+    @Autowired xyz.hustlytasker.task.repository.TaskStatusHistoryRepository taskStatusHistoryRepository;
     @Autowired TaskCommentRepository taskCommentRepository;
     @Autowired McpAccessTokenRepository tokenRepository;
     @Autowired McpToolInvoker invoker;
@@ -319,12 +320,23 @@ class McpWriteToolsIntegrationTest {
 
     @Test
     void updateTaskStatusKeepsTheMemberRulesAndTheVersionCheck() throws Exception {
-        assertEquals(ErrorCode.TASK_NOT_ASSIGNEE.getCode(), toolError(memberToken.value, "update_task_status",
+        // Editor scope: someone else's task doesn't exist for a member (TASK_NOT_FOUND, like a missing id)...
+        assertEquals(ErrorCode.TASK_NOT_FOUND.getCode(), toolError(memberToken.value, "update_task_status",
                 Map.of("taskId", adminTask.getId(), "status", TaskStatusCatalog.REVISION, "version", 0)).get("code"));
+        // ...so the "not your task" rule is met on a task the member can see but doesn't hold: one in the pool.
+        assertEquals(ErrorCode.TASK_NOT_ASSIGNEE.getCode(), toolError(memberToken.value, "update_task_status",
+                Map.of("taskId", open.getId(), "status", TaskStatusCatalog.IN_PROGRESS, "version", 0)).get("code"));
 
         Map<String, Object> started = ok(memberToken.value, "update_task_status",
                 Map.of("taskId", mine.getId(), "status", TaskStatusCatalog.IN_PROGRESS, "version", 0));
         assertEquals(TaskStatusCatalog.IN_PROGRESS, started.get("status"));
+        // Spec v2 §8/§14: the move is on the record as the AI's, under the token owner.
+        java.util.List<xyz.hustlytasker.task.entity.TaskStatusHistory> rows =
+                taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(mine.getId());
+        assertEquals(1, rows.size());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.AI, rows.get(0).getTrigger());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType.AI, rows.get(0).getActorType());
+        assertEquals(member.getId(), rows.get(0).getChangedByUserId());
 
         assertEquals(ErrorCode.TASK_ADMIN_ONLY_STATUS.getCode(), toolError(memberToken.value, "update_task_status",
                 Map.of("taskId", mine.getId(), "status", TaskStatusCatalog.COMPLETED, "version", started.get("version"))).get("code"));

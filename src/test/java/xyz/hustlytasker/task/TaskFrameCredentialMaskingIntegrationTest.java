@@ -120,11 +120,30 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .version(0)
                 .build());
 
-        // Bystander: MEMBER của cùng workspace, KHÔNG phải assignee của task này.
+        // Editor scope: Bystander (MEMBER của cùng workspace, KHÔNG phải assignee) không còn thấy task của người khác —
+        // cùng 404 TASK_NOT_FOUND như task không tồn tại, nên credential không có đường nào lộ ra.
         mockMvc.perform(get("/api/v1/tasks/" + task.getId())
                         .header("Authorization", bearerFor(bystander)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+
+        // Task còn trong pool marketplace (chưa ai nhận): member nào cũng thấy, nhưng credential + tiền công vẫn bị che.
+        Task pooled = taskRepository.save(Task.builder()
+                .title("Pool task with Frame.io login")
+                .workspaceId(workspace.getId())
+                .profileId(profile.getId())
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
+                .framePassword("pool-pass")
+                .frameUsername("pool_login")
+                .wageVND(new BigDecimal("700000"))
+                .isArchived(false)
+                .isPenalized(false)
+                .version(0)
+                .build());
+        mockMvc.perform(get("/api/v1/tasks/" + pooled.getId())
+                        .header("Authorization", bearerFor(bystander)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.title").value("Task with Frame.io login"))
+                .andExpect(jsonPath("$.data.title").value("Pool task with Frame.io login"))
                 .andExpect(jsonPath("$.data.framePassword").value(nullValue()))
                 .andExpect(jsonPath("$.data.frameUsername").value(nullValue()))
                 .andExpect(jsonPath("$.data.wageVND").value(nullValue()));
@@ -189,13 +208,13 @@ class TaskFrameCredentialMaskingIntegrationTest {
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(bystander.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
 
+        // Editor scope: a bystander only sees a task still in the marketplace pool (unassigned) — that's where the
+        // non-owner masking applies now; an assigned task of someone else is a 404 (see the first test).
         Task task = taskRepository.save(Task.builder()
                 .title("Scope check")
                 .workspaceId(workspace.getId())
                 .profileId(profile.getId())
-                .assigneeId(assignee.getId())
-                .status(TaskStatusCatalog.ASSIGNED)
-                .claimSource(ClaimSource.ADMIN)
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
                 .framePassword("s3cr3t-pass")
                 .frameUsername("frame_login")
                 .submissionFolder("https://drive.example.com/folder")
@@ -208,7 +227,8 @@ class TaskFrameCredentialMaskingIntegrationTest {
                         .header("Authorization", bearerFor(bystander)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.title").value("Scope check"))
-                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.ASSIGNED))
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.WAITING_FOR_ASSIGN))
+                .andExpect(jsonPath("$.data.framePassword").value(nullValue()))
                 .andExpect(jsonPath("$.data.submissionFolder").value("https://drive.example.com/folder"));
     }
 }

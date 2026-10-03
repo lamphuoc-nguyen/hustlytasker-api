@@ -82,6 +82,9 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
     private final ReviewAssetHeadPointer headPointer;
     /** RV H4 — khôi phục version đưa head TIẾN lên ⇒ bridge {@code Q-RV-20}. */
     private final ApplicationEventPublisher eventPublisher;
+    private final xyz.hustlytasker.review.util.EditorFileScope editorFileScope;
+    // Spec v2 R5 / V7: a restored head the client has not seen kills the links that would show it, in this transaction.
+    private final xyz.hustlytasker.review.util.ClientLinkRevoker clientLinkRevoker;
 
     // ─────────────────────────────────────────────────────────────────────── E1 · deleteItems
 
@@ -89,6 +92,8 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
     @Transactional(propagation = Propagation.REQUIRED)
     public DeleteReviewItemsResponse deleteItems(String userId, DeleteReviewItemsRequest request) {
         String workspaceId = request.getWorkspaceId();
+        // Editor scope: the explorer trash belongs to the Storage page, which editors only read.
+        editorFileScope.requireWriter(userId, workspaceId);
 
         // E2 — `requireReviewAccess(workspaceId)`. Đường GHI ⇒ workspace phải còn ACTIVE, đúng ranh giới
         // ReviewAccessGuard đã vạch ở F08 F6 (đọc thì cho, ghi thì không).
@@ -352,6 +357,8 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
     @Transactional(propagation = Propagation.REQUIRED)
     public RestoreReviewItemsResponse restoreItems(String userId, RestoreReviewItemsRequest request) {
         String workspaceId = request.getWorkspaceId();
+        // Editor scope: the explorer trash belongs to the Storage page, which editors only read.
+        editorFileScope.requireWriter(userId, workspaceId);
 
         // Khôi phục là đường GHI ⇒ workspace phải còn ACTIVE, cùng ranh giới với deleteItems.
         xyz.hustlytasker.tenant.entity.Workspace workspace =
@@ -533,7 +540,10 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
             for (String assetId : headAssetIds) {
                 ReviewAssetHeadPointer.HeadChange change = headPointer.repoint(workspaceId, assetId);
                 if (change.forward()) {
-                    bridges.add(new ReviewVersionReadyEvent(workspaceId, assetId, change.toVersionId(), change.toUploaderId()));
+                    // §9.2: a restore is the admin's act, not the editor's submission — the listener runs V7 only.
+                    int linksRevoked = clientLinkRevoker.revokeForNewHead(workspaceId, assetId);
+                    bridges.add(new ReviewVersionReadyEvent(workspaceId, assetId, change.toVersionId(), change.toUploaderId(),
+                            ReviewVersionReadyEvent.Cause.HEAD_RESTORED, linksRevoked));
                 }
             }
             bridges.forEach(eventPublisher::publishEvent);
@@ -793,6 +803,8 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         // Đường ĐỌC: chỉ kiểm tư cách thành viên, KHÔNG đòi workspace còn ACTIVE — xem javadoc
         // ReviewTrashService.listTrash và ReviewAccessGuard.requireActiveWorkspace.
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.MEMBER);
+        // Editor scope: the explorer trash belongs to the Storage page, which editors only read.
+        editorFileScope.requireWriter(userId, workspaceId);
 
         int pageSize = limit <= 0 ? DEFAULT_PAGE_SIZE : Math.min(limit, MAX_PAGE_SIZE);
         // +1 để biết CÒN trang sau hay không mà không phải đếm tổng.

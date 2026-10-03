@@ -313,11 +313,22 @@ class TaskMarketplaceIntegrationTest {
                         .contentType("application/json").content(body))
                 .andExpect(status().isOk());
 
+        // Editor scope: once claimed the task left the pool and is `first`'s — for another editor it no longer
+        // exists (same 404 as a missing id), so the claim stops at the access guard.
         mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
                         .with(csrf()).header("Authorization", bearerFor(second))
                         .contentType("application/json").content(body))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+        // An admin still sees it, and the claim CAS itself refuses an already-assigned task.
+        User admin = newUser("d1_admin_" + UUID.randomUUID());
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType("application/json").content(body))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(1140));
+        assertEquals(first.getId(), taskRepository.findById(task.getId()).orElseThrow().getAssigneeId());
     }
 
     @Test
@@ -518,8 +529,19 @@ class TaskMarketplaceIntegrationTest {
                 .title("Orphaned in-progress").workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .status(TaskStatusCatalog.IN_PROGRESS).isArchived(false).version(0).build());
 
+        // Editor scope: an unassigned task that isn't waiting for assignment isn't in the pool, so an editor doesn't
+        // see it at all (404, like a missing id)...
         mockMvc.perform(post("/api/v1/tasks/" + orphaned.getId() + "/claim")
                         .with(csrf()).header("Authorization", bearerFor(editor))
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(Map.of("version", 0))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+        // ...and the status condition of casClaim is pinned through an admin, who passes the guard.
+        User admin = newUser("r5_d1_admin_" + UUID.randomUUID());
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        mockMvc.perform(post("/api/v1/tasks/" + orphaned.getId() + "/claim")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
                         .contentType("application/json")
                         .content(objectMapper.writeValueAsString(Map.of("version", 0))))
                 .andExpect(status().isConflict())
@@ -685,6 +707,39 @@ class TaskMarketplaceIntegrationTest {
                         .header("Authorization", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content.length()").value(0));
+    }
+
+    /**
+     * Spec v2 R3' (W1-B): "Đang đợi giao" không mang hạn chót — trả task về chợ gỡ người nhận VÀ xoá hạn trong cùng câu
+     * casReturn. Claim thì giữ hạn của phiên chợ (không có người nào bị gỡ).
+     */
+    @Test
+    void returningToTheMarketClearsTheDeadline_R3prime() throws Exception {
+        Workspace ws = newWorkspace(true);
+        User editor = newUser("e1_deadline_" + UUID.randomUUID());
+        addMember(ws, editor, WorkspaceRole.MEMBER);
+        java.time.LocalDateTime deadline = java.time.LocalDateTime.of(2026, 11, 2, 17, 0);
+        Task task = taskRepository.save(Task.builder()
+                .title("Marketplace task with a due date").workspaceId(ws.getId()).profileId(ws.getProfileId())
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).deadline(deadline).isArchived(false).version(0).build());
+
+        mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
+                        .with(csrf()).header("Authorization", bearerFor(editor))
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(Map.of("version", versionOf(task.getId())))))
+                .andExpect(status().isOk());
+        assertEquals(deadline, taskRepository.findById(task.getId()).orElseThrow().getDeadline(), "claim giữ hạn của phiên chợ");
+
+        mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/return")
+                        .with(csrf()).header("Authorization", bearerFor(editor))
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(Map.of("version", versionOf(task.getId())))))
+                .andExpect(status().isOk());
+
+        Task returned = taskRepository.findById(task.getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, returned.getStatus());
+        assertNull(returned.getAssigneeId());
+        assertNull(returned.getDeadline(), "R3': về hàng đợi là không còn hạn chót");
     }
 
     /**

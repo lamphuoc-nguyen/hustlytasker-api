@@ -10,7 +10,9 @@ import xyz.hustlytasker.review.dto.response.GuestDecisionResponse;
  * <p><b>Bốn bất biến của cụm này, chép lại từ §3 checklist vì cả bốn đều dễ mất khi refactor:</b>
  * <ol>
  *   <li><b>msg#46 — bấm lại đúng quyết định đang có là 200 no-op, và ghi chú VẪN được lưu.</b> An
- *       toàn khi double-click là yêu cầu, không phải may mắn.</li>
+ *       toàn khi double-click là yêu cầu, không phải may mắn. Spec v2 AC11: một "Request changes" lặp lại trên bản
+ *       mới nhất KÈM ghi chú mới vẫn là góp ý thật — task đi theo V5 từ chỗ nó đang đứng (A6 đứng yên) và editor +
+ *       quản lý được báo; không kèm ghi chú thì không có gì xảy ra.</li>
  *   <li><b>msg#58 — phát sự kiện thất bại KHÔNG làm hỏng request.</b> Khách vẫn nhận 200 vì cú lật
  *       đã commit.</li>
  *   <li><b>{@code opt [isHead]} — chỉ quyết định trên bản MỚI NHẤT mới lan ra ngoài.</b> Quyết định

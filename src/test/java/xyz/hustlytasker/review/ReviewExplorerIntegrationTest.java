@@ -125,11 +125,11 @@ class ReviewExplorerIntegrationTest {
     @Test
     void treeListsRootAndLiveFoldersWithHasChildrenAndRejectsOutsiders() throws Exception {
         Scene s = scene();
-        String a = idOf(createFolder(s.editor(), s, null, "A"));
-        String b = idOf(createFolder(s.editor(), s, a, "B"));
+        String a = idOf(createFolder(s.staff(), s, null, "A"));
+        String b = idOf(createFolder(s.staff(), s, a, "B"));
         trash(folder(s, find(a), "Trashed"));
 
-        JsonNode tree = dataOf(mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), s.editor()))
+        JsonNode tree = dataOf(mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), s.staff()))
                 .andExpect(status().isOk()).andReturn());
         Map<String, JsonNode> byId = new HashMap<>();
         tree.path("folders").forEach(n -> byId.put(n.path("id").asString(), n));
@@ -140,7 +140,7 @@ class ReviewExplorerIntegrationTest {
         assertFalse(byId.get(b).path("hasChildren").asBoolean());
 
         Scene other = scene();
-        mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), other.editor()))
+        mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), other.staff()))
                 .andExpect(code(ErrorCode.WORKSPACE_ACCESS_DENIED.getCode()));
     }
 
@@ -151,26 +151,26 @@ class ReviewExplorerIntegrationTest {
         Scene s = scene();
         Scene other = scene();
 
-        JsonNode first = dataOf(createFolder(s.editor(), s, null, "  Clips  ").andExpect(status().isCreated()).andReturn());
+        JsonNode first = dataOf(createFolder(s.staff(), s, null, "  Clips  ").andExpect(status().isCreated()).andReturn());
         assertEquals("Clips", first.path("name").asString());
         assertEquals("MANUAL", first.path("origin").asString());
-        assertEquals(s.editor().getId(), first.path("createdById").asString());
+        assertEquals(s.staff().getId(), first.path("createdById").asString());
         ReviewFolder stored = find(first.path("id").asString());
         assertEquals("/Clips", stored.getPath());
         assertEquals(1, stored.getDepth());
-        assertEquals("clips (2)", dataOf(createFolder(s.editor(), s, null, "clips").andReturn()).path("name").asString());
+        assertEquals("clips (2)", dataOf(createFolder(s.staff(), s, null, "clips").andReturn()).path("name").asString());
         assertEquals("CLIPS (3)", dataOf(createFolder(s.admin(), s, null, "CLIPS").andReturn()).path("name").asString());
 
-        createFolder(s.editor(), s, null, "a/b").andExpect(status().isBadRequest()).andExpect(code(1315));
-        createFolder(s.editor(), s, null, "   ").andExpect(code(1315));
-        createFolder(s.editor(), s, null, null).andExpect(code(1315));
-        createFolder(s.editor(), s, null, "x".repeat(256)).andExpect(code(1315));
+        createFolder(s.staff(), s, null, "a/b").andExpect(status().isBadRequest()).andExpect(code(1315));
+        createFolder(s.staff(), s, null, "   ").andExpect(code(1315));
+        createFolder(s.staff(), s, null, null).andExpect(code(1315));
+        createFolder(s.staff(), s, null, "x".repeat(256)).andExpect(code(1315));
 
         ReviewFolder foreignParent = folder(other, root(other), "theirs");
-        createFolder(s.editor(), s, foreignParent.getId(), "x").andExpect(status().isNotFound()).andExpect(code(1314));
+        createFolder(s.staff(), s, foreignParent.getId(), "x").andExpect(status().isNotFound()).andExpect(code(1314));
 
-        ReviewFolder deep = folderAt(s, root(s), "deep", 20, s.editor());
-        createFolder(s.editor(), s, deep.getId(), "tooDeep").andExpect(status().isBadRequest()).andExpect(code(1318));
+        ReviewFolder deep = folderAt(s, root(s), "deep", 20, s.staff());
+        createFolder(s.staff(), s, deep.getId(), "tooDeep").andExpect(status().isBadRequest()).andExpect(code(1318));
     }
 
     @Test
@@ -182,19 +182,19 @@ class ReviewExplorerIntegrationTest {
         ReviewFolder b = folder(s, a, "B");
         ReviewFolder c = folder(s, b, "C");
 
-        JsonNode detail = detail(s.editor(), c.getId());
+        JsonNode detail = detail(s.staff(), c.getId());
         assertEquals("C", detail.path("folder").path("name").asString());
         assertEquals(List.of(root.getId(), a.getId(), b.getId()), ids(detail.path("breadcrumb"), "id"));
-        assertEquals(0, detail(s.editor(), root.getId()).path("breadcrumb").size());
+        assertEquals(0, detail(s.staff(), root.getId()).path("breadcrumb").size());
 
-        mockMvc.perform(staff(get(FOLDERS + "/" + c.getId()), other.editor()))
+        mockMvc.perform(staff(get(FOLDERS + "/" + c.getId()), other.staff()))
                 .andExpect(status().isNotFound()).andExpect(code(1314));
 
         trash(b);
-        JsonNode underTrashed = detail(s.editor(), c.getId());
+        JsonNode underTrashed = detail(s.staff(), c.getId());
         assertTrue(underTrashed.path("breadcrumb").get(2).path("deleted").asBoolean(), "tổ tiên trong thùng rác vẫn hiện, có cờ");
         trash(c);
-        mockMvc.perform(staff(get(FOLDERS + "/" + c.getId()), s.editor())).andExpect(code(1314));
+        mockMvc.perform(staff(get(FOLDERS + "/" + c.getId()), s.staff())).andExpect(code(1314));
     }
 
     @Test
@@ -207,13 +207,13 @@ class ReviewExplorerIntegrationTest {
         trash(trashedGrandchild);
         folder(s, root, "Other");
 
-        rename(s.editor(), a.getId(), Map.of("name", "other")).andExpect(status().isConflict()).andExpect(code(1316));
-        rename(s.editor(), a.getId(), Map.of("name", "Renamed", "expectedRowVersion", a.getRowVersion() + 7))
+        rename(s.staff(), a.getId(), Map.of("name", "other")).andExpect(status().isConflict()).andExpect(code(1316));
+        rename(s.staff(), a.getId(), Map.of("name", "Renamed", "expectedRowVersion", a.getRowVersion() + 7))
                 .andExpect(status().isConflict()).andExpect(code(1317));
         rename(s.admin(), root.getId(), Map.of("name", "X")).andExpect(code(1320));
         assertEquals("A", find(a.getId()).getName(), "ba lượt hỏng không ghi gì");
 
-        JsonNode renamed = dataOf(rename(s.editor(), a.getId(), Map.of("name", "Renamed", "expectedRowVersion", a.getRowVersion()))
+        JsonNode renamed = dataOf(rename(s.staff(), a.getId(), Map.of("name", "Renamed", "expectedRowVersion", a.getRowVersion()))
                 .andExpect(status().isOk()).andReturn());
         assertEquals("Renamed", renamed.path("name").asString());
         assertEquals(a.getRowVersion() + 1, renamed.path("rowVersion").asInt());
@@ -221,22 +221,22 @@ class ReviewExplorerIntegrationTest {
         assertEquals("/Renamed/B", find(b.getId()).getPath());
         assertEquals("/Renamed/B/C", find(trashedGrandchild.getId()).getPath(), "quy ước 5: hậu duệ trong thùng rác cũng viết lại");
 
-        JsonNode same = dataOf(rename(s.editor(), a.getId(), Map.of("name", "Renamed")).andExpect(status().isOk()).andReturn());
+        JsonNode same = dataOf(rename(s.staff(), a.getId(), Map.of("name", "Renamed")).andExpect(status().isOk()).andReturn());
         assertEquals(renamed.path("rowVersion").asInt(), same.path("rowVersion").asInt(), "tên y hệt ⇒ không ghi, không bump");
-        rename(s.editor(), a.getId(), Map.of("name", "RENAMED")).andExpect(status().isOk());
+        rename(s.staff(), a.getId(), Map.of("name", "RENAMED")).andExpect(status().isOk());
     }
 
     @Test
     void uploadCountersDoNotBumpRowVersionSoARenameWithTheListedVersionStillSucceeds() throws Exception {
         Scene s = scene();
-        JsonNode created = dataOf(createFolder(s.editor(), s, null, "Inbox").andExpect(status().isCreated()).andReturn());
+        JsonNode created = dataOf(createFolder(s.staff(), s, null, "Inbox").andExpect(status().isCreated()).andReturn());
         String id = created.path("id").asString();
         int listed = created.path("rowVersion").asInt();
 
         // Đúng câu ReviewUploadServiceImpl gọi sau mỗi upload vào thư mục.
         folderRepository.addToCounters(id, 1, 1_000L);
 
-        rename(s.editor(), id, Map.of("name", "Inbox 2", "expectedRowVersion", listed)).andExpect(status().isOk());
+        rename(s.staff(), id, Map.of("name", "Inbox 2", "expectedRowVersion", listed)).andExpect(status().isOk());
     }
 
     // ================================================================================ G4
@@ -253,7 +253,7 @@ class ReviewExplorerIntegrationTest {
         asset(s, f, "A.mp4", 300L, true);
         asset(s, f, "c.mp4", 200L, false);
 
-        JsonNode firstPage = children(s.editor(), f.getId(), "?sort=name&dir=asc&limit=1");
+        JsonNode firstPage = children(s.staff(), f.getId(), "?sort=name&dir=asc&limit=1");
         assertEquals(1, firstPage.path("folders").size(), "thư mục con chỉ ở trang đầu");
         JsonNode subNode = firstPage.path("folders").get(0);
         assertEquals(1, subNode.path("itemCount").asLong());
@@ -273,20 +273,20 @@ class ReviewExplorerIntegrationTest {
             if (absent(page.path("nextCursor"))) {
                 break;
             }
-            page = children(s.editor(), f.getId(), "?sort=name&dir=asc&limit=1&cursor=" + page.path("nextCursor").asString());
+            page = children(s.staff(), f.getId(), "?sort=name&dir=asc&limit=1&cursor=" + page.path("nextCursor").asString());
             assertEquals(0, page.path("folders").size());
         }
         assertEquals(List.of("A.mp4", "b.mp4", "c.mp4"), byName);
 
         List<Long> bySizeDesc = new ArrayList<>();
-        page = children(s.editor(), f.getId(), "?sort=sizeBytes&dir=desc&limit=2");
+        page = children(s.staff(), f.getId(), "?sort=sizeBytes&dir=desc&limit=2");
         String nameCursor = firstPage.path("nextCursor").asString();
         while (true) {
             page.path("assets").forEach(n -> bySizeDesc.add(n.path("currentVersion").path("sizeBytes").asLong()));
             if (absent(page.path("nextCursor"))) {
                 break;
             }
-            page = children(s.editor(), f.getId(), "?sort=sizeBytes&dir=desc&limit=2&cursor=" + page.path("nextCursor").asString());
+            page = children(s.staff(), f.getId(), "?sort=sizeBytes&dir=desc&limit=2&cursor=" + page.path("nextCursor").asString());
         }
         assertEquals(List.of(300L, 200L, 100L), bySizeDesc);
 
@@ -294,11 +294,11 @@ class ReviewExplorerIntegrationTest {
         assertEquals(1, readyAsset.path("versionCount").asLong());
         assertFalse(readyAsset.path("currentVersion").path("playbackId").asString().isBlank());
 
-        mockMvc.perform(staff(get(FOLDERS + "/" + f.getId() + "/children?cursor=rác"), s.editor())).andExpect(code(1322));
-        mockMvc.perform(staff(get(FOLDERS + "/" + f.getId() + "/children?sort=sizeBytes&dir=asc&cursor=" + nameCursor), s.editor()))
+        mockMvc.perform(staff(get(FOLDERS + "/" + f.getId() + "/children?cursor=rác"), s.staff())).andExpect(code(1322));
+        mockMvc.perform(staff(get(FOLDERS + "/" + f.getId() + "/children?sort=sizeBytes&dir=asc&cursor=" + nameCursor), s.staff()))
                 .andExpect(status().isBadRequest()).andExpect(code(1322));
 
-        JsonNode atRoot = children(s.editor(), "root", "?workspaceId=" + s.workspace().getId());
+        JsonNode atRoot = children(s.staff(), "root", "?workspaceId=" + s.workspace().getId());
         assertTrue(ids(atRoot.path("folders"), "id").contains(f.getId()));
     }
 
@@ -312,31 +312,31 @@ class ReviewExplorerIntegrationTest {
         ReviewFolder a = folder(s, root, "A");
         ReviewFolder b = folder(s, a, "B");
 
-        move(s.editor(), s, b.getId(), item("FOLDER", a.getId(), null))
+        move(s.staff(), s, b.getId(), item("FOLDER", a.getId(), null))
                 .andExpect(status().isBadRequest()).andExpect(code(1319));
-        move(s.editor(), s, a.getId(), item("FOLDER", a.getId(), null)).andExpect(code(1319));
+        move(s.staff(), s, a.getId(), item("FOLDER", a.getId(), null)).andExpect(code(1319));
 
         ReviewFolder target = folder(s, root, "T");
         asset(s, target, "clip.mp4", 1L, false);
         ReviewAsset x = asset(s, a, "other.mp4", 1L, false);
         ReviewAsset y = asset(s, a, "CLIP.mp4", 1L, false);
-        move(s.editor(), s, target.getId(), item("ASSET", x.getId(), null), item("ASSET", y.getId(), null))
+        move(s.staff(), s, target.getId(), item("ASSET", x.getId(), null), item("ASSET", y.getId(), null))
                 .andExpect(status().isConflict()).andExpect(code(1316));
         assertEquals(a.getId(), findAsset(x.getId()).getFolderId(), "va tên ⇒ cả mẻ không dời");
 
-        move(s.editor(), s, target.getId(), item("ASSET", x.getId(), x.getRowVersion() + 5))
+        move(s.staff(), s, target.getId(), item("ASSET", x.getId(), x.getRowVersion() + 5))
                 .andExpect(status().isConflict()).andExpect(code(1317));
         assertEquals(a.getId(), findAsset(x.getId()).getFolderId());
 
         // A có con B ⇒ chiều cao cây con 1 ⇒ 19 + 1 + 1 = 21 > 20 (quy ước 6 — hệ cũ không kiểm).
-        ReviewFolder deepTarget = folderAt(s, root, "deep", 19, s.editor());
-        move(s.editor(), s, deepTarget.getId(), item("FOLDER", a.getId(), null))
+        ReviewFolder deepTarget = folderAt(s, root, "deep", 19, s.staff());
+        move(s.staff(), s, deepTarget.getId(), item("FOLDER", a.getId(), null))
                 .andExpect(status().isBadRequest()).andExpect(code(1318));
         assertEquals(root.getId(), find(a.getId()).getParentId());
 
-        move(s.editor(), s, null, item("FOLDER", root.getId(), null)).andExpect(code(1320));
+        move(s.staff(), s, null, item("FOLDER", root.getId(), null)).andExpect(code(1320));
         ReviewAsset foreign = asset(other, root(other), "theirs.mp4", 1L, false);
-        move(s.editor(), s, target.getId(), item("ASSET", foreign.getId(), null))
+        move(s.staff(), s, target.getId(), item("ASSET", foreign.getId(), null))
                 .andExpect(status().isNotFound()).andExpect(code(1314));
     }
 
@@ -352,7 +352,7 @@ class ReviewExplorerIntegrationTest {
         folderRepository.addToCounters(a.getId(), 1, 700L);
         ReviewAsset inside = asset(s, b, "inside.mp4", 5L, false);
 
-        JsonNode moved = dataOf(move(s.editor(), s, d.getId(),
+        JsonNode moved = dataOf(move(s.staff(), s, d.getId(),
                 item("FOLDER", b.getId(), b.getRowVersion()),
                 item("ASSET", clip.getId(), clip.getRowVersion()),
                 item("ASSET", inside.getId(), inside.getRowVersion()))
@@ -377,7 +377,7 @@ class ReviewExplorerIntegrationTest {
         assertEquals(1, find(d.getId()).getItemCount());
         assertEquals(700L, find(d.getId()).getTotalSizeBytes());
 
-        JsonNode again = dataOf(move(s.editor(), s, d.getId(), item("ASSET", clip.getId(), null)).andExpect(status().isOk()).andReturn());
+        JsonNode again = dataOf(move(s.staff(), s, d.getId(), item("ASSET", clip.getId(), null)).andExpect(status().isOk()).andReturn());
         assertEquals(clip.getRowVersion() + 1, again.path("moved").get(0).path("rowVersion").asInt(), "đã ở đích ⇒ no-op");
     }
 
@@ -393,10 +393,10 @@ class ReviewExplorerIntegrationTest {
         ReviewAsset two = asset(s, f, "2.mp4", 20L, false);
         ReviewAsset three = asset(s, folder(s, root, "E"), "3.mp4", 1L, false);
 
-        group(s.editor(), s, List.of(one.getId(), three.getId()), "X").andExpect(status().isBadRequest()).andExpect(code(1326));
-        group(s.editor(), s, List.of(one.getId(), one.getId()), "X").andExpect(code(1326));
+        group(s.staff(), s, List.of(one.getId(), three.getId()), "X").andExpect(status().isBadRequest()).andExpect(code(1326));
+        group(s.staff(), s, List.of(one.getId(), one.getId()), "X").andExpect(code(1326));
 
-        JsonNode grouped = dataOf(group(s.editor(), s, List.of(one.getId(), two.getId()), "selects")
+        JsonNode grouped = dataOf(group(s.staff(), s, List.of(one.getId(), two.getId()), "selects")
                 .andExpect(status().isCreated()).andReturn());
         String newId = grouped.path("folderId").asString();
         assertEquals("selects (2)", grouped.path("folder").path("name").asString());
@@ -413,14 +413,19 @@ class ReviewExplorerIntegrationTest {
         ReviewFolder root = root(s);
         ReviewFolder parent = folder(s, root, "P");
 
+        // Editor scope: ungrouping is an explorer write, so an editor is refused — on an admin's folder and, with the old
+        // creator exception gone, on one they created themselves.
         ReviewFolder adminsFolder = folderAt(s, parent, "AdminOwned", 2, s.admin());
         ungroup(s.editor(), adminsFolder.getId()).andExpect(status().isForbidden()).andExpect(code(1325));
+        ReviewFolder editorsOwn = folderAt(s, parent, "EditorsOwn", 2, s.editor());
+        ungroup(s.editor(), editorsOwn.getId()).andExpect(status().isForbidden()).andExpect(code(1325));
+        assertTrue(folderRepository.findById(editorsOwn.getId()).isPresent());
 
         ReviewFolder mine = folder(s, parent, "Mine");
         ReviewAsset live = asset(s, mine, "live.mp4", 40L, false);
         ReviewAsset gone = asset(s, mine, "gone.mp4", 1L, false);
         trashAsset(gone);
-        JsonNode result = dataOf(ungroup(s.editor(), mine.getId()).andExpect(status().isOk()).andReturn());
+        JsonNode result = dataOf(ungroup(s.staff(), mine.getId()).andExpect(status().isOk()).andReturn());
         assertEquals(List.of(live.getId()), strings(result.path("movedAssetIds")));
         assertEquals(parent.getId(), result.path("parentId").asString());
         assertTrue(folderRepository.findById(mine.getId()).isEmpty(), "thư mục bị xoá cứng");
@@ -435,14 +440,14 @@ class ReviewExplorerIntegrationTest {
 
         ReviewFolder shared = folder(s, parent, "Shared");
         ShareLink link = shareLinkRepository.save(ShareLink.builder()
-                .slug(UUID.randomUUID().toString()).workspaceId(s.workspace().getId()).createdById(s.editor().getId()).build());
+                .slug(UUID.randomUUID().toString()).workspaceId(s.workspace().getId()).createdById(s.staff().getId()).build());
         shareLinkItemRepository.save(ShareLinkItem.builder()
                 .shareLinkId(link.getId()).folderId(shared.getId()).sortIndex(0).createdAt(LocalDateTime.now()).build());
-        ungroup(s.editor(), shared.getId()).andExpect(status().isConflict()).andExpect(code(1324));
+        ungroup(s.staff(), shared.getId()).andExpect(status().isConflict()).andExpect(code(1324));
 
         ReviewFolder clash = folder(s, parent, "Clash");
         asset(s, clash, "LIVE.mp4", 1L, false);
-        ungroup(s.editor(), clash.getId()).andExpect(status().isConflict()).andExpect(code(1316));
+        ungroup(s.staff(), clash.getId()).andExpect(status().isConflict()).andExpect(code(1316));
         assertTrue(folderRepository.findById(clash.getId()).isPresent());
 
         ungroup(s.admin(), root.getId()).andExpect(code(1320));
@@ -459,11 +464,16 @@ class ReviewExplorerIntegrationTest {
                 .workspaceId(s.workspace().getId()).assigneeId(s.editor().getId()).value(BigDecimal.ZERO).build());
         ReviewFolder root = folderPathResolver.ensureRootFolder(s.workspace().getId(), s.editor().getId());
         ReviewFolder taskFolder = folderPathResolver.ensureTaskFolder(root, task.getId(), s.editor().getId());
+        // The task's editor opens its folder (tagged with their task) but can't rename it — that's an admin's.
         assertEquals("AUTO", detail(s.editor(), taskFolder.getId()).path("folder").path("origin").asString());
+        rename(s.editor(), taskFolder.getId(), Map.of("name", "Mine")).andExpect(status().isForbidden())
+                .andExpect(code(ErrorCode.WORKSPACE_ACCESS_DENIED.getCode()));
 
-        rename(s.editor(), taskFolder.getId(), Map.of("name", "Khách A - bản dựng")).andExpect(status().isOk());
+        rename(s.staff(), taskFolder.getId(), Map.of("name", "Khách A - bản dựng")).andExpect(status().isOk());
         ReviewFolder archive = folder(s, root, "Archive");
-        move(s.editor(), s, archive.getId(), item("FOLDER", taskFolder.getId(), null)).andExpect(status().isOk());
+        move(s.staff(), s, archive.getId(), item("FOLDER", taskFolder.getId(), null)).andExpect(status().isOk());
+        // Renamed and moved under a folder that isn't theirs: still theirs, still found by its task.
+        assertEquals("Khách A - bản dựng", detail(s.editor(), taskFolder.getId()).path("folder").path("name").asString());
 
         assertEquals(taskFolder.getId(),
                 folderPathResolver.ensureTaskFolder(root, task.getId(), s.editor().getId()).getId(),
@@ -480,27 +490,93 @@ class ReviewExplorerIntegrationTest {
         workspaceRepository.save(workspace);
         int notActive = ErrorCode.WORKSPACE_NOT_ACTIVE.getCode();
 
-        createFolder(s.editor(), s, null, "New").andExpect(code(notActive));
-        rename(s.editor(), a.getId(), Map.of("name", "B")).andExpect(code(notActive));
-        move(s.editor(), s, a.getId(), item("FOLDER", folder(s, root, "Z").getId(), null)).andExpect(code(notActive));
-        group(s.editor(), s, List.of("x", "y"), "G").andExpect(code(notActive));
+        createFolder(s.staff(), s, null, "New").andExpect(code(notActive));
+        rename(s.staff(), a.getId(), Map.of("name", "B")).andExpect(code(notActive));
+        move(s.staff(), s, a.getId(), item("FOLDER", folder(s, root, "Z").getId(), null)).andExpect(code(notActive));
+        group(s.staff(), s, List.of("x", "y"), "G").andExpect(code(notActive));
 
-        mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), s.editor())).andExpect(status().isOk());
-        children(s.editor(), a.getId(), "");
+        mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), s.staff())).andExpect(status().isOk());
+        children(s.staff(), a.getId(), "");
+    }
+
+    // ================================================================================ editor scope
+
+    /**
+     * Editor scope: a MEMBER sees the folders of their own tasks (and everything under them), the folders above only as
+     * the way down, and nothing else — another task's folder answers like a missing one, also when they try to make a
+     * folder in it. Reorganising (rename, move, group) is refused even inside their own folder.
+     */
+    @Test
+    void anEditorSeesOnlyTheirTaskFolderAndCannotReorganiseIt() throws Exception {
+        Scene s = scene();
+        ReviewFolder root = root(s);
+        Task mine = taskRepository.save(Task.builder()
+                .title("Mine_" + UUID.randomUUID()).status(TaskStatusCatalog.IN_PROGRESS)
+                .workspaceId(s.workspace().getId()).assigneeId(s.editor().getId()).value(BigDecimal.ZERO).build());
+        Task theirs = taskRepository.save(Task.builder()
+                .title("Theirs_" + UUID.randomUUID()).status(TaskStatusCatalog.IN_PROGRESS)
+                .workspaceId(s.workspace().getId()).assigneeId(s.staff().getId()).value(BigDecimal.ZERO).build());
+        ReviewFolder myFolder = folderPathResolver.ensureTaskFolder(root, mine.getId(), s.admin().getId());
+        ReviewFolder selects = folder(s, myFolder, "Selects");
+        ReviewFolder theirFolder = folderPathResolver.ensureTaskFolder(root, theirs.getId(), s.admin().getId());
+        ReviewFolder library = folder(s, root, "Library");
+        ReviewAsset myClip = asset(s, selects, "mine.mp4", 10L, true);
+        ReviewAsset theirClip = asset(s, theirFolder, "theirs.mp4", 10L, true);
+
+        // Tree: the root (the way down), their task folder and what's under it — nothing else.
+        JsonNode tree = dataOf(mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), s.editor()))
+                .andExpect(status().isOk()).andReturn());
+        List<String> visible = ids(tree.path("folders"), "id");
+        assertTrue(visible.containsAll(List.of(root.getId(), myFolder.getId(), selects.getId())), visible.toString());
+        assertFalse(visible.contains(theirFolder.getId()));
+        assertFalse(visible.contains(library.getId()));
+
+        // Listing the root shows only the way to their folder; their folder lists its content.
+        assertEquals(List.of(myFolder.getId()), ids(children(s.editor(), "root", "?workspaceId=" + s.workspace().getId())
+                .path("folders"), "id"));
+        assertEquals(List.of(myClip.getId()), ids(children(s.editor(), selects.getId(), "").path("assets"), "id"));
+
+        // Another task's folder, a library folder and their contents answer like folders that don't exist.
+        mockMvc.perform(staff(get(FOLDERS + "/" + theirFolder.getId()), s.editor()))
+                .andExpect(status().isNotFound()).andExpect(code(1314));
+        mockMvc.perform(staff(get(FOLDERS + "/" + library.getId() + "/children"), s.editor()))
+                .andExpect(status().isNotFound()).andExpect(code(1314));
+
+        // No folder of their own making outside their scope: another task's folder is "not found".
+        createFolder(s.editor(), s, theirFolder.getId(), "New").andExpect(status().isNotFound()).andExpect(code(1314));
+        // Reorganising is an admin's, even inside their own folder.
+        int denied = ErrorCode.WORKSPACE_ACCESS_DENIED.getCode();
+        rename(s.editor(), selects.getId(), Map.of("name", "Picks")).andExpect(status().isForbidden()).andExpect(code(denied));
+        move(s.editor(), s, myFolder.getId(), item("ASSET", myClip.getId(), null))
+                .andExpect(status().isForbidden()).andExpect(code(denied));
+        ReviewAsset myOtherClip = asset(s, selects, "mine2.mp4", 10L, true);
+        group(s.editor(), s, List.of(myClip.getId(), myOtherClip.getId()), "G")
+                .andExpect(status().isForbidden()).andExpect(code(denied));
+        assertEquals(selects.getId(), findAsset(myClip.getId()).getFolderId(), "nothing moved");
+        assertEquals("Selects", find(selects.getId()).getName(), "nothing renamed");
+        assertEquals(theirFolder.getId(), findAsset(theirClip.getId()).getFolderId());
     }
 
     // ================================================================================ helpers
 
-    private record Scene(Workspace workspace, User admin, User editor) {
+    /**
+     * Editor scope: an editor only makes folders inside their own task/project folders, and every reorganising write
+     * (rename, move, group, ungroup...) is admin-only, so {@code staff} — whoever does the explorer work in these tests,
+     * mostly on untagged folders — is a second workspace ADMIN, distinct from {@code admin} (the owner of the root).
+     * {@code editor} is a real MEMBER, for the scoped view.
+     */
+    private record Scene(Workspace workspace, User admin, User staff, User editor) {
     }
 
     private Scene scene() {
         Workspace workspace = newWorkspace();
         User admin = newUser("admin");
         addMember(workspace, admin, WorkspaceRole.ADMIN);
+        User staff = newUser("staff");
+        addMember(workspace, staff, WorkspaceRole.ADMIN);
         User editor = newUser("editor");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
-        return new Scene(workspace, admin, editor);
+        return new Scene(workspace, admin, staff, editor);
     }
 
     private ReviewFolder root(Scene s) {
@@ -508,7 +584,7 @@ class ReviewExplorerIntegrationTest {
     }
 
     private ReviewFolder folder(Scene s, ReviewFolder parent, String name) {
-        return folderAt(s, parent, name, parent.getDepth() + 1, s.editor());
+        return folderAt(s, parent, name, parent.getDepth() + 1, s.staff());
     }
 
     private ReviewFolder folderAt(Scene s, ReviewFolder parent, String name, int depth, User creator) {
@@ -521,14 +597,14 @@ class ReviewExplorerIntegrationTest {
     private ReviewAsset asset(Scene s, ReviewFolder folder, String name, long sizeBytes, boolean ready) {
         ReviewAsset asset = assetRepository.save(ReviewAsset.builder()
                 .folderId(folder.getId()).workspaceId(s.workspace().getId())
-                .name(name).mediaKind(ReviewMediaKind.VIDEO).createdById(s.editor().getId()).build());
+                .name(name).mediaKind(ReviewMediaKind.VIDEO).createdById(s.staff().getId()).build());
         ReviewVersion version = versionRepository.save(ReviewVersion.builder()
                 .assetId(asset.getId()).versionNumber(1).workspaceId(s.workspace().getId())
                 .fileName(name).mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4").sizeBytes(sizeBytes)
                 .pipelineStatus(ready ? ReviewPipelineStatus.READY : ReviewPipelineStatus.PROCESSING)
                 .reviewState(ReviewState.AWAITING_REVIEW)
                 .muxPlaybackId(ready ? "pb_" + UUID.randomUUID() : null)
-                .uploaderId(s.editor().getId()).build());
+                .uploaderId(s.staff().getId()).build());
         assetRepository.setCurrentVersion(asset.getId(), version.getId());
         return findAsset(asset.getId());
     }

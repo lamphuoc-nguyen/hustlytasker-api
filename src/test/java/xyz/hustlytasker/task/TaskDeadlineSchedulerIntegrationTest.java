@@ -68,6 +68,7 @@ class TaskDeadlineSchedulerIntegrationTest {
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private NotificationRepository notificationRepository;
+    @Autowired private xyz.hustlytasker.task.repository.TaskStatusHistoryRepository historyRepository;
 
     private Workspace newWorkspace() {
         Profile profile = profileRepository.save(Profile.builder().name("E5Profile_" + UUID.randomUUID()).build());
@@ -88,6 +89,18 @@ class TaskDeadlineSchedulerIntegrationTest {
         Task reloaded = taskRepository.findById(overdue.getId()).orElseThrow();
         assertEquals(TaskStatusCatalog.OVERDUE, reloaded.getStatus(), "cron phải thật sự UPDATE status trong Postgres");
         assertEquals(1, reloaded.getVersion(), "CAS phải tăng version");
+
+        // Spec v2 §14 / P4: the automatic move is on the record — cron, switch C3, the system — and a re-run adds nothing.
+        java.util.List<xyz.hustlytasker.task.entity.TaskStatusHistory> rows =
+                historyRepository.findByTaskIdOrderByCreatedAtAsc(overdue.getId());
+        assertEquals(1, rows.size());
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, rows.get(0).getFromStatus());
+        assertEquals(TaskStatusCatalog.OVERDUE, rows.get(0).getToStatus());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.CRON_DEADLINE, rows.get(0).getTrigger());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.SwitchCode.C3, rows.get(0).getSwitchCode());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType.SYSTEM, rows.get(0).getActorType());
+        scheduler.checkOverdueTasks();
+        assertEquals(1, historyRepository.findByTaskIdOrderByCreatedAtAsc(overdue.getId()).size());
     }
 
     @Test

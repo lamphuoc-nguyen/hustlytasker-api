@@ -125,6 +125,12 @@ public enum ErrorCode {
     TASK_BATCH_ROW_INVALID(1134, "Row không hợp lệ trong batch", HttpStatus.BAD_REQUEST),
     // E3 (restoreCancelledTask): task nguồn không ở trạng thái "Đã huỷ", không thể khôi phục.
     TASK_NOT_CANCELLED(1135, "Task hiện không ở trạng thái đã huỷ", HttpStatus.BAD_REQUEST),
+    // Spec v2 R4 (W1-B): task chưa có người nhận chỉ ở "Đang đợi giao" (hoặc bị huỷ) — đổi sang trạng thái làm việc/duyệt
+    // mà không ai nhận là lương của nó rơi khỏi mọi tổng. Giao người trước, rồi mới đổi trạng thái.
+    TASK_ASSIGNEE_REQUIRED(1530, "Task chưa có người nhận — giao task trước khi đổi trạng thái", HttpStatus.BAD_REQUEST),
+    // Spec v2 R9 + §4 "Đã hủy: giữ người nhận để khôi phục" (W1-B): task đã huỷ/lưu trữ không được giao, thu hồi hay đi
+    // tiếp vào vòng duyệt — khôi phục (restore) trước. Giao/thu hồi nó từng để lại row lưu trữ không còn đường khôi phục.
+    TASK_ARCHIVED(1531, "Task đã huỷ — khôi phục task trước khi thao tác", HttpStatus.CONFLICT),
     // D1 (Bước 8 bước 4, message #16 "editor nộp productLink (isUserDelivery)"): chuyển Đang thực
     // hiện → Revision mà không kèm productLink là "nộp bài" không có gì để nộp — admin nhận task ở
     // Revision sẽ không có link nào để duyệt. Bắt buộc ở đúng transition này, không phải mọi lần đổi status.
@@ -995,9 +1001,9 @@ public enum ErrorCode {
     // F1/F3: một mã cho "không có", "của workspace khác", "không phải thành viên" và "asset không nằm trong workspace" —
     // IDOR-generic như ReviewAccessGuard: caller chưa chứng minh gì thì không được biết id có tồn tại hay không.
     REVIEW_SHARE_NOT_FOUND(1308, "Link chia sẻ không tồn tại", HttpStatus.NOT_FOUND),
-    // F4/F5: sửa/thu hồi là việc của người tạo hoặc admin workspace (cùng luật xoá comment D4). 403 chứ không 404: thành
-    // viên vốn thấy link này trong danh sách.
-    REVIEW_SHARE_FORBIDDEN(1309, "Chỉ người tạo link hoặc quản trị viên mới sửa được link này", HttpStatus.FORBIDDEN),
+    // F4/F5: sửa/thu hồi là việc của admin workspace (spec v2 W1 fix: không còn "người tạo" — editor tạo được link khách
+    // qua approve-send/Copy link rồi mở lại một link V7 đã thu hồi). 403 chứ không 404, như trước.
+    REVIEW_SHARE_FORBIDDEN(1309, "Chỉ quản trị viên mới sửa được link này", HttpStatus.FORBIDDEN),
     REVIEW_SHARE_ROW_VERSION_MISMATCH(1310, "Link đã bị thay đổi. Tải lại rồi thử lại", HttpStatus.CONFLICT),
     // F2: cùng lý lẽ 1228 — con trỏ rác là 400, không im lặng quay về trang đầu.
     REVIEW_SHARE_CURSOR_INVALID(1311, "Con trỏ phân trang không hợp lệ", HttpStatus.BAD_REQUEST),
@@ -1055,6 +1061,8 @@ public enum ErrorCode {
     // Audit 2026-09-12: đối xứng cấp Workspace của PROFILE_TARGET_OUTRANKS_CALLER (1124) — workspace ADMIN hạ role
     // hoặc gỡ một OWNER. Caller đã chứng minh ADMIN+ trên workspace có thật nên lộ lý do là hợp lệ, không phải IDOR.
     WORKSPACE_TARGET_OUTRANKS_CALLER(1338, "Không thể thao tác lên thành viên có quyền cao hơn bạn", HttpStatus.FORBIDDEN),
+    // Status automation v2 (spec 7.3, T5): số ngày chờ trước khi nhắc là số nguyên 1..30. Kiểm ở service để API và MCP cùng luật.
+    WORKSPACE_SETTINGS_IDLE_DAYS_INVALID(1520, "Số ngày chờ trước khi nhắc phải là số nguyên từ 1 đến 30", HttpStatus.BAD_REQUEST),
 
     // AF A1.1 (OPEN_ITEMS N43 (1), D-AF-1): complete so kích thước thật trên R2 với sizeBytes đã khai ở initiate — quota
     // "đặt chỗ" theo số khai, presigned PUT không ký Content-Length, nên đây là chỗ duy nhất kiểm lời hứa ấy. 400 chứ không
@@ -1090,6 +1098,8 @@ public enum ErrorCode {
     // AF F4 (AF-16, Q-AF-8 = (a)): assignee của task đã được trả lương kỳ này (Payroll PAID) ⇒ không sửa được số tiền của task đó, ở cả
     // PATCH lẻ lẫn bulk/update. Khoá cả kỳ dùng lại PAYROLL_CYCLE_LOCKED (1197). 400 như 1197.
     TASK_CURRENCY_UNSUPPORTED(1511, "Đơn vị tiền này chưa được hỗ trợ — chọn VND, USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP hoặc CNY", HttpStatus.BAD_REQUEST),
+    // V65: tiền nhận lương của một thành viên — cùng danh sách common.fx.BillingCurrency với tiền của task.
+    PAYROLL_CURRENCY_UNSUPPORTED(1512, "Không trả lương được bằng đơn vị tiền này — chọn VND, USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP hoặc CNY", HttpStatus.BAD_REQUEST),
     TASK_ASSIGNEE_ALREADY_PAID(1348, "Nhân sự của task này đã được trả lương kỳ này — không sửa được số tiền", HttpStatus.BAD_REQUEST),
 
     // ---- AF G (N48 (4)): bảng giá PricingRule + mẫu giá PriceTemplate của màn Velox ----

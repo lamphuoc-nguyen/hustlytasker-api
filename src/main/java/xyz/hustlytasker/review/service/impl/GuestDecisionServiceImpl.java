@@ -10,9 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
-import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.review.dto.request.SubmitGuestDecisionRequest;
 import xyz.hustlytasker.review.dto.response.GuestDecisionResponse;
 import xyz.hustlytasker.review.entity.GuestDecision;
@@ -34,13 +32,16 @@ import xyz.hustlytasker.review.service.GuestSubscriptionService;
 import xyz.hustlytasker.review.service.TaskSyncService;
 import xyz.hustlytasker.review.util.GuestShareVersionResolver;
 import xyz.hustlytasker.review.util.GuestWriteContextResolver;
+import xyz.hustlytasker.review.util.ReviewStaffNotifier;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
-import xyz.hustlytasker.task.util.TaskAdminNotifier;
+import xyz.hustlytasker.task.util.TaskManagerResolver;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * F08 C3-C9. Xem javadoc của {@link GuestDecisionService} cho bốn bất biến của cụm này.
@@ -80,10 +81,11 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
     private final ReviewAssetRepository assetRepository;
     private final ReviewCommentRepository commentRepository;
     private final ReviewActivityRepository activityRepository;
-    private final NotificationRepository notificationRepository;
     private final TaskRepository taskRepository;
     private final TaskSyncService taskSyncService;
-    private final TaskAdminNotifier taskAdminNotifier;
+    // Spec v2 §3/§11/§15: "editor + manager" (the assigner, else every OWNER/ADMIN), written after commit, once each.
+    private final TaskManagerResolver taskManagerResolver;
+    private final ReviewStaffNotifier staffNotifier;
     private final GuestSubscriptionService guestSubscriptionService;
     private final GuestWriteContextResolver guestWriteContextResolver;
     private final GuestShareVersionResolver guestShareVersionResolver;
@@ -112,6 +114,7 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
                 guestShareVersionResolver.resolve(share, request.getVersionId());
         ReviewVersion version = resolved.version();
         ReviewAsset asset = resolved.asset();
+        GuestDecision decision = request.getDecision();
 
         // msg#43 (§4 luật 1): bản còn DRAFT, hoặc chưa encode xong, chưa phải thứ để duyệt.
         if (version.getPipelineStatus() != ReviewPipelineStatus.READY
@@ -119,22 +122,39 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
             throw new AppException(ErrorCode.GUEST_DECISION_STATE_INVALID);
         }
 
+        // The task as it was before this decision touched it: the notices name it, and the backup listener must know
+        // the status the sync path started from (GuestDecisionRecordedEvent.taskStatus).
+        Task task = asset.getTaskId() == null ? null : taskRepository.findById(asset.getTaskId()).orElse(null);
+        // Spec v2 §9.3: a decision is taken only while the task is neither cancelled nor archived — the portal refuses the
+        // same tasks (PortalDerive.wasSentToClient). Hoàn tất still is (AC17: the note must not be lost). Before any write,
+        // so a link left live on a cancelled task can no longer stamp its cut approved.
+        if (task != null && (Boolean.TRUE.equals(task.getIsArchived())
+                || TaskStatusCatalog.CANCELLED_ANY.contains(task.getStatus()))) {
+            throw new AppException(ErrorCode.GUEST_DECISION_STATE_INVALID);
+        }
+
         ReviewState current = version.getReviewState();
-        ReviewState target = request.getDecision().targetState();
+        ReviewState target = decision.targetState();
         boolean changed = current != target;
 
-        if (changed) {
-            // msg#44/#47: CAS trên trạng thái hiện tại. 0 dòng = có người đổi dưới chân (khách thứ
-            // hai đang mở cùng link, hoặc webhook Mux vừa kéo pipelineStatus khỏi READY).
-            if (versionRepository.casReviewState(version.getId(), current, target) == 0) {
+        if (changed && versionRepository.casReviewState(version.getId(), current, target) == 0) {
+            // msg#44/#47: CAS trên trạng thái hiện tại. 0 dòng = có người đổi dưới chân. Spec v2 §9.3 (bấm đúp / gửi lại
+            // cùng quyết định): nếu kẻ thắng đã đưa bản về ĐÚNG quyết định này (hai tab, hai khách cùng link) thì đây là
+            // một no-op — ghi chú vẫn phải được lưu, không phải một lỗi cho khách. Khác quyết định thì vẫn là thua race.
+            ReviewState now = versionRepository.findById(version.getId())
+                    .map(ReviewVersion::getReviewState).orElse(null);
+            if (now != target) {
                 throw new AppException(ErrorCode.GUEST_DECISION_RACE_LOST);
             }
+            changed = false;
         }
+
+        String taskStatusBefore = task == null ? null : task.getStatus();
 
         // msg#48 — NGOÀI khối if: ghi chú được lưu trên CẢ hai đường, kể cả no-op (msg#46). Đây là
         // bất biến 1 của javadoc interface; khách gõ một đoạn góp ý rồi bấm lại đúng nút cũ vẫn phải
         // thấy góp ý của mình được ghi nhận.
-        persistDecisionNote(share, guest, version, request.getNote());
+        ReviewComment note = persistDecisionNote(share, guest, version, request.getNote());
 
         // msg#49 — NGOÀI khối if, cùng lý lẽ với persistDecisionNote ngay trên: cả hai nhánh đều là
         // một quyết định của khách, và bản thân lời gọi đã tự chống trùng (UNIQUE (email, assetId) +
@@ -149,21 +169,36 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
         if (!changed) {
             AUDIT_LOG.info("event=REVIEW_GUEST_DECISION_NOOP shareLinkId={} guestSessionId={} versionId={} state={}",
                     share.getId(), guest.getId(), version.getId(), current);
+            // §9.3 / AC11: the same "Request changes" again on the newest cut WITH a new note is more feedback — the
+            // note above is saved, the task follows V5 from wherever it is now (A6 stays; a cut re-sent A7 → A5 opens
+            // a new round), and editor + manager hear about it. No note: a double-click — nothing at all.
+            if (decision == GuestDecision.REQUEST_CHANGES && resolved.isHead() && task != null && note != null) {
+                taskSyncService.syncTaskOnGuestChangesRequested(task.getId(), guest.getId(), asset.getId(),
+                        version.getId(), "note:" + note.getId());
+                notifyStaff(task, guest, version, decision, true);
+            }
             return buildResponse(version.getId(), current, false, resolved.isHead());
         }
 
         // §4 luật 4: MỖI cú lật ghi một dòng. No-op ở trên đã return nên không có dòng nào cho một
         // cú bấm không đổi gì — đó là lý do lời gọi này nằm sau khối return, không trước.
-        recordActivity(share, guest, version, asset, request.getDecision());
+        ReviewActivity activity = recordActivity(share, guest, version, asset, decision);
 
         if (resolved.isHead()) {
             // opt [isHead] — toàn bộ phần lan ra ngoài nằm trong khối này. Bản cũ dừng ở cú lật
-            // reviewState + dòng activity phía trên.
-            applyHeadAssetStatus(asset, request.getDecision());
-            syncTask(asset, guest, request.getDecision());
+            // reviewState + dòng activity phía trên (§9.3: chỉ quyết định trên bản MỚI NHẤT kéo theo task).
+            applyHeadAssetStatus(asset, decision);
+            syncTask(asset, version, guest, decision, activity.getId());
         }
 
-        publishDecisionEvent(share, guest, version, asset, request.getDecision(), target, resolved.isHead());
+        publishDecisionEvent(share, guest, version, asset, decision, target, resolved.isHead(), activity.getId(),
+                taskStatusBefore);
+
+        // LAST (after every bulk update — F17-1): the notices are written after commit, so a failure there never turns
+        // the client's recorded decision into an error (§15).
+        if (resolved.isHead() && task != null) {
+            notifyStaff(task, guest, version, decision, false);
+        }
 
         AUDIT_LOG.info("event=REVIEW_GUEST_DECISION shareLinkId={} guestSessionId={} versionId={} from={} to={} head={}",
                 share.getId(), guest.getId(), version.getId(), current, target, resolved.isHead());
@@ -182,12 +217,14 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
      * allowComments=false"): link tắt bình luận thì ghi chú vẫn được LƯU, chỉ không hiện lại cho
      * khách — nội bộ vẫn đọc được. Đây là lý do {@code GUEST_COMMENTS_DISABLED} (chặn thẳng ở đường
      * comment) KHÔNG được dùng ở đây.
+     *
+     * @return the saved note, or null when there was none
      */
-    private void persistDecisionNote(ShareLink share, GuestSession guest, ReviewVersion version, String note) {
+    private ReviewComment persistDecisionNote(ShareLink share, GuestSession guest, ReviewVersion version, String note) {
         if (note == null || note.isBlank()) {
-            return;
+            return null;
         }
-        commentRepository.saveAndFlush(ReviewComment.builder()
+        ReviewComment saved = commentRepository.saveAndFlush(ReviewComment.builder()
                 .versionId(version.getId())
                 .body(note)
                 .internal(!share.isAllowComments())
@@ -196,6 +233,7 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
                 .shareLinkId(share.getId())
                 .build());
         commentRepository.incrementCommentCount(version.getId());
+        return saved;
     }
 
     // ================================================================================ C4
@@ -220,12 +258,12 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
      * chúng) — thất bại đồng bộ Task không được phép biến một quyết định đã commit thành một 500 với
      * khách. Cái thua ở đây do listener backup C10 nhặt lại.
      *
-     * <p><b>Thông báo (msg#52-53/#55-56) nằm ở ĐÂY, không nằm trong listener backup.</b> Ranh giới
-     * đó là câu trả lời cho A14: listener chạy lại được vì mọi bước của nó là ghi trạng thái có tính
-     * bất biến (idempotent) — gửi thông báo thì không, chạy lại là biên tập viên nhận đúp một tin
-     * nhắn. Cụm 4 của sequence cũng không có bước notify nào, đúng như vậy.
+     * <p><b>Thông báo (msg#52-53/#55-56) KHÔNG nằm trong listener backup.</b> Ranh giới đó là câu trả lời cho A14:
+     * listener chạy lại được vì mọi bước của nó là ghi trạng thái có tính bất biến (idempotent) — gửi thông báo thì
+     * không, chạy lại là biên tập viên nhận đúp một tin nhắn.
      */
-    private void syncTask(ReviewAsset asset, GuestSession guest, GuestDecision decision) {
+    private void syncTask(ReviewAsset asset, ReviewVersion version, GuestSession guest, GuestDecision decision,
+                          String decisionKey) {
         String taskId = asset.getTaskId();
         if (taskId == null) {
             // Asset chưa gắn Task là hợp lệ (F06 cho phép up file không thuộc task nào) — không phải
@@ -233,59 +271,68 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
             return;
         }
         if (decision == GuestDecision.REQUEST_CHANGES) {
-            taskSyncService.syncTaskOnGuestChangesRequested(taskId, guest.getId());
+            // §14: the history row names the cut and the (head) version the client asked changes on.
+            taskSyncService.syncTaskOnGuestChangesRequested(taskId, guest.getId(), asset.getId(), version.getId(),
+                    decisionKey);
         } else {
-            taskSyncService.settleTaskOnGuestApproved(taskId, guest.getId());
+            taskSyncService.settleTaskOnGuestApproved(taskId, guest.getId(), asset.getId(), version.getId(), decisionKey);
         }
-        notifyStaff(taskId, guest, decision);
     }
 
     /**
-     * msg#52-53 / #55-56: "editor + manager". Editor = {@code Task.assigneeId} (một dòng
-     * {@code Notification} thẳng); manager = OWNER/ADMIN của workspace, qua
-     * {@link TaskAdminNotifier} có sẵn từ F05 thay vì lặp lại vòng lặp roster lần thứ ba.
+     * §11 "Khách yêu cầu sửa / Khách duyệt": editor ({@code Task.assigneeId}) + manager (§3, {@link TaskManagerResolver}),
+     * each once, in-app — unless the agency switched "client feedback received" off (VX-E18). A closed task (AC17) is
+     * still announced: the note must not fall on the floor, only the status stays.
      *
-     * <p>{@code actorId = null}: người gây ra thay đổi là một KHÁCH, không phải một
-     * {@code User.id} nào — và {@code Notification.actorId} là FK sang bảng người dùng. Cùng khuôn
-     * {@code ReviewPipelineServiceImpl.notifyUploader} (webhook Mux cũng không có actor người).
-     *
-     * <p>Best-effort: một lỗi ở tầng thông báo không được kéo đổ quyết định đã ghi. Nhưng chú ý
-     * đây là {@code try/catch} TRONG cùng transaction — nó chỉ cứu được các lỗi KHÔNG đánh dấu
-     * transaction rollback-only. Đó là lý do phần notify cho manager đi qua
-     * {@code TaskAdminNotifier} (publish một sự kiện AFTER_COMMIT, không ghi gì ở đây), và chỉ
-     * đúng một dòng insert nằm lại trong transaction này.
+     * <p>{@code actorId = null}: the actor is a CLIENT, not a {@code User.id}, and {@code Notification.actorId} is a FK to
+     * users. Written after commit by {@link ReviewStaffNotifier}: a failed notice never fails the client's request.
      */
-    private void notifyStaff(String taskId, GuestSession guest, GuestDecision decision) {
-        boolean approved = decision == GuestDecision.APPROVE;
-        NotificationType type = approved
-                ? NotificationType.VIDEO_REVIEW_APPROVED
-                : NotificationType.VIDEO_CHANGES_REQUESTED;
-        String title = approved ? "Khách đã duyệt video" : "Khách yêu cầu sửa video";
-        String body = approved
-                ? guest.getName() + " đã duyệt video trên link chia sẻ."
-                : guest.getName() + " đã yêu cầu chỉnh sửa video trên link chia sẻ.";
-
+    private void notifyStaff(Task task, GuestSession guest, ReviewVersion version, GuestDecision decision,
+                             boolean additionalNote) {
         try {
-            Task task = taskRepository.findById(taskId).orElse(null);
-            // VX-E18: "Client feedback received" (in-app) — unless the agency switched it off.
-            if (task != null && !agencyNotificationDefaults.allows(task.getProfileId(),
+            if (!agencyNotificationDefaults.allows(task.getProfileId(),
                     AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED, AgencyNotificationChannel.IN_APP)) {
                 return;
             }
-            if (task != null && task.getAssigneeId() != null) {
-                notificationRepository.saveAndFlush(Notification.builder()
-                        .userId(task.getAssigneeId())
-                        .type(type)
-                        .title(title)
-                        .body(body)
-                        .actorId(null)
-                        .build());
+            List<String> recipients = new ArrayList<>();
+            if (task.getAssigneeId() != null) {
+                recipients.add(task.getAssigneeId());
             }
-            if (task != null) {
-                taskAdminNotifier.notifyAdmins(task.getWorkspaceId(), type, title, body, null);
+            recipients.addAll(taskManagerResolver.managersOf(task));
+
+            String cut = version.getVersionNumber() == null ? "bản mới" : "bản v" + version.getVersionNumber();
+            boolean closed = Boolean.TRUE.equals(task.getIsArchived()) || TaskStatusCatalog.TERMINAL.contains(task.getStatus());
+            NotificationType type;
+            String title;
+            String body;
+            if (decision == GuestDecision.APPROVE) {
+                type = NotificationType.VIDEO_REVIEW_APPROVED;
+                title = "Khách đã duyệt " + cut;
+                body = guest.getName() + " đã duyệt " + cut + " của task: " + task.getTitle() + "."
+                        + (closed ? "" : " Mở task để xác nhận Hoàn tất.");
+            } else if (additionalNote) {
+                type = NotificationType.VIDEO_CHANGES_REQUESTED;
+                title = "Khách bổ sung góp ý cho " + cut;
+                body = guest.getName() + " đã gửi thêm góp ý cho " + cut + " của task: " + task.getTitle() + ".";
+            } else {
+                type = NotificationType.VIDEO_CHANGES_REQUESTED;
+                title = "Khách yêu cầu sửa " + cut;
+                body = guest.getName() + " đã yêu cầu chỉnh sửa " + cut + " của task: " + task.getTitle() + "."
+                        + (closed ? " Task đã đóng nên trạng thái không đổi." : "");
             }
+            staffNotifier.send(ReviewStaffNotifier.without(recipients, null).stream()
+                    .map(userId -> ReviewStaffNotifier.Notice.builder()
+                            .userId(userId)
+                            .type(type)
+                            .title(title)
+                            .body(body)
+                            .taskId(task.getId())
+                            .actorId(null)
+                            .build())
+                    .toList());
         } catch (Exception e) {
-            log.error("F08 C8: không gửi được thông báo cho taskId={}", taskId, e);
+            // Only reads and an in-memory publish happen here; still, never let a notice fail the client's decision.
+            log.error("F08 C8: không gửi được thông báo cho taskId={}", task.getId(), e);
         }
     }
 
@@ -307,7 +354,9 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
                                       ReviewAsset asset,
                                       GuestDecision decision,
                                       ReviewState decidedState,
-                                      boolean head) {
+                                      boolean head,
+                                      String decisionKey,
+                                      String taskStatusBefore) {
         try {
             eventPublisher.publishEvent(new GuestDecisionRecordedEvent(
                     share.getWorkspaceId(),
@@ -318,7 +367,9 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
                     guest.getId(),
                     decision,
                     decidedState,
-                    head));
+                    head,
+                    decisionKey,
+                    taskStatusBefore));
         } catch (Exception e) {
             AUDIT_LOG.info("event=share.decision.event_send_failed shareLinkId={} versionId={}",
                     share.getId(), version.getId());
@@ -328,16 +379,17 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
 
     // ================================================================================ Chung
 
-    private void recordActivity(ShareLink share,
-                                GuestSession guest,
-                                ReviewVersion version,
-                                ReviewAsset asset,
-                                GuestDecision decision) {
+    private ReviewActivity recordActivity(ShareLink share,
+                                          GuestSession guest,
+                                          ReviewVersion version,
+                                          ReviewAsset asset,
+                                          GuestDecision decision) {
         // ReviewActivity.type là text tự do và recon A15 (query 6) trả về BẢNG RỖNG — không có từ
         // vựng di sản nào để bám theo, nên hai chuỗi này là mới. Đặt theo khuôn "TASK_SENT_TO_CLIENT"
         // mà F07 đã ghi vào cùng cột, không theo khuôn "task.client_approved" của bản Inngest cũ
         // (chuỗi đó thuộc feed của TaskComment, một bảng chưa có entity Java nào — xem checklist C10).
-        activityRepository.saveAndFlush(ReviewActivity.builder()
+        // Spec v2: its id is the decision's identity (R8 key of the task-history skip rows).
+        return activityRepository.saveAndFlush(ReviewActivity.builder()
                 .type(decision == GuestDecision.APPROVE
                         ? ACTIVITY_GUEST_APPROVED
                         : ACTIVITY_GUEST_CHANGES_REQUESTED)

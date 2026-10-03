@@ -4,6 +4,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.common.fx.BillingCurrency;
+import xyz.hustlytasker.common.fx.FxRateService;
+import xyz.hustlytasker.common.fx.FxRates;
 import xyz.hustlytasker.payroll.dto.response.MonthlyBonusResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollLockStatusResponse;
@@ -11,12 +14,15 @@ import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
+import xyz.hustlytasker.payroll.entity.PayoutCurrency;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
+import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollQueryService;
+import xyz.hustlytasker.payroll.util.PayoutMoney;
 import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -54,6 +60,8 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
     private final PayrollRepository payrollRepository;
     private final PayrollLockRepository payrollLockRepository;
     private final EntitlementsService entitlementsService;
+    private final PayoutCurrencyRepository payoutCurrencyRepository;
+    private final FxRateService fxRateService;
 
     @Override
     public PayrollDataResponse getPayrollData(String callerUserId, String workspaceId) {
@@ -94,8 +102,9 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
 
         Map<String, BigDecimal> completedRevenue = toRevenueMap(
                 taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.SALARY_COMPLETED));
+        // Spec v2 §4/R10 (Q4): lương chờ = cột "Lương chờ" — Quá hạn KHÔNG tính (thay D2 cũ), Hoàn tất đã là completed.
         Map<String, BigDecimal> pendingRevenue = toRevenueMap(
-                taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.SALARY_PENDING));
+                taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.PENDING_PAY));
         Map<String, Integer> penalties = errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(workspaceId)
                 .stream().collect(Collectors.toMap(ErrorLogRepository.UserPenaltyProjection::getUserId,
                         ErrorLogRepository.UserPenaltyProjection::getTotalPenalty));
@@ -109,6 +118,17 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 .findByWorkspaceIdAndMonthAndYear(workspaceId, cycle.month(), cycle.year())
                 .stream().collect(Collectors.toMap(Payroll::getUserId, p -> p));
 
+        // V65 — each member's figures again in their payout currency (no row = dong).
+        FxRates rates = fxRateService.current();
+        Map<String, String> payoutCurrencies = payoutCurrencyRepository.findByWorkspaceId(workspaceId).stream()
+                .collect(Collectors.toMap(PayoutCurrency::getUserId, PayoutCurrency::getCurrency));
+        Map<String, List<TaskRepository.AssigneePayByCurrencyProjection>> completedPay = taskRepository
+                .sumPayByAssigneeIdAndCurrencyForStatuses(workspaceId, TaskStatusCatalog.SALARY_COMPLETED).stream()
+                .collect(Collectors.groupingBy(TaskRepository.AssigneePayByCurrencyProjection::getAssigneeId));
+        Map<String, List<TaskRepository.AssigneePayByCurrencyProjection>> pendingPay = taskRepository
+                .sumPayByAssigneeIdAndCurrencyForStatuses(workspaceId, TaskStatusCatalog.PENDING_PAY).stream()
+                .collect(Collectors.groupingBy(TaskRepository.AssigneePayByCurrencyProjection::getAssigneeId));
+
         PayrollLockStatusResponse lockStatus = payrollLockRepository
                 .findByMonthAndYearAndWorkspaceId(cycle.month(), cycle.year(), workspaceId)
                 .map(PayrollLockStatusResponse::fromEntity)
@@ -121,6 +141,8 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                     Payroll payroll = payrolls.get(userId);
                     MonthlyBonus bonus = bonuses.get(userId);
                     MonthlyRank rank = ranks.get(userId);
+                    BillingCurrency currency = PayoutMoney.currencyOf(payoutCurrencies.get(userId));
+                    BigDecimal rate = rates.vnd(currency);
                     return PayrollDataResponse.EditorRow.builder()
                             .userId(userId)
                             .username(user != null ? user.getUsername() : null)
@@ -135,6 +157,15 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                             .paidTotalAmount(payroll != null ? payroll.getTotalAmount() : null)
                             .paymentStatus(payroll != null ? payroll.getStatus() : null)
                             .paidAt(payroll != null ? payroll.getPaidAt() : null)
+                            .payoutCurrency(currency.name())
+                            .payoutRate(rate)
+                            .completedPayout(PayoutMoney.taskPay(completedPay.get(userId), currency, rate))
+                            .pendingPayout(PayoutMoney.taskPay(pendingPay.get(userId), currency, rate))
+                            .bonusPayout(bonus != null
+                                    ? PayoutMoney.fromVnd(bonus.getBonusAmount(), currency, rate) : null)
+                            .paidPayoutCurrency(payroll != null ? payroll.getPayoutCurrency() : null)
+                            .paidPayoutAmount(payroll != null ? payroll.getPayoutAmount() : null)
+                            .paidPayoutRate(payroll != null ? payroll.getPayoutRate() : null)
                             .build();
                 })
                 .toList();
@@ -144,6 +175,8 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 .year(cycle.year())
                 .lockStatus(lockStatus)
                 .editors(rows)
+                .ratesAsOf(rates.asOf())
+                .ratesLive(rates.live())
                 .build();
     }
 

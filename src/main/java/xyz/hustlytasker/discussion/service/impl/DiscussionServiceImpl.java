@@ -64,6 +64,8 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
     /** An open channel polls; one answer never carries more than this. */
     private static final int POLL_LIMIT = 100;
     private static final int FEED = 30;
+    /** No project has this id: keeps a feed query's {@code projectIds} non-empty for an admin or a task-less editor. */
+    private static final int NO_PROJECT = -1;
     private static final LocalDateTime EPOCH = LocalDateTime.of(1970, 1, 1, 0, 0);
     /**
      * The agency-wide team channel ("Global"). It is keyed like a direct message — by dmKey, with no client — under a
@@ -129,6 +131,8 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         Map<String, User> users = usersById(rows.stream().map(r -> (String) r[2]).filter(Objects::nonNull)
                 .filter(k -> !GLOBAL_KEY.equals(k)).map(k -> other(k, callerUserId)).collect(Collectors.toSet()));
 
+        // Editor scope: an editor lists the general channel, their DMs and their own projects' team channels.
+        Set<Integer> scope = editorProjects(callerUserId, profileId);
         List<DiscussionDtos.Channel> out = new ArrayList<>();
         for (Object[] r : rows) {
             Integer clientId = (Integer) r[0];
@@ -145,6 +149,9 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
                     continue; // a deleted project's history stays in the table, not in the list
                 }
                 boolean clientSide = CLIENT.equals(r[1]);
+                if (!editorSees(scope, clientId, (String) r[1])) {
+                    continue;
+                }
                 ch = new Ch(clientSide ? ChannelKind.CLIENT : ChannelKind.PROJECT, clientId, (String) r[1], null, null,
                         c.getName());
             }
@@ -188,7 +195,8 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         DiscussionDtos.Channel channel = new DiscussionDtos.Channel(ch.key(), ch.kind(), ch.title(),
                 CLIENT.equals(ch.audience()), null, null, unread);
         return new DiscussionDtos.Thread(ch.dm() ? null : ch.clientId(), ch.dm() ? null : ch.title(), channel,
-                toMessages(profileId, rows, callerUserId), hasMore, lastReadAt, unread);
+                toMessages(profileId, rows, callerUserId, editorProjects(callerUserId, profileId)), hasMore, lastReadAt,
+                unread);
     }
 
     @Override
@@ -201,18 +209,32 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
 
         String body = cleanBody(request.body());
         // Mentions: teammates only, never the author — and in a direct message only the other person, so a third
-        // teammate is never pointed at a conversation they can't open. Anything else is dropped, not refused.
+        // teammate is never pointed at a conversation they can't open. Editor scope, same reason: in a project or
+        // client channel only someone who may open it (the notice carries the message's text). Anything else is
+        // dropped, not refused.
         List<String> mentions = distinct(request.mentionIds()).stream()
                 .filter(id -> !id.equals(callerUserId))
-                .filter(id -> ch.kind() == ChannelKind.DIRECT ? id.equals(ch.otherUserId()) : onTeam(profileId, id))
+                .filter(id -> switch (ch.kind()) {
+                    case DIRECT -> id.equals(ch.otherUserId());
+                    case GLOBAL -> onTeam(profileId, id);
+                    case PROJECT, CLIENT -> onTeam(profileId, id)
+                            && editorSees(editorProjects(id, profileId), ch.clientId(), ch.audience());
+                })
                 .toList();
+        // References, editor scope included: a reference echoes the task's title and live status, or the project's
+        // name, back to everyone in the channel — an editor may only point at what they may see themselves (their own
+        // tasks, their own projects). Otherwise Global or a DM would list any task or client of the agency, one id at a
+        // time. Same answer as an id that doesn't exist.
+        Set<Integer> scope = editorProjects(callerUserId, profileId);
         List<String> taskIds = distinct(request.taskIds());
-        if (!taskIds.isEmpty() && referencable(profileId, ch, taskIds).size() != taskIds.size()) {
+        if (!taskIds.isEmpty() && referencable(profileId, ch, taskIds).values().stream()
+                .filter(t -> taskVisible(scope, t, callerUserId)).count() != taskIds.size()) {
             throw new AppException(ErrorCode.DISCUSSION_BAD_REFERENCE);
         }
         List<Integer> projectIds = request.projectIds() == null ? List.of()
                 : request.projectIds().stream().filter(Objects::nonNull).distinct().toList();
-        if (!projectIds.isEmpty() && clientsById(profileId, projectIds).size() != projectIds.size()) {
+        if (!projectIds.isEmpty() && clientsById(profileId, projectIds).keySet().stream()
+                .filter(id -> scope == null || scope.contains(id)).count() != projectIds.size()) {
             throw new AppException(ErrorCode.DISCUSSION_BAD_REFERENCE);
         }
 
@@ -245,7 +267,7 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
                     null, NotificationType.DISCUSSION_MENTION, who + " mentioned you " + where, preview(body),
                     callerUserId, null, metadata(profileId, ch, message.getId(), callerUserId)));
         }
-        return toMessages(profileId, List.of(message), callerUserId).getFirst();
+        return toMessages(profileId, List.of(message), callerUserId, scope).getFirst();
     }
 
     @Override
@@ -287,18 +309,20 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
     public DiscussionDtos.Feed mentions(String callerUserId, String profileId, LocalDateTime before) {
         team(callerUserId, profileId);
         String meJson = objectMapper.writeValueAsString(List.of(callerUserId));
-        List<ProjectMessage> rows = messageRepository.findMentions(profileId, meJson, callerUserId + ":%",
-                "%:" + callerUserId, before != null ? before : LocalDateTime.now(clock).plusMinutes(1), FEED + 1);
-        return feed(profileId, rows, callerUserId);
+        Set<Integer> scope = editorProjects(callerUserId, profileId);
+        return feed(profileId, messageRepository.findMentions(profileId, meJson, callerUserId + ":%",
+                "%:" + callerUserId, scope == null, queryProjects(scope),
+                before != null ? before : LocalDateTime.now(clock).plusMinutes(1), FEED + 1), callerUserId, scope);
     }
 
     @Override
     @Transactional(readOnly = true)
     public DiscussionDtos.Feed activity(String callerUserId, String profileId, LocalDateTime before) {
         team(callerUserId, profileId);
-        List<ProjectMessage> rows = messageRepository.findActivity(profileId, callerUserId + ":%", "%:" + callerUserId,
-                before != null ? before : LocalDateTime.now(clock).plusMinutes(1), PageRequest.of(0, FEED + 1));
-        return feed(profileId, rows, callerUserId);
+        Set<Integer> scope = editorProjects(callerUserId, profileId);
+        return feed(profileId, messageRepository.findActivity(profileId, callerUserId + ":%", "%:" + callerUserId,
+                scope == null, queryProjects(scope), before != null ? before : LocalDateTime.now(clock).plusMinutes(1),
+                PageRequest.of(0, FEED + 1)), callerUserId, scope);
     }
 
     @Override
@@ -310,9 +334,9 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
             return new DiscussionDtos.Feed(List.of(), false);
         }
         String pattern = "%" + q.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
-        List<ProjectMessage> rows = messageRepository.search(profileId, callerUserId + ":%", "%:" + callerUserId,
-                pattern, PageRequest.of(0, FEED + 1));
-        return feed(profileId, rows, callerUserId);
+        Set<Integer> scope = editorProjects(callerUserId, profileId);
+        return feed(profileId, messageRepository.search(profileId, callerUserId + ":%", "%:" + callerUserId,
+                scope == null, queryProjects(scope), pattern, PageRequest.of(0, FEED + 1)), callerUserId, scope);
     }
 
     // ─── the portal's side (ClientConversationPort)
@@ -367,6 +391,51 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
                 .map(ProfileAccess::getRole).filter(r -> r.isAtLeast(ProfileRole.USER)).isPresent();
     }
 
+    /**
+     * Editor scope: {@code null} for an agency admin (every channel). Otherwise the projects an editor has a live task
+     * in, in any of this agency's workspaces, plus each one's brand — the only project channels they see. Derived from
+     * their assigned tasks, like the Projects tree.
+     */
+    private Set<Integer> editorProjects(String callerUserId, String profileId) {
+        boolean admin = profileAccessRepository.findByUserIdAndProfileId(callerUserId, profileId)
+                .map(ProfileAccess::getRole).filter(r -> r.isAtLeast(ProfileRole.ADMIN)).isPresent();
+        if (admin) {
+            return null;
+        }
+        Set<Integer> projects = new java.util.HashSet<>();
+        for (Workspace workspace : workspaceRepository.findByProfileIdIn(List.of(profileId))) {
+            projects.addAll(taskRepository.findAssignedClientIds(workspace.getId(), callerUserId));
+        }
+        Set<Integer> brands = clientRepository.findAllById(projects).stream()
+                .filter(c -> profileId.equals(c.getProfileId()))
+                .map(Client::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
+        projects.addAll(brands);
+        return projects;
+    }
+
+    /**
+     * Editor scope for one project or client channel, given {@link #editorProjects}: an admin ({@code null}) sees
+     * every one; an editor only their projects' team channels — the conversation with the client is the agency's.
+     */
+    private static boolean editorSees(Set<Integer> scope, Integer clientId, String audience) {
+        return scope == null || (!CLIENT.equals(audience) && scope.contains(clientId));
+    }
+
+    /**
+     * Editor scope for a referenced task: an admin sees every one; an editor only a task assigned to them — what the
+     * task board shows them (the marketplace pool is a workspace's, and an editor here is not necessarily its member).
+     */
+    private static boolean taskVisible(Set<Integer> scope, Task task, String callerUserId) {
+        return scope == null || callerUserId.equals(task.getAssigneeId());
+    }
+
+    /** {@link #editorProjects} as a feed query's {@code projectIds}: never empty (see the repository). */
+    private static Set<Integer> queryProjects(Set<Integer> scope) {
+        Set<Integer> ids = new HashSet<>(scope == null ? Set.of() : scope);
+        ids.add(NO_PROJECT);
+        return ids;
+    }
+
     /** A channel key the caller may use in this agency; anything else is not found (never "forbidden"). */
     private Ch resolve(String callerUserId, String profileId, String key) {
         if (key == null) {
@@ -381,9 +450,18 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         switch (kind) {
             case "project" -> {
                 Client c = project(profileId, parseId(id));
+                // Editor scope: another project's channel answers like one that doesn't exist.
+                Set<Integer> scope = editorProjects(callerUserId, profileId);
+                if (scope != null && !scope.contains(c.getId())) {
+                    throw new AppException(ErrorCode.DISCUSSION_CHANNEL_NOT_FOUND);
+                }
                 return new Ch(ChannelKind.PROJECT, c.getId(), TEAM, null, null, c.getName());
             }
             case "client" -> {
+                // Editor scope: the conversation with the client is the agency's — admins only.
+                if (editorProjects(callerUserId, profileId) != null) {
+                    throw new AppException(ErrorCode.DISCUSSION_CHANNEL_NOT_FOUND);
+                }
                 return clientChannel(profileId, parseId(id));
             }
             case "dm" -> {
@@ -495,15 +573,21 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         return a.equals(me) ? dmKey.substring(colon + 1) : a;
     }
 
-    /** A feed page: messages newest first with the channel each came from (cursor = the last one's time). */
-    private DiscussionDtos.Feed feed(String profileId, List<ProjectMessage> rows, String callerUserId) {
+    /**
+     * A feed page: messages newest first with the channel each came from (cursor = the last one's time). {@code rows} is
+     * one query's FEED + 1 rows, already narrowed to the caller's editor scope by the query itself
+     * ({@code ProjectMessageRepository.IN_SCOPE}) — so a page is full whenever older readable messages exist, and the
+     * extra row says there are more.
+     */
+    private DiscussionDtos.Feed feed(String profileId, List<ProjectMessage> rows, String callerUserId,
+                                     Set<Integer> scope) {
         boolean hasMore = rows.size() > FEED;
         List<ProjectMessage> page = rows.subList(0, Math.min(FEED, rows.size()));
         Map<Integer, Client> clients = clientsById(profileId, page.stream().map(ProjectMessage::getClientId)
                 .filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<String, User> others = usersById(page.stream().map(ProjectMessage::getDmKey).filter(Objects::nonNull)
                 .filter(k -> !GLOBAL_KEY.equals(k)).map(k -> other(k, callerUserId)).collect(Collectors.toSet()));
-        List<DiscussionDtos.Message> messages = toMessages(profileId, page, callerUserId);
+        List<DiscussionDtos.Message> messages = toMessages(profileId, page, callerUserId, scope);
         List<DiscussionDtos.FeedItem> items = new ArrayList<>();
         for (int i = 0; i < page.size(); i++) {
             ProjectMessage m = page.get(i);
@@ -528,7 +612,13 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
         return new DiscussionDtos.Feed(items, hasMore);
     }
 
-    private List<DiscussionDtos.Message> toMessages(String profileId, List<ProjectMessage> rows, String callerUserId) {
+    /**
+     * @param scope the reader's {@link #editorProjects}: for an editor, a reference to a task not theirs or a project not
+     *              theirs shows as unavailable — whoever posted it, a reference never shows an editor more than their own
+     *              board does (a title, a live status, a client's name)
+     */
+    private List<DiscussionDtos.Message> toMessages(String profileId, List<ProjectMessage> rows, String callerUserId,
+                                                    Set<Integer> scope) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -566,13 +656,14 @@ public class DiscussionServiceImpl implements DiscussionService, ClientConversat
                             : m.getMentions().stream().map(id -> person(id, users)).filter(Objects::nonNull).toList(),
                     m.getTaskRefs() == null ? List.of() : m.getTaskRefs().stream().map(id -> {
                         Task t = tasks.get(id);
-                        return t == null || Boolean.TRUE.equals(t.getIsArchived())
+                        return t == null || Boolean.TRUE.equals(t.getIsArchived()) || !taskVisible(scope, t, callerUserId)
                                 ? new DiscussionDtos.TaskRef(id, null, null, false)
                                 : new DiscussionDtos.TaskRef(id, t.getTitle(), t.getStatus(), true);
                     }).toList(),
                     m.getClientRefs() == null ? List.of() : m.getClientRefs().stream().map(id -> {
                         Client c = clients.get(id);
-                        return c == null ? new DiscussionDtos.ProjectRef(id, null, false)
+                        return c == null || (scope != null && !scope.contains(id))
+                                ? new DiscussionDtos.ProjectRef(id, null, false)
                                 : new DiscussionDtos.ProjectRef(id, c.getName(), true);
                     }).toList());
         }).toList();

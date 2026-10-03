@@ -30,8 +30,8 @@ public class UpdateTaskTool implements McpTool {
     @Override
     public String description() {
         return "Changes a task's details (workspace admins only). Only the fields you pass change; a field cannot be cleared "
-                + "(an empty value keeps the old one). A deadline is ignored while the task is in '" + TaskStatusCatalog.REVISION
-                + "' or '" + TaskStatusCatalog.COMPLETED + "'. Money cannot change once the month's payroll is locked or the "
+                + "(an empty value keeps the old one). A deadline is ignored while the task is '" + TaskStatusCatalog.COMPLETED
+                + "'. Money cannot change once the month's payroll is locked or the "
                 + "assignee was paid. Needs the current version. Status and assignee have their own tools. "
                 + McpArgs.RETURNS_TASK;
     }

@@ -43,7 +43,8 @@ public class ClientFeedbackReopenJob {
                     WHERE a."taskId" = t.id AND a."workspaceId" = t."workspaceId"
                       AND c."isInternal" = false AND c."guestSessionId" IS NOT NULL AND c."deletedAt" IS NULL
                       AND c."createdAt" > (SELECT max(h."createdAt") FROM "TaskStatusHistory" h
-                                            WHERE h."taskId" = t.id AND h."toStatus" = :sent))
+                                            WHERE h."taskId" = t.id AND h."toStatus" = :sent
+                                              AND h.outcome = 'CHANGED'))
                AND NOT EXISTS (
                    SELECT 1 FROM "ReviewComment" c
                      JOIN "ReviewVersion" v ON v.id = c."versionId"

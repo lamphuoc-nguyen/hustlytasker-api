@@ -52,12 +52,15 @@ public class ClientPageServiceImpl implements ClientPageService {
     private final ClientPageRepository clientPageRepository;
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
+    private final EditorClientScope editorClientScope;
 
     @Override
     @Transactional(readOnly = true)
     public List<ClientPageResponse> getPages(String callerUserId, String workspaceId, Integer clientId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // An editor reads the pages of a project in their scope; writing stays admin.
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = profileIdOf(workspaceId);
+        editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
         loadClient(clientId, profileId);
         return clientPageRepository.findByProfileIdAndClientIdOrderByCreatedAtAsc(profileId, clientId).stream()
                 .map(this::toResponse)

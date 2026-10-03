@@ -12,7 +12,9 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
+import xyz.hustlytasker.payroll.dto.request.UpdatePayoutCurrencyRequest;
 import xyz.hustlytasker.payroll.dto.response.MonthlyBonusResponse;
+import xyz.hustlytasker.payroll.dto.response.PayoutCurrencyResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollLockStatusResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
@@ -95,6 +97,21 @@ public class PayrollController {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
         return ResponseEntity.ok(ApiResponse.success(payrollPaymentService.confirm(userId, workspaceId, request)));
+    }
+
+    @PutMapping("/api/v1/workspaces/{workspaceId}/payroll/members/{targetUserId}/payout-currency")
+    @Operation(summary = "V65: chọn tiền nhận lương của một thành viên trong workspace này (VND, USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP, CNY)")
+    public ResponseEntity<ApiResponse<PayoutCurrencyResponse>> setPayoutCurrency(
+            @PathVariable String workspaceId,
+            @PathVariable String targetUserId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody UpdatePayoutCurrencyRequest request
+    ) {
+        if (!rateLimitService.isPayrollPaymentActionAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                payrollPaymentService.setPayoutCurrency(userId, workspaceId, targetUserId, request.getCurrency())));
     }
 
     @DeleteMapping("/api/v1/workspaces/{workspaceId}/payroll/payments/{targetUserId}")

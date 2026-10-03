@@ -85,6 +85,8 @@ class TaskCompleteTest {
 
     // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+    // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
     // VX-E18: agency notification defaults — none switched off, as for an agency that never opened the matrix.
     @Mock private xyz.hustlytasker.notification.service.AgencyNotificationDefaults agencyNotificationDefaults;
 
@@ -191,14 +193,20 @@ class TaskCompleteTest {
                 "audit bị mất khi notification lỗi — nghĩa là nó đang nằm trong khối nuốt exception");
     }
 
+    /**
+     * Spec v2 R4 (W1-B, replaces "completingAnUnassignedTaskEmailsNobody"): a task with no editor is in the queue, and
+     * completing it would lock pay for nobody — it is refused before anything is written, so no mail and no audit line.
+     */
     @Test
-    void completingAnUnassignedTaskEmailsNobody() {
+    void completingAnUnassignedTaskIsRefused_R4() {
         givenTransition(TaskStatusCatalog.REVISION, TaskStatusCatalog.COMPLETED, null);
 
-        complete();
+        xyz.hustlytasker.common.exception.AppException e =
+                org.junit.jupiter.api.Assertions.assertThrows(xyz.hustlytasker.common.exception.AppException.class, this::complete);
 
+        assertEquals(xyz.hustlytasker.common.exception.ErrorCode.TASK_ASSIGNEE_REQUIRED, e.getErrorCode());
         verify(emailService, never()).sendTaskCompletedEmail(anyString(), anyString(), anyString(), any());
-        assertTrue(auditLines().contains("event=TASK_COMPLETED"), "task không assignee vẫn phải có audit");
+        assertTrue(!auditLines().contains("event=TASK_COMPLETED"), "nothing was completed, so nothing is audited");
     }
 
     @Test

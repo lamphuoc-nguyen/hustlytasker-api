@@ -96,8 +96,9 @@ class TaskConcurrentStatusUpdateIntegrationTest {
                 .name("G5Workspace_" + UUID.randomUUID()).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        // Spec v2 R4 (W1-B): "Nhận task" has an editor — an unassigned task can no longer be moved to a working status.
         Task task = taskRepository.save(Task.builder()
-                .title("G5 task").workspaceId(ws.getId()).status(TaskStatusCatalog.ASSIGNED)
+                .title("G5 task").workspaceId(ws.getId()).status(TaskStatusCatalog.ASSIGNED).assigneeId(admin.getId())
                 .isArchived(false).isPenalized(false).version(0).build());
 
         String body = "{\"status\":\"" + TaskStatusCatalog.IN_PROGRESS + "\",\"version\":0}";

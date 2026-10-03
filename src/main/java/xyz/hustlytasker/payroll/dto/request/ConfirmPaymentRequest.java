@@ -46,4 +46,13 @@ public class ConfirmPaymentRequest {
     @NotNull(message = "totalAmount không được để trống")
     @DecimalMin(value = "0", message = "totalAmount không được âm")
     private BigDecimal totalAmount;
+
+    /**
+     * V65 — tuỳ chọn. Tiền thật sự chi: đơn vị (mặc định = tiền nhận lương đã chọn của thành viên, không có thì VND) và
+     * số tiền theo đơn vị đó (mặc định = totalAmount quy đổi theo tỉ giá hiện tại). Ba số ở trên vẫn tính bằng VND.
+     */
+    private String payoutCurrency;
+
+    @DecimalMin(value = "0", message = "payoutAmount không được âm")
+    private BigDecimal payoutAmount;
 }

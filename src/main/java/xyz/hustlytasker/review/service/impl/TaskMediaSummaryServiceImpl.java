@@ -42,6 +42,8 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
     private final ReviewCommentRepository commentRepository;
     private final xyz.hustlytasker.review.repository.ReviewActivityRepository activityRepository;
     private final MuxPlaybackTokenIssuer tokenIssuer;
+    private final xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
+    private final xyz.hustlytasker.task.repository.TaskRepository taskRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -50,6 +52,14 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
         Set<String> ids = taskIds == null ? Set.of() : taskIds.stream().filter(Objects::nonNull).collect(Collectors.toSet());
         if (ids.size() > MAX_TASKS) {
             throw new AppException(ErrorCode.BAD_REQUEST);
+        }
+        // Editor scope: an editor gets the summaries of their own tasks; other ids are dropped, like a foreign id.
+        boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .map(member -> xyz.hustlytasker.task.util.TaskAccessGuard.isAdmin(member.getRole()))
+                .orElse(false);
+        if (!admin && !ids.isEmpty()) {
+            Set<String> mine = new java.util.HashSet<>(taskRepository.findAssignedTaskIds(workspaceId, callerUserId));
+            ids = ids.stream().filter(mine::contains).collect(Collectors.toSet());
         }
         if (ids.isEmpty()) {
             return List.of();

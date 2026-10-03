@@ -14,6 +14,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientTier;
+import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewComment;
 import xyz.hustlytasker.review.entity.ReviewFolder;
@@ -41,6 +44,8 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,6 +95,7 @@ class VeloxTaskMediaIntegrationTest {
     @Autowired private ReviewVersionRepository versionRepository;
     @Autowired private ReviewCommentRepository commentRepository;
     @Autowired private ReviewFolderPathResolver folderPathResolver;
+    @Autowired private ClientRepository clientRepository;
 
     private record Tenant(String ws, User member) {}
 
@@ -111,6 +117,29 @@ class VeloxTaskMediaIntegrationTest {
     private Task newTask(String ws, String resources) {
         return taskRepository.save(Task.builder().title("T").workspaceId(ws).resources(resources)
                 .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).isPenalized(false).version(0).build());
+    }
+
+    /** Editor scope: the tenant's member is an editor (MEMBER), so the tasks they read have to be assigned to them. */
+    private Task newTask(String ws, String resources, User assignee) {
+        Task task = newTask(ws, resources);
+        task.setAssigneeId(assignee.getId());
+        task.setStatus(TaskStatusCatalog.IN_PROGRESS);
+        return taskRepository.save(task);
+    }
+
+    private User newMember(String ws) {
+        User user = userRepository.save(User.builder().username("velox_m_" + UUID.randomUUID())
+                .email("m" + UUID.randomUUID() + "@example.com").role(UserRole.USER).sessionVersion(0).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(user.getId()).workspaceId(ws).role(WorkspaceRole.MEMBER).build());
+        return user;
+    }
+
+    private Client newClient(String ws, String name) {
+        String profileId = workspaceRepository.findById(ws).orElseThrow().getProfileId();
+        return clientRepository.save(Client.builder().name(name + "_" + UUID.randomUUID()).profileId(profileId)
+                .status("ACTIVE").tier(ClientTier.standard).inputQuality(3).paymentRating(3)
+                .depositBalance(BigDecimal.ZERO).updatedAt(LocalDateTime.now()).build());
     }
 
     /** An output of {@code task} whose current version is {@code versionNumber}, READY video with a playback id or not. */
@@ -141,7 +170,7 @@ class VeloxTaskMediaIntegrationTest {
         ReviewFolder root = folderPathResolver.ensureRootFolder(t.ws(), t.member().getId());
         ReviewFolder otherRoot = folderPathResolver.ensureRootFolder(other.ws(), other.member().getId());
 
-        Task twoOutputs = newTask(t.ws(), null);
+        Task twoOutputs = newTask(t.ws(), null, t.member());
         ReviewVersion first = newOutput(t, root, twoOutputs.getId(), 1, false);
         ReviewVersion second = newOutput(t, root, twoOutputs.getId(), 3, true);
         // Open feedback: 2 unresolved threads across the outputs; a reply and a resolved thread don't count.
@@ -149,14 +178,18 @@ class VeloxTaskMediaIntegrationTest {
         newComment(first, open.getId(), false);
         newComment(second, null, false);
         newComment(second, null, true);
-        Task stillProcessing = newTask(t.ws(), null);
+        Task stillProcessing = newTask(t.ws(), null, t.member());
         newOutput(t, root, stillProcessing.getId(), 2, false);
-        Task noOutputs = newTask(t.ws(), null);
+        Task noOutputs = newTask(t.ws(), null, t.member());
         Task foreign = newTask(other.ws(), null);
         newOutput(other, otherRoot, foreign.getId(), 1, true);
+        // Editor scope: a colleague's task in the same workspace is dropped like a foreign id, outputs or not.
+        Task colleagues = newTask(t.ws(), null, newMember(t.ws()));
+        newOutput(t, root, colleagues.getId(), 1, true);
 
         String url = "/api/v1/workspaces/" + t.ws() + "/tasks/media-summary?taskIds="
-                + String.join(",", twoOutputs.getId(), stillProcessing.getId(), noOutputs.getId(), foreign.getId());
+                + String.join(",", twoOutputs.getId(), stillProcessing.getId(), noOutputs.getId(), foreign.getId(),
+                colleagues.getId());
         mockMvc.perform(get(url).header("Authorization", auth(t.member())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(2))
@@ -186,7 +219,21 @@ class VeloxTaskMediaIntegrationTest {
     @Test
     void projectFolder_isCreatedOnce_foundAfterRename_andSanitizesSlash() throws Exception {
         Tenant t = newTenant("folder");
-        String body = "{\"workspaceId\":\"" + t.ws() + "\",\"clientId\":42,\"name\":\"Northstar / September\"}";
+        // Editor scope: an editor opens a project's folder only for a project they have a task in.
+        Client project = newClient(t.ws(), "Northstar");
+        Task theirs = newTask(t.ws(), null, t.member());
+        theirs.setClientId(project.getId());
+        taskRepository.save(theirs);
+        Client notTheirs = newClient(t.ws(), "Elsewhere");
+        mockMvc.perform(post("/api/v1/review/project-folders").with(csrf())
+                        .header("Authorization", auth(t.member())).contentType("application/json")
+                        .content("{\"workspaceId\":\"" + t.ws() + "\",\"clientId\":" + notTheirs.getId()
+                                + ",\"name\":\"Elsewhere\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1314));
+
+        String body = "{\"workspaceId\":\"" + t.ws() + "\",\"clientId\":" + project.getId()
+                + ",\"name\":\"Northstar / September\"}";
 
         String first = mockMvc.perform(post("/api/v1/review/project-folders").with(csrf())
                         .header("Authorization", auth(t.member())).contentType("application/json").content(body))
@@ -205,15 +252,16 @@ class VeloxTaskMediaIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(folderId))
                 .andExpect(jsonPath("$.data.name").value("Renamed by hand"));
-        assertEquals("42", folderRepository.findById(folderId).orElseThrow().getClientId());
+        assertEquals(String.valueOf(project.getId()), folderRepository.findById(folderId).orElseThrow().getClientId());
     }
 
     @Test
     void taskList_rawFootageUrl_parsedFromResources() throws Exception {
         Tenant t = newTenant("raw");
-        Task packed = newTask(t.ws(), "RAW: https://drive.example.com/raw | BROLL:  | SUBMISSION: ");
-        Task legacy = newTask(t.ws(), "https://legacy.example.com/raw");
-        Task none = newTask(t.ws(), null);
+        // Editor scope: the member's task list is their own tasks, so these are assigned to them.
+        Task packed = newTask(t.ws(), "RAW: https://drive.example.com/raw | BROLL:  | SUBMISSION: ", t.member());
+        Task legacy = newTask(t.ws(), "https://legacy.example.com/raw", t.member());
+        Task none = newTask(t.ws(), null, t.member());
 
         String url = "/api/v1/workspaces/" + t.ws() + "/tasks";
         mockMvc.perform(get(url).header("Authorization", auth(t.member())))

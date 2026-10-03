@@ -25,12 +25,17 @@ public class TaskFieldMasker {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
             res.setClientPrice(null);
+            // The VND per dollar the client's price was converted at — the agency's figure, like the price itself.
+            res.setExchangeRate(null);
         }
         if (!isAdmin && !isOwner) {
             res.setFramePassword(null);
             res.setFrameUsername(null);
             res.setWageVND(null);
             res.setEditorAmount(null);
+            // `value` is the editor's pay too (payroll counts it; wageVND falls back to it) — it leaked another
+            // editor's pay through GET /tasks/{id} while wageVND was hidden.
+            res.setValue(null);
         }
         return res;
     }
@@ -54,6 +59,7 @@ public class TaskFieldMasker {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
             res.setClientPrice(null);
+            res.setExchangeRate(null);
             boolean isOwner = callerUserId != null && callerUserId.equals(res.getAssigneeId());
             if (!isOwner) {
                 res.setWageVND(null);

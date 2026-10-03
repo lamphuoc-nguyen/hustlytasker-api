@@ -250,8 +250,8 @@ public class AnalyticsServiceImpl implements AnalyticsService {
                                                             String targetUserId) {
         verifyAdminOrSelf(callerUserId, workspaceId, targetUserId);
 
-        // `ANALYTICS_COMPLETED_STATUSES`, KHÔNG `SALARY_COMPLETED` — mượn tập của bảng thưởng ở đây
-        // sẽ làm rơi mọi task đang ở `Revision` khỏi con số người dùng nhìn thấy (`P4-12`).
+        // `ANALYTICS_COMPLETED_STATUSES`, KHÔNG `SALARY_COMPLETED` — hợp đồng riêng (`P4-12`); spec v2 R10: chỉ Hoàn tất
+        // là "đã hoàn tất", Revision không còn được đếm.
         long taskCount = taskRepository.countByWorkspaceIdAndAssigneeIdAndStatusIn(
                 workspaceId, targetUserId, TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES);
 

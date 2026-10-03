@@ -26,6 +26,10 @@ public class PayrollResponse {
     private BigDecimal totalAmount;
     private String status;
     private LocalDateTime paidAt;
+    // V65 — what was actually paid: the currency, the amount in it, and VND per unit at the time.
+    private String payoutCurrency;
+    private BigDecimal payoutAmount;
+    private BigDecimal payoutRate;
 
     public static PayrollResponse fromEntity(Payroll p) {
         return PayrollResponse.builder()
@@ -38,6 +42,9 @@ public class PayrollResponse {
                 .totalAmount(p.getTotalAmount())
                 .status(p.getStatus())
                 .paidAt(p.getPaidAt())
+                .payoutCurrency(p.getPayoutCurrency())
+                .payoutAmount(p.getPayoutAmount())
+                .payoutRate(p.getPayoutRate())
                 .build();
     }
 }

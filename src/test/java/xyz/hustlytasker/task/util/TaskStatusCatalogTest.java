@@ -63,42 +63,40 @@ class TaskStatusCatalogTest {
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.TERMINAL));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.CLIENT_FACING));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.SALARY_COMPLETED));
-        assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.SALARY_PENDING));
+        assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.PENDING_PAY));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.OVERDUE_ELIGIBLE));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES));
         assertTrue(TaskStatusCatalog.VALID.containsAll(TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES));
     }
 
-    // P4 C2 (`P4-12`) + P4 D5: bảng vàng và cụm màn hình phân tích tính trên HAI status
-    // (`Hoàn tất` + `Revision`), còn bảng thưởng F13 chỉ tính `Hoàn tất`. Mượn SALARY_COMPLETED cho
-    // một trong hai tập kia sẽ âm thầm làm rơi doanh thu/số task của mọi task đang ở Revision.
-    //
-    // Hai tập của P4 hôm nay BẰNG NHAU, và test này ghim đúng điều đó — không phải để ép chúng
-    // mãi mãi bằng nhau, mà để ngày ai đó tách một trong hai thì buộc phải đọc lại chú thích ở
-    // TaskStatusCatalog trước khi sửa dòng này, thay vì phát hiện ra qua một con số lệch trên UI.
+    // Spec v2 R10 (W1-B, thay P4 C2/D5 "Hoàn tất + Revision"): Hoàn tất là điểm chốt DUY NHẤT của doanh thu/"đã hoàn tất"
+    // — bảng vàng, phân tích và bảng thưởng cùng một tập giá trị. Vẫn là ba hằng số (ba hợp đồng, P4-12); test ghim rằng
+    // Revision (việc đang sửa, và là lương chờ) không còn được đếm là doanh thu ở đâu cả.
     @Test
-    void leaderboardAndAnalyticsCountRevisionButSalaryDoesNot() {
-        assertEquals(java.util.Set.of(TaskStatusCatalog.COMPLETED, TaskStatusCatalog.REVISION),
-                TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES);
-        assertEquals(TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES,
-                TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES);
-        assertFalse(TaskStatusCatalog.SALARY_COMPLETED.contains(TaskStatusCatalog.REVISION),
-                "Bảng thưởng KHÔNG tính Revision — đó là khác biệt P4-12 tồn tại để bảo vệ");
+    void leaderboardAndAnalyticsCountOnlyCompleted_R10() {
+        assertEquals(java.util.Set.of(TaskStatusCatalog.COMPLETED), TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES);
+        assertEquals(java.util.Set.of(TaskStatusCatalog.COMPLETED), TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES);
+        assertFalse(TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES.contains(TaskStatusCatalog.REVISION));
+        assertFalse(TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES.contains(TaskStatusCatalog.REVISION));
+        // tentativeRevenue = revenue + pendingRevenue: hai tập không giao nhau ⇒ không task nào bị cộng hai lần.
+        assertTrue(java.util.Collections.disjoint(TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES, TaskStatusCatalog.PENDING_PAY));
     }
 
-    // F13 D2 (2026-08-30): SALARY_COMPLETED và SALARY_PENDING phải là hai tập KHÔNG GIAO NHAU — trước
-    // D2 cả hai cùng trỏ Set.of(COMPLETED), nên phép giao rỗng là bằng chứng cụ thể chúng đã tách thật,
-    // không chỉ đổi tên. 10 phần tử đúng bằng con số D2 tái dựng (VALID 15, trừ 3 terminal, trừ
-    // WAITING_FOR_ASSIGN, trừ ASSIGNED_LEGACY).
+    // Spec v2 §4/Q4 (W1-B, thay F13 D2 SALARY_PENDING): lương chờ là MỘT tập — PENDING_PAY — không giao với SALARY_COMPLETED.
+    // Quá hạn, Đã nhận task (chính tả cũ) và Đã huỷ không tính; hàng đợi có trong bảng nhưng các tổng theo người nhận
+    // không cộng được nó (assigneeId IS NOT NULL).
     @Test
-    void salaryCompletedAndSalaryPendingAreDisjoint() {
+    void salaryCompletedAndPendingPayAreDisjoint_Q4() {
         assertEquals(java.util.Set.of(TaskStatusCatalog.COMPLETED), TaskStatusCatalog.SALARY_COMPLETED);
-        assertEquals(10, TaskStatusCatalog.SALARY_PENDING.size());
-        assertTrue(java.util.Collections.disjoint(TaskStatusCatalog.SALARY_COMPLETED, TaskStatusCatalog.SALARY_PENDING));
-        assertFalse(TaskStatusCatalog.SALARY_PENDING.contains(TaskStatusCatalog.WAITING_FOR_ASSIGN),
-                "Chưa có assignee thì không ai để nợ lương");
-        assertFalse(TaskStatusCatalog.SALARY_PENDING.contains(TaskStatusCatalog.ASSIGNED_LEGACY),
-                "statusForAssignee không bao giờ trả về chính tả cũ này");
+        assertEquals(10, TaskStatusCatalog.PENDING_PAY.size());
+        assertTrue(java.util.Collections.disjoint(TaskStatusCatalog.SALARY_COMPLETED, TaskStatusCatalog.PENDING_PAY));
+        assertFalse(TaskStatusCatalog.PENDING_PAY.contains(TaskStatusCatalog.OVERDUE), "Q4: Quá hạn KHÔNG là lương chờ");
+        assertFalse(TaskStatusCatalog.PENDING_PAY.contains(TaskStatusCatalog.ASSIGNED_LEGACY));
+        assertFalse(TaskStatusCatalog.PENDING_PAY.contains(TaskStatusCatalog.CANCELLED));
+        assertTrue(TaskStatusCatalog.PENDING_PAY.contains(TaskStatusCatalog.REVISION));
+        for (String status : TaskStatusCatalog.VALID) {
+            assertEquals(TaskStatusCatalog.PENDING_PAY.contains(status), TaskStatusCatalog.pendingPay(status), status);
+        }
     }
 
     @Test
@@ -156,24 +154,115 @@ class TaskStatusCatalogTest {
     }
 
     @Test
-    void requiresNullDeadlineCoversRevisionAndCompletedOnly() {
-        // D2: quên null hoá deadline ở 2 status này là cron E5 đánh "Quá hạn" cho task đã nộp/đã xong.
-        assertTrue(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.REVISION));
+    void requiresNullDeadlineIsCompletedOnly_R3prime() {
+        // Spec v2 R3' (Q5, thay D2 / RV 2026-09-10): chỉ Hoàn tất xoá hạn chót — Revision giữ (AC12), như A2–A7 (AC22).
         assertTrue(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.COMPLETED));
+        assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.REVISION));
+        // Hàng đợi xoá hạn ở chỗ gỡ người nhận (casUnassign/casReturn), không qua hàm này.
+        assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.WAITING_FOR_ASSIGN));
         assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.IN_PROGRESS));
         assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.CANCELLED));
         assertFalse(TaskStatusCatalog.requiresNullDeadline(null));
-        // RV (2026-09-10): các status Review giữ deadline — chủ dự án chốt giữ F04 D2.
-        assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.REVIEW_A2));
-        assertFalse(TaskStatusCatalog.requiresNullDeadline(TaskStatusCatalog.REVIEW_A5));
+        for (String status : TaskStatusCatalog.REVIEW_GROUP) {
+            assertFalse(TaskStatusCatalog.requiresNullDeadline(status), status);
+        }
+    }
+
+    // ============================================================ Spec v2 §4 — nhóm, nhãn khách, lương chờ (W0)
+
+    @Test
+    void everyValidStatusHasExactlyOneGroup() {
+        java.util.List<java.util.Set<String>> groups = java.util.List.of(
+                TaskStatusCatalog.PRODUCTION_GROUP, TaskStatusCatalog.INTERNAL_REVIEW_GROUP,
+                TaskStatusCatalog.CLIENT_REVIEW_GROUP);
+        for (String status : TaskStatusCatalog.VALID) {
+            TaskStatusCatalog.StatusGroup group = TaskStatusCatalog.groupOf(status);
+            assertNotNull(group, "Status chưa có nhóm: " + status);
+            long setsHolding = groups.stream().filter(s -> s.contains(status)).count();
+            assertEquals(group == TaskStatusCatalog.StatusGroup.CLOSED ? 0 : 1, setsHolding,
+                    "Status phải nằm trong đúng một tập nhóm: " + status);
+        }
+        assertNull(TaskStatusCatalog.groupOf(null));
+        assertNull(TaskStatusCatalog.groupOf("HIDDEN"));
     }
 
     @Test
-    void submittedPredecessorsAreExactlyTheFourEdgesIntoA2() {
-        // RV Giai đoạn B: bốn cạnh vào A2 của state diagram F07. Thêm/bớt một cạnh là đổi luồng — đổi cùng diagram.
-        assertEquals(java.util.Map.of(TaskStatusCatalog.REVIEW_A2, java.util.Set.of(
-                        TaskStatusCatalog.IN_PROGRESS, TaskStatusCatalog.REVISION,
-                        TaskStatusCatalog.REVIEW_A4, TaskStatusCatalog.REVIEW_A5)),
-                TaskStatusCatalog.REVIEW_EVENT_PREDECESSORS);
+    void groupsMatchTheSpecTable() {
+        assertEquals(java.util.Set.of("Đang đợi giao", "Nhận task", "Đã nhận task", "Đang thực hiện", "Quá hạn"),
+                TaskStatusCatalog.PRODUCTION_GROUP);
+        assertEquals(java.util.Set.of("Revision", "Đã nộp video (nội bộ)", "Đang sửa feedback (nội bộ)",
+                        "Đã sửa feedback (nội bộ)"),
+                TaskStatusCatalog.INTERNAL_REVIEW_GROUP);
+        assertEquals(java.util.Set.of("Đã gửi video (khách)", "Đã nhận feedback (khách)", "Đã sửa feedback (khách)"),
+                TaskStatusCatalog.CLIENT_REVIEW_GROUP);
+        java.util.Set<String> review = new java.util.HashSet<>(TaskStatusCatalog.INTERNAL_REVIEW_GROUP);
+        review.addAll(TaskStatusCatalog.CLIENT_REVIEW_GROUP);
+        assertEquals(review, TaskStatusCatalog.REVIEW_GROUP);
+        for (String closed : java.util.List.of("Hoàn tất", "Đã huỷ", "Đã hủy")) {
+            assertEquals(TaskStatusCatalog.StatusGroup.CLOSED, TaskStatusCatalog.groupOf(closed), closed);
+        }
+        // Nhóm Đóng trùng khít TERMINAL hôm nay — hai khái niệm khác nhau nhưng phải cùng tập.
+        for (String status : TaskStatusCatalog.VALID) {
+            assertEquals(TaskStatusCatalog.TERMINAL.contains(status),
+                    TaskStatusCatalog.groupOf(status) == TaskStatusCatalog.StatusGroup.CLOSED, status);
+        }
     }
+
+    @Test
+    void groupSetsAreImmutable() {
+        assertThrows(UnsupportedOperationException.class, () -> TaskStatusCatalog.PRODUCTION_GROUP.add("x"));
+        assertThrows(UnsupportedOperationException.class, () -> TaskStatusCatalog.INTERNAL_REVIEW_GROUP.add("x"));
+        assertThrows(UnsupportedOperationException.class, () -> TaskStatusCatalog.CLIENT_REVIEW_GROUP.add("x"));
+        assertThrows(UnsupportedOperationException.class, () -> TaskStatusCatalog.REVIEW_GROUP.add("x"));
+    }
+
+    @Test
+    void everyValidStatusHasTheSpecClientLabel() {
+        java.util.Map<String, String> expected = java.util.Map.ofEntries(
+                java.util.Map.entry("Đang đợi giao", "In production"),
+                java.util.Map.entry("Nhận task", "Received"),
+                java.util.Map.entry("Đã nhận task", "Received"),
+                java.util.Map.entry("Đang thực hiện", "In progress"),
+                java.util.Map.entry("Quá hạn", "In progress"),
+                java.util.Map.entry("Revision", "In revision"),
+                java.util.Map.entry("Đã nộp video (nội bộ)", "In progress"),
+                java.util.Map.entry("Đang sửa feedback (nội bộ)", "In progress"),
+                java.util.Map.entry("Đã sửa feedback (nội bộ)", "In progress"),
+                java.util.Map.entry("Đã gửi video (khách)", "Ready for your review"),
+                java.util.Map.entry("Đã nhận feedback (khách)", "Revising"),
+                java.util.Map.entry("Đã sửa feedback (khách)", "In review"),
+                java.util.Map.entry("Hoàn tất", "Completed"),
+                java.util.Map.entry("Đã huỷ", "Closed"),
+                java.util.Map.entry("Đã hủy", "Closed"));
+        assertEquals(TaskStatusCatalog.VALID, expected.keySet(), "bảng nhãn phải phủ đúng VALID");
+        expected.forEach((status, label) -> assertEquals(label, TaskStatusCatalog.clientLabel(status), status));
+    }
+
+    @Test
+    void clientLabelNeverLeaksAnInternalStatus() {
+        // §12: khách không bao giờ thấy chuỗi status tiếng Việt — nhãn không trùng status nào, và status lạ trả null.
+        for (String status : TaskStatusCatalog.VALID) {
+            assertFalse(TaskStatusCatalog.VALID.contains(TaskStatusCatalog.clientLabel(status)), status);
+        }
+        assertNull(TaskStatusCatalog.clientLabel(null));
+        assertNull(TaskStatusCatalog.clientLabel("HIDDEN"));
+    }
+
+    @Test
+    void pendingPayFollowsTheSpecColumn() {
+        // §4 cột "Lương chờ" (Q4): Quá hạn KHÔNG tính; Hoàn tất là điểm chốt (đã thành lương, không còn chờ).
+        java.util.Set<String> pending = java.util.Set.of("Đang đợi giao", "Nhận task", "Đang thực hiện", "Revision",
+                "Đã nộp video (nội bộ)", "Đang sửa feedback (nội bộ)", "Đã sửa feedback (nội bộ)",
+                "Đã gửi video (khách)", "Đã nhận feedback (khách)", "Đã sửa feedback (khách)");
+        for (String status : TaskStatusCatalog.VALID) {
+            assertEquals(pending.contains(status), TaskStatusCatalog.pendingPay(status), status);
+        }
+        assertFalse(TaskStatusCatalog.pendingPay(TaskStatusCatalog.OVERDUE));
+        assertFalse(TaskStatusCatalog.pendingPay(TaskStatusCatalog.ASSIGNED_LEGACY));
+        assertFalse(TaskStatusCatalog.pendingPay(TaskStatusCatalog.COMPLETED));
+        assertFalse(TaskStatusCatalog.pendingPay(null));
+        assertFalse(TaskStatusCatalog.pendingPay("HIDDEN"));
+    }
+    // (submittedPredecessorsAreExactlyTheFourEdgesIntoA2 went with REVIEW_EVENT_PREDECESSORS in status automation v2 W1 —
+    // the ready-cut table is pinned by review's TaskSyncServiceImplAutomationTest.)
 }

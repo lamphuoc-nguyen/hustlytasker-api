@@ -36,6 +36,7 @@ import xyz.hustlytasker.task.entity.ProjectFolder;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
 import xyz.hustlytasker.task.repository.ProjectFolderRepository;
@@ -47,6 +48,9 @@ import xyz.hustlytasker.task.util.TaskAdminNotifier;
 import xyz.hustlytasker.task.util.TaskFieldMasker;
 import xyz.hustlytasker.task.util.TaskProfitCalculator;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskStatusChange;
+import xyz.hustlytasker.task.util.TaskStatusOrigin;
+import xyz.hustlytasker.task.util.TaskStatusRecorder;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -115,6 +119,8 @@ public class TaskServiceImpl implements TaskService {
     private final AgencyNotificationDefaults agencyNotificationDefaults;
     // Task Pricing: the one source of exchange rates (live, cached, with a fallback table) — no path invents a rate.
     private final FxRateService fxRateService;
+    // Spec v2 §14: every move made here (menu/drag, bulk, AI, assign, restore) writes its history row in the same transaction.
+    private final TaskStatusRecorder taskStatusRecorder;
     @Override
     @Transactional
     public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
@@ -252,12 +258,13 @@ public class TaskServiceImpl implements TaskService {
         }
 
         String title = request.getTitle() != null ? request.getTitle().trim() : task.getTitle();
-        LocalDateTime deadline = request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
-        // D2 (rule "deadline null khi Revision/Hoàn tất" × path sửa task): endpoint này không đổi status
-        // nên status hiện tại của task là status hiệu lực — nếu nó đã thuộc nhóm phải null deadline thì
-        // không đường nào được đặt lại deadline cho nó, kể cả đường sửa thông tin. Derive chứ không
-        // reject, cùng lý do C4 ở D1: luật thuộc về status, giữ ở một chỗ (TaskStatusCatalog) và mọi
-        // path áp lại, thay vì bắt client tự biết task đang ở trạng thái nào mà bỏ field ra khỏi request.
+        LocalDateTime deadline = Boolean.TRUE.equals(request.getClearDeadline())
+                ? null
+                : request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
+        // R3' (rule "deadline null khi Hoàn tất" × path sửa task): endpoint này không đổi status nên status hiện tại của
+        // task là status hiệu lực — task đã Hoàn tất không được đặt lại deadline, kể cả qua đường sửa thông tin. Revision
+        // thì nay GIỮ và SỬA được hạn như mọi trạng thái khác (spec v2 Q5). Derive chứ không reject, cùng lý do C4 ở D1:
+        // luật thuộc về status, giữ ở một chỗ (TaskStatusCatalog) và mọi path áp lại.
         if (TaskStatusCatalog.requiresNullDeadline(task.getStatus())) {
             deadline = null;
         }
@@ -453,6 +460,9 @@ public class TaskServiceImpl implements TaskService {
                     .editorCurrency(BillingCurrency.VND.name())
                     .editorAmount(rowWageVND)
                     .profitVND(TaskProfitCalculator.calculate(rowJobPriceUSD, rowExchangeRate, rowWageVND, rowValue))
+                    .notesVi(row.getNotesVi())
+                    .notesEn(row.getNotesEn())
+                    .collectFilesLink(row.getCollectFilesLink())
                     .workspaceId(workspaceId)
                     .profileId(workspace.getProfileId())
                     .isArchived(false)
@@ -501,6 +511,14 @@ public class TaskServiceImpl implements TaskService {
         }
         assertStaffAccess(workspaceId);
         boolean isAdmin = isAdmin(member.getRole());
+        // Editor scope: a MEMBER's list is only ever their own tasks, whatever assignee filter was sent — the
+        // marketplace has its own endpoint for the unassigned pool.
+        if (!isAdmin) {
+            assigneeId = callerUserId;
+            if (filter != null) {
+                filter = new TaskListFilter(java.util.Set.of(), false, filter.kinds());
+            }
+        }
 
         Page<Task> tasks;
         if (filter != null && !filter.isEmpty()) {
@@ -558,8 +576,11 @@ public class TaskServiceImpl implements TaskService {
             return Page.empty(pageable);
         }
         String pattern = "%" + escapeLike(trimmed.toLowerCase(java.util.Locale.ROOT)) + "%";
-        return taskRepository.searchByTitle(workspaceId, pattern, pageable)
-                .map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin, callerUserId));
+        // Editor scope: an editor searches their own tasks only.
+        Page<Task> found = isAdmin
+                ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
+                : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
+        return found.map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin, callerUserId));
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -678,6 +699,7 @@ public class TaskServiceImpl implements TaskService {
         Workspace workspace = loadActiveWorkspace(task);
         // F17 F: khoá ghi theo gói — ô "giao task" của bảng rule × path (E để trống, F đóng).
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        requireNotCancelled(task);
         workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
         
@@ -713,6 +735,8 @@ public class TaskServiceImpl implements TaskService {
         
         Task updatedTask = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        // R4: giao lại có thể kéo status về "Nhận task" — đó cũng là một lần đổi status (§14).
+        recordStatusChange(task, updatedTask, callerUserId, TaskStatusHistory.Trigger.ASSIGNMENT);
 
         // F04-12 (audit half): C1 giao task — trước ngoài fire-and-forget bên dưới, cùng lý do B1/E1.
         AUDIT_LOG.info("event=TASK_ASSIGN userId={} taskId={} workspaceId={} assigneeId={} previousAssigneeId={}",
@@ -735,14 +759,14 @@ public class TaskServiceImpl implements TaskService {
         if (oldAssigneeId == null) {
             return TaskResponse.fromEntity(task);
         }
+        // §4 "Đã hủy: giữ người nhận để khôi phục" — thu hồi task đã huỷ là mất người đó và để lại row lưu trữ không khôi phục được.
+        requireNotCancelled(task);
 
-        int updateRows = taskRepository.casAssign(
+        // R3'/R4: về hàng đợi = gỡ người nhận, "người giao" VÀ hạn chót trong cùng một câu (casUnassign ghi cứng cả ba null).
+        int updateRows = taskRepository.casUnassign(
                 taskId,
-                null,
                 TaskStatusCatalog.statusForAssignee(null), // C4 — thu hồi ⇒ "Đang đợi giao"
                 ClaimSource.ADMIN,
-                null,
-                null, // thu hồi ⇒ không còn "người giao" nào, xoá luôn cho khớp assigneeId = null
                 expectedVersion
         );
 
@@ -752,6 +776,7 @@ public class TaskServiceImpl implements TaskService {
 
         Task updatedTask = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        recordStatusChange(task, updatedTask, callerUserId, TaskStatusHistory.Trigger.ASSIGNMENT);
 
         // F04-12 (audit half): C2 thu hồi — trước khối fire-and-forget bên dưới, cùng lý do B1/C1/E1.
         // Early-return ở trên (oldAssigneeId == null) đã lọc trường hợp no-op, nên tới đây chắc chắn có
@@ -923,7 +948,21 @@ public class TaskServiceImpl implements TaskService {
             throw new AppException(ErrorCode.TASK_INVALID_STATUS);
         }
 
-        // Deadline nullification
+        // Spec v2 R9: task đã huỷ/lưu trữ không đi tiếp vào vòng duyệt, kể cả bằng tay — khôi phục (về sản xuất) rồi mới
+        // duyệt tiếp, hai bước admin riêng. Không chặn thì menu/hàng loạt/MCP nhảy thẳng Đã huỷ → A2..A7 và bỏ lưu trữ luôn.
+        if (isCancelledOrArchived(task) && TaskStatusCatalog.REVIEW_GROUP.contains(newStatus)) {
+            throw new AppException(ErrorCode.TASK_ARCHIVED);
+        }
+        // Spec v2 R4: không người nhận ⇔ "Đang đợi giao". C4 ở trên đã lo 3 status ràng buộc; mọi đích khác (Đang thực
+        // hiện, Quá hạn, Revision, A2..A7, Hoàn tất) trên task trống là lương không ai nhận và rơi khỏi mọi tổng — từ chối,
+        // không derive: đổi ngầm đích admin đã chọn thành "Đang đợi giao" là nuốt mất thao tác. Huỷ thì vẫn được.
+        if (task.getAssigneeId() == null
+                && !TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(newStatus)
+                && !TaskStatusCatalog.CANCELLED_ANY.contains(newStatus)) {
+            throw new AppException(ErrorCode.TASK_ASSIGNEE_REQUIRED);
+        }
+
+        // R3' (spec v2 Q5): chỉ Hoàn tất xoá hạn chót — Revision và A2..A7 giữ, trên mọi đường (menu, kéo thả, hàng loạt, MCP).
         LocalDateTime newDeadline = task.getDeadline();
         if (TaskStatusCatalog.requiresNullDeadline(newStatus)) {
             newDeadline = null;
@@ -966,6 +1005,9 @@ public class TaskServiceImpl implements TaskService {
 
         Task updatedTask = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        // §10/§14: menu, kéo thả, hàng loạt, AI — cùng một đường. Request chưa nói được menu hay kéo thả ⇒ MANUAL;
+        // hàng loạt/AI tự khai qua TaskStatusOrigin.
+        recordStatusChange(task, updatedTask, callerUserId, TaskStatusHistory.Trigger.MANUAL);
 
         // E1 (#58): audit nằm ở ĐÂY chứ không trong sendDeliveryOrStartEvents — method đó là
         // fire-and-forget nuốt mọi exception, đặt audit vào trong nghĩa là một lỗi email cũng làm mất
@@ -1017,8 +1059,8 @@ public class TaskServiceImpl implements TaskService {
 
         // Nghịch đảo của bất biến E2 (huỷ ⇒ isArchived=true): khôi phục ⇒ bỏ lưu trữ, nếu không task
         // sống lại nhưng vẫn vô hình với mọi danh sách lọc isArchived=false.
-        // deadline giữ nguyên: D2 chỉ null hoá cho Revision/Hoàn tất, và 2 status khôi phục đều không
-        // nằm trong OVERDUE_ELIGIBLE nên deadline quá khứ cũng không bị cron đánh "Quá hạn" ngay.
+        // deadline giữ nguyên: R3' chỉ null hoá khi Hoàn tất (và khi gỡ người nhận — khôi phục không gỡ ai), và 2 status
+        // khôi phục đều không nằm trong OVERDUE_ELIGIBLE nên deadline quá khứ cũng không bị cron đánh "Quá hạn" ngay.
         int updatedRows = taskRepository.casUpdateStatus(
                 taskId,
                 restoredStatus,
@@ -1033,6 +1075,7 @@ public class TaskServiceImpl implements TaskService {
 
         Task restored = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        recordStatusChange(task, restored, callerUserId, TaskStatusHistory.Trigger.MANUAL);
 
         AUDIT_LOG.info("event=TASK_RESTORE userId={} taskId={} workspaceId={} restoredStatus={}",
                 callerUserId, taskId, restored.getWorkspaceId(), restoredStatus);
@@ -1069,6 +1112,37 @@ public class TaskServiceImpl implements TaskService {
             TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
             return TaskFieldMasker.mask(res, true);
         });
+    }
+
+    /** Đã huỷ (cả hai chính tả) hoặc đang lưu trữ — hai cờ đi cùng nhau, kiểm cả hai cho row lệch. */
+    private static boolean isCancelledOrArchived(Task task) {
+        return Boolean.TRUE.equals(task.getIsArchived()) || TaskStatusCatalog.CANCELLED_ANY.contains(task.getStatus());
+    }
+
+    /** Giao / thu hồi task đã huỷ: từ chối, khôi phục trước (§4 "giữ người nhận để khôi phục", R9). */
+    private static void requireNotCancelled(Task task) {
+        if (isCancelledOrArchived(task)) {
+            throw new AppException(ErrorCode.TASK_ARCHIVED);
+        }
+    }
+
+    /**
+     * Spec v2 §14: một dòng lịch sử cho mỗi lần status THẬT SỰ đổi (đặt lại đúng status cũ chỉ bump version, không phải
+     * một bước chuyển). {@code defaultTrigger} là đường REST trực tiếp; hàng loạt/AI gọi vào đây qua proxy và tự khai
+     * nguồn bằng {@link TaskStatusOrigin}.
+     */
+    private void recordStatusChange(Task before, Task after, String callerUserId, TaskStatusHistory.Trigger defaultTrigger) {
+        if (java.util.Objects.equals(before.getStatus(), after.getStatus())) {
+            return;
+        }
+        taskStatusRecorder.changed(TaskStatusChange.builder()
+                .taskId(after.getId())
+                .from(before.getStatus())
+                .to(after.getStatus())
+                .trigger(TaskStatusOrigin.triggerOr(defaultTrigger))
+                .actorType(TaskStatusOrigin.actorTypeOr(TaskStatusHistory.ActorType.USER))
+                .actorUserId(callerUserId)
+                .build());
     }
 
     // callerUserId là người THẬT SỰ gây ra thay đổi — trước đây method này không nhận nó nên phải lấy

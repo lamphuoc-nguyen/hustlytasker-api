@@ -82,6 +82,7 @@ public class SharesServiceImpl implements SharesService {
     private final PasswordEncoder passwordEncoder;
     private final ReviewProperties reviewProperties;
     private final Clock clock;
+    private final xyz.hustlytasker.review.util.EditorFileScope editorFileScope;
 
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -111,7 +112,7 @@ public class SharesServiceImpl implements SharesService {
     public ShareLinkResponse getOrCreateClientBoardForAsset(String callerUserId, String assetId) {
         ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
-        accessGuard.requireVersionAccess(callerUserId, asset.getWorkspaceId());
+        accessGuard.requireAssetAccess(callerUserId, asset);
         if (asset.getTaskId() == null) {
             throw new AppException(ErrorCode.REVIEW_ASSET_HAS_NO_TASK);
         }
@@ -124,8 +125,18 @@ public class SharesServiceImpl implements SharesService {
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         // VX-R01: the link IS the client's access, so it follows the team's send permissions — otherwise an editor
         // stopped at internal review could hand the client the link themselves.
-        reviewSendPolicy.requireMayRevealClientLink(callerUserId, isAdmin(callerUserId, asset.getWorkspaceId()), task);
+        boolean admin = isAdmin(callerUserId, asset.getWorkspaceId());
+        reviewSendPolicy.requireMayRevealClientLink(callerUserId, admin, task);
 
+        if (!reviewSendPolicy.maySendToClient(callerUserId, admin, task)) {
+            // R5 / R6 / R11: someone who may not send only SEES the link the client already holds, with this cut on it.
+            // Minting one (after V7 revoked the last) or adding this cut to it would put a cut nobody approved in front
+            // of the client — that is approve-send's job (V4), with its A5 move and its mark.
+            ShareLink live = shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(task.getId(), PRIMARY_SHARE_NAME)
+                    .filter(link -> shareLinkItemRepository.existsByShareLinkIdAndAssetId(link.getId(), assetId))
+                    .orElseThrow(() -> new AppException(ErrorCode.REVIEW_CLIENT_LINK_NOT_ALLOWED));
+            return ShareLinkResponse.fromEntity(live, reviewProperties.getClientPortalBaseUrl());
+        }
         ShareLink share = getOrCreatePrimaryShareForAsset(asset.getWorkspaceId(), task.getId(), assetId, callerUserId);
         return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl());
     }
@@ -140,6 +151,8 @@ public class SharesServiceImpl implements SharesService {
     @Transactional
     public ShareLinkResponse createShareLink(String callerUserId, CreateShareLinkRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        // Editor scope: share links and the explorer trash belong to the Storage page, which editors only read.
+        editorFileScope.requireWriter(callerUserId, workspace.getId());
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         LocalDateTime now = LocalDateTime.now(clock);
 
@@ -231,6 +244,8 @@ public class SharesServiceImpl implements SharesService {
     public ShareLinkListResponse listShareLinks(String callerUserId, String workspaceId, ShareLinkStateFilter state,
                                                 String assetId, String cursor, int limit) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        // Editor scope: share links and the explorer trash belong to the Storage page, which editors only read.
+        editorFileScope.requireWriter(callerUserId, workspaceId);
         ShareLinkStateFilter effectiveState = state == null ? ShareLinkStateFilter.ALL : state;
         int pageSize = limit <= 0 ? DEFAULT_PAGE_SIZE : Math.min(limit, MAX_PAGE_SIZE);
 
@@ -374,19 +389,28 @@ public class SharesServiceImpl implements SharesService {
         } catch (AppException e) {
             throw new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND);
         }
+        // Editor scope: share links and the explorer trash belong to the Storage page, which editors only read.
+        if (!editorFileScope.isAdmin(callerUserId, share.getWorkspaceId())) {
+            throw new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND);
+        }
         return share;
     }
 
     /**
-     * Ghi: thành viên (1308 nếu không) → người tạo hoặc admin (1309) → workspace ACTIVE → khoá ghi theo gói. Thứ tự IDOR
-     * trước, quyền sau, trạng thái workspace cuối — cùng thứ tự {@code ReviewCommentServiceImpl.loadCommentForWrite}.
+     * Ghi: thành viên (1308 nếu không) → admin (1309) → workspace ACTIVE → khoá ghi theo gói. Thứ tự IDOR trước, quyền
+     * sau, trạng thái workspace cuối — cùng thứ tự {@code ReviewCommentServiceImpl.loadCommentForWrite}.
+     *
+     * <p>Admin only, like reading (editor scope: links belong to the Storage page). It used to be "the creator or an
+     * admin": an editor becomes the creator of the task's client link through approve-send (extended permissions) or
+     * Copy client link, and could then un-revoke a link V7 or an admin had killed — the client's old slug serving a new,
+     * unapproved head with the task in A2 and no mark (R5: no switch, and no person below admin, turns V7 off).
      */
     private WriteContext loadForWrite(String callerUserId, String shareId) {
         ShareLink share = shareLinkRepository.findById(shareId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND));
         WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, share.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_SHARE_NOT_FOUND));
-        if (!callerUserId.equals(share.getCreatedById()) && !TaskAccessGuard.isAdmin(member.getRole())) {
+        if (!TaskAccessGuard.isAdmin(member.getRole())) {
             throw new AppException(ErrorCode.REVIEW_SHARE_FORBIDDEN);
         }
         Workspace workspace = accessGuard.requireActiveWorkspace(share.getWorkspaceId());

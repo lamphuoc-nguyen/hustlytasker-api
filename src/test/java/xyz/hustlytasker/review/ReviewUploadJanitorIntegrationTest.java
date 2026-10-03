@@ -158,8 +158,10 @@ class ReviewUploadJanitorIntegrationTest {
 
     /** Mở một phiên upload nhiều part (multipart thật trên R2) rồi bỏ đó — đúng như người dùng đóng tab. */
     private JsonNode openAbandonedMultipartUpload(User editor, Workspace workspace) throws Exception {
+        // Editor scope: an editor (MEMBER) can't upload at the workspace root; this upload mechanic is role-agnostic,
+        // so the uploader is a workspace ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
 
         MvcResult result = mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
@@ -208,8 +210,10 @@ class ReviewUploadJanitorIntegrationTest {
     void aCompletedSessionIsNeverTouchedByTheJanitor() throws Exception {
         User editor = newUser("done");
         Workspace workspace = newWorkspace();
+        // Editor scope: an editor (MEMBER) can't upload at the workspace root; this upload mechanic is role-agnostic,
+        // so the uploader is a workspace ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
 
         MvcResult initiated = mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
@@ -536,8 +540,10 @@ class ReviewUploadJanitorIntegrationTest {
         // Single-part: trình duyệt có thể đã PUT xong mà không gọi complete. Trước C3 janitor chỉ abort multipart ⇒ object nằm lại.
         User editor = newUser("c3single");
         Workspace workspace = newWorkspace();
+        // Editor scope: an editor (MEMBER) can't upload at the workspace root; this upload mechanic is role-agnostic,
+        // so the uploader is a workspace ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
         MvcResult result = mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
                         .header("Authorization", bearerFor(editor))

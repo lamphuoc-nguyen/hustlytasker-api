@@ -6,6 +6,7 @@ import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -23,6 +24,14 @@ public class TaskResponse {
     private LocalDateTime deadline;
     private BigDecimal value;
     private String status;
+    /** Spec v2 §4 — {@link TaskStatusCatalog.StatusGroup} name of {@code status}; {@code null} for an unknown status. */
+    private String statusGroup;
+    /**
+     * Spec v2 §4/Q4 — whether {@code status} counts toward the editor's pending pay ({@code TaskStatusCatalog.pendingPay}, the
+     * same set payroll sums). False for Quá hạn on purpose, so the screen can say "Task quá hạn chưa tính vào lương chờ"
+     * instead of the editor noticing a smaller number.
+     */
+    private Boolean pendingPay;
     private String type;
     private TaskKind kind;
     private String references;
@@ -73,6 +82,8 @@ public class TaskResponse {
                 .deadline(task.getDeadline())
                 .value(task.getValue())
                 .status(task.getStatus())
+                .statusGroup(statusGroupOf(task.getStatus()))
+                .pendingPay(TaskStatusCatalog.pendingPay(task.getStatus()))
                 .type(task.getType())
                 .kind(task.getKind())
                 .references(task.getReferences())
@@ -113,5 +124,10 @@ public class TaskResponse {
                 .createdAt(task.getCreatedAt())
                 .updatedAt(task.getUpdatedAt())
                 .build();
+    }
+
+    static String statusGroupOf(String status) {
+        TaskStatusCatalog.StatusGroup group = TaskStatusCatalog.groupOf(status);
+        return group != null ? group.name() : null;
     }
 }

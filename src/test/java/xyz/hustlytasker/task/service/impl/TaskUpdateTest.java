@@ -80,6 +80,8 @@ class TaskUpdateTest {
 
     // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+    // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
 
     @InjectMocks
     private TaskServiceImpl taskService;
@@ -149,6 +151,24 @@ class TaskUpdateTest {
         assertEquals("https://old.link", fileLink.getValue());
     }
 
+    // null deadline means "keep it", so removing one takes clearDeadline — the list's and detail panel's "Clear".
+    @Test
+    void clearDeadlineRemovesTheDeadline() {
+        givenTask();
+
+        taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
+                .clearDeadline(true)
+                .version(9)
+                .build());
+
+        ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(taskRepository).casUpdateDetails(
+                anyString(), anyString(), deadline.capture(), anyString(),
+                any(), any(), any(), any(), any(),
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(Integer.class));
+        assertNull(deadline.getValue());
+    }
+
     @Test
     void updatingOnlyTheWageKeepsTheTitle() {
         givenTask();
@@ -187,9 +207,8 @@ class TaskUpdateTest {
     }
 
     /**
-     * D2 × path sửa task: task đang ở {@code Hoàn tất}/{@code Revision} phải giữ {@code deadline = null}
-     * dù request có gửi deadline — nếu không, đường sửa thông tin trở thành cách đặt lại deadline cho
-     * task đã xong, đúng thứ D2 sinh ra để chặn ở mọi đường đổi status.
+     * R3' × path sửa task: task đã {@code Hoàn tất} phải giữ {@code deadline = null} dù request có gửi deadline — nếu
+     * không, đường sửa thông tin trở thành cách đặt lại deadline cho task đã xong.
      */
     @Test
     void deadlineStaysNullWhenTheTaskIsCompleted() {
@@ -208,12 +227,17 @@ class TaskUpdateTest {
         assertNull(deadline.getValue(), "task Hoàn tất không được nhận lại deadline qua đường sửa task");
     }
 
+    /**
+     * Spec v2 R3' (Q5) — thay test cũ "deadlineStaysNullWhenTheTaskIsInRevision" (D2/RV 2026-09-10): Revision nay GIỮ hạn
+     * chót, nên đường sửa task đặt được hạn cho nó như mọi trạng thái đang làm.
+     */
     @Test
-    void deadlineStaysNullWhenTheTaskIsInRevision() {
+    void deadlineIsEditableWhileTheTaskIsInRevision_R3prime() {
         givenTaskWithStatus(TaskStatusCatalog.REVISION);
+        LocalDateTime requested = LocalDateTime.of(2026, 12, 31, 23, 59);
 
         taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
-                .deadline(LocalDateTime.of(2026, 12, 31, 23, 59))
+                .deadline(requested)
                 .version(9)
                 .build());
 
@@ -222,12 +246,12 @@ class TaskUpdateTest {
                 any(), any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
                 anyString(), any(Integer.class));
 
-        assertNull(deadline.getValue(), "task Revision không được nhận lại deadline qua đường sửa task");
+        assertEquals(requested, deadline.getValue(), "R3': Revision giữ và sửa được hạn chót");
     }
 
     /**
-     * Mặt còn lại của D2 — luật chỉ áp cho 2 status đó, mọi status khác vẫn sửa deadline bình thường.
-     * Không có case này thì "luôn null hoá deadline" cũng làm 2 test trên xanh.
+     * Mặt còn lại của R3' — luật chỉ áp cho Hoàn tất, mọi status khác vẫn sửa deadline bình thường.
+     * Không có case này thì "luôn null hoá deadline" cũng làm test Hoàn tất ở trên xanh.
      */
     @Test
     void deadlineIsStillEditableWhileTheTaskIsInProgress() {

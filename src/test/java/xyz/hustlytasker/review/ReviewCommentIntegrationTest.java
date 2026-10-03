@@ -29,6 +29,7 @@ import xyz.hustlytasker.review.entity.ReviewState;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.entity.ShareLink;
 import xyz.hustlytasker.review.repository.CommentAttachmentRepository;
+import xyz.hustlytasker.review.repository.CommentReactionRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewCommentRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
@@ -120,6 +121,7 @@ class ReviewCommentIntegrationTest {
     @Autowired private ReviewVersionRepository versionRepository;
     @Autowired private ReviewCommentRepository commentRepository;
     @Autowired private CommentAttachmentRepository attachmentRepository;
+    @Autowired private CommentReactionRepository reactionRepository;
     @Autowired private ShareLinkRepository shareLinkRepository;
     @Autowired private ShareLinkItemRepository shareLinkItemRepository;
     @Autowired private FakeR2Storage fakeR2Storage;
@@ -311,14 +313,14 @@ class ReviewCommentIntegrationTest {
     @Test
     void aMemberDeletesOnlyTheirOwnCommentsAndAReplyDeletesJustItself() throws Exception {
         Scene s = scene();
-        User bystander = newUser("bystander");
-        addMember(s.workspace(), bystander, WorkspaceRole.MEMBER);
         ReviewComment root = comment(s.version(), s.admin(), null);
         ReviewComment reply = comment(s.version(), s.editor(), root.getId());
         setCommentCount(s.version(), 2);
 
+        // The editor sees the file (their task's) but not as author or admin: 1302. A member without the task doesn't
+        // even see the comment — see anEditorWithoutTheTaskCannotTouchTheFilesComments.
         mockMvc.perform(delete("/api/v1/review/comments/" + root.getId())
-                        .with(csrf()).header("Authorization", bearerFor(bystander)))
+                        .with(csrf()).header("Authorization", bearerFor(s.editor())))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(1302));
 
@@ -328,6 +330,62 @@ class ReviewCommentIntegrationTest {
                 .andExpect(jsonPath("$.data.removed").value(1));
         assertNull(commentRepository.findById(root.getId()).orElseThrow().getDeletedAt());
         assertEquals(1, reload(s.version()).getCommentCount());
+    }
+
+    /**
+     * Editor scope: a MEMBER with no task on the file can't read its comments, so every write by comment id (resolve,
+     * reopen, edit, delete, react, un-react) answers 1144 like a missing comment — even on a comment they wrote while
+     * the task was still theirs — and nothing changes.
+     */
+    @Test
+    void anEditorWithoutTheTaskCannotTouchTheFilesComments() throws Exception {
+        Scene s = scene();
+        User former = newUser("former");
+        addMember(s.workspace(), former, WorkspaceRole.MEMBER);
+        ReviewComment root = comment(s.version(), s.admin(), null);
+        ReviewComment own = comment(s.version(), former, null);
+        String ownBody = own.getBody();
+        ReviewComment resolved = comment(s.version(), s.admin(), null);
+        resolved.setResolvedAt(LocalDateTime.now());
+        resolved.setResolvedById(s.admin().getId());
+        commentRepository.save(resolved);
+        setCommentCount(s.version(), 3);
+        react("/api/v1/review/comments/" + root.getId() + "/reactions", s.admin(), "👍").andExpect(status().isOk());
+
+        // The read side already says "not found" — the write side must match it.
+        mockMvc.perform(get("/api/v1/review/versions/" + s.version().getId() + "/comments")
+                        .header("Authorization", bearerFor(former)))
+                .andExpect(jsonPath("$.code").value(1144));
+
+        String c = "/api/v1/review/comments/";
+        mockMvc.perform(post(c + root.getId() + "/resolve").with(csrf()).header("Authorization", bearerFor(former)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1144));
+        mockMvc.perform(delete(c + resolved.getId() + "/resolve").with(csrf()).header("Authorization", bearerFor(former)))
+                .andExpect(jsonPath("$.code").value(1144));
+        mockMvc.perform(patch(c + own.getId()).with(csrf()).header("Authorization", bearerFor(former))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("body", "sửa lén"))))
+                .andExpect(jsonPath("$.code").value(1144));
+        mockMvc.perform(delete(c + own.getId()).with(csrf()).header("Authorization", bearerFor(former)))
+                .andExpect(jsonPath("$.code").value(1144));
+        react(c + root.getId() + "/reactions", former, "👀").andExpect(jsonPath("$.code").value(1144));
+        mockMvc.perform(delete(c + root.getId() + "/reactions/" + "👍").with(csrf())
+                        .header("Authorization", bearerFor(former)))
+                .andExpect(jsonPath("$.code").value(1144));
+
+        assertNull(commentRepository.findById(root.getId()).orElseThrow().getResolvedAt());
+        assertNotNull(commentRepository.findById(resolved.getId()).orElseThrow().getResolvedAt());
+        ReviewComment ownNow = commentRepository.findById(own.getId()).orElseThrow();
+        assertEquals(ownBody, ownNow.getBody());
+        assertNull(ownNow.getDeletedAt());
+        assertEquals(3, reload(s.version()).getCommentCount());
+        assertEquals(1, reactionRepository.findByCommentId(root.getId()).size());
+
+        // The assignee still works on the same comment.
+        mockMvc.perform(post(c + root.getId() + "/resolve").with(csrf()).header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolvedById").value(s.editor().getId()));
     }
 
     // ================================================================================ D5

@@ -62,7 +62,12 @@ public class McpToolInvoker {
         }
         Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
         try {
-            Object result = withoutHiddenFields(tool.call(new McpCallContext(mcpCaller, arguments)));
+            // Spec v2 §8/§14: any status move a tool makes (update_task_status, bulk, assign, claim...) is recorded as the
+            // AI's, under the token owner's user id — the services read this back when they write status history.
+            Object result = withoutHiddenFields(xyz.hustlytasker.task.util.TaskStatusOrigin.call(
+                    xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.AI,
+                    xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType.AI,
+                    () -> tool.call(new McpCallContext(mcpCaller, arguments))));
             return McpSchema.CallToolResult.builder()
                     .structuredContent(result)
                     .addTextContent(jsonMapper.writeValueAsString(result))

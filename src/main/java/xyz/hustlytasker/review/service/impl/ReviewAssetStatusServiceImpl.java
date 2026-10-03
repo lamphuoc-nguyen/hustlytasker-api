@@ -85,7 +85,7 @@ public class ReviewAssetStatusServiceImpl implements ReviewAssetStatusService {
 
         ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
-        accessGuard.requireVersionAccess(callerUserId, asset.getWorkspaceId());
+        accessGuard.requireAssetAccess(callerUserId, asset);
         Workspace workspace = accessGuard.requireActiveWorkspace(asset.getWorkspaceId());
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
@@ -143,7 +143,7 @@ public class ReviewAssetStatusServiceImpl implements ReviewAssetStatusService {
     public List<StatusHistoryEntryResponse> getStatusHistory(String callerUserId, String assetId) {
         ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
-        accessGuard.requireVersionAccess(callerUserId, asset.getWorkspaceId());
+        accessGuard.requireAssetAccess(callerUserId, asset);
 
         return activityRepository.findByWorkspaceIdAndAssetIdAndTypeInOrderByCreatedAtAsc(
                         asset.getWorkspaceId(), assetId, ReviewActivityTypes.ASSET_STATUS_HISTORY_TYPES)

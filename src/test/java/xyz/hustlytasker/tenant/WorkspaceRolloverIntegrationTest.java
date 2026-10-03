@@ -19,6 +19,7 @@ import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -72,6 +73,9 @@ public class WorkspaceRolloverIntegrationTest {
 
     @Autowired
     private WorkspaceMemberRepository workspaceMemberRepository;
+
+    @Autowired
+    private WorkspaceSettingsRepository workspaceSettingsRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
@@ -251,6 +255,67 @@ public class WorkspaceRolloverIntegrationTest {
 
         org.junit.jupiter.api.Assertions.assertTrue(workspaceRepository.findByProfileIdAndStatus(profile.getId(), WorkspaceStatus.ACTIVE)
                 .stream().noneMatch(w -> w.getName().equals("Tháng 2/2026")));
+    }
+
+    // Spec 7.1 / AC50: September has T1 and T3 on (plus non-default team permissions, C3, T4, T5) → October starts with all
+    // of them. T2 restarts counting at the copy, so September's comments never reopen an October task.
+    @Test
+    void rollover_copiesTheAgencySettingsToTheNewMonth() throws Exception {
+        User admin = newUser("ac50_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("AC50Profile").build());
+        Workspace source = newSourceWorkspace("Tháng 9/2026", profile.getId(), admin, WorkspaceRole.OWNER);
+        java.time.LocalDateTime septemberStart = java.time.LocalDateTime.of(2026, 9, 1, 0, 0);
+        workspaceSettingsRepository.save(WorkspaceSettings.builder().workspaceId(source.getId())
+                .advanceParentOnOutputsApproved(true).autoSubmitRevisedVersions(true)
+                .reopenAfterClientFeedback(true).reopenAfterClientFeedbackSince(septemberStart)
+                .extendedEditorPermissions(true).supervisorReviewEveryRound(false)
+                .clientDownloadPolicy(ClientDownloadPolicy.MANUAL)
+                .markOverdueAndRemind(false).lockStatusForEditors(true)
+                .remindWhenIdle(true).idleClientEnabled(false).idleManagerReviewDays(4)
+                .build());
+
+        var result = mockMvc.perform(post("/api/v1/workspaces/" + source.getId() + "/rollover")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String newWorkspaceId = result.getResponse().getContentAsString().split("\"newWorkspaceId\":\"")[1].split("\"")[0];
+
+        WorkspaceSettings october = workspaceSettingsRepository.findById(newWorkspaceId).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertTrue(october.isAdvanceParentOnOutputsApproved());
+        org.junit.jupiter.api.Assertions.assertTrue(october.isAutoSubmitRevisedVersions());
+        org.junit.jupiter.api.Assertions.assertTrue(october.isReopenAfterClientFeedback());
+        org.junit.jupiter.api.Assertions.assertTrue(october.getReopenAfterClientFeedbackSince().isAfter(septemberStart));
+        org.junit.jupiter.api.Assertions.assertTrue(october.isExtendedEditorPermissions());
+        org.junit.jupiter.api.Assertions.assertFalse(october.isSupervisorReviewEveryRound());
+        org.junit.jupiter.api.Assertions.assertEquals(ClientDownloadPolicy.MANUAL, october.getClientDownloadPolicy());
+        org.junit.jupiter.api.Assertions.assertTrue(october.isMoveToReviewWhenReady());
+        org.junit.jupiter.api.Assertions.assertFalse(october.isMarkOverdueAndRemind());
+        org.junit.jupiter.api.Assertions.assertTrue(october.isLockStatusForEditors());
+        org.junit.jupiter.api.Assertions.assertTrue(october.isRemindWhenIdle());
+        org.junit.jupiter.api.Assertions.assertFalse(october.isIdleClientEnabled());
+        org.junit.jupiter.api.Assertions.assertEquals(4, october.getIdleManagerReviewDays());
+        org.junit.jupiter.api.Assertions.assertEquals(admin.getId(), october.getUpdatedById());
+        // The source month keeps its own row untouched.
+        org.junit.jupiter.api.Assertions.assertEquals(septemberStart,
+                workspaceSettingsRepository.findById(source.getId()).orElseThrow().getReopenAfterClientFeedbackSince());
+    }
+
+    // A source that never saved its settings runs on the defaults; so does the new month (no row is invented).
+    @Test
+    void rollover_ofAWorkspaceOnTheDefaults_leavesTheNewMonthOnTheDefaults() throws Exception {
+        User admin = newUser("ac50_def_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("AC50DefProfile").build());
+        Workspace source = newSourceWorkspace("Tháng 9/2026", profile.getId(), admin, WorkspaceRole.OWNER);
+
+        var result = mockMvc.perform(post("/api/v1/workspaces/" + source.getId() + "/rollover")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String newWorkspaceId = result.getResponse().getContentAsString().split("\"newWorkspaceId\":\"")[1].split("\"")[0];
+
+        org.junit.jupiter.api.Assertions.assertTrue(workspaceSettingsRepository.findById(newWorkspaceId).isEmpty());
     }
 
     // F02-2: verifyAccess chỉ query WorkspaceMember (vẫn tồn tại nguyên vẹn sau soft-delete) và

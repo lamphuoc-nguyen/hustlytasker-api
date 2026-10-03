@@ -102,8 +102,10 @@ class ReviewCompleteRaceIntegrationTest {
         User editor = userRepository.save(User.builder()
                 .username("f3_editor_" + UUID.randomUUID()).email("f3@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
+        // Editor scope: an editor can't upload at the workspace root; the race is role-agnostic, so the uploader is an
+        // ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
         String bearer = "Bearer " + jwtUtil.generateAccessToken(
                 editor.getId(), editor.getRole().name(), editor.getSessionVersion());
 

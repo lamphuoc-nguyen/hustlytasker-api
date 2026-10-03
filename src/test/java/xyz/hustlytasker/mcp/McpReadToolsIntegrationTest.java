@@ -187,10 +187,18 @@ class McpReadToolsIntegrationTest {
         assertNull(mineOnly.get(0).get("jobPriceUSD"));
         assertNull(mineOnly.get(0).get("profitVND"));
 
-        assertEquals(List.of(open.getId()), ids(items(ok(memberToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "UNASSIGNED")))));
-        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(memberToken, "list_tasks",
+        // Editor scope: a member's list is their own tasks — another assignee (or the pool) asked for is ignored, and a
+        // status filter only narrows their own.
+        assertEquals(List.of(mine.getId()), ids(items(ok(memberToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "UNASSIGNED")))));
+        assertEquals(List.of(mine.getId()), ids(items(ok(memberToken, "list_tasks",
+                Map.of("workspaceId", wsA.getId(), "assignee", admin.getId())))));
+        assertTrue(items(ok(memberToken, "list_tasks",
+                Map.of("workspaceId", wsA.getId(), "status", TaskStatusCatalog.WAITING_FOR_ASSIGN))).isEmpty());
+        // The assignee and status filters themselves, through an admin (no scope applies).
+        assertEquals(List.of(open.getId()), ids(items(ok(adminToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "UNASSIGNED")))));
+        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(adminToken, "list_tasks",
                 Map.of("workspaceId", wsA.getId(), "assignee", admin.getId()))))));
-        assertEquals(Set.of(open.getId()), new HashSet<>(ids(items(ok(memberToken, "list_tasks",
+        assertEquals(Set.of(open.getId()), new HashSet<>(ids(items(ok(adminToken, "list_tasks",
                 Map.of("workspaceId", wsA.getId(), "status", TaskStatusCatalog.WAITING_FOR_ASSIGN))))));
 
         List<Map<String, Object>> asAdmin = items(ok(adminToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "me")));
@@ -199,7 +207,8 @@ class McpReadToolsIntegrationTest {
 
     @Test
     void listTasksPagesAreCappedAtFifty() throws Exception {
-        Map<String, Object> page = ok(memberToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "size", 2, "sort", "title", "direction", "asc"));
+        // Paging over the 4 tasks of wsA needs someone who sees them all — an admin (a member's list is their own task).
+        Map<String, Object> page = ok(adminToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "size", 2, "sort", "title", "direction", "asc"));
         assertEquals(2, items(page).size());
         assertEquals(2, page.get("size"));
         assertEquals(true, page.get("hasNext"));
@@ -212,12 +221,17 @@ class McpReadToolsIntegrationTest {
 
     @Test
     void searchTasksMatchesTheTitleAndTreatsPercentAndUnderscoreAsPlainText() throws Exception {
-        assertEquals(List.of(percent.getId()), ids(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "50%")))));
-        assertEquals(List.of(percent.getId()), ids(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "%_OFF")))));
-        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(memberToken, "search_tasks",
+        // The matching itself, over the admin's tasks — through an admin, who searches the whole workspace.
+        assertEquals(List.of(percent.getId()), ids(items(ok(adminToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "50%")))));
+        assertEquals(List.of(percent.getId()), ids(items(ok(adminToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "%_OFF")))));
+        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(adminToken, "search_tasks",
                 Map.of("workspaceId", wsA.getId(), "query", "sale"))))));
-        assertTrue(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "nothing-like-this"))).isEmpty());
-        assertNull(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "sale"))).get(0).get("jobPriceUSD"));
+        assertTrue(items(ok(adminToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "nothing-like-this"))).isEmpty());
+        // Editor scope: a member searches their own tasks only ("Open video" sits in the pool, not with them), without money.
+        assertTrue(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "sale"))).isEmpty());
+        List<Map<String, Object>> video = items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "video")));
+        assertEquals(List.of(mine.getId()), ids(video));
+        assertNull(video.get(0).get("jobPriceUSD"));
     }
 
     @Test
@@ -229,7 +243,10 @@ class McpReadToolsIntegrationTest {
         assertNull(own.get("profitVND"));
         assertNotNull(own.get("wageVND"), "người nhận thấy lương của mình");
 
-        Map<String, Object> other = ok(memberToken, "get_task", Map.of("taskId", percent.getId()));
+        // Editor scope: another person's task is the same TASK_NOT_FOUND as a missing one...
+        assertEquals(ErrorCode.TASK_NOT_FOUND.getCode(), toolError(memberToken, "get_task", Map.of("taskId", percent.getId())).get("code"));
+        // ...so "not the assignee" is a task still in the pool: visible, but its wage is masked.
+        Map<String, Object> other = ok(memberToken, "get_task", Map.of("taskId", open.getId()));
         assertNull(other.get("wageVND"), "không phải người nhận ⇒ không thấy lương");
         assertNull(other.get("jobPriceUSD"));
 

@@ -130,10 +130,14 @@ class TaskDocumentIntegrationTest {
         String taskId = JsonPath.read(created, "$.data.id");
         String url = "/api/v1/tasks/" + taskId + "/document";
 
+        // Editor scope: another editor (MEMBER) doesn't see a task assigned to someone else — same 404 as a missing one.
         mockMvc.perform(get(url).header("Authorization", auth(other)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+        mockMvc.perform(get(url).header("Authorization", auth(writer)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.documentVersion").value(0))
-                .andExpect(jsonPath("$.data.canEdit").value(false));
+                .andExpect(jsonPath("$.data.canEdit").value(true));
 
         // The assignee writes; a stale base version is refused, never merged.
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(writer)).contentType(MediaType.APPLICATION_JSON)
@@ -145,9 +149,22 @@ class TaskDocumentIntegrationTest {
                         .content(doc("<p>Mine</p>", 0)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(1384));
-        // A member who doesn't hold the task reads but can't write.
+        // ...nor can they write it: still the generic not-found, never a hint that it exists.
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(other)).contentType(MediaType.APPLICATION_JSON)
                         .content(doc("<p>Nope</p>", 1)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+        // A member who can see a document but doesn't hold it — one still in the marketplace pool — reads but can't write.
+        String pooled = JsonPath.read(mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/tasks")
+                        .with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Unclaimed brief\",\"type\":\"Brief\",\"kind\":\"DOCUMENT\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(), "$.data.id");
+        mockMvc.perform(get("/api/v1/tasks/" + pooled + "/document").header("Authorization", auth(other)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.canEdit").value(false));
+        mockMvc.perform(put("/api/v1/tasks/" + pooled + "/document").with(csrf()).header("Authorization", auth(other))
+                        .contentType(MediaType.APPLICATION_JSON).content(doc("<p>Nope</p>", 0)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(1386));
 

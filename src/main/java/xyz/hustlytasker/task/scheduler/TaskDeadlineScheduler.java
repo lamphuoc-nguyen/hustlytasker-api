@@ -5,13 +5,18 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.notification.service.CreateNotificationParams;
 import xyz.hustlytasker.notification.service.NotificationActionsService;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskStatusChange;
+import xyz.hustlytasker.task.util.TaskStatusRecorder;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
@@ -50,6 +55,9 @@ public class TaskDeadlineScheduler {
     private final NotificationRepository notificationRepository;
     private final NotificationActionsService notificationActionsService;
     private final WorkspaceRepository workspaceRepository;
+    // Spec v2 §14: the overdue flip writes its history row (C3, cron) in the same per-task transaction.
+    private final TaskStatusRecorder taskStatusRecorder;
+    private final PlatformTransactionManager transactionManager;
 
     /** Diagram không ghi con số này — xem application.yml cho lý do chọn 24 giờ. */
     @Value("${app.notification.deadline-approaching-hours:24}")
@@ -144,25 +152,45 @@ public class TaskDeadlineScheduler {
 
     // KHÔNG đặt @Transactional ở đây (cả trên method này lẫn trên checkOverdueTasks): transaction phải
     // ở mức TỪNG task để 1 row hỏng không rollback cả lượt quét — đúng khuôn WorkspaceHardDeleteScheduler.
-    // Transaction đó do chính TaskRepository.casUpdateStatus mang theo (@Transactional trên query
-    // @Modifying); method này lại là private nên có annotate cũng vô nghĩa, proxy Spring không thấy.
+    // Spec v2 §14: transaction từng-task đó giờ là một TransactionTemplate bọc CAS + dòng lịch sử (trước đây
+    // casUpdateStatus tự mang transaction riêng, nên một dòng lịch sử ghi sau nó sẽ nằm ở transaction khác);
+    // method này là private nên @Transactional cũng vô nghĩa, proxy Spring không thấy.
     private void processOverdueTask(Task task) {
         // Kiểm tra whitelist để đảm bảo an toàn, không đè trạng thái của Review module
         if (!TaskStatusCatalog.OVERDUE_ELIGIBLE.contains(task.getStatus())) {
             return;
         }
 
-        // Cập nhật trạng thái bằng CAS (Optimistic Lock)
-        int updated = taskRepository.casUpdateStatus(
-                task.getId(),
-                TaskStatusCatalog.OVERDUE,
-                task.getDeadline(),
-                task.getIsArchived(),
-                task.getProductLink(), // không đổi — cron chỉ đánh dấu quá hạn, không đụng bài đã nộp
-                task.getVersion()
-        );
+        TaskStatusChange change = TaskStatusChange.builder()
+                .taskId(task.getId())
+                .from(task.getStatus())
+                .to(TaskStatusCatalog.OVERDUE)
+                .trigger(TaskStatusHistory.Trigger.CRON_DEADLINE)
+                .switchCode(TaskStatusHistory.SwitchCode.C3)
+                .actorType(TaskStatusHistory.ActorType.SYSTEM)
+                // R8: một lần hạn chót trôi qua = một sự kiện, dù lượt quét chạy lại bao nhiêu lần.
+                .eventKey("deadline:" + task.getDeadline())
+                .build();
+        boolean updated = Boolean.TRUE.equals(new TransactionTemplate(transactionManager).execute(tx -> {
+            // Cập nhật trạng thái bằng CAS (Optimistic Lock)
+            int rows = taskRepository.casUpdateStatus(
+                    task.getId(),
+                    TaskStatusCatalog.OVERDUE,
+                    task.getDeadline(),
+                    task.getIsArchived(),
+                    task.getProductLink(), // không đổi — cron chỉ đánh dấu quá hạn, không đụng bài đã nộp
+                    task.getVersion()
+            );
+            if (rows == 0) {
+                // R7: ai đó vừa đổi task giữa lượt đọc và lượt ghi — bỏ qua êm, nhưng có dấu vết.
+                taskStatusRecorder.skipped(change, TaskStatusHistory.SkipReason.LOST_OPTIMISTIC_LOCK);
+                return false;
+            }
+            taskStatusRecorder.changed(change);
+            return true;
+        }));
 
-        if (updated > 0) {
+        if (updated) {
             log.info("[CRON] Task {} successfully marked as OVERDUE", task.getId());
 
             // Tạo notification báo quá hạn cho editor

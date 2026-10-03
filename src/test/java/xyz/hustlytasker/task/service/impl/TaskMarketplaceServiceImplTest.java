@@ -55,6 +55,7 @@ import static org.mockito.Mockito.*;
 class TaskMarketplaceServiceImplTest {
 
     @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
+    @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder; // Spec v2 §14: claim/return ghi lịch sử status
 
     private static final String WORKSPACE_ID = "ws-1";
     private static final String TASK_ID = "task-1";
@@ -77,7 +78,7 @@ class TaskMarketplaceServiceImplTest {
     void setUp() {
         clock = Clock.fixed(FIXED_NOW.atZone(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
         service = new TaskMarketplaceServiceImpl(taskRepository, workspaceMemberRepository, monthlyRankQuery,
-                rateLimitService, taskAccessGuard, taskAdminNotifier, clock, entitlementsService);
+                rateLimitService, taskAccessGuard, taskAdminNotifier, clock, entitlementsService, taskStatusRecorder);
 
         when(rateLimitService.isTaskClaimAllowed(anyString())).thenReturn(true);
         when(monthlyRankQuery.latestRankFor(anyString(), anyString()))
@@ -121,6 +122,16 @@ class TaskMarketplaceServiceImplTest {
 
         // A3: assignedById null ⇒ báo cho mọi ADMIN/OWNER thay vì im lặng bỏ qua (đúng lỗ hổng F04-7).
         verify(taskAdminNotifier).notifyAdmins(eq(WORKSPACE_ID), eq(NotificationType.TASK_CLAIMED), anyString(), anyString(), eq(EDITOR_ID));
+
+        // Spec v2 §14: Đang đợi giao -> Nhận task, one MARKETPLACE row by the editor who claimed it.
+        ArgumentCaptor<xyz.hustlytasker.task.util.TaskStatusChange> row =
+                ArgumentCaptor.forClass(xyz.hustlytasker.task.util.TaskStatusChange.class);
+        verify(taskStatusRecorder).changed(row.capture());
+        assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, row.getValue().from());
+        assertEquals(TaskStatusCatalog.ASSIGNED, row.getValue().to());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.MARKETPLACE, row.getValue().trigger());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType.USER, row.getValue().actorType());
+        assertEquals(EDITOR_ID, row.getValue().actorUserId());
     }
 
     @Test
@@ -286,6 +297,15 @@ class TaskMarketplaceServiceImplTest {
         assertNull(response.getAssigneeId());
         assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, response.getStatus());
         verify(taskAdminNotifier).notifyAdmins(eq(WORKSPACE_ID), eq(NotificationType.TASK_RETURNED), anyString(), anyString(), eq(EDITOR_ID));
+
+        // Spec v2 §14: Nhận task -> Đang đợi giao is a status move too — one MARKETPLACE row, the editor as actor.
+        ArgumentCaptor<xyz.hustlytasker.task.util.TaskStatusChange> row =
+                ArgumentCaptor.forClass(xyz.hustlytasker.task.util.TaskStatusChange.class);
+        verify(taskStatusRecorder).changed(row.capture());
+        assertEquals(TaskStatusCatalog.ASSIGNED, row.getValue().from());
+        assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, row.getValue().to());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.MARKETPLACE, row.getValue().trigger());
+        assertEquals(EDITOR_ID, row.getValue().actorUserId());
     }
 
     @Test

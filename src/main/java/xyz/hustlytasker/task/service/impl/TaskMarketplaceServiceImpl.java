@@ -13,6 +13,7 @@ import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskMarketplaceService;
@@ -20,6 +21,9 @@ import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskAdminNotifier;
 import xyz.hustlytasker.task.util.TaskFieldMasker;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskStatusChange;
+import xyz.hustlytasker.task.util.TaskStatusOrigin;
+import xyz.hustlytasker.task.util.TaskStatusRecorder;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -53,6 +57,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
     // thay vì Thread.sleep cho cửa sổ 10 phút (F4).
     private final Clock clock;
     private final EntitlementsService entitlementsService;
+    // Spec v2 §14: claim/return move the status (Đang đợi giao <-> Nhận task) — one history row each, same transaction.
+    private final TaskStatusRecorder taskStatusRecorder;
 
     @Override
     @Transactional(readOnly = true)
@@ -132,6 +138,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
 
         Task claimed = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        recordStatusChange(task, claimed, callerUserId);
 
         AUDIT_LOG.info("event=TASK_CLAIM userId={} taskId={} workspaceId={}",
                 callerUserId, taskId, claimed.getWorkspaceId());
@@ -189,8 +196,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         }
 
         // A4 chốt "dùng lại casAssign nguyên si" — nay SỬA: casReturn riêng. Giá trị ĐÍCH vẫn khớp
-        // từng field với C2 unassignTask đúng như A4 phân tích (assigneeId=null, status=Đang đợi giao,
-        // claimSource=ADMIN, claimedAt=null, assignedById=null); cái khác là phần WHERE. casAssign chỉ
+        // từng field với C2 unassignTask (casUnassign) đúng như A4 phân tích (assigneeId=null, status=Đang đợi giao,
+        // claimSource=ADMIN, claimedAt=null, assignedById=null, và — spec v2 R3' — deadline=null); cái khác là phần WHERE. casAssign chỉ
         // so id+version, đủ cho C2 (admin thu hồi) nhưng không đủ cho đường editor tự lái — 3 guard ở
         // trên phải có bản sao atomic trong CAS, đúng cách F3 làm cho marketplaceOpen của claim.
         // statusForAssignee(callerUserId) = "Nhận task" là trạng thái BẮT BUỘC hiện tại, statusForAssignee(null)
@@ -212,6 +219,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
 
         Task returned = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        recordStatusChange(task, returned, callerUserId);
 
         AUDIT_LOG.info("event=TASK_RETURN userId={} taskId={} workspaceId={}",
                 callerUserId, taskId, returned.getWorkspaceId());
@@ -225,5 +233,20 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
 
         // Caller vừa trả task ⇒ không còn là assignee ⇒ isOwner=false.
         return TaskFieldMasker.mask(TaskResponse.fromEntity(returned), ctx.isAdmin(), false);
+    }
+
+    /** Spec v2 §14 — cùng khuôn {@code TaskServiceImpl.recordStatusChange}; AI (MCP claim/return) tự khai qua TaskStatusOrigin. */
+    private void recordStatusChange(Task before, Task after, String callerUserId) {
+        if (java.util.Objects.equals(before.getStatus(), after.getStatus())) {
+            return;
+        }
+        taskStatusRecorder.changed(TaskStatusChange.builder()
+                .taskId(after.getId())
+                .from(before.getStatus())
+                .to(after.getStatus())
+                .trigger(TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.MARKETPLACE))
+                .actorType(TaskStatusOrigin.actorTypeOr(TaskStatusHistory.ActorType.USER))
+                .actorUserId(callerUserId)
+                .build());
     }
 }

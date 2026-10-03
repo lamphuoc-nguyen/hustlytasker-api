@@ -65,4 +65,16 @@ public class Payroll extends BaseEntity implements WorkspaceScopedEntity {
 
     @Column(name = "\"profileId\"", columnDefinition = "text")
     private String profileId;
+
+    // V65 — what was actually paid. baseSalary/bonus/totalAmount stay in dong (payroll's internal figure); these record
+    // the member's payout currency, the amount in it, and the VND per unit of it when the payment was recorded.
+    @Builder.Default
+    @Column(name = "\"payoutCurrency\"", nullable = false, columnDefinition = "text")
+    private String payoutCurrency = "VND";
+
+    @Column(name = "\"payoutAmount\"", precision = 65, scale = 30)
+    private BigDecimal payoutAmount;
+
+    @Column(name = "\"payoutRate\"", precision = 65, scale = 30)
+    private BigDecimal payoutRate;
 }

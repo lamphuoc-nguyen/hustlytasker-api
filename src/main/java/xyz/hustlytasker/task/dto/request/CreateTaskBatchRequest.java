@@ -64,5 +64,15 @@ public class CreateTaskBatchRequest {
         private BigDecimal wageVND;
 
         private BigDecimal exchangeRate;
+
+        // The bulk form's shared note and links, copied onto every row — same caps as CreateTaskRequest. The packed
+        // resource links (raw, B-roll, submission, references) go through the bulk links route, which owns that format.
+        @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
+        private String notesVi;
+
+        @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
+        private String notesEn;
+
+        private String collectFilesLink;
     }
 }

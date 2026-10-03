@@ -547,7 +547,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
 
     /**
      * Thứ tự: comment sống → thành viên workspace của version (cùng một mã cho "không có" và "không phải của bạn") →
-     * workspace ACTIVE + khoá ghi theo gói. Vai trò trả về cho luật admin của D4.
+     * editor thấy được file (cùng mã đó) → workspace ACTIVE + khoá ghi theo gói. Vai trò trả về cho luật admin của D4.
      */
     private CommentContext loadCommentForWrite(String userId, String commentId) {
         ReviewComment comment = commentRepository.findByIdAndDeletedAtIsNull(commentId)
@@ -557,6 +557,9 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         WorkspaceMember member = workspaceMemberRepository
                 .findByUserIdAndWorkspaceId(userId, version.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
+        // Editor scope: cùng kiểm tra của loadVersionForCaller (đường đọc) — file không thuộc task/thư mục của editor thì
+        // comment trên nó cũng như không có, kể cả comment do chính họ viết lúc còn được giao task.
+        accessGuard.requireVersionAccess(userId, version);
         Workspace workspace = accessGuard.requireActiveWorkspace(version.getWorkspaceId());
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         return new CommentContext(comment, version, member.getRole());
@@ -565,7 +568,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     private ReviewVersion loadVersionForCaller(String userId, String versionId) {
         ReviewVersion version = versionRepository.findByIdAndDeletedAtIsNull(versionId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
-        accessGuard.requireVersionAccess(userId, version.getWorkspaceId());
+        accessGuard.requireVersionAccess(userId, version);
         return version;
     }
 

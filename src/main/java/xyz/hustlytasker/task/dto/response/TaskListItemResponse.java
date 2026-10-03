@@ -5,6 +5,7 @@ import lombok.Data;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.util.TaskResourceFormat;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -18,6 +19,10 @@ public class TaskListItemResponse {
     private String id;
     private String title;
     private String status;
+    /** Spec v2 §4 status group, same as {@link TaskResponse#getStatusGroup()}. */
+    private String statusGroup;
+    /** Spec v2 §4/Q4 — counts toward pending pay; same as {@link TaskResponse#getPendingPay()}. */
+    private Boolean pendingPay;
     private String type;
     private TaskKind kind;
     private LocalDateTime deadline;
@@ -52,6 +57,8 @@ public class TaskListItemResponse {
                 .id(task.getId())
                 .title(task.getTitle())
                 .status(task.getStatus())
+                .statusGroup(TaskResponse.statusGroupOf(task.getStatus()))
+                .pendingPay(TaskStatusCatalog.pendingPay(task.getStatus()))
                 .type(task.getType())
                 .kind(task.getKind())
                 .deadline(task.getDeadline())

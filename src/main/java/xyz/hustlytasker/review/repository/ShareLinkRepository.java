@@ -58,6 +58,29 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
                                         @Param("now") LocalDateTime now);
 
     /**
+     * Spec v2 V7 (§7.5, §9.1 step 4, AC13): a new cut while the task is with the client revokes the task's client link
+     * itself — the task's live shares ({@code taskId}, i.e. its CLIENT_BOARD, which may hold OTHER outputs that the new
+     * cut does not touch) — as well as every live link holding this cut. Same bookkeeping as
+     * {@link #revokeLiveSharesContainingAsset}.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ShareLink s
+               SET s.revokedAt = :now,
+                   s.updatedAt = :now,
+                   s.rowVersion = s.rowVersion + 1
+             WHERE s.workspaceId = :workspaceId
+               AND s.revokedAt IS NULL
+               AND (s.taskId = :taskId
+                    OR EXISTS (SELECT i.id FROM ShareLinkItem i WHERE i.shareLinkId = s.id AND i.assetId = :assetId))
+            """)
+    int revokeLiveSharesOfTaskOrContainingAsset(@Param("workspaceId") String workspaceId,
+                                                @Param("taskId") String taskId,
+                                                @Param("assetId") String assetId,
+                                                @Param("now") LocalDateTime now);
+
+    /**
      * F08 B2 — đếm một lượt khách xem (#16). <b>Bulk update, KHÔNG phải dirty-checking</b>, vì hai lý
      * do độc lập nhau — cả hai đều là phát hiện của vòng review 5 (HISTORY_CODE_REVIEWS §8, F08-2/F08-3):
      *

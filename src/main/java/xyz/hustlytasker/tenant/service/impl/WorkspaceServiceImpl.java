@@ -71,6 +71,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final java.time.Clock clock;
     /** OC E1c (N19) — xoá + audit của MỘT workspace trong một transaction REQUIRES_NEW; xem javadoc lớp đó. */
     private final WorkspaceHardDeleteWorker hardDeleteWorker;
+    /** Spec 7.1 — rollover chép cài đặt agency của tháng trước sang workspace tháng mới. */
+    private final xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository workspaceSettingsRepository;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -295,6 +297,13 @@ public class WorkspaceServiceImpl implements WorkspaceService {
                     .role(callerRole)
                     .build());
         }
+
+        // Spec 7.1 / AC50: the next month keeps every agency setting (automation switches, team permissions, download
+        // policy). No source row = the source ran on the defaults, which the new workspace gets by having none either.
+        // Before the event, so the task copy below already runs under the new month's settings.
+        String newWorkspaceId = newWorkspace.getId();
+        workspaceSettingsRepository.findById(source.getId()).ifPresent(settings ->
+                workspaceSettingsRepository.save(settings.copyFor(newWorkspaceId, userId, LocalDateTime.now(clock))));
 
         // E5: copy Task chưa hoàn tất phụ thuộc F04 (Task lifecycle) bằng cách publish WorkspaceRolledOverEvent
         xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent event = new xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent(source.getId(), newWorkspace.getId(), userId);

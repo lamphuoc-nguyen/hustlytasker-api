@@ -29,63 +29,76 @@ public interface TaskSyncService {
     TaskStatusFlipResponse confirmTaskComplete(String callerUserId, String taskId);
 
     /**
-     * F08 C6 (msg#50-51) — khách bấm "Request changes" trên bản HEAD.
+     * F08 C6 (msg#50-51) / spec v2 V5 (§9.3) — khách bấm "Request changes" trên bản HEAD: A5 → A6 (C2), trạng thái mở
+     * khác → Revision (AC12), A6/A7 đứng yên (AC11), task đã đóng không đổi (R1, AC17), C2 tắt chỉ ghi dấu
+     * {@code clientReview}. Hạn chót luôn giữ (R3'). Mọi nhánh ghi một dòng lịch sử mang danh tính khách (§14).
      *
      * <p><b>KHÔNG ném exception, KHÔNG trả lỗi.</b> Trả {@code true} nếu có thay đổi thật, {@code false}
-     * nếu không có gì để làm (task đã kết thúc vòng đời, đã lưu trữ, đang ở trạng thái không phải của
-     * khách, hoặc thua CAS). Lý do: quyết định của khách ĐÃ được ghi vào {@code ReviewVersion} trước
-     * khi tới đây và khách đã đáng được 200 (msg#59) — làm hỏng request của khách vì Task không đồng
-     * bộ được là đổi một lỗi nhìn thấy được lấy một lỗi không sửa được. Cái thua ở đây do listener
-     * backup của C10 nhặt lại (A14).
+     * nếu không có gì để làm (task đã kết thúc vòng đời, đã lưu trữ, đang ở trạng thái không lật, hoặc thua CAS). Lý
+     * do: quyết định của khách ĐÃ được ghi vào {@code ReviewVersion} trước khi tới đây và khách đã đáng được 200 (msg#59)
+     * — làm hỏng request của khách vì Task không đồng bộ được là đổi một lỗi nhìn thấy được lấy một lỗi không sửa được.
+     * Cái thua ở đây do listener backup của C10 nhặt lại (A14).
      *
+     * @param assetId   the cut the client decided on — §14 "Video, bản liên quan" on the history row (null if unknown)
+     * @param versionId the version they decided on (the head at the time); its number is looked up for the row
+     * @param eventKey  the decision's identity (R8) — the backup listener replays with the same key, so a skip row is
+     *                  written once; null = no de-duplication
      * @return có thay đổi Task hay không — {@code false} cũng là câu trả lời hợp lệ và listener backup
      *         dựa vào tính idempotent đó.
      */
-    boolean syncTaskOnGuestChangesRequested(String taskId, String guestSessionId);
+    boolean syncTaskOnGuestChangesRequested(String taskId, String guestSessionId, String assetId, String versionId,
+                                            String eventKey);
 
     /**
-     * F08 C7 (msg#54) — khách bấm "Approve" trên bản HEAD: chỉ đóng dấu {@code clientReview=APPROVED},
-     * KHÔNG đụng {@code Task.status}.
+     * F08 C7 (msg#54) / spec v2 V8 (§9.5) — khách bấm "Approve" trên bản HEAD: chỉ đóng dấu {@code clientReview=APPROVED}
+     * (kể cả khi task chưa từng qua "gửi khách"), KHÔNG đụng {@code Task.status}.
      *
-     * <p>Sequence chỉ ghi {@code task.updateMany clientReview=APPROVED} cho nhánh này; không có
-     * {@code delegateFlip} nào như nhánh request_changes có ở msg#51, và cả hai state diagram đều
-     * không vẽ cạnh nào từ khách-duyệt sang {@code Hoàn tất}. "Hoàn tất" là quyết định của người quản
-     * lý, không phải hệ quả tự động của một cú bấm từ khách — đừng thêm.
+     * <p>"Hoàn tất" là chốt lương editor, quyết định của admin (V9, §16) — không phải hệ quả tự động của một cú bấm từ
+     * khách. Đừng thêm.
      *
      * <p>Cùng hợp đồng không-ném-lỗi như {@link #syncTaskOnGuestChangesRequested}.
+     *
+     * <p>Spec v2 §14 (W1-A 2e): the approval is on the task's history like the portal's — one SKIPPED row (the task stays
+     * where it is), trigger {@code CLIENT_APPROVE}, the client by the name and email they typed, the cut and version,
+     * keyed by {@code eventKey} so the backup listener's replay adds nothing.
      */
-    boolean settleTaskOnGuestApproved(String taskId, String guestSessionId);
+    boolean settleTaskOnGuestApproved(String taskId, String guestSessionId, String assetId, String versionId,
+                                      String eventKey);
 
-    // ================================================================================ RV Giai đoạn B
-
-    /** Kết quả một cú lật do sự kiện: {@code applied=false} là câu trả lời hợp lệ, không phải lỗi. */
-    record EventFlip(boolean applied, String fromStatus, String toStatus) {
-    }
+    // ================================================================================ Spec v2 §9.1 — a cut is ready
 
     /**
-     * A version (video, image or PDF) just became READY. Gọi từ listener bền, sau khi READY đã commit.
-     *
-     * <p><b>VX-E08 (2026-09-21, user's decision — replaces RV-1's automatic move to A2):</b> a finished upload is a
-     * file state, not a work state. The task stays where it is (In progress stays In progress) until the editor looks
-     * at the version and presses Submit for review. What still happens here: {@link #revokeClientExposureOnNewVersion}
-     * (a client must never keep a live link to a cut nobody re-approved — that pulls A5/A6/A7 back to A2 and tells the
-     * manager), and the workspace's own "submit revised versions automatically" rule (VX-E06), which an admin chose.
+     * A version (video, image or PDF) became the asset's head: READY (Mux webhook or janitor), an image's complete, a
+     * restore or a stack. Gọi từ listener bền, sau khi READY đã commit. Spec v2 §9.1, replacing VX-E08's "no automatic
+     * move" (decision 2026-10-03):
+     * <ol>
+     *   <li>V7, always on: the client loses a link that would now show this unapproved cut; a task in the client group
+     *       goes back to A2 (A6 → A7 instead when T3 may act for the uploader). Managers are told, always.</li>
+     *   <li>C1: Đang thực hiện / Revision / A4 / A5 → A2 (V1); Nhận task → Quá hạn (E1); Quá hạn stays (E1b) —
+     *       managers told; A3/A6 wait for "Confirm fix done" or T3; closed tasks never move (R1).</li>
+     * </ol>
+     * Never throws for a rule that does not apply; each change and each skip is one history row (§14). A replay of the
+     * same READY changes and announces nothing (R8, AC2).
      */
     void syncTaskOnVersionReady(String workspaceId, String assetId, String versionId, String uploaderId);
 
     /**
-     * Lật task sang {@code targetStatus} vì một SỰ KIỆN (không có người bấm): bỏ qua task terminal/lưu trữ,
-     * đã ở đích thì no-op, chặn bằng {@code TaskStatusCatalog.REVIEW_EVENT_PREDECESSORS}. Không ném.
+     * {@link #syncTaskOnVersionReady(String, String, String, String)} as the READY listener calls it.
+     *
+     * @param newCut              true when the cut finished processing (the uploader's submission); false when an admin's
+     *                            restore or stack moved the head — then only V7 runs, the C1/T3 part is recorded as a skip
+     *                            (§9.2 ties E1 to the editor's own submission)
+     * @param linksRevokedEarlier links V7 already revoked in the transaction that moved the head (ClientLinkRevoker)
      */
-    EventFlip syncTaskFromReviewEvent(String taskId, String workspaceId, String targetStatus);
+    void syncTaskOnVersionReady(String workspaceId, String assetId, String versionId, String uploaderId, boolean newCut,
+                                int linksRevokedEarlier);
 
     /**
-     * Head mới trong khi khách đang cầm link sống ({@code clientReview ∈ {AWAITING, CHANGES}}): thu hồi mọi
-     * link còn sống chứa asset, xoá {@code clientReview}, kéo task A5/A6/A7 về A2.
-     *
-     * @return status trước khi bị kéo về A2, hoặc {@code null} nếu không kéo
+     * §9.1 step 3 / AC18 — the version (or its asset) was binned while it processed and has now become READY: only its
+     * technical metadata was stored. Nothing happens to the task, nobody is told, no link is revoked; this writes the
+     * one history row that says why (skip reason VERSION_TRASHED). Joins the caller's (READY) transaction, never throws.
      */
-    String revokeClientExposureOnNewVersion(String taskId, String assetId, String workspaceId);
+    void recordReadyOnTrashedVersion(String workspaceId, String assetId, String versionId, String uploaderId);
 
     /** VX-E06 — what happened to a parent deliverable after one of its outputs was approved. */
     enum ParentAdvance {

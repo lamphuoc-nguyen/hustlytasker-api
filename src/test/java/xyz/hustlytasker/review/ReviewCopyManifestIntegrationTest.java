@@ -31,6 +31,9 @@ import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -103,6 +106,7 @@ class ReviewCopyManifestIntegrationTest {
     @Autowired private ReviewAssetRepository assetRepository;
     @Autowired private ReviewVersionRepository versionRepository;
     @Autowired private ReviewFolderPathResolver folderPathResolver;
+    @Autowired private TaskRepository taskRepository;
 
     // ================================================================================ H6 · copy
 
@@ -178,7 +182,7 @@ class ReviewCopyManifestIntegrationTest {
         List<ReviewFolder> children = new ArrayList<>();
         for (int i = 0; i < 500; i++) {
             children.add(ReviewFolder.builder().workspaceId(s.workspace().getId()).parentId(big.getId()).name("c" + i)
-                    .path("/Big/c" + i).depth(2).createdById(s.editor().getId()).build());
+                    .path("/Big/c" + i).depth(2).createdById(s.staff().getId()).build());
         }
         folderRepository.saveAllAndFlush(children);
         copy(s, null, item("FOLDER", big.getId())).andExpect(status().isBadRequest()).andExpect(code(1334));
@@ -213,7 +217,7 @@ class ReviewCopyManifestIntegrationTest {
         old.setDeletedAt(LocalDateTime.now());
         folderRepository.saveAndFlush(old);
 
-        JsonNode data = dataOf(manifest(s.editor(), delivery.getId(), null).andExpect(status().isOk()));
+        JsonNode data = dataOf(manifest(s.staff(), delivery.getId(), null).andExpect(status().isOk()));
 
         List<String> paths = new ArrayList<>();
         data.path("files").forEach(f -> paths.add(f.path("relPath").asString()));
@@ -227,12 +231,12 @@ class ReviewCopyManifestIntegrationTest {
         String url = URLDecoder.decode(nested.path("url").asString(), StandardCharsets.UTF_8);
         assertTrue(url.contains("ttlSeconds=900") && url.contains("filename=\"a.mp4\""), url);
 
-        JsonNode root = dataOf(manifest(s.editor(), "root", s.workspace().getId()).andExpect(status().isOk()));
+        JsonNode root = dataOf(manifest(s.staff(), "root", s.workspace().getId()).andExpect(status().isOk()));
         List<String> rootPaths = new ArrayList<>();
         root.path("files").forEach(f -> rootPaths.add(f.path("relPath").asString()));
         assertTrue(rootPaths.contains("Delivery/Day 1/a.mp4"), rootPaths.toString());
 
-        manifest(scene().editor(), delivery.getId(), null).andExpect(code(1314));
+        manifest(scene().staff(), delivery.getId(), null).andExpect(code(1314));
     }
 
     @Test
@@ -242,59 +246,108 @@ class ReviewCopyManifestIntegrationTest {
         List<ReviewAsset> assets = new ArrayList<>();
         for (int i = 0; i < 1001; i++) {
             assets.add(ReviewAsset.builder().folderId(huge.getId()).workspaceId(s.workspace().getId())
-                    .name("f" + i + ".png").mediaKind(ReviewMediaKind.IMAGE).createdById(s.editor().getId()).build());
+                    .name("f" + i + ".png").mediaKind(ReviewMediaKind.IMAGE).createdById(s.staff().getId()).build());
         }
         List<ReviewVersion> versions = new ArrayList<>();
         for (ReviewAsset saved : assetRepository.saveAllAndFlush(assets)) {
             versions.add(ReviewVersion.builder().assetId(saved.getId()).versionNumber(1).workspaceId(s.workspace().getId())
                     .fileName(saved.getName()).mediaKind(ReviewMediaKind.IMAGE).mimeType("image/png").sizeBytes(1L)
                     .pipelineStatus(ReviewPipelineStatus.READY).reviewState(ReviewState.AWAITING_REVIEW)
-                    .uploaderId(s.editor().getId()).r2Key("k/" + saved.getId()).build());
+                    .uploaderId(s.staff().getId()).r2Key("k/" + saved.getId()).build());
         }
         versionRepository.saveAllAndFlush(versions);
         jdbcTemplate.update("UPDATE \"ReviewAsset\" a SET \"currentVersionId\" = v.id FROM \"ReviewVersion\" v "
                 + "WHERE v.\"assetId\" = a.id AND a.\"folderId\" = ?", huge.getId());
 
-        manifest(s.editor(), huge.getId(), null).andExpect(status().isBadRequest()).andExpect(code(1335));
+        manifest(s.staff(), huge.getId(), null).andExpect(status().isBadRequest()).andExpect(code(1335));
 
         Scene limited = scene();
         ReviewFolder small = folder(limited, limited.root(), "Small");
         for (int i = 0; i < 12; i++) {
-            manifest(limited.editor(), small.getId(), null).andExpect(status().isOk());
+            manifest(limited.staff(), small.getId(), null).andExpect(status().isOk());
         }
-        manifest(limited.editor(), small.getId(), null).andExpect(code(ErrorCode.TOO_MANY_REQUESTS.getCode()));
+        manifest(limited.staff(), small.getId(), null).andExpect(code(ErrorCode.TOO_MANY_REQUESTS.getCode()));
+    }
+
+    // ================================================================================ editor scope
+
+    /**
+     * Editor scope: an editor downloads (manifest) only a folder that is wholly theirs — their task's folder — never the
+     * root or a library folder (both answer like a missing folder), and can't copy anything (an admin's write).
+     */
+    @Test
+    void anEditorGetsTheManifestOfTheirTaskFolderOnlyAndCannotCopy() throws Exception {
+        Scene s = scene();
+        Task task = taskRepository.save(Task.builder()
+                .title("Task_" + UUID.randomUUID()).workspaceId(s.workspace().getId()).profileId(s.workspace().getProfileId())
+                .status(TaskStatusCatalog.IN_PROGRESS).assigneeId(s.editor().getId())
+                .isArchived(false).version(0).build());
+        ReviewFolder taskFolder = folderPathResolver.ensureTaskFolder(s.root(), task.getId(), s.staff().getId());
+        ReviewAsset cut = asset(s, taskFolder, "cut.mp4", ReviewMediaKind.VIDEO);
+        headVersion(s, cut, ReviewPipelineStatus.READY);
+        ReviewFolder library = folder(s, s.root(), "Library");
+        headVersion(s, asset(s, library, "stock.mp4", ReviewMediaKind.VIDEO), ReviewPipelineStatus.READY);
+
+        JsonNode mine = dataOf(manifest(s.editor(), taskFolder.getId(), null).andExpect(status().isOk()));
+        assertEquals(1, mine.path("fileCount").asInt());
+        assertEquals(cut.getId(), mine.path("files").get(0).path("assetId").asString());
+
+        manifest(s.editor(), "root", s.workspace().getId()).andExpect(status().isNotFound()).andExpect(code(1314));
+        manifest(s.editor(), library.getId(), null).andExpect(status().isNotFound()).andExpect(code(1314));
+
+        long foldersBefore = folderRepository.count();
+        mockMvc.perform(post("/api/v1/review/items/copy")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(s.editor()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("workspaceId", s.workspace().getId(),
+                                "targetFolderId", taskFolder.getId(), "items", List.of(item("ASSET", cut.getId()))))))
+                .andExpect(status().isForbidden())
+                .andExpect(code(ErrorCode.WORKSPACE_ACCESS_DENIED.getCode()));
+        assertEquals(foldersBefore, folderRepository.count());
+        assertEquals(1, assetRepository.findAll().stream().filter(a -> taskFolder.getId().equals(a.getFolderId())).count(),
+                "nothing copied");
     }
 
     // ================================================================================ fixtures
 
-    private record Scene(Workspace workspace, User editor, ReviewFolder root) {
+    /**
+     * Editor scope: copy is an explorer write and the manifest of an arbitrary folder (or the root) is an admin's, so
+     * {@code staff} — who does the file work in these tests — is a workspace ADMIN; {@code editor} is a real MEMBER.
+     */
+    private record Scene(Workspace workspace, User staff, User editor, ReviewFolder root) {
     }
 
     private Scene scene() {
         String suffix = UUID.randomUUID().toString();
-        User editor = userRepository.save(User.builder()
+        User staff = userRepository.save(User.builder()
                 .username("h6_" + suffix).email("h6_" + suffix + "@example.com")
+                .role(UserRole.USER).sessionVersion(0).build());
+        User editor = userRepository.save(User.builder()
+                .username("h6e_" + suffix).email("h6e_" + suffix + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
         Profile profile = profileRepository.save(Profile.builder().name("Profile_" + suffix).build());
         Workspace workspace = workspaceRepository.save(Workspace.builder()
                 .name("WS_" + suffix).profileId(profile.getId())
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(staff.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
-        return new Scene(workspace, editor, folderPathResolver.ensureRootFolder(workspace.getId(), editor.getId()));
+        return new Scene(workspace, staff, editor, folderPathResolver.ensureRootFolder(workspace.getId(), staff.getId()));
     }
 
     private ReviewFolder folder(Scene s, ReviewFolder parent, String name) {
         String path = parent.getPath().endsWith("/") ? parent.getPath() + name : parent.getPath() + "/" + name;
         return folderRepository.saveAndFlush(ReviewFolder.builder()
                 .workspaceId(s.workspace().getId()).parentId(parent.getId()).name(name)
-                .path(path).depth(parent.getDepth() + 1).createdById(s.editor().getId()).build());
+                .path(path).depth(parent.getDepth() + 1).createdById(s.staff().getId()).build());
     }
 
     private ReviewAsset asset(Scene s, ReviewFolder folder, String name, ReviewMediaKind kind) {
         return assetRepository.saveAndFlush(ReviewAsset.builder()
                 .folderId(folder.getId()).workspaceId(s.workspace().getId())
-                .name(name).mediaKind(kind).createdById(s.editor().getId()).build());
+                .name(name).mediaKind(kind).createdById(s.staff().getId()).build());
     }
 
     /** Version 1 làm head của asset. READY ⇒ có bản gốc R2 (+ thumbnail/playback/muxAssetId với video). */
@@ -307,7 +360,7 @@ class ReviewCopyManifestIntegrationTest {
                 .fileName(asset.getName()).mediaKind(asset.getMediaKind())
                 .mimeType(video ? "video/mp4" : "image/png").sizeBytes(100L).pipelineStatus(status)
                 .reviewState(ready ? ReviewState.AWAITING_REVIEW : ReviewState.DRAFT)
-                .uploaderId(s.editor().getId())
+                .uploaderId(s.staff().getId())
                 .r2Key(ready ? "reviews/" + s.workspace().getId() + "/" + asset.getId() + "/" + suffix + "/f" : null)
                 .thumbnailKey(ready && video ? "thumb/" + suffix + ".jpg" : null)
                 .muxPlaybackId(ready && video ? "pb-" + suffix : null)
@@ -331,7 +384,7 @@ class ReviewCopyManifestIntegrationTest {
         body.put("items", List.of(items));
         return mockMvc.perform(post("/api/v1/review/items/copy")
                 .with(csrf())
-                .header("Authorization", bearerFor(s.editor()))
+                .header("Authorization", bearerFor(s.staff()))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(body)));
     }

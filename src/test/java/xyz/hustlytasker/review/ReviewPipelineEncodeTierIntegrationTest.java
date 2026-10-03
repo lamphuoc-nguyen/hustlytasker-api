@@ -145,8 +145,10 @@ class ReviewPipelineEncodeTierIntegrationTest {
     /** Đưa một version tới đúng cửa Mux (PROCESSING, có bytes mp4 trên R2 giả), gọi dispatch, trả về profile fake đã nhận. */
     private MuxEncodeProfile dispatch(Workspace ws) throws Exception {
         User editor = newUser("tier");
+        // Editor scope: an editor (MEMBER) can't upload at the workspace root; this upload mechanic is role-agnostic,
+        // so the uploader is a workspace ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
 
         MvcResult result = mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())

@@ -69,10 +69,26 @@ public class AuditLogServiceImpl implements AuditLogService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(String workspaceId, String profileId, String actorUserId,
                        String action, String targetType, String targetId) {
+        write(workspaceId, profileId, actorUserId, action, targetType, targetId, null, null);
+    }
 
-        String afterDataJson = null;
+    /** Same transaction rule as the six-argument form above (REQUIRES_NEW); see its javadoc. */
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void record(String workspaceId, String profileId, String actorUserId,
+                       String action, String targetType, String targetId,
+                       Map<String, Object> beforeData, Map<String, Object> afterData) {
+        write(workspaceId, profileId, actorUserId, action, targetType, targetId, beforeData, afterData);
+    }
+
+    private void write(String workspaceId, String profileId, String actorUserId,
+                       String action, String targetType, String targetId,
+                       Map<String, Object> beforeValues, Map<String, Object> afterValues) {
+
+        // The caller's change set is real data: unlike reading the markers below, serialising it is not swallowed.
+        String beforeDataJson = beforeValues == null ? null : objectMapper.writeValueAsString(beforeValues);
+        Map<String, Object> afterData = afterValues == null ? new LinkedHashMap<>() : new LinkedHashMap<>(afterValues);
         try {
-            Map<String, Object> afterData = new LinkedHashMap<>();
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
             if (auth != null && auth.getPrincipal() instanceof CustomUserDetails userDetails) {
                 String impId = userDetails.getImpersonatorId();
@@ -89,12 +105,10 @@ public class AuditLogServiceImpl implements AuditLogService {
                     afterData.put("mcpTokenId", tokenId);
                 }
             }
-            if (!afterData.isEmpty()) {
-                afterDataJson = objectMapper.writeValueAsString(afterData);
-            }
         } catch (Exception e) {
             // Ignore if security context is not available
         }
+        String afterDataJson = afterData.isEmpty() ? null : objectMapper.writeValueAsString(afterData);
 
         auditLogRepository.save(AuditLog.builder()
                 .workspaceId(workspaceId)
@@ -104,6 +118,7 @@ public class AuditLogServiceImpl implements AuditLogService {
                 .action(action)
                 .targetType(targetType)
                 .targetId(targetId)
+                .beforeData(beforeDataJson)
                 .afterData(afterDataJson)
                 .createdAt(LocalDateTime.now(clock))
                 .build());

@@ -293,6 +293,83 @@ class TaskIdorIntegrationTest {
         );
     }
 
+    /**
+     * Editor scope: inside their own workspace a MEMBER sees only the tasks assigned to them plus the marketplace pool.
+     * Another editor's task answers byte-for-byte like a task that doesn't exist — on the task and on its comments — and
+     * the task list holds only their own tasks whatever assignee filter they send.
+     */
+    @Test
+    void editorScope_anotherEditorsTaskIsIndistinguishableFromAMissingOne_andTheListHoldsOnlyTheirOwn() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("ScopeProfile_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("ScopeWS_" + UUID.randomUUID()).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        User admin = newUser("scope_admin_" + UUID.randomUUID());
+        User editor = newUser("scope_editor_" + UUID.randomUUID());
+        User colleague = newUser("scope_colleague_" + UUID.randomUUID());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(colleague.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
+        Task mine = scopedTask(ws, editor.getId(), TaskStatusCatalog.IN_PROGRESS);
+        Task theirs = scopedTask(ws, colleague.getId(), TaskStatusCatalog.IN_PROGRESS);
+        Task pooled = scopedTask(ws, null, TaskStatusCatalog.WAITING_FOR_ASSIGN);
+        String token = bearerFor(editor);
+        String random = UUID.randomUUID().toString();
+
+        verifyIdorProtection(
+                get("/api/v1/tasks/" + theirs.getId()).header("Authorization", token),
+                get("/api/v1/tasks/" + random).header("Authorization", token),
+                404, 1125);
+        verifyIdorProtection(
+                get("/api/v1/tasks/" + theirs.getId() + "/comments").header("Authorization", token),
+                get("/api/v1/tasks/" + random + "/comments").header("Authorization", token),
+                404, 1125);
+        String commentBody = objectMapper.writeValueAsString(Map.of("body", "peek", "visibility", "INTERNAL"));
+        verifyIdorProtection(
+                post("/api/v1/tasks/" + theirs.getId() + "/comments").with(csrf()).header("Authorization", token)
+                        .contentType("application/json").content(commentBody),
+                post("/api/v1/tasks/" + random + "/comments").with(csrf()).header("Authorization", token)
+                        .contentType("application/json").content(commentBody),
+                404, 1125);
+        // Their own task and the pool stay open.
+        mockMvc.perform(get("/api/v1/tasks/" + mine.getId()).header("Authorization", token)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/tasks/" + pooled.getId()).header("Authorization", token)).andExpect(status().isOk());
+
+        // The list: only their own tasks, whichever assignee they ask for.
+        String list = "/api/v1/workspaces/" + ws.getId() + "/tasks";
+        Assertions.assertEquals(java.util.Set.of(mine.getId()), listedIds(get(list).header("Authorization", token)));
+        Assertions.assertEquals(java.util.Set.of(mine.getId()),
+                listedIds(get(list).param("assigneeId", colleague.getId()).header("Authorization", token)));
+        Assertions.assertEquals(java.util.Set.of(mine.getId()), listedIds(get(list)
+                .param("assigneeIds", colleague.getId()).param("assigneeIds", "UNASSIGNED").header("Authorization", token)));
+        // An admin still sees the whole workspace.
+        Assertions.assertEquals(java.util.Set.of(mine.getId(), theirs.getId(), pooled.getId()),
+                listedIds(get(list).header("Authorization", bearerFor(admin))));
+    }
+
+    private Task scopedTask(Workspace ws, String assigneeId, String status) {
+        return taskRepository.save(Task.builder()
+                .title("Scoped " + UUID.randomUUID())
+                .workspaceId(ws.getId())
+                .profileId(ws.getProfileId())
+                .assigneeId(assigneeId)
+                .status(status)
+                .isArchived(false)
+                .isPenalized(false)
+                .version(0)
+                .build());
+    }
+
+    private java.util.Set<String> listedIds(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request)
+            throws Exception {
+        String body = mockMvc.perform(request).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        objectMapper.readTree(body).path("data").path("content").forEach(n -> ids.add(n.path("id").asString()));
+        return ids;
+    }
+
     private void verifyIdorProtection(
             org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder requestForForeign,
             org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder requestForRandom,

@@ -111,7 +111,7 @@ class ReviewShareCrudIntegrationTest {
         ReviewAsset b = asset(s, "B");
         LocalDateTime expiresAt = LocalDateTime.now().plusDays(1).withNano(0);
 
-        JsonNode created = dataOf(mockMvc.perform(staffJson(post(SHARES), s.editor(), Map.of(
+        JsonNode created = dataOf(mockMvc.perform(staffJson(post(SHARES), s.staff(), Map.of(
                         "workspaceId", s.workspace().getId(),
                         "assetIds", List.of(b.getId(), a.getId(), b.getId()),
                         "name", "  Bản gửi khách  ",
@@ -132,7 +132,7 @@ class ReviewShareCrudIntegrationTest {
         assertEquals(a.getId(), created.path("items").get(1).path("assetId").asString());
         assertEquals(1, created.path("items").get(1).path("sortIndex").asInt());
         assertEquals(expiresAt, LocalDateTime.parse(created.path("expiresAt").asString()));
-        assertEquals(s.editor().getId(), created.path("createdById").asString());
+        assertEquals(s.staff().getId(), created.path("createdById").asString());
 
         // Gate khách: mật khẩu đã trim mở được; token thu được thấy đúng 2 asset theo thứ tự đã xếp.
         gate(slug, null).andExpect(jsonPath("$.data.status").value("PASSWORD_REQUIRED"));
@@ -153,33 +153,36 @@ class ReviewShareCrudIntegrationTest {
         ReviewAsset mine = asset(s, "mine");
         ReviewAsset theirs = asset(foreign, "theirs");
 
-        create(s.editor(), s, List.of(mine.getId(), theirs.getId()), Map.of())
+        create(s.staff(), s, List.of(mine.getId(), theirs.getId()), Map.of())
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1308));
-        create(s.editor(), s, List.of(UUID.randomUUID().toString()), Map.of())
+        create(s.staff(), s, List.of(UUID.randomUUID().toString()), Map.of())
                 .andExpect(jsonPath("$.code").value(1308));
-        create(s.editor(), s, List.of(mine.getId()), Map.of("expiresAt", LocalDateTime.now().minusMinutes(1).toString()))
+        create(s.staff(), s, List.of(mine.getId()), Map.of("expiresAt", LocalDateTime.now().minusMinutes(1).toString()))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1312));
-        create(s.editor(), s, List.of(mine.getId()), Map.of("password", " abc "))
+        create(s.staff(), s, List.of(mine.getId()), Map.of("password", " abc "))
                 .andExpect(jsonPath("$.code").value(1313));
-        create(s.editor(), s, List.of(mine.getId()), Map.of("password", "x".repeat(73)))
+        create(s.staff(), s, List.of(mine.getId()), Map.of("password", "x".repeat(73)))
                 .andExpect(jsonPath("$.code").value(1313));
         List<String> tooMany = new ArrayList<>();
         for (int i = 0; i < 21; i++) {
             tooMany.add(UUID.randomUUID().toString());
         }
-        create(s.editor(), s, tooMany, Map.of()).andExpect(status().isBadRequest());
-        create(s.editor(), s, List.of(), Map.of()).andExpect(status().isBadRequest());
+        create(s.staff(), s, tooMany, Map.of()).andExpect(status().isBadRequest());
+        create(s.staff(), s, List.of(), Map.of()).andExpect(status().isBadRequest());
         // Người ngoài workspace: cùng mã IDOR-generic của mọi đường vào theo workspaceId.
-        create(foreign.editor(), s, List.of(mine.getId()), Map.of()).andExpect(jsonPath("$.code").value(1103));
+        create(foreign.staff(), s, List.of(mine.getId()), Map.of()).andExpect(jsonPath("$.code").value(1103));
+        // Editor scope: an editor (MEMBER) of this very workspace is refused the same way — share links are an admin's.
+        create(s.editor(), s, List.of(mine.getId()), Map.of())
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1103));
 
         // Asset trong thùng rác không vào link được.
         ReviewAsset trashed = asset(s, "trashed");
         trashed.setDeletedAt(LocalDateTime.now());
         assetRepository.save(trashed);
-        create(s.editor(), s, List.of(trashed.getId()), Map.of()).andExpect(jsonPath("$.code").value(1308));
+        create(s.staff(), s, List.of(trashed.getId()), Map.of()).andExpect(jsonPath("$.code").value(1308));
 
         // Hợp lệ: mật khẩu rỗng = link mở.
-        JsonNode open = dataOf(create(s.editor(), s, List.of(mine.getId()), Map.of("password", "   "))
+        JsonNode open = dataOf(create(s.staff(), s, List.of(mine.getId()), Map.of("password", "   "))
                 .andExpect(status().isCreated()).andReturn());
         assertFalse(open.path("hasPassword").asBoolean());
         gate(open.path("slug").asString(), null).andExpect(jsonPath("$.data.status").value("OK"));
@@ -192,8 +195,8 @@ class ReviewShareCrudIntegrationTest {
         Scene s = scene();
         ReviewAsset a = asset(s, "a");
         ReviewAsset b = asset(s, "b");
-        String live = idOf(create(s.editor(), s, List.of(a.getId()), Map.of("name", "live")));
-        String revoked = idOf(create(s.editor(), s, List.of(a.getId(), b.getId()), Map.of("name", "revoked")));
+        String live = idOf(create(s.staff(), s, List.of(a.getId()), Map.of("name", "live")));
+        String revoked = idOf(create(s.staff(), s, List.of(a.getId(), b.getId()), Map.of("name", "revoked")));
         String expired = idOf(create(s.admin(), s, List.of(b.getId()), Map.of("name", "expired")));
         ShareLink r = shareLinkRepository.findById(revoked).orElseThrow();
         r.setRevokedAt(LocalDateTime.now());
@@ -202,20 +205,20 @@ class ReviewShareCrudIntegrationTest {
         e.setExpiresAt(LocalDateTime.now().minusMinutes(1));
         shareLinkRepository.save(e);
 
-        assertEquals(List.of(expired, revoked, live), ids(list(s.editor(), s, "")), "mới nhất trước, mọi thành viên thấy mọi link");
-        assertEquals(List.of(live), ids(list(s.editor(), s, "&state=LIVE")));
-        assertEquals(List.of(revoked), ids(list(s.editor(), s, "&state=REVOKED")));
-        assertEquals(List.of(expired), ids(list(s.editor(), s, "&state=EXPIRED")));
-        assertEquals(List.of(revoked, live), ids(list(s.editor(), s, "&assetId=" + a.getId())));
-        assertEquals(List.of(revoked), ids(list(s.editor(), s, "&assetId=" + a.getId() + "&state=REVOKED")));
-        JsonNode firstRow = list(s.editor(), s, "").path("items").get(0);
+        assertEquals(List.of(expired, revoked, live), ids(list(s.staff(), s, "")), "mới nhất trước, mọi admin thấy mọi link");
+        assertEquals(List.of(live), ids(list(s.staff(), s, "&state=LIVE")));
+        assertEquals(List.of(revoked), ids(list(s.staff(), s, "&state=REVOKED")));
+        assertEquals(List.of(expired), ids(list(s.staff(), s, "&state=EXPIRED")));
+        assertEquals(List.of(revoked, live), ids(list(s.staff(), s, "&assetId=" + a.getId())));
+        assertEquals(List.of(revoked), ids(list(s.staff(), s, "&assetId=" + a.getId() + "&state=REVOKED")));
+        JsonNode firstRow = list(s.staff(), s, "").path("items").get(0);
         assertTrue(firstRow.path("items").isMissingNode() || firstRow.path("items").isNull(), "danh sách không mang items");
 
         // Lật trang bằng cursor: 3 link, limit=1 ⇒ 3 trang, không trùng, không sót.
         List<String> seen = new ArrayList<>();
         String cursor = null;
         for (int page = 0; page < 5 && (page == 0 || cursor != null); page++) {
-            JsonNode data = list(s.editor(), s, "&limit=1" + (cursor == null ? "" : "&cursor=" + cursor));
+            JsonNode data = list(s.staff(), s, "&limit=1" + (cursor == null ? "" : "&cursor=" + cursor));
             assertEquals(1, data.path("items").size());
             seen.add(data.path("items").get(0).path("id").asString());
             cursor = data.path("nextCursor").isNull() ? null : data.path("nextCursor").asString();
@@ -223,13 +226,16 @@ class ReviewShareCrudIntegrationTest {
         assertEquals(List.of(expired, revoked, live), seen);
         assertNull(cursor);
 
-        mockMvc.perform(staff(get(SHARES + "?workspaceId=" + s.workspace().getId() + "&cursor=kh%C3%B4ng-ph%E1%BA%A3i-cursor"), s.editor()))
+        mockMvc.perform(staff(get(SHARES + "?workspaceId=" + s.workspace().getId() + "&cursor=kh%C3%B4ng-ph%E1%BA%A3i-cursor"), s.staff()))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1311));
-        mockMvc.perform(staff(get(SHARES + "?workspaceId=" + s.workspace().getId() + "&state=BOGUS"), s.editor()))
+        mockMvc.perform(staff(get(SHARES + "?workspaceId=" + s.workspace().getId() + "&state=BOGUS"), s.staff()))
                 .andExpect(status().isBadRequest());
         Scene outsider = scene();
-        mockMvc.perform(staff(get(SHARES + "?workspaceId=" + s.workspace().getId()), outsider.editor()))
+        mockMvc.perform(staff(get(SHARES + "?workspaceId=" + s.workspace().getId()), outsider.staff()))
                 .andExpect(jsonPath("$.code").value(1103));
+        // Editor scope: the share list is an admin's — an editor of the workspace gets the same denial.
+        mockMvc.perform(staff(get(SHARES + "?workspaceId=" + s.workspace().getId()), s.editor()))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1103));
     }
 
     // ================================================================================ F3
@@ -238,7 +244,7 @@ class ReviewShareCrudIntegrationTest {
     void detailIsIdorGenericAndCarriesItems() throws Exception {
         Scene s = scene();
         ReviewAsset a = asset(s, "a");
-        String id = idOf(create(s.editor(), s, List.of(a.getId()), Map.of()));
+        String id = idOf(create(s.staff(), s, List.of(a.getId()), Map.of()));
 
         JsonNode detail = dataOf(mockMvc.perform(staff(get(SHARES + "/" + id), s.admin())).andExpect(status().isOk()).andReturn());
         assertEquals(1, detail.path("items").size());
@@ -250,6 +256,9 @@ class ReviewShareCrudIntegrationTest {
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1308));
         mockMvc.perform(staff(get(SHARES + "/" + UUID.randomUUID()), s.admin()))
                 .andExpect(jsonPath("$.code").value(1308));
+        // Editor scope: an editor of the same workspace can't open it either — same answer as a link that doesn't exist.
+        mockMvc.perform(staff(get(SHARES + "/" + id), s.editor()))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1308));
     }
 
     // ================================================================================ F4
@@ -260,10 +269,12 @@ class ReviewShareCrudIntegrationTest {
         ReviewAsset a = asset(s, "a");
         User otherMember = newUser("member");
         addMember(s.workspace(), otherMember, WorkspaceRole.MEMBER);
-        JsonNode created = dataOf(create(s.editor(), s, List.of(a.getId()), Map.of()).andReturn());
+        JsonNode created = dataOf(create(s.staff(), s, List.of(a.getId()), Map.of()).andReturn());
         String id = created.path("id").asString();
         int v0 = created.path("rowVersion").asInt();
 
+        // A MEMBER is refused: only admins write share links (spec v2 W1 fix — "the creator" no longer counts, see
+        // ReviewTaskSyncOnReadyIntegrationTest.anEditorWhoMayNotSendNeverMintsExtendsOrReopensTheClientLink).
         patchLink(otherMember, id, Map.of("name", "trộm")).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1309));
         Scene foreign = scene();
         patchLink(foreign.admin(), id, Map.of("name", "x")).andExpect(jsonPath("$.code").value(1308));
@@ -275,20 +286,20 @@ class ReviewShareCrudIntegrationTest {
         assertTrue(byAdmin.path("allowComments").asBoolean(), "trường vắng giữ nguyên");
         assertEquals(v0 + 1, byAdmin.path("rowVersion").asInt());
 
-        patchLink(s.editor(), id, Map.of("name", "cũ", "expectedRowVersion", v0))
+        patchLink(s.staff(), id, Map.of("name", "cũ", "expectedRowVersion", v0))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1310));
-        JsonNode byCreator = dataOf(patchLink(s.editor(), id, Map.of("allowComments", false)).andExpect(status().isOk()).andReturn());
+        JsonNode byCreator = dataOf(patchLink(s.staff(), id, Map.of("allowComments", false)).andExpect(status().isOk()).andReturn());
         assertFalse(byCreator.path("allowComments").asBoolean());
         assertEquals("đổi bởi admin", byCreator.path("name").asString());
         assertEquals(v0 + 2, byCreator.path("rowVersion").asInt());
-        patchLink(s.editor(), id, Map.of("expiresAt", LocalDateTime.now().minusDays(1).toString())).andExpect(jsonPath("$.code").value(1312));
+        patchLink(s.staff(), id, Map.of("expiresAt", LocalDateTime.now().minusDays(1).toString())).andExpect(jsonPath("$.code").value(1312));
     }
 
     @Test
     void changingOrClearingThePasswordKillsOldUnlockTokensAndExtendingRevivesAnExpiredLink() throws Exception {
         Scene s = scene();
         ReviewAsset a = asset(s, "a");
-        JsonNode created = dataOf(create(s.editor(), s, List.of(a.getId()), Map.of("password", "secret123")).andReturn());
+        JsonNode created = dataOf(create(s.staff(), s, List.of(a.getId()), Map.of("password", "secret123")).andReturn());
         String id = created.path("id").asString();
         String slug = created.path("slug").asString();
         String oldToken = unlock(slug, "secret123");
@@ -296,7 +307,7 @@ class ReviewShareCrudIntegrationTest {
         assertEquals(1, unlocksOf(id));
 
         // RV-9: đổi mật khẩu ⇒ token cũ chết, mật khẩu mới mở được, mật khẩu cũ không.
-        JsonNode changed = dataOf(patchLink(s.editor(), id, Map.of("password", "newpass1")).andExpect(status().isOk()).andReturn());
+        JsonNode changed = dataOf(patchLink(s.staff(), id, Map.of("password", "newpass1")).andExpect(status().isOk()).andReturn());
         assertTrue(changed.path("hasPassword").asBoolean());
         assertEquals(0, unlocksOf(id));
         gate(slug, oldToken).andExpect(jsonPath("$.data.status").value("PASSWORD_REQUIRED"));
@@ -307,23 +318,23 @@ class ReviewShareCrudIntegrationTest {
         gate(slug, newToken).andExpect(jsonPath("$.data.status").value("OK"));
 
         // Gỡ mật khẩu (password rỗng) ⇒ gate mở không cần token; token cũ cũng bị dọn.
-        JsonNode cleared = dataOf(patchLink(s.editor(), id, Map.of("password", "")).andExpect(status().isOk()).andReturn());
+        JsonNode cleared = dataOf(patchLink(s.staff(), id, Map.of("password", "")).andExpect(status().isOk()).andReturn());
         assertFalse(cleared.path("hasPassword").asBoolean());
         assertEquals(0, unlocksOf(id));
         gate(slug, null).andExpect(jsonPath("$.data.status").value("OK"));
         // Gỡ lần nữa: không đổi gì về mật khẩu ⇒ vẫn 200, không hạn chế.
-        patchLink(s.editor(), id, Map.of("password", "  ")).andExpect(status().isOk());
+        patchLink(s.staff(), id, Map.of("password", "  ")).andExpect(status().isOk());
 
         // Link hết hạn được gia hạn thì sống lại — không có trạng thái "đã hết hạn" nào lưu riêng.
         ShareLink expired = shareLinkRepository.findById(id).orElseThrow();
         expired.setExpiresAt(LocalDateTime.now().minusMinutes(1));
         shareLinkRepository.save(expired);
         gate(slug, null).andExpect(jsonPath("$.data.status").value("EXPIRED"));
-        JsonNode extended = dataOf(patchLink(s.editor(), id, Map.of("expiresAt", LocalDateTime.now().plusDays(2).toString()))
+        JsonNode extended = dataOf(patchLink(s.staff(), id, Map.of("expiresAt", LocalDateTime.now().plusDays(2).toString()))
                 .andExpect(status().isOk()).andReturn());
         assertFalse(extended.path("expiresAt").isNull());
         gate(slug, null).andExpect(jsonPath("$.data.status").value("OK"));
-        JsonNode noExpiry = dataOf(patchLink(s.editor(), id, Map.of("clearExpiresAt", true, "expiresAt", LocalDateTime.now().plusDays(9).toString()))
+        JsonNode noExpiry = dataOf(patchLink(s.staff(), id, Map.of("clearExpiresAt", true, "expiresAt", LocalDateTime.now().plusDays(9).toString()))
                 .andExpect(status().isOk()).andReturn());
         assertTrue(noExpiry.path("expiresAt").isNull(), "clearExpiresAt thắng khi gửi cả hai");
     }
@@ -336,14 +347,15 @@ class ReviewShareCrudIntegrationTest {
         ReviewAsset a = asset(s, "a");
         User otherMember = newUser("member");
         addMember(s.workspace(), otherMember, WorkspaceRole.MEMBER);
-        JsonNode created = dataOf(create(s.editor(), s, List.of(a.getId()), Map.of()).andReturn());
+        JsonNode created = dataOf(create(s.staff(), s, List.of(a.getId()), Map.of()).andReturn());
         String id = created.path("id").asString();
         String slug = created.path("slug").asString();
         int v0 = created.path("rowVersion").asInt();
         gate(slug, null).andExpect(jsonPath("$.data.status").value("OK"));
 
         mockMvc.perform(staffJson(post(SHARES + "/" + id + "/revoke"), otherMember, Map.of()))
-                .andExpect(jsonPath("$.code").value(1309));
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1309));
+        gate(slug, null).andExpect(jsonPath("$.data.status").value("OK"));
 
         JsonNode revoked = dataOf(mockMvc.perform(staff(post(SHARES + "/" + id + "/revoke"), s.admin()))
                 .andExpect(status().isOk()).andReturn());
@@ -351,32 +363,38 @@ class ReviewShareCrudIntegrationTest {
         assertEquals(v0 + 1, revoked.path("rowVersion").asInt());
         gate(slug, null).andExpect(jsonPath("$.data.status").value("UNAVAILABLE"));
 
-        JsonNode again = dataOf(mockMvc.perform(staffJson(post(SHARES + "/" + id + "/revoke"), s.editor(), Map.of("revoked", true)))
+        JsonNode again = dataOf(mockMvc.perform(staffJson(post(SHARES + "/" + id + "/revoke"), s.staff(), Map.of("revoked", true)))
                 .andExpect(status().isOk()).andReturn());
         assertEquals(v0 + 1, again.path("rowVersion").asInt(), "bấm lặp: không bump");
         assertEquals(revoked.path("revokedAt").asString(), again.path("revokedAt").asString());
 
-        JsonNode reopened = dataOf(mockMvc.perform(staffJson(post(SHARES + "/" + id + "/revoke"), s.editor(), Map.of("revoked", false)))
+        JsonNode reopened = dataOf(mockMvc.perform(staffJson(post(SHARES + "/" + id + "/revoke"), s.staff(), Map.of("revoked", false)))
                 .andExpect(status().isOk()).andReturn());
         assertTrue(reopened.path("revokedAt").isNull());
         assertEquals(v0 + 2, reopened.path("rowVersion").asInt());
         gate(slug, null).andExpect(jsonPath("$.data.status").value("OK"));
-        assertEquals(List.of(id), ids(list(s.editor(), s, "&state=LIVE")));
+        assertEquals(List.of(id), ids(list(s.staff(), s, "&state=LIVE")));
         assertNotEquals(v0, reopened.path("rowVersion").asInt());
     }
 
     // ================================================================================ Helpers
 
-    private record Scene(Workspace workspace, User admin, User editor) {
+    /**
+     * Editor scope: share links are admin-only for an editor, so {@code staff} — who creates the links in these tests —
+     * is a second workspace ADMIN; {@code editor} is a real MEMBER for the denials.
+     */
+    private record Scene(Workspace workspace, User admin, User staff, User editor) {
     }
 
     private Scene scene() {
         Workspace workspace = newWorkspace();
         User admin = newUser("admin");
         addMember(workspace, admin, WorkspaceRole.ADMIN);
+        User staff = newUser("staff");
+        addMember(workspace, staff, WorkspaceRole.ADMIN);
         User editor = newUser("editor");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
-        return new Scene(workspace, admin, editor);
+        return new Scene(workspace, admin, staff, editor);
     }
 
     private ReviewAsset asset(Scene s, String name) {
@@ -385,7 +403,7 @@ class ReviewShareCrudIntegrationTest {
                 .systemKey("root:" + UUID.randomUUID()).build());
         return assetRepository.save(ReviewAsset.builder()
                 .folderId(folder.getId()).workspaceId(s.workspace().getId())
-                .name(name).mediaKind(ReviewMediaKind.VIDEO).createdById(s.editor().getId()).build());
+                .name(name).mediaKind(ReviewMediaKind.VIDEO).createdById(s.staff().getId()).build());
     }
 
     private org.springframework.test.web.servlet.ResultActions create(User caller, Scene s, List<String> assetIds,

@@ -38,6 +38,10 @@
                 "client::repository",
                 "notification::entity",
                 "notification::repository",
+                // Status automation v2 §9.2 (2026-10-03): E1/E1b tell the manager "Editor X đã nộp bản vN…" — the uploader's
+                // name. Read-only; `user` depends on nothing in `review`, so no cycle.
+                "user::entity",
+                "user::repository",
                 // RV Giai đoạn C (2026-09-10): NotificationEmailGate cho thư "task hoàn tất" của confirm-complete — chép
                 // đúng nhánh Hoàn tất của TaskServiceImpl. Cùng cạnh `task` đã mở từ F12 Giai đoạn C.
                 "notification::service",

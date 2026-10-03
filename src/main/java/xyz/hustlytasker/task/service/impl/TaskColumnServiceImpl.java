@@ -20,6 +20,7 @@ import xyz.hustlytasker.task.entity.TaskColumnValue;
 import xyz.hustlytasker.task.repository.TaskColumnRepository;
 import xyz.hustlytasker.task.repository.TaskColumnValueRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.service.TaskColumnService;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -64,6 +65,7 @@ public class TaskColumnServiceImpl implements TaskColumnService {
     private final TaskRepository taskRepository;
     private final TaskColumnRepository columnRepository;
     private final TaskColumnValueRepository valueRepository;
+    private final xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -78,6 +80,14 @@ public class TaskColumnServiceImpl implements TaskColumnService {
             return new TaskColumnsResponse(List.of(), List.of());
         }
         List<TaskColumnValue> values = valueRepository.findByColumnIdIn(columns.stream().map(TaskColumn::getId).toList());
+        // Editor scope: an editor gets the cell values of their own tasks only.
+        boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .map(member -> TaskAccessGuard.isAdmin(member.getRole()))
+                .orElse(false);
+        if (!admin) {
+            java.util.Set<String> mine = new java.util.HashSet<>(taskRepository.findAssignedTaskIds(workspaceId, callerUserId));
+            values = values.stream().filter(v -> mine.contains(v.getTaskId())).toList();
+        }
         return new TaskColumnsResponse(
                 columns.stream().map(TaskColumnServiceImpl::toView).toList(),
                 values.stream()

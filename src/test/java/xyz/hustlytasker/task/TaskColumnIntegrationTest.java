@@ -192,12 +192,24 @@ class TaskColumnIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1409));
 
+        // Editor scope: an editor (MEMBER) reads the values of their own tasks only — so the brand task is theirs.
+        Task brandTask = taskRepository.findById(s.brandTask().getId()).orElseThrow();
+        brandTask.setAssigneeId(s.editor().getId());
+        taskRepository.save(brandTask);
         mockMvc.perform(get(base).header("Authorization", auth(s.editor())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.columns.length()").value(3))
                 .andExpect(jsonPath("$.data.values.length()").value(2))
                 // A number is stored as digits, whatever the cell was typed as.
                 .andExpect(jsonPath("$.data.values[?(@.columnId=='" + number + "')].value").value("1200.5"));
+        // Another editor of the workspace sees the project's columns but none of a task that isn't theirs.
+        User otherEditor = user();
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(otherEditor.getId()).workspaceId(s.workspace().getId()).role(WorkspaceRole.MEMBER).build());
+        mockMvc.perform(get(base).header("Authorization", auth(otherEditor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.columns.length()").value(3))
+                .andExpect(jsonPath("$.data.values.length()").value(0));
 
         // Blank clears it rather than storing an empty cell.
         mockMvc.perform(put(value + number).with(csrf()).header("Authorization", auth(s.admin()))

@@ -218,14 +218,15 @@ class ReviewTaskActionsIntegrationTest {
         String staffBody = "{\"workspaceId\":\"" + s.workspace().getId() + "\",\"assetIds\":[\"" + s.asset().getId() + "\"]}";
         String settings = "/api/v1/workspaces/" + s.workspace().getId() + "/settings";
 
-        // Default (admin-only sending): the assigned editor gets neither link; the admin gets both.
+        // Default (admin-only sending): the assigned editor gets neither link; the admin gets both. Editor scope: staff
+        // share links are admin-only for editors outright (WORKSPACE_ACCESS_DENIED), before any send-permission check.
         mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.editor())))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(1402));
         mockMvc.perform(post(staffLinks).with(csrf()).header("Authorization", bearerFor(s.editor()))
                         .contentType("application/json").content(staffBody))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value(1402));
+                .andExpect(jsonPath("$.code").value(1103));
         mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.admin())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.url").isNotEmpty());
@@ -236,6 +237,11 @@ class ReviewTaskActionsIntegrationTest {
                 .andExpect(status().isOk());
         mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.editor())))
                 .andExpect(status().isOk());
+        // ...but never a staff share link: that stays an admin's, whatever the send policy.
+        mockMvc.perform(post(staffLinks).with(csrf()).header("Authorization", bearerFor(s.editor()))
+                        .contentType("application/json").content(staffBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1103));
 
         // Off again, but the work has been with the client: the link is already out there, so it stays readable.
         mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/approve-send")
@@ -540,8 +546,13 @@ class ReviewTaskActionsIntegrationTest {
                 .andExpect(jsonPath("$.data.id").value(board.getId()));
     }
 
+    /**
+     * Once sent, whoever may see the cut gets the very link the client got — never a second one. Editor scope: that
+     * is the task's own editor; another editor of the workspace (no task here) can't see the file, so gets the
+     * generic REVIEW_ACCESS_DENIED and no link is minted for them.
+     */
     @Test
-    void everyMemberGetsTheSameLinkThatApproveSendSentToTheClient() throws Exception {
+    void theTasksEditorGetsTheSameLinkThatApproveSendSentToTheClientButABystanderEditorDoesNot() throws Exception {
         Scene s = scene(TaskStatusCatalog.REVIEW_A2);
         User bystander = newUser("bystander");
         addMember(s.workspace(), bystander, WorkspaceRole.MEMBER);
@@ -553,9 +564,13 @@ class ReviewTaskActionsIntegrationTest {
                 .findByTaskIdAndNameAndRevokedAtIsNull(s.task().getId(), CLIENT_BOARD).orElseThrow();
 
         mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/share")
-                        .with(csrf()).header("Authorization", bearerFor(bystander)))
+                        .with(csrf()).header("Authorization", bearerFor(s.editor())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(sent.getId()));
+        mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/share")
+                        .with(csrf()).header("Authorization", bearerFor(bystander)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1144));
         assertEquals(1, shareLinkRepository.findAll().stream()
                 .filter(l -> s.task().getId().equals(l.getTaskId()))
                 .count(), "một task, một link khách");

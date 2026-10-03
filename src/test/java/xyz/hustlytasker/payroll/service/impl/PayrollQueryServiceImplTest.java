@@ -9,10 +9,16 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.common.fx.BillingCurrency;
+import xyz.hustlytasker.common.fx.FxRateService;
+import xyz.hustlytasker.common.fx.FxRates;
 import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
+import xyz.hustlytasker.payroll.entity.MonthlyBonus;
+import xyz.hustlytasker.payroll.entity.PayoutCurrency;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
+import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
@@ -32,7 +38,9 @@ import xyz.hustlytasker.user.repository.UserRepository;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -65,6 +73,8 @@ class PayrollQueryServiceImplTest {
     @Mock private MonthlyBonusRepository monthlyBonusRepository;
     @Mock private PayrollRepository payrollRepository;
     @Mock private PayrollLockRepository payrollLockRepository;
+    @Mock private PayoutCurrencyRepository payoutCurrencyRepository; // V65
+    @Mock private FxRateService fxRateService;
 
     private PayrollQueryServiceImpl service;
     private Workspace workspace;
@@ -73,7 +83,9 @@ class PayrollQueryServiceImplTest {
     void setUp() {
         service = new PayrollQueryServiceImpl(payrollCycleResolver, profileAccessService, workspaceMemberRepository,
                 userRepository, taskRepository, errorLogRepository, monthlyRankRepository, monthlyBonusRepository,
-                payrollRepository, payrollLockRepository, entitlementsService);
+                payrollRepository, payrollLockRepository, entitlementsService, payoutCurrencyRepository, fxRateService);
+        when(fxRateService.current()).thenReturn(new FxRates(
+                Map.of(BillingCurrency.USD, new BigDecimal("25000")), Instant.parse("2026-08-30T09:00:00Z"), true));
 
         workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();
@@ -152,5 +164,67 @@ class PayrollQueryServiceImplTest {
         assertNull(response.getEditors().get(0).getBonus());
         assertNull(response.getEditors().get(0).getPaymentStatus(), "no Payroll row -> absence-is-UNPAID, per state diagram");
         assertFalse(response.getLockStatus().isLocked());
+        assertEquals("VND", response.getEditors().get(0).getPayoutCurrency(), "no PayoutCurrency row -> paid in dong");
+    }
+
+    // V65 — a member paid in dollars: tasks agreed in dollars add up as agreed ($40 + $60), the dong-priced task and
+    // the bonus are converted at today's rate (500,000 ₫ and 250,000 ₫ at 25,000 = $20 and $10).
+    @Test
+    void getPayrollData_payoutCurrency_countsAgreedAmountsAndConvertsTheRest() {
+        when(payrollCycleResolver.resolveProfileId(workspace)).thenReturn("profile-1");
+        when(workspaceMemberRepository.findByWorkspaceId(WORKSPACE_ID)).thenReturn(List.of(
+                WorkspaceMember.builder().userId("editor-1").workspaceId(WORKSPACE_ID).role(WorkspaceRole.MEMBER).build()));
+        when(userRepository.findAllById(List.of("editor-1"))).thenReturn(List.of());
+        when(payoutCurrencyRepository.findByWorkspaceId(WORKSPACE_ID)).thenReturn(List.of(
+                PayoutCurrency.builder().id("pc-1").workspaceId(WORKSPACE_ID).userId("editor-1").currency("USD").build()));
+        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection())).thenReturn(List.of());
+        when(taskRepository.sumPayByAssigneeIdAndCurrencyForStatuses(eq(WORKSPACE_ID), anyCollection())).thenReturn(List.of(
+                pay("editor-1", "USD", "2600000", "100", "0"),
+                pay("editor-1", "VND", "500000", "500000", "0")));
+        when(monthlyBonusRepository.findByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(List.of(
+                MonthlyBonus.builder().id("b-1").userId("editor-1").workspaceId(WORKSPACE_ID).month(8).year(2026)
+                        .rank(1).bonusAmount(new BigDecimal("250000")).build()));
+
+        PayrollDataResponse.EditorRow row = service.getPayrollData(CALLER_ID, WORKSPACE_ID).getEditors().get(0);
+
+        assertEquals("USD", row.getPayoutCurrency());
+        assertEquals(0, new BigDecimal("25000").compareTo(row.getPayoutRate()));
+        assertEquals(0, new BigDecimal("120.00").compareTo(row.getCompletedPayout()));
+        assertEquals(0, new BigDecimal("10.00").compareTo(row.getBonusPayout()));
+    }
+
+    // Spec v2 §4 / R10 / Q4 (W1-B, replaces F13 D2): pending pay is TaskStatusCatalog.PENDING_PAY — Quá hạn is NOT pending
+    // (it used to be), Hoàn tất is the completed figure — in dong and in the payout currency alike.
+    @Test
+    void getPayrollData_pendingPayIsThePendingPaySet_withoutOverdue_Q4() {
+        when(payrollCycleResolver.resolveProfileId(workspace)).thenReturn("profile-1");
+        when(workspaceMemberRepository.findByWorkspaceId(WORKSPACE_ID)).thenReturn(List.of());
+        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection())).thenReturn(List.of());
+        when(taskRepository.sumPayByAssigneeIdAndCurrencyForStatuses(eq(WORKSPACE_ID), anyCollection())).thenReturn(List.of());
+
+        service.getPayrollData(CALLER_ID, WORKSPACE_ID);
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<java.util.Collection<String>> dong = org.mockito.ArgumentCaptor.forClass(java.util.Collection.class);
+        verify(taskRepository, times(2)).sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), dong.capture());
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<java.util.Collection<String>> payout = org.mockito.ArgumentCaptor.forClass(java.util.Collection.class);
+        verify(taskRepository, times(2)).sumPayByAssigneeIdAndCurrencyForStatuses(eq(WORKSPACE_ID), payout.capture());
+        for (List<java.util.Collection<String>> sets : List.of(dong.getAllValues(), payout.getAllValues())) {
+            assertEquals(xyz.hustlytasker.task.util.TaskStatusCatalog.SALARY_COMPLETED, sets.get(0));
+            assertEquals(xyz.hustlytasker.task.util.TaskStatusCatalog.PENDING_PAY, sets.get(1));
+            assertFalse(sets.get(1).contains(xyz.hustlytasker.task.util.TaskStatusCatalog.OVERDUE), "Q4: Quá hạn is not pending pay");
+        }
+    }
+
+    private static TaskRepository.AssigneePayByCurrencyProjection pay(String assigneeId, String currency, String value,
+                                                                      String amount, String valueWithoutAmount) {
+        return new TaskRepository.AssigneePayByCurrencyProjection() {
+            public String getAssigneeId() { return assigneeId; }
+            public String getEditorCurrency() { return currency; }
+            public BigDecimal getTotalValue() { return new BigDecimal(value); }
+            public BigDecimal getTotalAmount() { return new BigDecimal(amount); }
+            public BigDecimal getValueWithoutAmount() { return new BigDecimal(valueWithoutAmount); }
+        };
     }
 }

@@ -19,12 +19,14 @@ import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.dto.response.TaskBulkResultResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskBulkService;
 import xyz.hustlytasker.task.service.TaskService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskResourceFormat;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskStatusOrigin;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
@@ -74,24 +76,29 @@ public class TaskBulkServiceImpl implements TaskBulkService {
         if (!TaskStatusCatalog.isValidStatus(request.getStatus())) {
             throw new AppException(ErrorCode.TASK_INVALID_STATUS);
         }
-        return run("STATUS", callerUserId, workspaceId, request.getItems(), item ->
-                taskService.updateTaskStatus(callerUserId, item.getTaskId(), UpdateTaskStatusRequest.builder()
-                        .status(request.getStatus())
-                        .notes(request.getNotes())
-                        .version(item.getVersion())
-                        .build()));
+        // Spec v2 §14: each row's history is written by the single-task path; this only tells it the move was a bulk one.
+        return TaskStatusOrigin.call(TaskStatusHistory.Trigger.BULK, TaskStatusHistory.ActorType.USER, () ->
+                run("STATUS", callerUserId, workspaceId, request.getItems(), item ->
+                        taskService.updateTaskStatus(callerUserId, item.getTaskId(), UpdateTaskStatusRequest.builder()
+                                .status(request.getStatus())
+                                .notes(request.getNotes())
+                                .version(item.getVersion())
+                                .build())));
     }
 
     @Override
     public TaskBulkResultResponse assign(String callerUserId, String workspaceId, BulkTaskAssignRequest request) {
         preflight(callerUserId, workspaceId, request.getItems());
         String assigneeId = request.getAssigneeId();
-        return run("ASSIGN", callerUserId, workspaceId, request.getItems(), item -> assigneeId != null
-                ? taskService.assignTask(callerUserId, item.getTaskId(), AssignTaskRequest.builder()
-                        .assigneeId(assigneeId)
-                        .version(item.getVersion())
-                        .build())
-                : taskService.unassignTask(callerUserId, item.getTaskId(), item.getVersion()));
+        // Assigning moves the status too (R4) — recorded by the single-task path as a bulk move. Unassigning (assigneeId
+        // omitted) returns each task to the queue through unassignTask, which also clears its deadline (R3').
+        return TaskStatusOrigin.call(TaskStatusHistory.Trigger.BULK, TaskStatusHistory.ActorType.USER, () ->
+                run("ASSIGN", callerUserId, workspaceId, request.getItems(), item -> assigneeId != null
+                        ? taskService.assignTask(callerUserId, item.getTaskId(), AssignTaskRequest.builder()
+                                .assigneeId(assigneeId)
+                                .version(item.getVersion())
+                                .build())
+                        : taskService.unassignTask(callerUserId, item.getTaskId(), item.getVersion())));
     }
 
     @Override

@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -29,6 +30,10 @@ public class PayrollDataResponse {
     private PayrollLockStatusResponse lockStatus;
     private List<EditorRow> editors;
 
+    // V65 — the rate table every payout figure below was converted with; live is false on the fallback table.
+    private Instant ratesAsOf;
+    private Boolean ratesLive;
+
     @Getter
     @Setter
     @NoArgsConstructor
@@ -41,7 +46,7 @@ public class PayrollDataResponse {
 
         // msg#16 — SUM(value) các task SALARY_COMPLETED của editor này trong cycle.
         private BigDecimal completedRevenue;
-        // msg#17 — SUM(value) các task SALARY_PENDING (D2's mười status).
+        // msg#17 — SUM(value) các task TaskStatusCatalog.PENDING_PAY (spec v2 §4 cột "Lương chờ": Quá hạn KHÔNG tính, Q4).
         private BigDecimal pendingRevenue;
 
         // msg#18 — tổng calculatedScore (ErrorLog) của editor này trong cycle.
@@ -61,5 +66,20 @@ public class PayrollDataResponse {
         private BigDecimal paidTotalAmount;
         private String paymentStatus;
         private LocalDateTime paidAt;
+
+        // V65 — the same figures in this member's payout currency (dong unless they chose another). Tasks agreed in
+        // that currency count as agreed; the rest, and the bonus, are converted at payoutRate (VND per unit).
+        private String payoutCurrency;
+        private BigDecimal payoutRate;
+        private BigDecimal completedPayout;
+        private BigDecimal pendingPayout;
+        // null together with bonus.
+        private BigDecimal bonusPayout;
+
+        // What the recorded payment was paid in — null together with paidTotalAmount. May differ from payoutCurrency
+        // when the member changed currency after being paid.
+        private String paidPayoutCurrency;
+        private BigDecimal paidPayoutAmount;
+        private BigDecimal paidPayoutRate;
     }
 }

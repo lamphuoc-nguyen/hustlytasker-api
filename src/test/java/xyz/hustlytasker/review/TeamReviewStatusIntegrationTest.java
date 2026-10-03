@@ -190,8 +190,10 @@ class TeamReviewStatusIntegrationTest {
         Workspace workspace = newWorkspace();
         User editor = newUser("editor");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
+        // Editor scope: the file belongs to the editor's own task, so the 409 below is the readiness check, not access.
+        Task task = newTask(workspace, editor, TaskStatusCatalog.REVIEW_A2);
         ReviewFolder folder = newFolder(workspace, null);
-        ReviewAsset asset = newAsset(workspace, folder, null, editor);
+        ReviewAsset asset = newAsset(workspace, folder, task.getId(), editor);
         ReviewVersion version = versionRepository.save(ReviewVersion.builder()
                 .assetId(asset.getId()).versionNumber(1).workspaceId(workspace.getId())
                 .fileName("v1.mp4").mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4")
@@ -212,9 +214,26 @@ class TeamReviewStatusIntegrationTest {
         Workspace workspace = newWorkspace();
         User editor = newUser("editor");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
+        // Editor scope: an editor comments on the files of their own task.
+        Task task = newTask(workspace, editor, TaskStatusCatalog.REVIEW_A2);
         ReviewFolder folder = newFolder(workspace, null);
-        ReviewAsset asset = newAsset(workspace, folder, null, editor);
+        ReviewAsset asset = newAsset(workspace, folder, task.getId(), editor);
         ReviewVersion version = newReadyVersion(workspace, asset, editor);
+
+        // Another editor of the same workspace, with no task on this file, can neither comment nor read the thread.
+        User otherEditor = newUser("other");
+        addMember(workspace, otherEditor, WorkspaceRole.MEMBER);
+        mockMvc.perform(post("/api/v1/review/versions/" + version.getId() + "/comments")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(otherEditor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("body", "không phải task của tôi"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1144));
+        mockMvc.perform(get("/api/v1/review/versions/" + version.getId() + "/comments")
+                        .header("Authorization", bearerFor(otherEditor)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1144));
 
         mockMvc.perform(post("/api/v1/review/versions/" + version.getId() + "/comments")
                         .with(csrf())

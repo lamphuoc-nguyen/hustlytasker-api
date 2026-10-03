@@ -115,6 +115,8 @@ public class ClientServiceImpl implements ClientService {
     private final Clock clock;
     private final EntitlementsService entitlementsService;
     private final ProfileAccessService profileAccessService;
+    // Editors (workspace MEMBER) read the tree too, limited to the projects they have tasks in.
+    private final EditorClientScope editorClientScope;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
@@ -128,10 +130,17 @@ public class ClientServiceImpl implements ClientService {
         // WORKSPACE_NOT_ACTIVE (workspace tồn tại và đã vào thùng rác) cho BẤT KỲ ai đoán đúng một
         // workspaceId, kể cả người chưa từng là thành viên — một oracle IDOR y hệt thứ WORKSPACE_ACCESS_DENIED
         // được gộp chung mã để chặn ở mọi Fxx khác.
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        //
+        // Editor scope (2026-10): MEMBER+ reads, and a MEMBER gets only the brands and projects their assigned tasks
+        // live in — the same tree, smaller. Still verifyAccess before the Workspace row (inside requireMember).
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        java.util.Optional<Set<Integer>> scope =
+                editorClientScope.visibleClientIds(callerUserId, workspaceId, role, profileId);
+        java.util.function.Predicate<Client> inScope = c -> scope.map(ids -> ids.contains(c.getId())).orElse(true);
 
-        List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS);
+        List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS)
+                .stream().filter(inScope).toList();
 
         // Two queries, not 1 + one-per-root. The per-root read is still there for the single-client paths
         // below (a rename answers about one brand), but a whole list asking N times over is the N+1 the
@@ -139,6 +148,7 @@ public class ClientServiceImpl implements ClientService {
         Map<Integer, List<ClientResponse>> childrenByParent = clientRepository
                 .findByProfileIdAndParentIdIsNotNullAndStatus(profileId, ACTIVE_STATUS)
                 .stream()
+                .filter(inScope)
                 .sorted(ROOT_ORDER)
                 .collect(Collectors.groupingBy(
                         Client::getParentId,
@@ -279,9 +289,18 @@ public class ClientServiceImpl implements ClientService {
     @Transactional(readOnly = true)
     public java.util.List<xyz.hustlytasker.crm.dto.response.BrandFolderResponse> getBrandFolders(
             String callerUserId, String workspaceId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Editor scope: a MEMBER sees only the folders that hold one of the brands in their tree.
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        java.util.Optional<Set<Integer>> scope =
+                editorClientScope.visibleClientIds(callerUserId, workspaceId, role, profileId);
+        Set<String> scopedFolderIds = scope.map(ids -> clientRepository.findAllById(ids).stream()
+                        .map(Client::getBrandFolderId)
+                        .filter(java.util.Objects::nonNull)
+                        .collect(Collectors.toSet()))
+                .orElse(null);
         return brandFolderRepository.findByProfileIdOrderByPositionAscCreatedAtAsc(profileId).stream()
+                .filter(folder -> scopedFolderIds == null || scopedFolderIds.contains(folder.getId()))
                 .map(xyz.hustlytasker.crm.dto.response.BrandFolderResponse::fromEntity)
                 .toList();
     }
@@ -963,9 +982,11 @@ public class ClientServiceImpl implements ClientService {
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
     public ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId) {
-        // Same order as getClients: verifyAccess before any read of the Workspace row.
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Same order as getClients: verifyAccess before any read of the Workspace row. Editors read the brief of a
+        // project in their scope (read-only — setBrief stays ADMIN).
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
         Client client = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
         return toBriefResponse(client);
