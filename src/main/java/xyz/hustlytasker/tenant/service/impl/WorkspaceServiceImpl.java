@@ -11,9 +11,10 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.tenant.audit.TenantAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
+import xyz.hustlytasker.tenant.dto.response.MyWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
@@ -61,8 +62,15 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final RateLimitService rateLimitService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     /** F16 D7 - cong ghi AuditLog. Port, khong phai portal::audit truc tiep: xem javadoc TenantAuditPort. */
-    private final TenantAuditPort tenantAuditPort;
+    private final AuditPort tenantAuditPort;
     private final ProfileQuotaPort profileQuotaPort;
+    /**
+     * OC D6 (OPEN_ITEMS N11, F05 A9): mọi QUYẾT ĐỊNH theo thời gian đọc bean {@code Clock} (cửa sổ khôi phục, mốc quét xoá cứng,
+     * gốc của {@code hardDeleteAfter}) — {@code LocalDateTime.now()} trần không tiêm được nên biên ±1 giây không test được.
+     */
+    private final java.time.Clock clock;
+    /** OC E1c (N19) — xoá + audit của MỘT workspace trong một transaction REQUIRES_NEW; xem javadoc lớp đó. */
+    private final WorkspaceHardDeleteWorker hardDeleteWorker;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -113,6 +121,24 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<MyWorkspaceResponse> listMyWorkspaces(String userId, String profileId) {
+        // BG7 D1: quyền profile + profile ACTIVE + không LOCKED, một chỗ (đọc nhân viên, không nằm trong allowlist LOCKED).
+        profileAccessService.verifyAccess(userId, profileId, ProfileRole.USER);
+
+        java.util.Map<String, WorkspaceRole> roleByWorkspace = new java.util.HashMap<>();
+        workspaceMemberRepository.findByUserIdInProfileWithWorkspaceStatus(userId, profileId, WorkspaceStatus.ACTIVE)
+                .forEach(member -> roleByWorkspace.put(member.getWorkspaceId(), member.getRole()));
+        if (roleByWorkspace.isEmpty()) {
+            return List.of();
+        }
+        return workspaceRepository.findAllById(roleByWorkspace.keySet()).stream()
+                .sorted(Comparator.comparing(Workspace::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
+                .map(workspace -> MyWorkspaceResponse.of(workspace, roleByWorkspace.get(workspace.getId())))
+                .toList();
+    }
+
+    @Override
     @Transactional
     public void deleteWorkspace(String userId, String workspaceId) {
         // D3: chỉ OWNER được soft-delete. Workspace không tồn tại cũng rơi vào cùng lỗi generic
@@ -139,7 +165,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
 
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         workspace.setStatus(WorkspaceStatus.SOFT_DELETED);
         workspace.setDeletedAt(now);
         workspace.setHardDeleteAfter(now.plusDays(RESTORE_WINDOW_DAYS));
@@ -161,7 +187,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         if (workspace.getStatus() != WorkspaceStatus.SOFT_DELETED) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_SOFT_DELETED);
         }
-        if (workspace.getHardDeleteAfter() != null && workspace.getHardDeleteAfter().isBefore(LocalDateTime.now())) {
+        if (workspace.getHardDeleteAfter() != null && workspace.getHardDeleteAfter().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.WORKSPACE_RESTORE_WINDOW_EXPIRED);
         }
         // AF A2.3 (OPEN_ITEMS N44 (3)): khôi phục là đường GHI (đưa dữ liệu trở lại tập ACTIVE) — GRACE chỉ-đọc không được
@@ -328,9 +354,39 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         return WorkspaceResponse.fromEntity(workspace);
     }
 
+    /**
+     * Cron 03:00 ({@code WorkspaceHardDeleteScheduler}, khoá {@code ScheduledJobLock} từ OC E1b) — xoá cứng workspace đã hết cửa
+     * sổ khôi phục. Mỗi workspace: dòng SLF4J {@code AUTH_AUDIT} → event dọn dẹp (NGOÀI transaction) → {@link WorkspaceHardDeleteWorker}
+     * (xoá + audit trong một transaction REQUIRES_NEW). Một workspace hỏng (FK RESTRICT chưa dọn, audit hỏng) chỉ được log, lượt
+     * quét đi tiếp; đêm sau thử lại.
+     *
+     * <h3>F16 D7 — vết hard-delete ở CẢ HAI nơi: bảng {@code AuditLog} và logger {@code AUTH_AUDIT}</h3>
+     * Trước F16, thao tác không hoàn tác được này chỉ để lại MỘT dòng SLF4J — sống đúng bằng vòng đời của file log, không truy vấn
+     * được, không đứng chung chỗ với các call site audit của {@code payroll}/{@code finance}/{@code crm}. Edge #21 của class diagram
+     * vẽ thẳng {@code CronHardDeleteWorkspaces -> AuditLog}.
+     *
+     * <p><b>Bẫy đã tránh (G6).</b> msg#25 vẽ "audit ... RỒI workspace.delete cascade". Với schema cũ, dòng audit vừa ghi bị chính
+     * lệnh xoá kế tiếp xoá theo: {@code AuditLog_workspaceId_fkey} là {@code ON DELETE CASCADE} trong baseline.
+     * {@code V12__auditlog_workspaceid_set_null.sql} đổi sang {@code ON DELETE SET NULL}: dòng ở lại, {@code workspaceId} thành
+     * NULL, {@code action}/{@code targetType}/{@code targetId} (+ {@code profileId} từ {@code V14}) vẫn tự mô tả đủ. Từ OC E1c dòng
+     * của CHÍNH cron được ghi thẳng với {@code workspaceId = null} (lý do treo: javadoc {@link WorkspaceHardDeleteWorker}) — cùng
+     * trạng thái cuối.
+     *
+     * <p><b>Nguồn nào là CHUẨN.</b> Bảng {@code AuditLog}. Dòng {@code AUTH_AUDIT} là bản sao dự phòng có chủ đích, không phải sự
+     * kiện độc lập: nó còn mang {@code name}/{@code memberCount} — thứ biến mất cùng hàng dữ liệu và {@code AuditLog} không có cột
+     * chứa. Đếm hai dòng này là hai lần xoá là sai. Nó ghi TRƯỚC khi xoá, nên có thể có dòng {@code AUTH_AUDIT} cho một lượt xoá
+     * hỏng (FK RESTRICT / audit hỏng) — đọc kèm dòng {@code log.error} ngay sau.
+     *
+     * <h3>OC E1c (N19, 2026-09-23) — audit TRẦN, không còn best-effort</h3>
+     * Trước: audit ghi TRƯỚC lệnh xoá, bọc try/catch, ngoài mọi transaction — luật P7 F1 ({@code AuditLogService}) chỉ cho bọc vì
+     * vế (b) sai (không có transaction để rollback). Hệ quả: audit hỏng ⇒ workspace vẫn mất; xoá hỏng ⇒ bảng ghi "đã xoá cứng" một
+     * workspace còn sống. Nay xoá + audit cùng transaction trong worker ⇒ vế (b) đúng ⇒ TRẦN: không có audit thì không xoá.
+     * Catch từng workspace mở từ {@code DataIntegrityViolationException} ra {@code RuntimeException}: audit hỏng (và mọi lỗi khác
+     * của một workspace) không được giết cả lượt quét.
+     */
     @Override
     public int hardDeleteExpiredWorkspaces() {
-        List<Workspace> expired = workspaceRepository.findByStatusAndHardDeleteAfterBefore(WorkspaceStatus.SOFT_DELETED, LocalDateTime.now());
+        List<Workspace> expired = workspaceRepository.findByStatusAndHardDeleteAfterBefore(WorkspaceStatus.SOFT_DELETED, LocalDateTime.now(clock));
 
         int deletedCount = 0;
         for (Workspace workspace : expired) {
@@ -339,83 +395,26 @@ public class WorkspaceServiceImpl implements WorkspaceService {
             // F3: log đầy đủ TRƯỚC khi xoá — đây là thao tác không thể hoàn tác.
             AUDIT_LOG.info("event=WORKSPACE_HARD_DELETE workspaceId={} profileId={} name={} memberCount={}",
                     workspace.getId(), workspace.getProfileId(), workspace.getName(), memberCount);
-            // P7 D11/D13 — profileId đọc TRƯỚC khi xoá; sau khi xoá, workspace.getProfileId() vẫn còn
-            // trên object đã detach nhưng đọc ở đây là rõ ràng hơn, và V12 để workspaceId về null nên
-            // profileId là thứ DUY NHẤT còn nói được vết audit này thuộc về ai.
-            recordHardDeleteAudit(workspace.getId(), workspace.getProfileId(), memberCount);
 
             try {
-                // F2: xử lý Task mồ côi trước khi xóa Workspace (Rating dùng FK ON DELETE RESTRICT)
+                // F2: xử lý Task mồ côi trước khi xóa Workspace (Rating dùng FK ON DELETE RESTRICT). CỐ Ý ngoài transaction —
+                // listener dọn từng phần, tự commit từng lệnh (xem javadoc WorkspaceHardDeleteWorker, TaskEventListener).
                 eventPublisher.publishEvent(new xyz.hustlytasker.tenant.event.WorkspaceHardDeletedEvent(workspace.getId()));
 
-                // Mỗi delete tự commit transaction riêng (SimpleJpaRepository) — 1 workspace lỗi
-                // không kéo theo rollback các workspace khác đã xoá thành công trong cùng lượt quét.
-                workspaceRepository.delete(workspace);
-                deletedCount++;
-            } catch (DataIntegrityViolationException e) {
-                // Một số bảng con dùng FK "ON DELETE RESTRICT" (Payroll, ScheduleRule, PerformanceMetric, ...)
-                // chưa có JPA entity nhưng có thể đã có dữ liệu tham chiếu tới Workspace này — bỏ qua, không
-                // để 1 workspace lỗi chặn cả batch; cần dọn thủ công hoặc chờ module tương ứng xử lý.
-                log.error("Hard-delete failed for workspace id={} (likely FK RESTRICT dependents not yet migrated to JPA)", workspace.getId(), e);
+                // P7 D11/D13 — profileId đọc TRƯỚC khi xoá: sau khi xoá, nó là thứ DUY NHẤT còn nói được vết audit thuộc về ai.
+                if (hardDeleteWorker.deleteAndAudit(workspace.getId(), workspace.getProfileId())) {
+                    deletedCount++;
+                }
+            } catch (RuntimeException e) {
+                // Một số bảng con dùng FK "ON DELETE RESTRICT" (ScheduleRule, PerformanceMetric, ...) chưa có JPA entity nhưng có thể
+                // đã có dữ liệu tham chiếu tới Workspace này; hoặc audit hỏng (OC E1c) ⇒ worker đã rollback, workspace còn nguyên.
+                // Không để 1 workspace lỗi chặn cả batch; đêm sau thử lại, FK RESTRICT thì cần dọn thủ công.
+                log.error("Hard-delete failed for workspace id={} (memberCount={}) — FK RESTRICT chưa dọn hoặc audit hỏng; "
+                        + "đã rollback, workspace còn nguyên", workspace.getId(), memberCount, e);
             }
         }
 
         return deletedCount;
-    }
-
-    /**
-     * F16 D7 — ghi vết hard-delete vào CẢ HAI nơi: bảng {@code AuditLog} và logger {@code AUTH_AUDIT}.
-     *
-     * <h3>Vì sao phải có vế ghi BẢNG</h3>
-     * Trước lượt này, thao tác không hoàn tác được này chỉ để lại MỘT dòng SLF4J — sống đúng bằng
-     * vòng đời của file log, không truy vấn được, không đứng chung chỗ với 8 call site audit đã ship của
-     * {@code payroll}/{@code finance}/{@code crm}. Edge #21 của class diagram vẽ thẳng
-     * {@code CronHardDeleteWorkspaces -> AuditLog}.
-     *
-     * <h3>Cái bẫy mà việc này suýt rơi vào, và vì sao bây giờ mới an toàn</h3>
-     * msg#25 vẽ thứ tự "audit ... RỒI workspace.delete cascade". Làm đúng như vẽ với schema cũ thì
-     * <b>dòng audit vừa ghi bị chính câu lệnh kế tiếp xoá</b>: {@code AuditLog_workspaceId_fkey} là
-     * {@code ON DELETE CASCADE} trong baseline. Code cũ thoát bẫy này hoàn toàn do <b>tình cờ</b> — nó ghi
-     * SLF4J chứ chưa ghi bảng. {@code V12__auditlog_workspaceid_set_null.sql} (G6) đổi FK đó sang
-     * {@code ON DELETE SET NULL} và <b>phải đã chạy trước</b> dòng code này; đảo thứ tự hai việc đó là
-     * dựng lại đúng khiếm khuyết. Với G6 đã có, cron truyền được {@code workspaceId} THẬT — không cần
-     * giá trị sentinel nào — và sau khi workspace biến mất, cột đó thành NULL trong khi
-     * {@code action}/{@code targetType}/{@code targetId} vẫn tự mô tả đủ chuyện gì đã xảy ra.
-     *
-     * <h3>Nguồn nào là CHUẨN</h3>
-     * <b>Bảng {@code AuditLog} là nguồn chính thức.</b> Dòng {@code AUTH_AUDIT} ngay trên là bản sao dự
-     * phòng có chủ đích, không phải một sự kiện độc lập: nó được giữ lại (không thay thế) vì nó còn mang
-     * {@code name}/{@code memberCount} — những thứ sẽ biến mất cùng hàng dữ liệu và {@code AuditLog}
-     * không có cột để chứa. Đếm hai dòng này là hai lần xoá là sai.
-     *
-     * <p><b>Cập nhật P7 (2026-09-03):</b> câu trên trước đây kể cả {@code profileId} vào danh sách
-     * "AuditLog không có cột để chứa". Không còn đúng — {@code V14__auditlog_profileid.sql} đã thêm cột
-     * đó và lượt ghi này điền nó. Vế SLF4J vẫn giữ nguyên vai trò dự phòng vì {@code name} và
-     * {@code memberCount} thì vẫn không có chỗ chứa.
-     *
-     * <h3>Best-effort, và vì sao</h3>
-     * Một dòng audit không ghi được không được phép chặn cả lượt quét — cùng khuôn
-     * "{@code auditLog.create ... best effort}" mà msg#53 của F14 đã vẽ và {@code finance} đã dùng. Dòng
-     * SLF4J ở trên đã chạy xong trước khi tới đây, nên kể cả nhánh này hỏng vẫn còn một vết.
-     *
-     * <p><b>P7 F1 — luật nào cho phép bọc ở đây.</b> Xem javadoc {@code AuditLogService}. Vế (a) SAI:
-     * hard-delete xoá cứng {@code Workspace}, mất vết trong dữ liệu. Chỗ này được bọc vì vế (b):
-     * {@code hardDeleteExpiredWorkspaces} KHÔNG có {@code @Transactional}, nên lệnh xoá đã commit trước
-     * khi tới đây và việc ném chỉ làm chết cả vòng quét của cron chứ không rollback được gì. ⚠️ Đây là
-     * chỗ thứ ba trong ba chỗ luật không bảo vệ được — nhưng là chỗ đỡ nhất, vì dòng SLF4J
-     * {@code AUTH_AUDIT} ngay trên là vết dự phòng thật (hai chỗ {@code finance} thì không có).
-     *
-     * <p>{@code actorUserId = null}: cron không có người thực hiện. Đó chính là ý của chú thích
-     * "{@code workspaceId SYSTEM khi cron}" trên class diagram, và cột đó vốn đã nullable
-     * ({@code AuditLog_actorUserId_fkey} là {@code ON DELETE SET NULL} từ baseline).
-     */
-    private void recordHardDeleteAudit(String workspaceId, String profileId, int memberCount) {
-        try {
-            tenantAuditPort.record(workspaceId, profileId, null, "workspace.hard_deleted", "Workspace", workspaceId);
-        } catch (RuntimeException e) {
-            log.error("Hard-delete audit row failed for workspace id={} (memberCount={}) — dòng "
-                    + "AUTH_AUDIT ngay trước đó vẫn là vết dự phòng", workspaceId, memberCount, e);
-        }
     }
 
     @Override

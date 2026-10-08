@@ -36,6 +36,13 @@ import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.scheduler.ReviewTrashPurgeJanitor;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService.PurgeMode;
+import xyz.hustlytasker.billing.entity.BillingInterval;
+import xyz.hustlytasker.billing.entity.PlanCode;
+import xyz.hustlytasker.billing.entity.PlanSubscription;
+import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
+import xyz.hustlytasker.billing.entity.SubscriptionStatus;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionMemberRepository;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService.PurgeReport;
 import xyz.hustlytasker.review.service.impl.ReviewTrashPurgeWorker;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
@@ -130,6 +137,8 @@ class ReviewTrashPurgeIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private FakeMuxService fakeMuxService;
     @Autowired private FakeR2Storage fakeR2Storage;
+    @Autowired private PlanSubscriptionRepository subscriptionRepository;
+    @Autowired private PlanSubscriptionMemberRepository subscriptionMemberRepository;
     @Autowired private EntityManager em;
 
     /**
@@ -469,6 +478,63 @@ class ReviewTrashPurgeIntegrationTest {
 
     // ================================================================ hạ tầng test
 
+    // ---- BG4: cửa sổ theo gói (Plan.retentionDays 30 / 90 / 365), vào câu truy vấn chứ không vào vòng lặp ------------
+
+    @Test
+    void aScaleWorkspaceKeepsTrashInsideItsPlanWindowAndPurgesBeyondIt() {
+        Fixture insideWindow = newPurgeableVersion(NOW.minusDays(TRASH_RETENTION_DAYS + 1));
+        Fixture beyondWindow = newPurgeableVersion(NOW.minusDays(366));
+        subscribe(insideWindow, PlanCode.SCALE);
+        subscribe(beyondWindow, PlanCode.SCALE);
+
+        PurgeReport report = purgeService.purgeExpiredTrash(PurgeMode.EXECUTE);
+
+        assertTrue(versionRepository.existsById(insideWindow.versionId()), "31 ngày < 365: Scale còn giữ");
+        assertFalse(versionRepository.existsById(beyondWindow.versionId()), "366 ngày > 365: xoá");
+        assertEquals(1, report.candidatesByWindowDays().get(365), "một ứng viên ở cửa sổ 365");
+        assertEquals(0, report.candidatesByWindowDays().get(TRASH_RETENTION_DAYS), "cửa sổ mặc định không có gì");
+    }
+
+    @Test
+    void aStudioWorkspaceIsStillPurgedAfterThirtyDays() {
+        Fixture f = newPurgeableVersion(NOW.minusDays(TRASH_RETENTION_DAYS + 1));
+        subscribe(f, PlanCode.STUDIO);
+
+        purgeService.purgeExpiredTrash(PurgeMode.EXECUTE);
+
+        assertFalse(versionRepository.existsById(f.versionId()), "Studio 30 ngày = cửa sổ mặc định hôm nay");
+    }
+
+    @Test
+    void workspacesOnDifferentWindowsArePurgedCorrectlyInOneSweep() {
+        // BG-4: nếu cửa sổ chỉ được lọc trong Java sau một câu "cũ nhất trước", hàng Scale còn hạn chiếm chỗ và hàng
+        // không gói phía sau không tới lượt. Hai hàng cùng tuổi, hai cửa sổ, một lượt: mỗi hàng đúng số phận của nó.
+        Fixture scale = newPurgeableVersion(NOW.minusDays(TRASH_RETENTION_DAYS + 1));
+        subscribe(scale, PlanCode.SCALE);
+        Fixture unplanned = newPurgeableVersion(NOW.minusDays(TRASH_RETENTION_DAYS + 1));
+
+        PurgeReport report = purgeService.purgeExpiredTrash(PurgeMode.EXECUTE);
+
+        assertTrue(versionRepository.existsById(scale.versionId()));
+        assertFalse(versionRepository.existsById(unplanned.versionId()));
+        assertEquals(1, report.deleted());
+    }
+
+    @Test
+    void theDryRunReportsCandidatesPerWindow() {
+        Fixture scale = newPurgeableVersion(NOW.minusDays(366));
+        subscribe(scale, PlanCode.SCALE);
+        Fixture unplanned = newPurgeableVersion(NOW.minusDays(TRASH_RETENTION_DAYS + 1));
+
+        PurgeReport report = purgeService.purgeExpiredTrash(PurgeMode.DRY_RUN);
+
+        assertEquals(2, report.candidates());
+        assertEquals(1, report.candidatesByWindowDays().get(365));
+        assertEquals(1, report.candidatesByWindowDays().get(TRASH_RETENTION_DAYS));
+        assertTrue(versionRepository.existsById(scale.versionId()));
+        assertTrue(versionRepository.existsById(unplanned.versionId()));
+    }
+
     private Fixture newPurgeableVersion() {
         return newPurgeableVersion(LONG_AGO);
     }
@@ -565,6 +631,17 @@ class ReviewTrashPurgeIntegrationTest {
                 .deletedAt(deletedAt).build());
         em.clear();
         return copy.getId();
+    }
+
+    /** Gắn gói ACTIVE (kỳ còn hạn tại {@code NOW}) cho profile sở hữu workspace của fixture. */
+    private void subscribe(Fixture f, PlanCode plan) {
+        String profileId = workspaceRepository.findById(f.workspaceId()).orElseThrow().getProfileId();
+        PlanSubscription s = subscriptionRepository.save(PlanSubscription.builder()
+                .ownerProfileId(profileId).planCode(plan).status(SubscriptionStatus.ACTIVE)
+                .billingInterval(BillingInterval.MONTH)
+                .currentPeriodStart(NOW.minusDays(10)).currentPeriodEnd(NOW.plusDays(20)).build());
+        subscriptionMemberRepository.save(PlanSubscriptionMember.builder()
+                .subscriptionId(s.getId()).profileId(profileId).addedAt(NOW).build());
     }
 
     private void freezeAt(LocalDateTime utcMoment) {

@@ -322,6 +322,51 @@ class TagLibraryIntegrationTest {
         assertEquals("rieng cua A", tagCategoryRepository.findById(tagOfA).orElseThrow().getName());
     }
 
+    /**
+     * OC A5 (OPEN_ITEMS N47-8): guard chỉ so {@code userId} ⇒ tag của workspace B sửa/xoá được qua route của workspace A,
+     * kể cả sau khi người đó đã rời B. Tag mang {@code workspaceId} NOT NULL — route phải khớp workspace của tag.
+     */
+    @Test
+    void updateAndDeleteTag_throughAnotherWorkspacesRoute_isNotFound_evenForTheTagsOwner() throws Exception {
+        User admin = newUser("oc_a5_owner");
+        Workspace wsA = newWorkspace(admin, WorkspaceRole.ADMIN);
+        Workspace wsB = newWorkspace(admin, WorkspaceRole.ADMIN);
+        String tagOfB = createTag(wsB, admin, "cua B");
+        workspaceMemberRepository.deleteAll(workspaceMemberRepository.findAll().stream()
+                .filter(m -> m.getWorkspaceId().equals(wsB.getId()) && m.getUserId().equals(admin.getId())).toList());
+
+        mockMvc.perform(patch("/api/v1/workspaces/" + wsA.getId() + "/tags/" + tagOfB)
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"doi qua A\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1240));
+        mockMvc.perform(delete("/api/v1/workspaces/" + wsA.getId() + "/tags/" + tagOfB)
+                        .with(csrf()).header("Authorization", bearerFor(admin)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1240));
+
+        assertEquals("cua B", tagCategoryRepository.findById(tagOfB).orElseThrow().getName());
+    }
+
+    /** OC A5 — cùng lỗ ở đường gắn tag: tag của chính mình nhưng thuộc workspace khác không gắn được lên task của A. */
+    @Test
+    void setTaskTags_withTheCallersOwnTagFromAnotherWorkspace_isRejected() throws Exception {
+        User admin = newUser("oc_a5_set");
+        Workspace wsA = newWorkspace(admin, WorkspaceRole.ADMIN);
+        Workspace wsB = newWorkspace(admin, WorkspaceRole.ADMIN);
+        Task taskOfA = newTask(wsA);
+        String tagOfB = createTag(wsB, admin, "tag B");
+
+        mockMvc.perform(put("/api/v1/tasks/" + taskOfA.getId() + "/tags")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tagCategoryIds\":[\"" + tagOfB + "\"]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1241));
+
+        assertTrue(taskTagRepository.findByTaskId(taskOfA.getId()).isEmpty());
+    }
+
     // ───────────────────────────────────────────── E8 · setTaskTags
 
     @Test

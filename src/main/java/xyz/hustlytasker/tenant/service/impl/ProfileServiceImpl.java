@@ -23,6 +23,7 @@ import xyz.hustlytasker.tenant.dto.response.ProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileTrashResponse;
 import xyz.hustlytasker.tenant.dto.response.SelectProfileResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
+import xyz.hustlytasker.tenant.entity.PortalAppearance;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -36,7 +37,7 @@ import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
-import xyz.hustlytasker.tenant.audit.TenantAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
 import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
@@ -73,7 +74,7 @@ public class ProfileServiceImpl implements ProfileService {
      * xem javadoc {@link TenantAuditPort} (một cạnh {@code tenant -> portal} đóng vòng phụ thuộc và
      * {@code ModulithTest} từ chối thẳng).
      */
-    private final TenantAuditPort tenantAuditPort;
+    private final AuditPort tenantAuditPort;
 
     /**
      * P6 D5 / OPEN_ITEMS N11 — bean {@code Clock} của F05 A9, dùng cho <b>cả hai nửa</b> của cửa sổ 30
@@ -389,13 +390,6 @@ public class ProfileServiceImpl implements ProfileService {
 
     // ─────────────────────────────────────────────────── P8 Giai đoạn D · Profile settings
 
-    /** Khoá DUY NHẤT mà diagram P8 đặt vào jsonb {@code Profile.settings} (nhãn `savePortalAccent`). */
-    private static final String PORTAL_ACCENT_KEY = "portalAccent";
-
-    /** `#RGB` hoặc `#RRGGBB` — nguyên văn regex hệ cũ ({@code profile-actions.ts:376}). */
-    private static final java.util.regex.Pattern PORTAL_ACCENT_PATTERN =
-            java.util.regex.Pattern.compile("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$");
-
     /** Trần độ dài tên Profile ở đường SỬA — xem javadoc {@link #updateProfileSettings}. */
     private static final int PROFILE_NAME_MAX_LENGTH = 50;
 
@@ -411,8 +405,7 @@ public class ProfileServiceImpl implements ProfileService {
         ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
                 .orElse(null);
 
-        return ProfileSettingsResponse.fromEntity(
-                profile, readPortalAccent(profile), access == null ? null : access.getRole());
+        return ProfileSettingsResponse.fromEntity(profile, access == null ? null : access.getRole());
     }
 
     /**
@@ -485,8 +478,30 @@ public class ProfileServiceImpl implements ProfileService {
         if (request.isLogoUrlProvided()) {
             profile.setLogoUrl(request.getLogoUrl());
         }
+        // Each portal key merges on its own (absent = keep, null/invalid = back to default); unknown keys ride along.
+        Map<String, Object> settings = profile.getSettings();
         if (request.isPortalAccentProvided()) {
-            profile.setSettings(mergePortalAccent(profile.getSettings(), request.getPortalAccent()));
+            settings = PortalAppearance.with(settings, PortalAppearance.ACCENT_KEY,
+                    PortalAppearance.normalizeAccent(request.getPortalAccent()));
+        }
+        if (request.isPortalThemeProvided()) {
+            settings = PortalAppearance.with(settings, PortalAppearance.THEME_KEY,
+                    PortalAppearance.normalizeTheme(request.getPortalTheme()));
+        }
+        if (request.isPortalShowProjectHeaderProvided()) {
+            settings = PortalAppearance.with(settings, PortalAppearance.SHOW_PROJECT_HEADER_KEY,
+                    request.getPortalShowProjectHeader());
+        }
+        if (request.isPortalHeaderCollapsedProvided()) {
+            settings = PortalAppearance.with(settings, PortalAppearance.HEADER_COLLAPSED_KEY,
+                    request.getPortalHeaderCollapsed());
+        }
+        if (request.isPortalShowAgencyBrandingProvided()) {
+            settings = PortalAppearance.with(settings, PortalAppearance.SHOW_AGENCY_BRANDING_KEY,
+                    request.getPortalShowAgencyBranding());
+        }
+        if (settings != profile.getSettings()) {
+            profile.setSettings(settings);
         }
 
         profileRepository.save(profile);
@@ -500,8 +515,7 @@ public class ProfileServiceImpl implements ProfileService {
 
         ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
                 .orElse(null);
-        return ProfileSettingsResponse.fromEntity(
-                profile, readPortalAccent(profile), access == null ? null : access.getRole());
+        return ProfileSettingsResponse.fromEntity(profile, access == null ? null : access.getRole());
     }
 
     @Override
@@ -550,40 +564,7 @@ public class ProfileServiceImpl implements ProfileService {
 
         ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
                 .orElse(null);
-        return ProfileSettingsResponse.fromEntity(
-                profile, readPortalAccent(profile), access == null ? null : access.getRole());
-    }
-
-    /** Đọc khoá {@code portalAccent} một cách chịu được mọi hình dạng dữ liệu cũ. */
-    private String readPortalAccent(Profile profile) {
-        Map<String, Object> settings = profile.getSettings();
-        if (settings == null) {
-            return null;
-        }
-        Object value = settings.get(PORTAL_ACCENT_KEY);
-        return value instanceof String ? (String) value : null;
-    }
-
-    /**
-     * Trả về một map MỚI = map cũ + khoá {@code portalAccent} đã đặt hoặc đã xoá.
-     *
-     * <p>⚠️ Dựng map mới thay vì sửa tại chỗ là có chủ đích: Hibernate phát hiện thay đổi trên field
-     * {@code @JdbcTypeCode(SqlTypes.JSON)} bằng cách so sánh tham chiếu/giá trị đã chụp lúc load, và
-     * mutate tại chỗ một {@code Map} là kiểu thay đổi dễ bị bỏ sót nhất khi flush. Map mới thì không
-     * có chỗ cho câu hỏi đó.
-     */
-    private Map<String, Object> mergePortalAccent(Map<String, Object> current, String rawAccent) {
-        Map<String, Object> merged = current == null
-                ? new java.util.LinkedHashMap<>()
-                : new java.util.LinkedHashMap<>(current);
-
-        String trimmed = rawAccent == null ? "" : rawAccent.trim();
-        if (PORTAL_ACCENT_PATTERN.matcher(trimmed).matches()) {
-            merged.put(PORTAL_ACCENT_KEY, trimmed);
-        } else {
-            merged.remove(PORTAL_ACCENT_KEY);
-        }
-        return merged;
+        return ProfileSettingsResponse.fromEntity(profile, access == null ? null : access.getRole());
     }
 
     /** C8 — gate dùng chung cho hai call site KHÔNG đi qua {@code ProfileAccessService.verifyAccess}. */

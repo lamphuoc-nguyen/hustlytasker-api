@@ -20,6 +20,9 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
+import xyz.hustlytasker.crm.dto.request.BrandFolderRequest;
+import xyz.hustlytasker.crm.dto.request.SetBrandFolderRequest;
 import xyz.hustlytasker.crm.service.ClientService;
 import xyz.hustlytasker.finance.dto.request.BillingProfileRequest;
 import xyz.hustlytasker.finance.entity.BillingProfile;
@@ -124,6 +127,16 @@ class ProfileLevelWriteRoleIntegrationTest {
         denied(leaks, "crm.renameClient", () -> clientService.renameClient(a, ws, other, RenameClientRequest.builder().name("Renamed").build()));
         denied(leaks, "crm.setAcceptsRequests", () -> clientService.setAcceptsRequests(a, ws, other,
                 SetClientAcceptsRequestsRequest.builder().acceptsRequests(true).build()));
+        denied(leaks, "crm.setBrandFolder", () -> clientService.setBrandFolder(a, ws, other,
+                SetBrandFolderRequest.builder().brandFolderId(null).build()));
+        // V57 — the three folder writes are profile-admin too: a heading is agency-wide furniture.
+        denied(leaks, "crm.createBrandFolder", () -> clientService.createBrandFolder(a, ws,
+                BrandFolderRequest.builder().name("Retainer clients").build()));
+        denied(leaks, "crm.renameBrandFolder", () -> clientService.renameBrandFolder(a, ws, "nope",
+                BrandFolderRequest.builder().name("Renamed").build()));
+        denied(leaks, "crm.deleteBrandFolder", () -> clientService.deleteBrandFolder(a, ws, "nope"));
+        denied(leaks, "crm.setBrief", () -> clientService.setBrief(a, ws, other,
+                SetClientBriefRequest.builder().brief("<p>x</p>").build()));
         denied(leaks, "crm.reorderClients", () -> clientService.reorderClients(a, ws, List.of(other, root)));
         denied(leaks, "crm.swapWithParent", () -> clientService.swapWithParent(a, ws, child));
         denied(leaks, "crm.moveClient", () -> clientService.moveClient(a, ws, other, MoveClientRequest.builder().parentId(root).build()));

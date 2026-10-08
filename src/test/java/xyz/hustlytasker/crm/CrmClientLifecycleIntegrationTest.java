@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
@@ -226,6 +227,112 @@ class CrmClientLifecycleIntegrationTest {
                 "lý do phải là mã máy đọc được, không phải một câu tiếng Việt dựng ở backend");
         assertEquals(List.of(root.getId()),
                 com.jayway.jsonpath.JsonPath.read(restoreJson, "$.data.restoredIds"));
+    }
+
+    /**
+     * V57 — a brand folder is made, named uniquely, filed into, shown on the brand, refused on a campaign (it
+     * always shows under its brand), emptied with null, and deleted WITHOUT taking its brands with it.
+     */
+    @Test
+    void aBrandFolderIsMadeFiledIntoAndDeletedWithoutTakingItsBrandsWithIt() throws Exception {
+        Fixture f = newFixture("folder");
+        String clients = "/api/v1/workspaces/" + f.workspace().getId() + "/crm/clients/";
+        String folders = "/api/v1/workspaces/" + f.workspace().getId() + "/crm/brand-folders";
+        String auth = bearerFor(f.admin());
+        Client root = insertClient(f.profile().getId(), "Root", null);
+        Client child = insertClient(f.profile().getId(), "Child", root.getId());
+
+        String created = mockMvc.perform(post(folders).with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"name\":\"Retainer clients\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.data.name").value("Retainer clients"))
+                .andReturn().getResponse().getContentAsString();
+        String folderId = com.jayway.jsonpath.JsonPath.read(created, "$.data.id");
+
+        // The same name again, in any case, is refused — two headings that read alike lose brands between them.
+        mockMvc.perform(post(folders).with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"name\":\"retainer CLIENTS\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.code").value(1413));
+
+        mockMvc.perform(patch(clients + root.getId() + "/brand-folder").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"brandFolderId\":\"" + folderId + "\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.data.brandFolderId").value(folderId));
+        assertEquals(folderId, clientRepository.findById(root.getId()).orElseThrow().getBrandFolderId());
+
+        String listJson = mockMvc.perform(get(clients.substring(0, clients.length() - 1))
+                        .header("Authorization", auth))
+                .andReturn().getResponse().getContentAsString();
+        assertEquals(List.of(folderId),
+                com.jayway.jsonpath.JsonPath.read(listJson, "$.data[?(@.id == " + root.getId() + ")].brandFolderId"));
+
+        // A campaign has no heading of its own.
+        mockMvc.perform(patch(clients + child.getId() + "/brand-folder").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"brandFolderId\":\"" + folderId + "\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        assertNull(clientRepository.findById(child.getId()).orElseThrow().getBrandFolderId());
+
+        // An id from nowhere is "not found", not a silently accepted write.
+        mockMvc.perform(patch(clients + root.getId() + "/brand-folder").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"brandFolderId\":\"nope\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.code").value(1412));
+
+        mockMvc.perform(patch(folders + "/" + folderId).with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"name\":\"Retainers\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.data.name").value("Retainers"));
+
+        // Deleting the heading leaves the brand standing, at the top level.
+        mockMvc.perform(delete(folders + "/" + folderId).with(csrf()).header("Authorization", auth))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        Client stillThere = clientRepository.findById(root.getId()).orElseThrow();
+        assertEquals("ACTIVE", stillThere.getStatus());
+        assertNull(stillThere.getBrandFolderId());
+        mockMvc.perform(get(folders).header("Authorization", auth))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.data.length()").value(0));
+    }
+
+    // V29/V57 — a folder never outlives its client being a brand: moving it under a parent clears it, and swapping
+    // a filed brand with its only campaign hands the folder to the campaign that takes its place.
+    @Test
+    void brandFolder_clearedOnMove_andCarriedToPromotedChildOnSwap() throws Exception {
+        Fixture f = newFixture("foldermove");
+        String base = "/api/v1/workspaces/" + f.workspace().getId() + "/crm/clients/";
+        String auth = bearerFor(f.admin());
+        String folderId = com.jayway.jsonpath.JsonPath.read(
+                mockMvc.perform(post("/api/v1/workspaces/" + f.workspace().getId() + "/crm/brand-folders")
+                                .with(csrf()).header("Authorization", auth)
+                                .contentType("application/json").content("{\"name\":\"Retainer clients\"}"))
+                        .andReturn().getResponse().getContentAsString(),
+                "$.data.id");
+
+        Client filed = insertClient(f.profile().getId(), "Filed", null);
+        Client host = insertClient(f.profile().getId(), "Host", null);
+        filed.setBrandFolderId(folderId);
+        clientRepository.save(filed);
+
+        mockMvc.perform(patch(base + filed.getId() + "/move").with(csrf()).header("Authorization", auth)
+                        .contentType("application/json").content("{\"parentId\":" + host.getId() + "}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertNull(clientRepository.findById(filed.getId()).orElseThrow().getBrandFolderId());
+
+        Client root = insertClient(f.profile().getId(), "Root", null);
+        Client onlyChild = insertClient(f.profile().getId(), "Only child", root.getId());
+        root.setBrandFolderId(folderId);
+        clientRepository.save(root);
+
+        mockMvc.perform(patch(base + onlyChild.getId() + "/swap-with-parent").with(csrf()).header("Authorization", auth))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        assertEquals(folderId, clientRepository.findById(onlyChild.getId()).orElseThrow().getBrandFolderId());
+        assertNull(clientRepository.findById(root.getId()).orElseThrow().getBrandFolderId());
     }
 
     // D6 — permanentlyDeleteClient blocks while a non-MERGED child still exists, then succeeds once it's gone.

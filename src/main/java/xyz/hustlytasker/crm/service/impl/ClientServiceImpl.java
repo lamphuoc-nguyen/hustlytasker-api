@@ -16,6 +16,10 @@ import xyz.hustlytasker.crm.dto.request.CreateClientRequest;
 import xyz.hustlytasker.crm.dto.request.MoveClientRequest;
 import xyz.hustlytasker.crm.dto.request.RenameClientRequest;
 import xyz.hustlytasker.crm.dto.request.SetClientAcceptsRequestsRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientRequireLinkPasswordRequest;
+import xyz.hustlytasker.crm.dto.request.SetClientBriefRequest;
+import xyz.hustlytasker.crm.dto.request.SetBrandFolderRequest;
+import xyz.hustlytasker.crm.dto.response.ClientBriefResponse;
 import xyz.hustlytasker.crm.dto.response.ClientDetailResponse;
 import xyz.hustlytasker.crm.dto.response.ClientResponse;
 import xyz.hustlytasker.crm.dto.response.ClientTrashResponse;
@@ -42,6 +46,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +70,8 @@ public class ClientServiceImpl implements ClientService {
     // D9 — cùng cửa sổ 30 ngày WorkspaceServiceImpl.RESTORE_WINDOW_DAYS dùng, không có con số riêng nào
     // trong diagram F15 cho việc này.
     private static final long RESTORE_WINDOW_DAYS = 30;
+    /** V57 — a sidebar with more headings than brands has stopped being a sidebar. */
+    private static final long MAX_BRAND_FOLDERS = 50;
 
     // Drag-and-drop reorder — sortOrder trước, id (thứ tự tạo) làm tiebreak. Mọi hàng cũ mặc định
     // sortOrder=0 (V16 migration), nên với dữ liệu chưa từng kéo-thả lần nào, comparator này rơi về đúng
@@ -76,6 +83,8 @@ public class ClientServiceImpl implements ClientService {
     private final WorkspaceAccessService workspaceAccessService;
     private final ClientRepository clientRepository;
     private final ClientAdminService clientAdminService;
+    private final xyz.hustlytasker.client.repository.BrandFolderRepository brandFolderRepository;
+    private final xyz.hustlytasker.client.service.BrandFolderAdminService brandFolderAdminService;
     private final ProjectRepository projectRepository;
     private final AuditLogService auditLogService;
 
@@ -123,7 +132,23 @@ public class ClientServiceImpl implements ClientService {
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
 
         List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS);
-        return roots.stream().sorted(ROOT_ORDER).map(this::toResponseWithSubsidiaries).toList();
+
+        // Two queries, not 1 + one-per-root. The per-root read is still there for the single-client paths
+        // below (a rename answers about one brand), but a whole list asking N times over is the N+1 the
+        // dashboard paid on every page.
+        Map<Integer, List<ClientResponse>> childrenByParent = clientRepository
+                .findByProfileIdAndParentIdIsNotNullAndStatus(profileId, ACTIVE_STATUS)
+                .stream()
+                .sorted(ROOT_ORDER)
+                .collect(Collectors.groupingBy(
+                        Client::getParentId,
+                        LinkedHashMap::new,
+                        Collectors.mapping(c -> toResponse(c, null), Collectors.toList())));
+
+        return roots.stream()
+                .sorted(ROOT_ORDER)
+                .map(root -> toResponse(root, childrenByParent.getOrDefault(root.getId(), List.of())))
+                .toList();
     }
 
     @Override
@@ -160,8 +185,149 @@ public class ClientServiceImpl implements ClientService {
         }
 
         // msg#18-19 — INSERT thật giao cho client::service (D1, client sở hữu bảng).
+        // VX-NAV-TIMELINE: the range is checked BEFORE the client exists, so a bad pair can't leave a project
+        // behind with no dates and an error on screen.
+        requireValidTimeline(request.getStartDate(), request.getEndDate());
+
         Client created = clientAdminService.createClient(request.getName(), parentId, profileId);
+        if (request.getStartDate() != null) {
+            clientAdminService.setTimeline(created.getId(), request.getStartDate(), request.getEndDate());
+            created.setStartDate(request.getStartDate());
+            created.setEndDate(request.getEndDate());
+        }
+        // VX-E01: an internal brand is the agency's own. Only a brand has a kind — a campaign follows its brand.
+        if (parentId == null && request.getBrandKind() == xyz.hustlytasker.client.entity.BrandKind.INTERNAL) {
+            clientAdminService.setBrandKind(created.getId(), xyz.hustlytasker.client.entity.BrandKind.INTERNAL);
+            created.setBrandKind(xyz.hustlytasker.client.entity.BrandKind.INTERNAL);
+        }
         return toResponse(created, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse setClientTimeline(String callerUserId, String workspaceId, Integer clientId,
+                                            xyz.hustlytasker.crm.dto.request.SetClientTimelineRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setClientGroup.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+        // Unlike a group, a period belongs to a campaign as much as to a brand — no root-only rule here.
+        requireValidTimeline(request.getStartDate(), request.getEndDate());
+
+        clientAdminService.setTimeline(clientId, request.getStartDate(), request.getEndDate());
+        target.setStartDate(request.getStartDate());
+        target.setEndDate(request.getEndDate());
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_timeline_changed",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=timeline_changed clientId={}", clientId, e);
+        }
+        return toResponse(target, null);
+    }
+
+    // ── Brand folders (V57) ────────────────────────────────────────────────────────────────────────────────
+    //
+    // Read is the client list's gate (workspace ADMIN); writing a folder is the same profile-admin + plan-lock rule
+    // as filing a brand into one, because a heading nobody asked for is as disruptive to the sidebar as a move.
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.List<xyz.hustlytasker.crm.dto.response.BrandFolderResponse> getBrandFolders(
+            String callerUserId, String workspaceId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        return brandFolderRepository.findByProfileIdOrderByPositionAscCreatedAtAsc(profileId).stream()
+                .map(xyz.hustlytasker.crm.dto.response.BrandFolderResponse::fromEntity)
+                .toList();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public xyz.hustlytasker.crm.dto.response.BrandFolderResponse createBrandFolder(
+            String callerUserId, String workspaceId, xyz.hustlytasker.crm.dto.request.BrandFolderRequest request) {
+        String profileId = requireFolderWriter(callerUserId, workspaceId);
+        String name = requireFolderName(profileId, request.getName(), null);
+        if (brandFolderRepository.countByProfileId(profileId) >= MAX_BRAND_FOLDERS) {
+            throw new AppException(ErrorCode.BRAND_FOLDER_LIMIT);
+        }
+        var created = brandFolderAdminService.create(profileId, name, callerUserId);
+        audit(workspaceId, profileId, callerUserId, "crm.brand_folder_created", created.getId());
+        return xyz.hustlytasker.crm.dto.response.BrandFolderResponse.fromEntity(created);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public xyz.hustlytasker.crm.dto.response.BrandFolderResponse renameBrandFolder(
+            String callerUserId, String workspaceId, String folderId,
+            xyz.hustlytasker.crm.dto.request.BrandFolderRequest request) {
+        String profileId = requireFolderWriter(callerUserId, workspaceId);
+        var folder = brandFolderRepository.findByIdAndProfileId(folderId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.BRAND_FOLDER_NOT_FOUND));
+        String name = requireFolderName(profileId, request.getName(), folder.getName());
+        brandFolderAdminService.rename(folderId, name);
+        folder.setName(name);
+        audit(workspaceId, profileId, callerUserId, "crm.brand_folder_renamed", folderId);
+        return xyz.hustlytasker.crm.dto.response.BrandFolderResponse.fromEntity(folder);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void deleteBrandFolder(String callerUserId, String workspaceId, String folderId) {
+        String profileId = requireFolderWriter(callerUserId, workspaceId);
+        brandFolderRepository.findByIdAndProfileId(folderId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.BRAND_FOLDER_NOT_FOUND));
+        // The brands inside are NOT deleted: the column is ON DELETE SET NULL, so they go back to the top level.
+        brandFolderAdminService.delete(folderId);
+        audit(workspaceId, profileId, callerUserId, "crm.brand_folder_deleted", folderId);
+    }
+
+    /** The write rule shared by all three: workspace ADMIN, profile ADMIN, and the plan not locked. */
+    private String requireFolderWriter(String callerUserId, String workspaceId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+        return profileId;
+    }
+
+    /** Trimmed, non-empty and not another folder's name here. Renaming to its own name is allowed (a no-op). */
+    private String requireFolderName(String profileId, String raw, String currentName) {
+        String name = raw == null ? "" : raw.trim();
+        if (name.isEmpty()) {
+            throw new AppException(ErrorCode.BRAND_FOLDER_NAME_REQUIRED);
+        }
+        boolean unchanged = currentName != null && currentName.equalsIgnoreCase(name);
+        if (!unchanged && brandFolderRepository.existsByProfileIdAndNameIgnoreCase(profileId, name)) {
+            throw new AppException(ErrorCode.BRAND_FOLDER_NAME_TAKEN);
+        }
+        return name;
+    }
+
+    private void audit(String workspaceId, String profileId, String callerUserId, String action, String targetId) {
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, action, "BrandFolder", targetId);
+        } catch (RuntimeException e) {
+            log.warn("crm.brand_folder.audit_write_failed action={} id={}", action, targetId, e);
+        }
+    }
+
+    /** Both set with end on or after start, or both empty. One date alone is not a period. */
+    private void requireValidTimeline(java.time.LocalDate start, java.time.LocalDate end) {
+        if (start == null && end == null) {
+            return;
+        }
+        if (start == null || end == null || end.isBefore(start)) {
+            throw new AppException(ErrorCode.CRM_CLIENT_TIMELINE_INVALID);
+        }
     }
 
     @Override
@@ -588,8 +754,14 @@ public class ClientServiceImpl implements ClientService {
             throw new AppException(ErrorCode.CRM_CLIENT_DUPLICATE_NAME);
         }
 
+        // The promoted child takes the parent's place in the tree, including its sidebar folder (V29/V57). Read it
+        // BEFORE the moves: moveClient clears it on the parent, and `parent` is that same managed entity.
+        String parentFolderId = parent.getBrandFolderId();
         clientAdminService.moveClient(clientId, null);
         clientAdminService.moveClient(parentId, clientId);
+        if (parentFolderId != null) {
+            clientAdminService.setBrandFolder(clientId, parentFolderId);
+        }
 
         try {
             auditLogService.record(workspaceId, profileId, callerUserId, "crm.clients_swapped", "Client",
@@ -650,6 +822,38 @@ public class ClientServiceImpl implements ClientService {
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse setRequireLinkPassword(String callerUserId, String workspaceId, Integer clientId,
+                                                 SetClientRequireLinkPasswordRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setAcceptsRequests.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+
+        boolean required = request.getRequireLinkPassword();
+        clientAdminService.setRequireLinkPassword(clientId, required);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId,
+                    required ? "crm.client_link_password_required" : "crm.client_link_password_optional",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=require_link_password", e);
+        }
+
+        Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toResponse(updated, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
     public ClientResponse setAcceptsRequests(String callerUserId, String workspaceId, Integer clientId,
                                              SetClientAcceptsRequestsRequest request) {
         // Same IDOR order, profile-admin rule and plan write lock as renameClient.
@@ -678,6 +882,97 @@ public class ClientServiceImpl implements ClientService {
         Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
         return toResponse(updated, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientResponse setBrandFolder(String callerUserId, String workspaceId, Integer clientId,
+                                        SetBrandFolderRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setAcceptsRequests.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+        if (target.getParentId() != null) {
+            throw new AppException(ErrorCode.CRM_CLIENT_GROUP_ROOT_ONLY);
+        }
+
+        // A folder id from another agency must not be writable through this workspace — same scope check as
+        // everything else here, and an unknown id is "not found", never someone else's row.
+        String folderId = request.getBrandFolderId() == null || request.getBrandFolderId().isBlank()
+                ? null : request.getBrandFolderId();
+        if (folderId != null && brandFolderRepository.findByIdAndProfileId(folderId, profileId).isEmpty()) {
+            throw new AppException(ErrorCode.BRAND_FOLDER_NOT_FOUND);
+        }
+        clientAdminService.setBrandFolder(clientId, folderId);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_group_changed",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=group", e);
+        }
+
+        Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toResponse(updated, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId) {
+        // Same order as getClients: verifyAccess before any read of the Workspace row.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        Client client = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toBriefResponse(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public ClientBriefResponse setBrief(String callerUserId, String workspaceId, Integer clientId,
+                                        SetClientBriefRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setAcceptsRequests.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+
+        String brief = request.getBrief() == null || request.getBrief().isBlank() ? null : request.getBrief();
+        clientAdminService.setBrief(clientId, brief, callerUserId);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_brief_updated",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=brief", e);
+        }
+
+        Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        return toBriefResponse(updated);
+    }
+
+    private static ClientBriefResponse toBriefResponse(Client c) {
+        return ClientBriefResponse.builder()
+                .clientId(c.getId())
+                .brief(c.getBrief())
+                .updatedAt(c.getBriefUpdatedAt())
+                .updatedById(c.getBriefUpdatedById())
+                .build();
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
@@ -784,7 +1079,7 @@ public class ClientServiceImpl implements ClientService {
         return toResponse(root, subsidiaries);
     }
 
-    private static ClientResponse toResponse(Client c, List<ClientResponse> subsidiaries) {
+    static ClientResponse toResponse(Client c, List<ClientResponse> subsidiaries) {
         return ClientResponse.builder()
                 .id(c.getId())
                 .name(c.getName())
@@ -795,6 +1090,13 @@ public class ClientServiceImpl implements ClientService {
                 .paymentRating(c.getPaymentRating())
                 .depositBalance(c.getDepositBalance())
                 .acceptsRequests(c.getAcceptsRequests())
+                .requireLinkPassword(Boolean.TRUE.equals(c.getRequireLinkPassword()))
+                .brandFolderId(c.getBrandFolderId())
+                .startDate(c.getStartDate())
+                .endDate(c.getEndDate())
+                .brandKind(c.getBrandKind() == null ? null : c.getBrandKind().name())
+                .logoUrl(c.getLogoUrl())
+                .sample(Boolean.TRUE.equals(c.getIsSample()))
                 .subsidiaries(subsidiaries)
                 .build();
     }

@@ -31,7 +31,11 @@ public record Entitlements(
         Integer profilesIncluded,
         LocalDateTime effectiveEnd,
         Integer daysLeft,
-        LocalDateTime graceEndsAt
+        LocalDateTime graceEndsAt,
+        /** BG3 — {@code Plan.videoQuality} của gói hiệu lực (BASIC / HD_1080P / UHD_4K); {@code null} khi không có gói. */
+        String videoQuality,
+        /** BG4 — {@code Plan.retentionDays} của gói hiệu lực; {@code null} khi không có gói ⇒ cửa sổ mặc định toàn hệ thống. */
+        Integer retentionDays
 ) {
     /** Gate ghi dùng cái này: chỉ chặn khi ĐÃ cưỡng chế và đang chỉ-đọc. */
     public boolean writeBlocked() {

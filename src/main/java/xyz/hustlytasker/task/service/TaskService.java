@@ -21,9 +21,34 @@ public interface TaskService {
     // trong request nghĩa là "giữ nguyên", không phải "xoá" — merge với giá trị hiện có trước khi CAS.
     TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request);
 
+    /** V32 — file the task into a folder of its own project; {@code folderId} null = back to the top level. ADMIN+. */
+    TaskResponse setProjectFolder(String callerUserId, String taskId, String folderId, Integer version);
+
     TaskBatchResultResponse createTaskBatch(String callerUserId, String workspaceId, CreateTaskBatchRequest request);
 
-    Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable);
+    default Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable) {
+        return getTasks(callerUserId, workspaceId, status, assigneeId, null, pageable);
+    }
+
+    /**
+     * {@code clientId} (Velox project page) narrows the list to one client — for a root client that includes
+     * its ACTIVE sub-clients (a brand page shows its campaigns' tasks too). A client outside the workspace's
+     * profile yields an empty page, not an error, so the filter can't be used to probe client ids.
+     */
+    default Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
+                                                Integer clientId, Pageable pageable) {
+        return getTasks(callerUserId, workspaceId, status, assigneeId, clientId, TaskListFilter.NONE, pageable);
+    }
+
+    /** VX-D27 — the same list, also narrowed by several assignees (or nobody) and task kinds. */
+    Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
+                                        Integer clientId, TaskListFilter filter, Pageable pageable);
+
+    /**
+     * BG7 D1 — tìm task trong workspace theo title (chứa {@code text}, không phân biệt hoa thường; {@code %} và {@code _} là chữ
+     * thường, không phải wildcard). Cùng guard + che tiền như {@link #getTasks}; bỏ task lưu trữ. {@code text} trống ⇒ trang rỗng.
+     */
+    Page<TaskListItemResponse> searchTasks(String callerUserId, String workspaceId, String text, Pageable pageable);
 
     TaskResponse getTask(String callerUserId, String taskId);
 

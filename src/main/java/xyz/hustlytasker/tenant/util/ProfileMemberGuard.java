@@ -2,6 +2,7 @@ package xyz.hustlytasker.tenant.util;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
@@ -22,6 +23,15 @@ public class ProfileMemberGuard {
     private final ProfileAccessRepository profileAccessRepository;
 
     /**
+     * OC D2 (N55): key {@code pg_advisory_xact_lock} tuần tự hoá mọi lượt hạ/gỡ OWNER của MỘT profile. {@code hashtext} là một
+     * namespace 32-bit dùng chung cho mọi advisory lock của dự án — tiền tố là bắt buộc (cùng cảnh báo ở
+     * {@code PayrollLockRepository}/{@code InvoiceRepository}/{@code ProjectRepository}). Public để test JDBC cầm đúng khoá này.
+     */
+    public static String ownersLockKey(String profileId) {
+        return "tenant:profile-owners:" + profileId;
+    }
+
+    /**
      * Chặn caller thao tác lên thành viên có quyền CAO HƠN HẲN mình (điển hình: ADMIN đụng OWNER).
      *
      * <p>Cố ý dùng "cao hơn hẳn" chứ không phải "cao hơn hoặc bằng": nếu chặn cả trường hợp bằng
@@ -37,11 +47,20 @@ public class ProfileMemberGuard {
     /**
      * Chặn thao tác khi {@code access} là OWNER duy nhất còn lại của Profile. No-op với mọi role
      * khác OWNER — giống hệt hợp đồng của {@link WorkspaceMemberGuard#ensureNotLastOwner}.
+     *
+     * <p>OC D2 (N55): đếm DƯỚI {@code pg_advisory_xact_lock} theo profile. Trước đó đếm rồi xoá là hai lệnh rời: hai OWNER gỡ nhau cùng
+     * lúc đều đếm thấy 2, đều qua, hai lệnh xoá rơi vào hai hàng khác nhau nên không chờ nhau ⇒ profile 0 OWNER. Khoá sống tới hết
+     * transaction của caller, nên lượt thứ hai chỉ đếm sau khi lượt đầu commit. Bắt buộc có transaction đang mở — ngoài transaction
+     * khoá được thả ngay và guard thành vô nghĩa im lặng, nên ném lỗi thay vì đếm bừa.
      */
     public void ensureNotLastOwner(ProfileAccess access) {
         if (access.getRole() != ProfileRole.OWNER) {
             return;
         }
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("ProfileMemberGuard.ensureNotLastOwner phải chạy trong transaction (advisory lock theo transaction)");
+        }
+        profileAccessRepository.acquireOwnersLock(ownersLockKey(access.getProfileId()));
         long ownerCount = profileAccessRepository.countByProfileIdAndRole(access.getProfileId(), ProfileRole.OWNER);
         if (ownerCount <= 1) {
             throw new AppException(ErrorCode.PROFILE_LAST_OWNER);

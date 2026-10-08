@@ -2,6 +2,7 @@ package xyz.hustlytasker.review;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import xyz.hustlytasker.auth.service.MailBrand;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -209,7 +210,7 @@ class GuestSubscriptionIntegrationTest {
     private String capturePin(String email) {
         ArgumentCaptor<String> pin = ArgumentCaptor.forClass(String.class);
         verify(emailService, org.mockito.Mockito.atLeastOnce())
-                .sendGuestSubscriptionPin(eq(email), pin.capture(), any());
+                .sendGuestSubscriptionPin(eq(email), pin.capture(), any(), any());
         return pin.getValue();
     }
 
@@ -237,7 +238,7 @@ class GuestSubscriptionIntegrationTest {
         assertTrue(subscriptionRepository.findActiveRecipients(scene.asset().getId()).isEmpty(),
                 "một đăng ký chờ xác minh không bao giờ được nhận thư");
 
-        verify(emailService, times(1)).sendGuestSubscriptionPin(eq(email), anyString(), any());
+        verify(emailService, times(1)).sendGuestSubscriptionPin(eq(email), anyString(), any(), any());
     }
 
     @Test
@@ -254,7 +255,7 @@ class GuestSubscriptionIntegrationTest {
                         .filter(s -> s.getAssetId().equals(scene.asset().getId())).count(),
                 "UNIQUE (email, assetId) + ON CONFLICT DO NOTHING phải chặn dòng thứ hai");
         // Đây là vế dễ hỏng nhất: nếu bỏ nhánh `inserted == 1` thì mỗi cú bấm là một lá thư nữa.
-        verify(emailService, times(1)).sendGuestSubscriptionPin(eq(email), anyString(), any());
+        verify(emailService, times(1)).sendGuestSubscriptionPin(eq(email), anyString(), any(), any());
     }
 
     // ================================================================================ D2
@@ -386,11 +387,11 @@ class GuestSubscriptionIntegrationTest {
         guestSubscriptionService.notifyGuestsOfAsset(scene.asset().getId(), scene.share().getSlug());
 
         verify(emailService, times(1))
-                .sendGuestAssetReadyEmail(eq(verified), anyString(), anyString(), anyString());
+                .sendGuestAssetReadyEmail(eq(verified), anyString(), anyString(), anyString(), any());
         verify(emailService, never())
-                .sendGuestAssetReadyEmail(eq(pending), anyString(), anyString(), anyString());
+                .sendGuestAssetReadyEmail(eq(pending), anyString(), anyString(), anyString(), any());
         verify(emailService, never())
-                .sendGuestAssetReadyEmail(eq(unsubscribed), anyString(), anyString(), anyString());
+                .sendGuestAssetReadyEmail(eq(unsubscribed), anyString(), anyString(), anyString(), any());
     }
 
     @Test
@@ -399,7 +400,7 @@ class GuestSubscriptionIntegrationTest {
 
         guestSubscriptionService.notifyGuestsOfAsset(scene.asset().getId(), scene.share().getSlug());
 
-        verify(emailService, never()).sendGuestAssetReadyEmail(anyString(), anyString(), anyString(), anyString());
+        verify(emailService, never()).sendGuestAssetReadyEmail(anyString(), anyString(), anyString(), anyString(), any());
     }
 
     // ================================================================================ D3
@@ -516,7 +517,7 @@ class GuestSubscriptionIntegrationTest {
         assertNotNull(after.getUnsubscribedAt(), "dòng đã huỷ phải giữ nguyên dấu huỷ");
         assertTrue(subscriptionRepository.findActiveRecipients(scene.asset().getId()).isEmpty());
         // Và cũng không có lá thư PIN thứ hai nào được gửi.
-        verify(emailService, times(1)).sendGuestSubscriptionPin(eq(email), anyString(), any());
+        verify(emailService, times(1)).sendGuestSubscriptionPin(eq(email), anyString(), any(), any());
     }
 
     // ================================================================================ Cổng
@@ -534,7 +535,7 @@ class GuestSubscriptionIntegrationTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(1159));
 
-        verify(emailService, never()).sendGuestSubscriptionPin(anyString(), anyString(), any());
+        verify(emailService, never()).sendGuestSubscriptionPin(anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -552,5 +553,26 @@ class GuestSubscriptionIntegrationTest {
                 .andExpect(jsonPath("$.data.affected").value(0));
 
         assertFalse(subscriptionRepository.findByEmailAndAssetId(email, scene.asset().getId()).isPresent());
+    }
+
+    // ================================================================================ OC F1 (BG6)
+
+    /**
+     * OC F1 (BG6): cả hai thư tới guest trên {@code /r/} — mã PIN và "có bản mới" — mang thương hiệu của agency sở
+     * hữu LINK (qua workspace của link/asset), và trước mốc thu phí thì được giấu dấu HustlyTasker (D-OC-2).
+     */
+    @Test
+    void bothGuestMailsCarryTheBrandOfTheAgencyThatOwnsTheLink() throws Exception {
+        Scene scene = newScene();
+        String agencyName = profileRepository.findById(scene.workspace().getProfileId()).orElseThrow().getName();
+        MailBrand expected = new MailBrand(agencyName, true);
+        String email = guestEmail();
+
+        mockMvc.perform(decision(scene, guestIp(), email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        verify(emailService).sendGuestSubscriptionPin(eq(email), anyString(), any(), eq(expected));
+
+        mockMvc.perform(verifyPin(scene, guestIp(), email, capturePin(email))).andExpect(status().isOk());
+        guestSubscriptionService.notifyGuestsOfAsset(scene.asset().getId(), scene.share().getSlug());
+        verify(emailService).sendGuestAssetReadyEmail(eq(email), anyString(), anyString(), anyString(), eq(expected));
     }
 }

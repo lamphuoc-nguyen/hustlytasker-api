@@ -3,9 +3,11 @@ package xyz.hustlytasker.portal.repository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.repository.CrossWorkspaceQuery;
 import xyz.hustlytasker.portal.entity.AuditLog;
 
@@ -189,4 +191,24 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
 
         String getNickname();
     }
+
+    // ------------------------------------------------------------------------------------------------
+    // BG4 / N18 — retention theo gói (D-BG-7). Chủ của cửa sổ là PROFILE: hàng khớp khi profileId trùng, HOẶC
+    // workspaceId thuộc workspace của profile đó (hàng cấp workspace có thể không mang profileId — V14 chỉ
+    // thêm trục thứ hai cho hàng cấp profile). Hàng cả hai cột null (hệ thống) không bao giờ khớp ⇒ không đụng.
+    // ------------------------------------------------------------------------------------------------
+
+    /** Số hàng quá {@code cutoff} thuộc profile — sản phẩm của DRY_RUN. */
+    @CrossWorkspaceQuery("BG4 retention: cửa sổ thuộc PROFILE (gói gắn vào profile), gom mọi workspace của profile trong một câu")
+    @Query("select count(a) from AuditLog a where a.createdAt < :cutoff "
+            + "and (a.profileId = :profileId or a.workspaceId in (select w.id from Workspace w where w.profileId = :profileId))")
+    long countExpiredForProfile(@Param("profileId") String profileId, @Param("cutoff") LocalDateTime cutoff);
+
+    /** Xoá thật — mỗi lời gọi một transaction (khuôn {@code NotificationRepository.deleteArchivedOlderThan}). */
+    @Transactional
+    @Modifying
+    @CrossWorkspaceQuery("BG4 retention: cửa sổ thuộc PROFILE (gói gắn vào profile), gom mọi workspace của profile trong một câu")
+    @Query("delete from AuditLog a where a.createdAt < :cutoff "
+            + "and (a.profileId = :profileId or a.workspaceId in (select w.id from Workspace w where w.profileId = :profileId))")
+    int deleteExpiredForProfile(@Param("profileId") String profileId, @Param("cutoff") LocalDateTime cutoff);
 }

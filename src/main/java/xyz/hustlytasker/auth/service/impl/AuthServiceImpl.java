@@ -15,7 +15,7 @@ import xyz.hustlytasker.auth.service.AuthMetrics;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.auth.util.JwtUtil;
-import xyz.hustlytasker.auth.audit.AuthAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.auth.dto.request.ChangePasswordRequest;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
@@ -53,10 +53,11 @@ public class AuthServiceImpl implements AuthService {
     private final RateLimitService rateLimitService;
     private final EmailService emailService;
     private final AuthMetrics authMetrics;
-    private final AuthAuditPort authAuditPort;
-    // P5 MỤC 5 (2026-09-08) — chỉ dùng trong impersonate/revertImpersonation, KHÔNG retrofit toàn bộ
-    // file: phần còn lại của class này dùng LocalDateTime.now() trần từ trước P5 và nằm ngoài phạm vi
-    // dọn nợ này — đúng tiền lệ P6-9/P7-10 (vá đúng đường ghi bị chỉ tên, không lan sang chỗ khác).
+    private final AuditPort authAuditPort;
+    // P5 MỤC 5 (2026-09-08) — ban đầu chỉ dùng trong impersonate/revertImpersonation. OC D6 (OPEN_ITEMS N11) mở rộng cho mọi
+    // QUYẾT ĐỊNH theo thời gian của file: khoá tài khoản lúc login/refresh, hạn phiên, hạn token xác minh/đổi mật khẩu. Chỗ chỉ
+    // ĐÓNG DẤU thời điểm (lastLoginAt, revokedAt, usedAt, expiresAt lúc phát…) cố ý giữ LocalDateTime.now() — đúng tiền lệ
+    // P6-9/P7-10 (vá đúng chỗ bị chỉ tên, không lan sang chỗ khác).
     private final java.time.Clock clock;
 
     // F01-11: bỏ danh sách trắng ký tự ở lớp cuối ([A-Za-z\d@$!%*?&]{8,}) — nó khoá charset
@@ -82,6 +83,18 @@ public class AuthServiceImpl implements AuthService {
     private static final String DUMMY_PASSWORD_HASH =
             "$2b$12$TtazEHrtoxHWmvzZtdUgxuyxY2sojDMTjvfURdJTkvbIOdj99IiBq";
 
+    // OC B7 (OPEN_ITEMS N15, Q-OC-7 = c, 2026-09-17): khoá đăng nhập theo cửa sổ trượt đọc từ LoginAttempt, thay bộ đếm
+    // User.failedLoginAttempts không bao giờ hết hạn. Trước đó một IP bất kỳ gửi 5 mật khẩu sai mỗi 15 phút là giữ tài khoản
+    // của người khác khoá mãi — và vì lockedUntil nằm trong User.isLockedAt, đá luôn phiên đang sống của chủ tài khoản.
+    // Nay 5 lần sai từ cùng (tài khoản, IP) chỉ chặn IP đó cho tài khoản đó (không đụng lockedUntil); lockedUntil chỉ bật
+    // khi cả tài khoản chạm 20 lần sai từ mọi IP. Cùng khuôn trần (link, IP) + trần chung của B5.
+    private static final java.time.Duration LOGIN_FAILURE_WINDOW = java.time.Duration.ofMinutes(15);
+    private static final int LOGIN_FAILURES_PER_IP_MAX = 5;
+    private static final int LOGIN_FAILURES_PER_ACCOUNT_MAX = 20;
+    private static final int ACCOUNT_LOCK_MINUTES = 15;
+    // Chỉ dòng mang đúng lý do này được đếm — lượt bị chặn/khoá không được tự gia hạn khoá.
+    private static final String FAIL_REASON_INVALID_CREDENTIALS = "Invalid credentials";
+
     @Override
     // noRollbackFor = AppException: các nhánh lỗi (sai password, account bị khóa) vẫn
     // cần PERSIST được failedLoginAttempts/lockedUntil/LoginAttempt trước khi throw để
@@ -102,21 +115,18 @@ public class AuthServiceImpl implements AuthService {
         // B2. Lockout check — không throw sớm ở đây nữa (xem giải thích bên dưới),
         // chỉ đánh dấu trạng thái để vẫn chạy bcrypt phía sau cho đồng đều thời gian
         // phản hồi, và để response trả về client giống hệt case sai password.
-        boolean isLocked = false;
-        if (user != null && user.getLockedUntil() != null) {
-            if (user.getLockedUntil().isAfter(LocalDateTime.now())) {
-                isLocked = true;
-            } else {
-                user.setLockedUntil(null);
-                user.setFailedLoginAttempts(0);
-            }
-        }
-        // AF E0 (AF-13): role LOCKED — khoá thủ công, vĩnh viễn — đi đúng nhánh trên: bcrypt vẫn chạy, cùng
-        // INVALID_CREDENTIALS, không tăng failedLoginAttempts (khoá tay không phải đoán mật khẩu). Hệ cũ chặn ở
+        // AF E0 (AF-13): role LOCKED — khoá thủ công, vĩnh viễn — đi cùng nhánh: bcrypt vẫn chạy, cùng
+        // INVALID_CREDENTIALS, không đếm là lượt sai (khoá tay không phải đoán mật khẩu). Hệ cũ chặn ở
         // auth-actions.ts:307; thiếu dòng này thì mọi tài khoản script hệ cũ đã khoá đăng nhập lại được.
-        if (user != null && user.isLockedAt(LocalDateTime.now())) {
-            isLocked = true;
-        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        boolean isLocked = user != null && user.isLockedAt(now);
+
+        // OC B7: trần (tài khoản, IP). Kiểm TRƯỚC bcrypt như khoá — mật khẩu đúng từ IP đã chạm trần vẫn bị từ chối, nếu
+        // không trần này chỉ chặn được việc báo "sai" chứ không chặn được việc đoán trúng.
+        LocalDateTime windowStart = user != null ? loginFailureWindowStart(user, now) : null;
+        boolean ipBlocked = !isLocked && user != null
+                && loginAttemptRepository.countFailuresFromIpSince(user.getId(), ipAddress,
+                        FAIL_REASON_INVALID_CREDENTIALS, windowStart) >= LOGIN_FAILURES_PER_IP_MAX;
 
         // Luôn chạy đúng 1 lần bcrypt.matches(), kể cả khi user không tồn tại, không có
         // password (OAuth-only), hoặc đang bị khóa — để thời gian phản hồi không tiết lộ
@@ -126,7 +136,22 @@ public class AuthServiceImpl implements AuthService {
                 ? user.getPassword()
                 : DUMMY_PASSWORD_HASH;
         boolean passwordMatches = passwordEncoder.matches(request.getPassword(), hashToCompare);
-        boolean credentialsValid = (user != null && user.getPassword() != null && passwordMatches && !isLocked);
+        boolean credentialsValid = (user != null && user.getPassword() != null && passwordMatches && !isLocked && !ipBlocked);
+
+        if (ipBlocked) {
+            // Cùng INVALID_CREDENTIALS như khoá — chặn theo IP không được thành oracle "tài khoản này có thật".
+            AUDIT_LOG.warn("event=LOGIN_BLOCKED_ACCOUNT_IP userId={} ip={}", user.getId(), ipAddress);
+            authMetrics.recordLoginFailed();
+            loginAttemptRepository.save(LoginAttempt.builder()
+                    .userId(user.getId())
+                    .emailTried(emailOrUsername)
+                    .ipAddress(ipAddress)
+                    .userAgent(userAgent)
+                    .success(false)
+                    .failReason("Too many failed attempts from this IP")
+                    .build());
+            throw new AppException(ErrorCode.INVALID_CREDENTIALS);
+        }
 
         if (isLocked) {
             // Client chỉ thấy INVALID_CREDENTIALS chung chung — KHÔNG dùng ACCOUNT_LOCKED
@@ -146,25 +171,24 @@ public class AuthServiceImpl implements AuthService {
         }
 
         if (!credentialsValid) {
-            if (user != null) {
-                int failed = user.getFailedLoginAttempts() + 1;
-                user.setFailedLoginAttempts(failed);
-                if (failed >= 5) {
-                    user.setLockedUntil(LocalDateTime.now().plusMinutes(15));
-                    authMetrics.recordAccountLocked();
-                    AUDIT_LOG.warn("event=ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
-                }
-                userService.save(user);
-            }
-
+            // Ghi dòng TRƯỚC khi đếm: câu đếm JPQL flush tự động nên lượt sai này nằm trong con số.
             loginAttemptRepository.save(LoginAttempt.builder()
                     .userId(user != null ? user.getId() : null)
                     .emailTried(emailOrUsername)
                     .ipAddress(ipAddress)
                     .userAgent(userAgent)
                     .success(false)
-                    .failReason("Invalid credentials")
+                    .failReason(FAIL_REASON_INVALID_CREDENTIALS)
                     .build());
+
+            // OC B7: trần chung của tài khoản — chỉ ở đây mới bật lockedUntil (khoá mọi cửa, kể cả phiên đang sống).
+            if (user != null && loginAttemptRepository.countFailuresSince(user.getId(),
+                    FAIL_REASON_INVALID_CREDENTIALS, windowStart) >= LOGIN_FAILURES_PER_ACCOUNT_MAX) {
+                user.setLockedUntil(now.plusMinutes(ACCOUNT_LOCK_MINUTES));
+                userService.save(user);
+                authMetrics.recordAccountLocked();
+                AUDIT_LOG.warn("event=ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
+            }
 
             authMetrics.recordLoginFailed();
             if (user != null) {
@@ -203,6 +227,22 @@ public class AuthServiceImpl implements AuthService {
         return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent);
     }
 
+    /**
+     * OC B7 — đầu cửa sổ đếm lượt sai: 15 phút trước, nhưng không sớm hơn lần đăng nhập thành công hay lần đổi/đặt lại mật
+     * khẩu gần nhất. Giữ đúng hành vi của bộ đếm cũ ("đăng nhập đúng thì về 0", resetPassword gỡ khoá — F01-10) mà không cần
+     * xoá dòng LoginAttempt nào: bảng vẫn là nhật ký pháp y 90 ngày.
+     */
+    private LocalDateTime loginFailureWindowStart(User user, LocalDateTime now) {
+        LocalDateTime start = now.minus(LOGIN_FAILURE_WINDOW);
+        if (user.getLastLoginAt() != null && user.getLastLoginAt().isAfter(start)) {
+            start = user.getLastLoginAt();
+        }
+        if (user.getLastPasswordChangedAt() != null && user.getLastPasswordChangedAt().isAfter(start)) {
+            start = user.getLastPasswordChangedAt();
+        }
+        return start;
+    }
+
     @Override
     // noRollbackFor = AppException: nhánh "tài khoản bị khoá" bên dưới revoke session RỒI mới
     // throw — mặc định Spring rollback toàn bộ transaction khi gặp RuntimeException, xoá mất
@@ -227,7 +267,7 @@ public class AuthServiceImpl implements AuthService {
         }
         Session session = activeSession.get();
 
-        if (!session.isValid()) {
+        if (!session.isValid(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.INVALID_TOKEN);
         }
 
@@ -241,7 +281,7 @@ public class AuthServiceImpl implements AuthService {
         // Vẫn trả INVALID_TOKEN generic (không dùng ACCOUNT_LOCKED) — cùng lý do chống
         // oracle đã ghi ở login() và ở ErrorCode 1004.
         // AF E0 (AF-13): cùng vị ngữ User.isLockedAt — role LOCKED trước đây refresh được vô hạn như chưa từng bị khoá.
-        if (user.isLockedAt(LocalDateTime.now())) {
+        if (user.isLockedAt(LocalDateTime.now(clock))) {
             session.setRevokedAt(LocalDateTime.now());
             sessionRepository.save(session);
             AUDIT_LOG.warn("event=REFRESH_DENIED_ACCOUNT_LOCKED userId={} ip={}", user.getId(), ipAddress);
@@ -377,7 +417,7 @@ public class AuthServiceImpl implements AuthService {
                 .findByTokenHashAndPurposeAndUsedAtIsNull(tokenHash, "EMAIL_VERIFICATION")
                 .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
 
-        if (token.isExpired()) {
+        if (token.isExpired(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.EXPIRED_TOKEN);
         }
 
@@ -498,7 +538,7 @@ public class AuthServiceImpl implements AuthService {
                 .findByTokenHashAndPurposeAndUsedAtIsNull(resetTokenHash, "PASSWORD_RESET")
                 .orElseThrow(() -> new AppException(ErrorCode.INVALID_TOKEN));
 
-        if (exchangeToken.isExpired()) {
+        if (exchangeToken.isExpired(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.EXPIRED_TOKEN);
         }
 

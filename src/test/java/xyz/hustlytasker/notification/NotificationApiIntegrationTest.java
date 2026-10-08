@@ -221,6 +221,36 @@ class NotificationApiIntegrationTest {
                 .andExpect(jsonPath("$.data.unreadCount").value(0));
     }
 
+    /**
+     * VX-NOTIFICATIONS-001 — tab "Archived". Kho lưu trữ là danh sách RIÊNG: mọi danh sách khác bỏ qua nó, và trước đây
+     * không có đường nào đọc lại — lưu trữ nhầm là mất dấu. archivedOnly thắng unreadOnly vì hai tab loại trừ nhau.
+     */
+    @Test
+    void archivedOnlyListsExactlyWhatEveryOtherListHides() throws Exception {
+        User me = newUser();
+        newNotification(me, "còn trong hộp", false, false);
+        newNotification(me, "đã lưu trữ", false, true);
+
+        mockMvc.perform(get("/api/v1/notifications").param("archivedOnly", "true")
+                        .header("Authorization", bearerFor(me)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].title").value("đã lưu trữ"));
+
+        // unreadOnly không kéo được dòng đã lưu trữ ra khỏi kho.
+        mockMvc.perform(get("/api/v1/notifications").param("archivedOnly", "true").param("unreadOnly", "true")
+                        .header("Authorization", bearerFor(me)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].title").value("đã lưu trữ"));
+
+        // Và danh sách thường vẫn chỉ có dòng chưa lưu trữ — không đổi hành vi cũ.
+        mockMvc.perform(get("/api/v1/notifications").header("Authorization", bearerFor(me)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].title").value("còn trong hộp"));
+    }
+
     @Test
     void cursorPaginationWalksEveryRowExactlyOnce() throws Exception {
         User me = newUser();

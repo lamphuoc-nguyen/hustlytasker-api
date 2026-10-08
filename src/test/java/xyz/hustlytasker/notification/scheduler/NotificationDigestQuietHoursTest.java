@@ -30,7 +30,7 @@ class NotificationDigestQuietHoursTest {
                         () -> {
                             NotificationDigestScheduler scheduler = new NotificationDigestScheduler(
                                     null, null, null, null, null,
-                                    QuietHoursCases.clockAtLocalHour(c.hourOfDay()));
+                                    QuietHoursCases.clockAtLocalHour(c.hourOfDay()), null);
                             ReflectionTestUtils.setField(scheduler, "quietHoursZone", QuietHoursCases.ZONE);
 
                             assertEquals(c.expected(), scheduler.isInQuietHours(c.start(), c.end()), c.why());

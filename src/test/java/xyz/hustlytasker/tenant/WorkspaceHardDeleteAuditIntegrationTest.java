@@ -2,6 +2,7 @@ package xyz.hustlytasker.tenant;
 
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -53,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @Testcontainers
+// OC E1c: audit THẬT ⇒ đây là nơi bẫy treo tái hiện được (audit REQUIRES_NEW mang workspaceId thật chờ khoá hàng của chính
+// transaction đang xoá). Thread riêng: lệnh JDBC đang chờ khoá không nhận interrupt, timeout cùng thread sẽ không bao giờ nổ.
+@Timeout(value = 60, unit = java.util.concurrent.TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class WorkspaceHardDeleteAuditIntegrationTest {
 
     @Container

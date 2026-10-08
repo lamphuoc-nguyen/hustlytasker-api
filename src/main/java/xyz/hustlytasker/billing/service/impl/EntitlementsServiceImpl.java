@@ -8,7 +8,9 @@ import xyz.hustlytasker.billing.config.BillingProperties;
 import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.billing.entity.Plan;
 import xyz.hustlytasker.billing.entity.PlanSubscription;
+import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
 import xyz.hustlytasker.billing.repository.PlanRepository;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionMemberRepository;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.billing.service.EntitlementStatus;
 import xyz.hustlytasker.billing.service.Entitlements;
@@ -19,6 +21,11 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
@@ -47,6 +54,8 @@ public class EntitlementsServiceImpl implements EntitlementsService {
 
     private final PlanSubscriptionRepository subscriptionRepository;
     private final PlanRepository planRepository;
+    /** BG4 — chỉ dùng cho {@link #retentionDaysByProfile()}. */
+    private final PlanSubscriptionMemberRepository memberRepository;
     private final BillingProperties properties;
     private final Clock clock;
 
@@ -89,6 +98,39 @@ public class EntitlementsServiceImpl implements EntitlementsService {
             throw new AppException(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN);
         }
         return ent;
+    }
+
+    /**
+     * BG4 (D-BG-5) — xem javadoc interface. Ba câu đọc (thành viên pool → thuê bao → bảng gói) rồi CÙNG phép dẫn xuất
+     * {@link EntitlementsCalculator#derive} cho từng profile, nên ACTIVE/GRACE/LOCKED và H24 không thể lệch với
+     * {@link #getEntitlements}. Profile mà thuê bao/gói không nạp được thì bỏ qua (không có gói hiệu lực), không ném.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, Integer> retentionDaysByProfile() {
+        List<PlanSubscriptionMember> members = memberRepository.findAllForRetentionSweep();
+        if (members.isEmpty()) {
+            return Map.of();
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        Set<String> subscriptionIds = members.stream().map(PlanSubscriptionMember::getSubscriptionId).collect(Collectors.toSet());
+        Map<String, PlanSubscription> subscriptions = subscriptionRepository.findAllByIdIn(subscriptionIds).stream()
+                .collect(Collectors.toMap(PlanSubscription::getId, s -> s));
+        Map<PlanCode, Plan> plans = planRepository.findAll().stream().collect(Collectors.toMap(Plan::getCode, p -> p));
+        Map<String, Integer> out = new HashMap<>();
+        for (PlanSubscriptionMember member : members) {
+            PlanSubscription sub = subscriptions.get(member.getSubscriptionId());
+            if (sub == null) {
+                continue;
+            }
+            Plan plan = plans.get(effectivePlanCode(sub));
+            Entitlements ent = EntitlementsCalculator.derive(member.getProfileId(), sub, plan, now,
+                    properties.getEnforcementStart(), properties.getGraceDays());
+            if (ent.retentionDays() != null) {
+                out.put(member.getProfileId(), ent.retentionDays());
+            }
+        }
+        return out;
     }
 
     private static final String STAFF_LOCK_ATTR = EntitlementsServiceImpl.class.getName() + ".staffLocked.";

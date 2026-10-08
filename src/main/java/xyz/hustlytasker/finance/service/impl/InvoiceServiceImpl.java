@@ -2,6 +2,7 @@ package xyz.hustlytasker.finance.service.impl;
 
 import xyz.hustlytasker.billing.service.QuotaService;
 import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -80,6 +81,7 @@ public class InvoiceServiceImpl implements InvoiceService {
     private final EntityManager entityManager;
     private final EntitlementsService entitlementsService;
     private final QuotaService quotaService;
+    private final AgencyBrandService agencyBrandService;
 
     @Override
     public List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId) {
@@ -226,7 +228,8 @@ public class InvoiceServiceImpl implements InvoiceService {
         // của PayrollPaymentServiceImpl.confirm). Không có địa chỉ ⇒ không gửi, không phải lỗi.
         if (request.getClientEmail() != null && !request.getClientEmail().isBlank()) {
             emailService.sendInvoiceCreatedEmail(request.getClientEmail(), invoice.getInvoiceNumber(),
-                    invoice.getTotalDue(), billingProfile.getCurrency());
+                    invoice.getTotalDue(), billingProfile.getCurrency(),
+                    agencyBrandService.forProfile(profileId).toMailBrand());
         }
 
         return toResponse(invoice);

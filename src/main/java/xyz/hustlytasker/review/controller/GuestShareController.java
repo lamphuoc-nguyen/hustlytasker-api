@@ -115,12 +115,13 @@ public class GuestShareController {
     }
 
     @PostMapping("/api/v1/review/share/{slug}/unlock")
-    @Operation(summary = "F08 B3, msg#10-15: xác minh mật khẩu link, 5/60s failClosed.")
+    @Operation(summary = "F08 B3, msg#10-15: xác minh mật khẩu link. OC B5: 5/60s theo (link, IP), trần chung 20/60s theo link và theo IP, failClosed.")
     public ResponseEntity<ApiResponse<UnlockShareResponse>> unlock(
             @PathVariable String slug,
-            @Valid @RequestBody UnlockShareRequest request
+            @Valid @RequestBody UnlockShareRequest request,
+            HttpServletRequest httpRequest
     ) {
-        String token = guestShareGateService.unlock(slug, request.getPassword());
+        String token = guestShareGateService.unlock(slug, request.getPassword(), IpUtil.extractClientIp(httpRequest));
         return ResponseEntity.ok(ApiResponse.success(UnlockShareResponse.builder().unlockToken(token).build()));
     }
 
@@ -338,6 +339,35 @@ public class GuestShareController {
         requireGuestCommentWindows(httpRequest);
         return ResponseEntity.ok(ApiResponse.success(
                 reviewCommentService.deleteGuestComment(slug, unlockToken, guestToken, commentId)));
+    }
+
+    @PostMapping("/api/v1/review/share/{slug}/comments/{commentId}/resolve")
+    @Operation(summary = "Velox: khách đánh dấu xong một thread CỦA PHÍA KHÁCH (mọi khách trên link, không chỉ tác giả). "
+            + "Thread của nhân viên ⇒ 1304; reply ⇒ lỗi reply không resolve được; tắt bình luận ⇒ bị chặn.")
+    public ResponseEntity<ApiResponse<CommentResponse>> resolveGuestThread(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        requireGuestCommentWindows(httpRequest);
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.setGuestThreadResolved(slug, unlockToken, guestToken, commentId, true)));
+    }
+
+    @DeleteMapping("/api/v1/review/share/{slug}/comments/{commentId}/resolve")
+    @Operation(summary = "Velox: khách mở lại một thread phía khách đã xong. Cùng luật với resolve.")
+    public ResponseEntity<ApiResponse<CommentResponse>> reopenGuestThread(
+            @PathVariable String slug,
+            @PathVariable String commentId,
+            @RequestHeader(value = "X-Share-Unlock-Token", required = false) String unlockToken,
+            @RequestHeader(value = "X-Guest-Token", required = false) String guestToken,
+            HttpServletRequest httpRequest
+    ) {
+        requireGuestCommentWindows(httpRequest);
+        return ResponseEntity.ok(ApiResponse.success(
+                reviewCommentService.setGuestThreadResolved(slug, unlockToken, guestToken, commentId, false)));
     }
 
     @PostMapping("/api/v1/review/share/{slug}/comments/{commentId}/reactions")

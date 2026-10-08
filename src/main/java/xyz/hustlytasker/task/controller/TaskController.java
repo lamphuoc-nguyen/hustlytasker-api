@@ -20,6 +20,8 @@ import xyz.hustlytasker.task.dto.response.TaskBatchResultResponse;
 import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskRawFootageResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
+import xyz.hustlytasker.task.entity.TaskKind;
+import xyz.hustlytasker.task.service.TaskListFilter;
 import xyz.hustlytasker.task.service.TaskService;
 
 @RestController
@@ -28,6 +30,9 @@ import xyz.hustlytasker.task.service.TaskService;
 public class TaskController {
 
     private final TaskService taskService;
+
+    /** The assignee filter's "nobody" choice. */
+    private static final String UNASSIGNED = "UNASSIGNED";
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/tasks")
     @Operation(summary = "Tạo mới một Task đơn lẻ (yêu cầu ADMIN+)")
@@ -58,9 +63,19 @@ public class TaskController {
             @AuthenticationPrincipal(expression = "id") String userId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String assigneeId,
+            @RequestParam(required = false) Integer clientId,
+            // VX-D27: repeatable; the token "UNASSIGNED" stands for tasks nobody holds.
+            @RequestParam(required = false) java.util.List<String> assigneeIds,
+            @RequestParam(required = false) java.util.List<TaskKind> kinds,
             Pageable pageable
     ) {
-        Page<TaskListItemResponse> response = taskService.getTasks(userId, workspaceId, status, assigneeId, pageable);
+        java.util.Set<String> people = assigneeIds == null ? java.util.Set.of()
+                : assigneeIds.stream().filter(id -> id != null && !id.isBlank() && !UNASSIGNED.equals(id))
+                        .collect(java.util.stream.Collectors.toSet());
+        boolean unassigned = assigneeIds != null && assigneeIds.contains(UNASSIGNED);
+        TaskListFilter filter = new TaskListFilter(people, unassigned, kinds == null ? null : java.util.Set.copyOf(kinds));
+        Page<TaskListItemResponse> response =
+                taskService.getTasks(userId, workspaceId, status, assigneeId, clientId, filter, pageable);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

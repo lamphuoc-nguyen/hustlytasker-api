@@ -42,6 +42,8 @@ class EmailServiceLiveTest {
     /** Chỉ ảnh hưởng câu chữ trong email PIN; khớp default của `app.review.share.pin-ttl-minutes`. */
     private static final int PIN_TTL_MINUTES = 10;
 
+    private static final String RESEND_BASE_URL = "https://api.resend.com";
+
     private String apiKey;
     private String fromEmail;
     private String senderName;
@@ -59,7 +61,7 @@ class EmailServiceLiveTest {
 
         // Gọi thẳng impl (không qua Spring context) → @Async không áp dụng, mỗi send là đồng bộ và
         // EmailDeliveryException ném thẳng vào test thay vì rơi vào AsyncConfig.
-        emailService = new EmailServiceImpl(apiKey, fromEmail, senderName, PIN_TTL_MINUTES);
+        emailService = new EmailServiceImpl(apiKey, fromEmail, senderName, PIN_TTL_MINUTES, RESEND_BASE_URL);
 
         // Resend giới hạn 2 request/giây — giãn nhịp để không dính 429 (send() có retry, nhưng test
         // không nên dựa vào retry để xanh).
@@ -121,7 +123,7 @@ class EmailServiceLiveTest {
     @Order(8)
     @DisplayName("8/9 · PIN xác minh email của khách (F08 D2)")
     void sendGuestSubscriptionPin() {
-        emailService.sendGuestSubscriptionPin(TO, "482913", "Live Test Share");
+        emailService.sendGuestSubscriptionPin(TO, "482913", "Live Test Share", MailBrand.product());
     }
 
     @Test
@@ -130,7 +132,7 @@ class EmailServiceLiveTest {
     void sendGuestAssetReadyEmail() {
         emailService.sendGuestAssetReadyEmail(TO, "Live Test · Bản dựng cuối",
                 "https://hustlytasker.xyz/r/live-test-slug",
-                "https://hustlytasker.xyz/r/unsubscribe?token=live-test-token");
+                "https://hustlytasker.xyz/r/unsubscribe?token=live-test-token", MailBrand.product());
     }
 
     @Test
@@ -139,12 +141,26 @@ class EmailServiceLiveTest {
     void invalidApiKeyFailsLoudly() {
         // Đây là bài test cho chính cái bug đã tìm ra: trước đây key sai chỉ sinh một dòng log rồi
         // caller vẫn coi như gửi xong. 401 không nằm trong nhóm retry nên fail ngay, không chờ 3 lượt.
-        EmailService broken = new EmailServiceImpl("re_invalid_key_for_test", fromEmail, senderName, PIN_TTL_MINUTES);
+        EmailService broken = new EmailServiceImpl("re_invalid_key_for_test", fromEmail, senderName, PIN_TTL_MINUTES,
+                RESEND_BASE_URL);
 
         assertThatThrownBy(() -> broken.sendPasswordChangedNotification(TO))
                 .isInstanceOf(EmailDeliveryException.class)
                 .hasMessageContaining("PASSWORD_CHANGED")
                 .hasMessageContaining(TO)
                 .hasMessageContaining("401");
+    }
+
+    /**
+     * OC F1 (BG6) — câu hỏi duy nhất test giả không trả lời được: Resend có nhận tên người gửi đã mã hoá RFC 2047
+     * ({@code =?UTF-8?B?…?= <addr>}) không, và hộp thư có hiện đúng "Công ty Truyền thông Ánh Dương" không. Test xanh ⇒
+     * Resend nhận; mở hộp thư để kiểm tên hiển thị và tiêu đề "Mã xác minh email - Công ty Truyền thông Ánh Dương".
+     */
+    @Test
+    @Order(11)
+    @DisplayName("11 · OC F1: thư white-label, tên agency tiếng Việt (RFC 2047) — mở hộp thư kiểm tên người gửi")
+    void whiteLabelledMailWithAVietnameseAgencyName() {
+        emailService.sendGuestSubscriptionPin(TO, "482913", "Live Test Share",
+                new MailBrand("Công ty Truyền thông Ánh Dương", true));
     }
 }

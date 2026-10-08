@@ -29,10 +29,10 @@ import xyz.hustlytasker.user.repository.UserRepository;
  *
  * <h2>Fail closed ở cả hai chỗ không chắc chắn</h2>
  * {@code userId} rỗng ⇒ {@code true} (coi như khách). Không tìm thấy {@code User} ⇒ {@code true}.
- * Không tìm thấy {@code ProfileAccess} ⇒ {@code false} — <b>đúng hệ cũ</b> ({@code pa?.role ===
- * 'CLIENT'} cho {@code false} khi {@code pa} là {@code undefined}), và đúng nghĩa: không có bản ghi
- * quyền trong profile này thì người đó không phải CLIENT <i>của profile này</i>. Việc "có được đọc
- * hay không" đã do trục {@code activeProfileId} trong JWT quyết định trước đó.
+ * Không tìm thấy {@code ProfileAccess} ⇒ {@code true} — <b>khác hệ cũ</b> ({@code pa?.role ===
+ * 'CLIENT'} cho {@code false} khi {@code pa} là {@code undefined}), đổi ở OC A2 (OPEN_ITEMS N47-1, 2026-09-17).
+ * Lý lẽ cũ "trục {@code activeProfileId} trong JWT đã quyết định" chỉ đúng tại lúc phát token: claim sống 15 phút,
+ * nên người vừa bị gỡ khỏi profile vẫn đọc được hiện diện/nhật ký của nhân sự tới khi token hết hạn.
  */
 @Component
 @RequiredArgsConstructor
@@ -55,8 +55,10 @@ public class AnalyticsCallerGuard {
         if (globalClient) {
             return true;
         }
+        // OC A2 (OPEN_ITEMS N47-1): thiếu ProfileAccess ⇒ true (fail closed). Claim activeProfileId chỉ được phát khi còn
+        // ProfileAccess (ProfileServiceImpl.selectProfile), nhưng access token sống 15 phút — người vừa bị thu hồi vẫn cầm nó.
         return profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
                 .map(pa -> pa.getRole() == ProfileRole.CLIENT)
-                .orElse(false);
+                .orElse(true);
     }
 }

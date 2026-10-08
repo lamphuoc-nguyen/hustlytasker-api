@@ -17,9 +17,23 @@ public interface ProfileAccessRepository extends JpaRepository<ProfileAccess, St
 
     Optional<ProfileAccess> findByUserIdAndProfileId(String userId, String profileId);
 
+    @xyz.hustlytasker.common.repository.CrossProfileQuery("OC D10 — mọi quyền của CHÍNH người dùng xuyên các profile họ thuộc về "
+            + "(landing / chọn profile / kiểm đủ điều kiện xin quyền chéo) — trục đúng là userId, cùng khuôn "
+            + "WorkspaceMemberRepository.findByUserId ở trục workspace.")
     List<ProfileAccess> findByUserId(String userId);
 
     boolean existsByUserIdAndProfileId(String userId, String profileId);
+
+    /**
+     * OC B2 (OPEN_ITEMS N47-6) — hai người có chung ít nhất một profile ở trạng thái {@code status} không. Dùng cho
+     * {@code GET /api/v1/users/{username}}: chỉ đồng nghiệp mới tra được nhau. Profile trong thùng rác không tính.
+     */
+    @Query("SELECT COUNT(a) > 0 FROM ProfileAccess a, ProfileAccess b, Profile p "
+            + "WHERE a.profileId = b.profileId AND p.id = a.profileId "
+            + "AND a.userId = :callerUserId AND b.userId = :targetUserId AND p.status = :status")
+    boolean existsSharedProfileInStatus(@Param("callerUserId") String callerUserId,
+                                        @Param("targetUserId") String targetUserId,
+                                        @Param("status") xyz.hustlytasker.tenant.entity.ProfileStatus status);
 
     // Row-level data only — B4 (getProfileMembers) enriches with username/displayName/avatarUrl by
     // calling the user module's exposed service/repository per userId, not via a cross-module join
@@ -29,6 +43,15 @@ public interface ProfileAccessRepository extends JpaRepository<ProfileAccess, St
     // F03-2: đếm OWNER còn lại của 1 Profile cho ProfileMemberGuard.ensureNotLastOwner — đối xứng
     // với WorkspaceMemberRepository.countByWorkspaceIdAndRole ở cấp Workspace.
     long countByProfileIdAndRole(String profileId, ProfileRole role);
+
+    /**
+     * OC D2 (OPEN_ITEMS N55, Q-OC-14 = a) — {@code pg_advisory_xact_lock}: tự giải phóng khi transaction hiện tại commit/rollback,
+     * cùng khuôn {@code PayrollLockRepository}/{@code InvoiceRepository}/{@code ProjectRepository}. Guard "OWNER cuối" cầm khoá này
+     * TRƯỚC khi đếm, để lượt hạ/gỡ OWNER thứ hai của cùng profile đếm lại sau khi lượt đầu commit. Không khoá hàng {@code Profile}:
+     * hàng đó nóng (đổi tên, quota, billing) và không nên xếp hàng sau một lượt gỡ thành viên. Key: {@code ProfileMemberGuard#ownersLockKey}.
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
+    void acquireOwnersLock(@Param("key") String key);
 
     // F09 D1 (msg#42 notifyProfileAdminsOfRequest) — lọc role NGAY trong query, cùng lý do
     // WorkspaceMemberRepository.findByWorkspaceIdAndRoleIn của F05: không kéo cả roster về rồi lọc

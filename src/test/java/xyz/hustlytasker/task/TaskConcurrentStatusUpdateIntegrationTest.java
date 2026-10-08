@@ -143,4 +143,33 @@ class TaskConcurrentStatusUpdateIntegrationTest {
         assertEquals(TaskStatusCatalog.IN_PROGRESS, reloaded.getStatus());
         assertEquals(1, reloaded.getVersion(), "version chỉ được tăng đúng 1 lần bất kể bao nhiêu request cùng tranh chấp");
     }
+
+    // OC D5 (OPEN_ITEMS N58): mọi lần sửa task là JPQL CAS (luật A4) — câu UPDATE hàng loạt không qua
+    // AuditingEntityListener nên `updatedAt` đứng yên sau lúc tạo. V51 đặt trigger BEFORE UPDATE trên "Task"
+    // (cùng khuôn V48: trigger phủ MỌI đường, không tin từng câu nhớ set).
+    //
+    // So sánh HAI mốc đều do DB đóng (hai lượt CAS), không so với mốc lúc insert: mốc insert là đồng hồ JVM còn trigger
+    // là đồng hồ Postgres — trên Docker Desktop hai đồng hồ lệch nhau hàng giây (đo 2026-09-22: DB chậm ~6 s), nên so
+    // chéo hai nguồn là đo độ trôi đồng hồ chứ không đo trigger. Đọc từ DB ở cả hai đầu (timestamp(3)).
+    @Test
+    void casUpdateStatusMovesUpdatedAtForward() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("D5Profile_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("D5Workspace_" + UUID.randomUUID()).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        Task task = taskRepository.save(Task.builder()
+                .title("D5 task").workspaceId(ws.getId()).status(TaskStatusCatalog.ASSIGNED)
+                .isArchived(false).isPenalized(false).version(0).build());
+
+        assertEquals(1, taskRepository.casUpdateStatus(task.getId(), TaskStatusCatalog.IN_PROGRESS, null, false, null, 0));
+        java.time.LocalDateTime afterFirst = taskRepository.findById(task.getId()).orElseThrow().getUpdatedAt();
+        Thread.sleep(20); // timestamp(3): chắc chắn qua một mili-giây
+
+        assertEquals(1, taskRepository.casUpdateStatus(task.getId(), TaskStatusCatalog.ASSIGNED, null, false, null, 1));
+        Task after = taskRepository.findById(task.getId()).orElseThrow();
+
+        assertEquals(TaskStatusCatalog.ASSIGNED, after.getStatus());
+        assertTrue(after.getUpdatedAt().isAfter(afterFirst),
+                "updatedAt phải tiến sau mỗi CAS — lượt 1: " + afterFirst + ", lượt 2: " + after.getUpdatedAt()
+                        + " (trước V51 cả hai đứng yên ở mốc insert)");
+    }
 }

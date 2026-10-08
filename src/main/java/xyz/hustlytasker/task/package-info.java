@@ -36,7 +36,9 @@
                 "common::entity",
                 "common::exception",
                 "common::dto-response",
-                "common::repository"
+                "common::repository",
+                // OC D11 (2026-09-22): port audit chung thay `task::audit` (AF G) — `portal` implement một lần (common/audit).
+                "common::audit"
         }
 )
 package xyz.hustlytasker.task;

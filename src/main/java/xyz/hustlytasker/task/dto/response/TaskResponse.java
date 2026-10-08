@@ -5,6 +5,7 @@ import lombok.Data;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskKind;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -23,6 +24,7 @@ public class TaskResponse {
     private BigDecimal value;
     private String status;
     private String type;
+    private TaskKind kind;
     private String references;
     private String resources;
     private String notesVi;
@@ -53,6 +55,8 @@ public class TaskResponse {
     private String clientFeedback;
     private String clientReview;
     private LocalDateTime clientReviewedAt;
+    /** VX-R02 — the team opened client downloads for this task (only decides anything under the MANUAL policy). */
+    private boolean clientDownloadGranted;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -64,6 +68,7 @@ public class TaskResponse {
                 .value(task.getValue())
                 .status(task.getStatus())
                 .type(task.getType())
+                .kind(task.getKind())
                 .references(task.getReferences())
                 .resources(task.getResources())
                 .notesVi(task.getNotesVi())
@@ -93,6 +98,7 @@ public class TaskResponse {
                 .assignedById(task.getAssignedById())
                 .clientFeedback(task.getClientFeedback())
                 .clientReview(task.getClientReview())
+                .clientDownloadGranted(task.isClientDownloadGranted())
                 .clientReviewedAt(task.getClientReviewedAt())
                 .createdAt(task.getCreatedAt())
                 .updatedAt(task.getUpdatedAt())

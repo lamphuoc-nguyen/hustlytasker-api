@@ -14,7 +14,10 @@ import xyz.hustlytasker.user.dto.response.DashboardLayoutResponse;
 import xyz.hustlytasker.user.dto.response.UserPublicResponse;
 import xyz.hustlytasker.user.dto.response.UserResponse;
 import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.dto.request.SaveUserPreferencesRequest;
+import xyz.hustlytasker.user.dto.response.UserPreferencesResponse;
 import xyz.hustlytasker.user.service.DashboardLayoutService;
+import xyz.hustlytasker.user.service.UserPreferencesService;
 import xyz.hustlytasker.user.service.UserService;
 
 @RestController
@@ -25,6 +28,7 @@ public class UserController {
 
     private final UserService userService;
     private final DashboardLayoutService dashboardLayoutService;
+    private final UserPreferencesService userPreferencesService;
 
     @GetMapping("/me")
     @Operation(summary = "Lấy thông tin đầy đủ của chính user đang đăng nhập")
@@ -60,10 +64,12 @@ public class UserController {
                     lượt tải ảnh QR, không phải ở endpoint này.""")
     public ResponseEntity<ApiResponse<UserResponse>> updateCurrentUser(
             @AuthenticationPrincipal(expression = "user") User user,
+            // OC B1: claim của phiên đóng vai — null ở phiên thường. Service chặn 1252 khi có.
+            @AuthenticationPrincipal(expression = "impersonatorId") String impersonatorId,
             @Valid @RequestBody UpdateMyProfileRequest request) {
         // `user.getId()` lấy từ SecurityContext (JwtAuthenticationFilter đã load từ DB và đã kiểm
         // khoá tài khoản + sessionVersion). KHÔNG có userId nào đến từ thân request — D3.
-        User updated = userService.updateMyProfile(user.getId(), request);
+        User updated = userService.updateMyProfile(user.getId(), impersonatorId, request);
         return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
     }
 
@@ -78,9 +84,10 @@ public class UserController {
                     bị từ chối trước khi giải nén (chống bom giải nén).""")
     public ResponseEntity<ApiResponse<UserResponse>> updateAvatar(
             @AuthenticationPrincipal(expression = "user") User user,
+            @AuthenticationPrincipal(expression = "impersonatorId") String impersonatorId,
             @RequestParam("file") org.springframework.web.multipart.MultipartFile file
     ) {
-        User updated = userService.updateAvatar(user.getId(), file);
+        User updated = userService.updateAvatar(user.getId(), impersonatorId, file);
         return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
     }
 
@@ -98,12 +105,28 @@ public class UserController {
                     được.""")
     public ResponseEntity<ApiResponse<UserResponse>> updatePaymentQr(
             @AuthenticationPrincipal(expression = "user") User user,
+            @AuthenticationPrincipal(expression = "impersonatorId") String impersonatorId,
             @RequestParam("file") org.springframework.web.multipart.MultipartFile file,
             @RequestParam(value = "bankName", required = false) String bankName,
             @RequestParam(value = "accountNum", required = false) String accountNum
     ) {
-        User updated = userService.updatePaymentQr(user.getId(), file, bankName, accountNum);
+        User updated = userService.updatePaymentQr(user.getId(), impersonatorId, file, bankName, accountNum);
         return ResponseEntity.ok(ApiResponse.success(UserResponse.fromEntity(updated)));
+    }
+
+    @GetMapping("/me/preferences")
+    @Operation(summary = "VX-R02 — tuỳ chọn giao diện của chính mình (chưa lưu thì defaultProjectView = null)")
+    public ResponseEntity<ApiResponse<UserPreferencesResponse>> getMyPreferences(
+            @AuthenticationPrincipal(expression = "user") User user) {
+        return ResponseEntity.ok(ApiResponse.success(userPreferencesService.getMyPreferences(user.getId())));
+    }
+
+    @PutMapping("/me/preferences")
+    @Operation(summary = "VX-R02 — lưu tuỳ chọn giao diện của chính mình; null = quay về mặc định của trang")
+    public ResponseEntity<ApiResponse<UserPreferencesResponse>> saveMyPreferences(
+            @AuthenticationPrincipal(expression = "user") User user,
+            @Valid @RequestBody SaveUserPreferencesRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(userPreferencesService.saveMyPreferences(user.getId(), request)));
     }
 
     @GetMapping("/me/dashboard-layout")
@@ -127,11 +150,14 @@ public class UserController {
     }
 
     @GetMapping("/{username}")
-    @Operation(summary = "Lấy thông tin công khai của user theo username")
-    public ResponseEntity<ApiResponse<UserPublicResponse>> getUserByUsername(@PathVariable String username) {
+    @Operation(summary = "Lấy thông tin công khai của user theo username — chỉ người chung profile đang hoạt động (hoặc chính mình), 30 lượt/phút; ngoài phạm vi trả 404 như username không tồn tại")
+    public ResponseEntity<ApiResponse<UserPublicResponse>> getUserByUsername(
+            @AuthenticationPrincipal(expression = "user") User caller,
+            @PathVariable String username) {
         // Chỉ trả về thông tin công khai (không email/role) — tránh IDOR/enumeration
         // qua endpoint này. Muốn xem đầy đủ thông tin của chính mình thì dùng /me.
-        User user = userService.getUserByUsername(username);
+        // OC B2: chỉ đồng nghiệp chung profile (hoặc chính mình), trần 30/phút — xem UserService#getUserByUsername.
+        User user = userService.getUserByUsername(caller.getId(), username);
         UserPublicResponse responseData = UserPublicResponse.fromEntity(user);
         return ResponseEntity.ok(ApiResponse.success(responseData));
     }

@@ -96,6 +96,8 @@ public interface ClientShareLinkRepository extends JpaRepository<ClientShareLink
      * {@code previewUnsubscribe} sau đó không còn gì để hiện lại cho khách xem "bạn vừa huỷ đăng ký
      * email nào". "Đã huỷ" ở đây nghĩa là {@code notifyEmailVerifiedAt == null}.
      */
+    @xyz.hustlytasker.common.repository.CrossProfileQuery("OC D10 — khách bấm link huỷ đăng ký trong email: danh tính DUY NHẤT là "
+            + "notifyEmailUnsubToken (bí mật, unique), khách không biết profile nào để lọc; token khớp đúng một hàng.")
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("UPDATE ClientShareLink l SET l.notifyEmailVerifiedAt = null WHERE l.notifyEmailUnsubToken = :unsubToken")

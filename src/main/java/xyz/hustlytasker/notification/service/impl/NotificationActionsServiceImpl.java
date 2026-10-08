@@ -131,22 +131,29 @@ public class NotificationActionsServiceImpl implements NotificationActionsServic
 
     @Override
     @Transactional(readOnly = true)
-    public NotificationListResponse getNotifications(String userId, String cursor, int limit, boolean unreadOnly) {
+    public NotificationListResponse getNotifications(String userId, String cursor, int limit, boolean unreadOnly,
+                                                     boolean archivedOnly) {
         int pageSize = normalizeLimit(limit);
         // +1 dòng để biết CÓ trang sau hay không mà không phải chạy thêm một câu count: nếu lấy về
         // pageSize+1 dòng thì dòng thừa bị cắt đi và nextCursor khác null.
         PageRequest page = PageRequest.of(0, pageSize + 1);
 
+        // VX-NOTIFICATIONS-001: ba tab loại trừ nhau — kho lưu trữ là một danh sách RIÊNG (mọi câu kia đều lọc
+        // isArchived = false), nên archivedOnly thắng unreadOnly thay vì ghép thêm một tổ hợp không có màn nào dùng.
         List<Notification> rows;
         if (cursor == null || cursor.isBlank()) {
-            rows = unreadOnly
-                    ? notificationRepository.findFirstPageUnread(userId, page)
-                    : notificationRepository.findFirstPage(userId, page);
+            rows = archivedOnly
+                    ? notificationRepository.findFirstPageArchived(userId, page)
+                    : unreadOnly
+                            ? notificationRepository.findFirstPageUnread(userId, page)
+                            : notificationRepository.findFirstPage(userId, page);
         } else {
             NotificationCursor.Position position = NotificationCursor.decode(cursor);
-            rows = unreadOnly
-                    ? notificationRepository.findPageAfterCursorUnread(userId, position.createdAt(), position.id(), page)
-                    : notificationRepository.findPageAfterCursor(userId, position.createdAt(), position.id(), page);
+            rows = archivedOnly
+                    ? notificationRepository.findPageAfterCursorArchived(userId, position.createdAt(), position.id(), page)
+                    : unreadOnly
+                            ? notificationRepository.findPageAfterCursorUnread(userId, position.createdAt(), position.id(), page)
+                            : notificationRepository.findPageAfterCursor(userId, position.createdAt(), position.id(), page);
         }
 
         boolean hasMore = rows.size() > pageSize;

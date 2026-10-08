@@ -32,6 +32,10 @@
                 "task::entity",
                 "task::repository",
                 "task::util",
+                // Velox client review (2026-09-20): the /r/ header names the task's project (client/campaign). Read-only;
+                // `client` depends on nothing in `review`, so no cycle.
+                "client::entity",
+                "client::repository",
                 "notification::entity",
                 "notification::repository",
                 // RV Giai đoạn C (2026-09-10): NotificationEmailGate cho thư "task hoàn tất" của confirm-complete — chép
@@ -52,7 +56,9 @@
                 "common::dto-response",
                 "common::repository",
                 // F08 B3/B4: IpUtil cho rate-limit theo IP (identity) — cùng khuôn auth module dùng.
-                "common::util"
+                "common::util",
+                // OC E1 (Q-OC-17 = a): ScheduledJobLock cho purge, CommentAttachmentJanitor và năm cron của ReviewUploadJanitor.
+                "common::scheduling"
         }
 )
 package xyz.hustlytasker.review;

@@ -8,7 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.tenant.audit.TenantAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.dto.response.ProfileOwnershipTransferResponse;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -51,7 +51,7 @@ public class ProfileMembershipServiceImpl implements ProfileMembershipService {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final ProfileAccessService profileAccessService;
     private final ProfileQuotaPort profileQuotaPort;
-    private final TenantAuditPort tenantAuditPort;
+    private final AuditPort tenantAuditPort;
 
     @Override
     @Transactional

@@ -47,6 +47,28 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "type", nullable = false, columnDefinition = "text")
     private String type = "Short form";
 
+    // V38 (VX-D26) — media / document / parent deliverable, chosen at creation.
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "kind", nullable = false, columnDefinition = "text", updatable = false)
+    private TaskKind kind = TaskKind.MEDIA;
+
+    // V38 — a DOCUMENT task's text, with its own compare-and-set counter (see the migration). Written only through
+    // TaskRepository.casSaveDocument: `updatable = false` keeps every whole-entity save (status, assignee...) made from
+    // a copy loaded before an autosave from writing the older text back.
+    @Column(name = "document", columnDefinition = "text", updatable = false)
+    private String document;
+
+    @Builder.Default
+    @Column(name = "\"documentVersion\"", nullable = false, updatable = false)
+    private Integer documentVersion = 0;
+
+    @Column(name = "\"documentUpdatedAt\"", updatable = false)
+    private LocalDateTime documentUpdatedAt;
+
+    @Column(name = "\"documentUpdatedById\"", columnDefinition = "text", updatable = false)
+    private String documentUpdatedById;
+
     @Column(name = "\"references\"", columnDefinition = "text")
     private String references;
 
@@ -100,6 +122,10 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     // mọi FK khác của Task vốn là text/UUID).
     @Column(name = "\"clientId\"")
     private Integer clientId;
+
+    // V32 — the project subfolder this task is filed in (Velox "Folders" view); null = at the project's top level.
+    @Column(name = "\"projectFolderId\"", columnDefinition = "text")
+    private String projectFolderId;
 
     @Column(name = "\"collectFilesLink\"", columnDefinition = "text")
     private String collectFilesLink;
@@ -169,11 +195,33 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"clientFeedback\"", columnDefinition = "text")
     private String clientFeedback;
 
+    /** VX-R02 (V52) — under the MANUAL download policy, the team opened downloads of this task for the client. */
+    @Builder.Default
+    @Column(name = "\"clientDownloadGranted\"", nullable = false)
+    private boolean clientDownloadGranted = false;
+
+    @Column(name = "\"clientDownloadGrantedAt\"")
+    private LocalDateTime clientDownloadGrantedAt;
+
+    @Column(name = "\"clientDownloadGrantedById\"", columnDefinition = "text")
+    private String clientDownloadGrantedById;
+
     @Column(name = "\"clientReview\"", columnDefinition = "text")
     private String clientReview;
 
     @Column(name = "\"clientReviewedAt\"")
     private LocalDateTime clientReviewedAt;
+
+    /**
+     * V48 (VX-E17) — when the task last became "Hoàn tất", and the due date it had at that moment (completing clears
+     * {@code deadline}). Written ONLY by the database trigger {@code Task_stamp_completion}, on every path that completes
+     * or reopens a task — never by the app, so a stale whole-entity save can't overwrite them.
+     */
+    @Column(name = "\"completedAt\"", insertable = false, updatable = false)
+    private LocalDateTime completedAt;
+
+    @Column(name = "\"deadlineAtCompletion\"", insertable = false, updatable = false)
+    private LocalDateTime deadlineAtCompletion;
 
     // A5: hoãn có chủ đích — ERD ghi rõ "legacy Stream experiment, luôn null".
     @Column(name = "\"currentVersionId\"", columnDefinition = "text")

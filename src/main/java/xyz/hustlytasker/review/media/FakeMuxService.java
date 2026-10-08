@@ -39,11 +39,16 @@ public class FakeMuxService implements MuxService {
     }
 
     @Override
-    public String createAssetFromUrl(String inputUrl, String passthrough) {
+    public String createAssetFromUrl(String inputUrl, String passthrough, MuxEncodeProfile profile) {
         long index = assetSequence.incrementAndGet();
         String assetId = "fake-asset-" + index;
-        assets.put(assetId, new CreatedAsset(assetId, "fake-playback-" + index, inputUrl, passthrough));
+        assets.put(assetId, new CreatedAsset(assetId, "fake-playback-" + index, inputUrl, passthrough, profile));
         return assetId;
+    }
+
+    /** Tiện cho test chỉ cần một asset tồn tại (janitor F3, purge) — profile {@link MuxEncodeProfile#DEFAULT}. */
+    public String createAssetFromUrl(String inputUrl, String passthrough) {
+        return createAssetFromUrl(inputUrl, passthrough, MuxEncodeProfile.DEFAULT);
     }
 
     @Override
@@ -167,5 +172,7 @@ public class FakeMuxService implements MuxService {
         return preparingAssets.contains(assetId) ? "preparing" : "ready";
     }
 
-    public record CreatedAsset(String assetId, String playbackId, String inputUrl, String passthrough) {}
+    /** BG3: {@code profile} là thứ test khẳng định — fake ghi lại đúng cái đã "gửi Mux". */
+    public record CreatedAsset(String assetId, String playbackId, String inputUrl, String passthrough,
+                               MuxEncodeProfile profile) {}
 }

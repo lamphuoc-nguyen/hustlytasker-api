@@ -26,7 +26,9 @@ public enum ImageVariant {
     AVATAR("avatar", 10L * 1024 * 1024, 512, 512, Fit.COVER, 85, false),
     PAYMENT_QR("payment-qr", 4L * 1024 * 1024, 800, 800, Fit.INSIDE, 90, true),
     PROFILE_BANNER("profile-banner", 10L * 1024 * 1024, 1500, 500, Fit.COVER, 85, false),
-    PROFILE_LOGO("profile-logo", 5L * 1024 * 1024, 512, 512, Fit.COVER, 90, false);
+    PROFILE_LOGO("profile-logo", 5L * 1024 * 1024, 512, 512, Fit.COVER, 90, false),
+    /** VX-E01 — a brand's image: the same square as the agency logo. */
+    CLIENT_LOGO("client-logo", 5L * 1024 * 1024, 512, 512, Fit.COVER, 90, false);
 
     /** Cách khớp ảnh vào khung — hai chế độ của {@code sharp} mà hệ cũ dùng. */
     public enum Fit {

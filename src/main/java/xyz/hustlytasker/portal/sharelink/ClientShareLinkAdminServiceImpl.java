@@ -12,6 +12,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
+import xyz.hustlytasker.portal.repository.ClientShareLinkUnlockRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
 
 import java.time.LocalDateTime;
@@ -31,13 +32,15 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
     private static final String ACTIVE_STATUS = "ACTIVE";
 
     private final ClientShareLinkRepository clientShareLinkRepository;
+    private final ClientShareLinkUnlockRepository clientShareLinkUnlockRepository;
     private final ClientRepository clientRepository;
     private final AuditLogService auditLogService;
     private final PasswordEncoder passwordEncoder;
 
     @Override
     @Transactional
-    public CreatedShareLink createClientShareLink(Integer clientId, String profileId, String createdById) {
+    public CreatedShareLink createClientShareLink(Integer clientId, String profileId, String createdById,
+                                                  LinkAccess access) {
         Client client = clientRepository.findByIdAndStatusAndProfileId(clientId, ACTIVE_STATUS, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
 
@@ -48,6 +51,10 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 .profileId(profileId)
                 .createdById(createdById)
                 .createdAt(LocalDateTime.now())
+                .allowVideoComments(access.canComment())
+                .canApprove(access.canApprove())
+                .expiresAt(access.expiresAt())
+                .guestEmail(access.guestEmail())
                 .build();
         link = clientShareLinkRepository.save(link);
 
@@ -103,7 +110,17 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_SHARE_LINK_NOT_FOUND));
 
         boolean clearing = rawPassphrase == null || rawPassphrase.isBlank();
+        // VX-R08: the brand's rule outranks the link. Clearing here would leave a link the gate then refuses to open,
+        // which reads as a broken link rather than a policy — so refuse the clear and say why.
+        if (clearing && clientRepository.findById(link.getClientId())
+                .map(c -> Boolean.TRUE.equals(c.getRequireLinkPassword())).orElse(false)) {
+            throw new AppException(ErrorCode.CLIENT_REQUIRES_LINK_PASSWORD);
+        }
         link.setPassphraseHash(clearing ? null : passwordEncoder.encode(rawPassphrase));
+        // OC A7 (OPEN_ITEMS N47-11 (b)): unlock sống 24h và không gắn với hash nào — không xoá thì người đã biết mật khẩu
+        // cũ vẫn vào được tới hết hạn, tức "đổi mật khẩu" không đuổi được ai. Cả hai nhánh (đặt, gỡ) đều xoá.
+        int unlocksDropped = clientShareLinkUnlockRepository.deleteByClientShareLinkId(linkId);
+        log.info("crm.share_link.passphrase_changed linkId={} cleared={} unlocksDropped={}", linkId, clearing, unlocksDropped);
 
         // Hai action riêng, không một action kèm cờ: một dòng audit phải đọc được mà không cần tra
         // thêm gì, và "ai đó đã GỠ mật khẩu của link này" là sự kiện đáng tìm bằng grep hơn hẳn.
@@ -117,6 +134,31 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
         } catch (RuntimeException e) {
             log.warn("crm.share_link.audit_write_failed action=passphrase", e);
         }
+    }
+
+    @Override
+    @Transactional
+    public ShareLinkView updateClientShareLinkAccess(String linkId, String profileId, LinkAccess access,
+                                                     boolean keepExpiry, String actorUserId) {
+        ClientShareLink link = clientShareLinkRepository.findByIdAndProfileId(linkId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_SHARE_LINK_NOT_FOUND));
+        if (link.getRevokedAt() != null) {
+            throw new AppException(ErrorCode.CRM_SHARE_LINK_ALREADY_REVOKED);
+        }
+        link.setAllowVideoComments(access.canComment());
+        link.setCanApprove(access.canApprove());
+        if (!keepExpiry) {
+            link.setExpiresAt(access.expiresAt());
+        }
+        link = clientShareLinkRepository.save(link);
+        // Best-effort like the other link actions (REQUIRES_NEW audit — see createClientShareLink).
+        try {
+            auditLogService.record(null, profileId, actorUserId,
+                    "crm.share_link_access_changed", "ClientShareLink", linkId);
+        } catch (RuntimeException e) {
+            log.warn("crm.share_link.audit_write_failed action=access", e);
+        }
+        return toView(link);
     }
 
     @Override
@@ -138,7 +180,11 @@ public class ClientShareLinkAdminServiceImpl implements ClientShareLinkAdminServ
                 link.getRevokedAt(),
                 link.getExpiresAt(),
                 link.getLastAccessedAt(),
-                link.getAccessCount()
+                link.getAccessCount(),
+                link.isAllowVideoComments(),
+                link.isCanApprove(),
+                link.getGuestEmail(),
+                link.getPassphraseHash() != null
         );
     }
 }

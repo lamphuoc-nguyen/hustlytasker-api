@@ -57,8 +57,16 @@ public record PortalSnapshotResponse(
         /** msg#39 "period" picker of the new-request wizard — the link's ACTIVE workspaces, newest first. */
         List<PortalPeriod> periods,
         /** msg#39 "brand" picker — the link's own client first (parentId null), then its sub-clients. */
-        List<PortalBrand> brands
+        List<PortalBrand> brands,
+        /** Velox (VX-D20): the agency's portal look — see {@link PortalAppearanceView}. */
+        PortalAppearanceView appearance,
+        /** VX-D28: what this link lets its holder do, so the portal hides what the server would refuse. */
+        PortalAccessView access
 ) {
+
+    /** Viewer = neither; Commenter = comment; Approver = both (the link's role, VX-D28). */
+    public record PortalAccessView(boolean canComment, boolean canApprove) {
+    }
 
     /**
      * A workspace a new request can be filed under. Name only — no cycle, member or marketplace fields: the
@@ -98,7 +106,44 @@ public record PortalSnapshotResponse(
             String clientFeedback,
             LocalDateTime clientReviewedAt,
             String workspaceId,
-            Integer clientId
+            Integer clientId,
+            /** The latest output as sent to the client — null while the task hasn't reached the client, or has no output. */
+            PortalDeliverable deliverable
+    ) {
+    }
+
+    /** A deliverable card's media: version, size, upload date and a signed poster for a ready video. */
+    @Builder
+    public record PortalDeliverable(
+            int versionNumber,
+            Long sizeBytes,
+            String mediaKind,
+            Integer durationMs,
+            LocalDateTime uploadedAt,
+            String playbackId,
+            String thumbnailToken
+    ) {
+    }
+
+    /**
+     * Velox (VX-D20): how the agency set its portal to look — name/logo for the top bar, accent, the theme a first visit
+     * opens in, and the home header's visibility. Always present (defaults when the agency set nothing).
+     *
+     * <p>{@code hideProductMark} (OC F1, BG6 white-label): true ⇒ the portal shows no HustlyTasker mark anywhere — no
+     * "Sent via / Powered by HustlyTasker", and the neutral mark (when {@code showAgencyBranding} is off) must not be
+     * the HustlyTasker logo. Same rule as the plan gate: every agency before billing is enforced; after that a plan
+     * with {@code WHITE_LABEL} that isn't locked.
+     */
+    @Builder
+    public record PortalAppearanceView(
+            String agencyName,
+            String logoUrl,
+            String accent,
+            String theme,
+            boolean showProjectHeader,
+            boolean headerCollapsed,
+            boolean showAgencyBranding,
+            boolean hideProductMark
     ) {
     }
 

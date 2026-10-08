@@ -5,6 +5,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.auth.service.MailBrand;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.config.ReviewProperties;
@@ -56,6 +58,7 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
     private final EmailService emailService;
     private final ReviewProperties reviewProperties;
     private final Clock clock;
+    private final AgencyBrandService agencyBrandService;
 
     // ================================================================================ D1
 
@@ -132,7 +135,8 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
                 .createdAt(now)
                 .build());
 
-        emailService.sendGuestSubscriptionPin(normalizedEmail, pin, shareDisplayName(share));
+        emailService.sendGuestSubscriptionPin(normalizedEmail, pin, shareDisplayName(share),
+                agencyBrandService.forWorkspace(share.getWorkspaceId()).toMailBrand());
     }
 
     @Override
@@ -257,6 +261,10 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
         }
 
         String assetName = assetName(assetId);
+        // OC F1 (BG6): một lần cho cả lượt — mọi người nhận cùng một asset nên cùng một agency.
+        MailBrand brand = assetRepository.findById(assetId)
+                .map(a -> agencyBrandService.forWorkspace(a.getWorkspaceId()).toMailBrand())
+                .orElse(MailBrand.product());
         String reviewUrl = reviewProperties.getClientPortalBaseUrl() + "/r/" + shareSlug;
 
         for (GuestSubscription recipient : recipients) {
@@ -268,7 +276,8 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
                         // Trang xác nhận của portal, KHÔNG phải endpoint API — quyết định của user
                         // 2026-08-26: GET chỉ xem trước, POST mới huỷ, nên link trong thư phải trỏ
                         // tới chỗ có nút bấm.
-                        reviewProperties.getClientPortalBaseUrl() + "/r/unsubscribe?token=" + recipient.getUnsubscribeToken());
+                        reviewProperties.getClientPortalBaseUrl() + "/r/unsubscribe?token=" + recipient.getUnsubscribeToken(),
+                        brand);
             } catch (Exception e) {
                 // Một người nhận hỏng không được chặn những người còn lại. (Đường bình thường thì
                 // EmailService là @Async nên đến đây đã return ngay; try/catch này chỉ có tác dụng

@@ -53,9 +53,11 @@ public interface TagCategoryRepository extends JpaRepository<TagCategory, String
      * người gọi ({@code tag-actions.ts:159-164}). Trả về danh sách để so ĐỘ DÀI với đầu vào; đếm
      * không đủ vì client có thể gửi id trùng nhau.
      */
-    @CrossWorkspaceQuery("Trục tenant ở đây là userId — hệ cũ kiểm quyền sở hữu tag theo người, "
-            + "không theo workspace (tag-actions.ts:161). Người gọi đã qua verifyWorkspaceAccess.")
-    List<TagCategory> findByIdInAndUserId(List<String> ids, String userId);
+    /**
+     * Quyền sở hữu tag theo người (tag-actions.ts:161) CỘNG workspace của task — OC A5 (OPEN_ITEMS N47-8): {@code userId}
+     * một mình để lọt tag của chính người gọi ở workspace khác.
+     */
+    List<TagCategory> findByIdInAndUserIdAndWorkspaceId(List<String> ids, String userId, String workspaceId);
 
     /** E8 — nạp tên tag cho {@code getTaskTags}. Id đến từ {@code TaskTag} của một task đã verify. */
     @CrossWorkspaceQuery("Đầu vào là tagCategoryId đọc ra TỪ TaskTag của một task mà người gọi đã "

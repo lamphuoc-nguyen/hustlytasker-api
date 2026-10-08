@@ -134,4 +134,16 @@ public interface ReviewCommentRepository extends JpaRepository<ReviewComment, St
      */
     @Query("SELECT count(c) FROM ReviewComment c WHERE c.versionId IN :versionIds")
     long countByVersionIdIn(@Param("versionIds") Collection<String> versionIds);
+
+    /**
+     * Velox kanban card — open feedback per version: live, unresolved top-level threads (replies aren't more feedback),
+     * internal and client alike. Rows are {@code [versionId, count]}; versions with none are absent. The caller passes
+     * only version ids it already scoped to one workspace (comments carry no workspaceId column).
+     */
+    @Query("""
+            SELECT c.versionId, count(c) FROM ReviewComment c
+            WHERE c.versionId IN :versionIds AND c.parentId IS NULL AND c.resolvedAt IS NULL AND c.deletedAt IS NULL
+            GROUP BY c.versionId
+            """)
+    List<Object[]> countOpenThreadsByVersionIdIn(@Param("versionIds") Collection<String> versionIds);
 }

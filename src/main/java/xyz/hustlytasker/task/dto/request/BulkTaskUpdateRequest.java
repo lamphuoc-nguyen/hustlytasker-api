@@ -42,8 +42,10 @@ public class BulkTaskUpdateRequest {
     @DecimalMin(value = "0", message = "exchangeRate không được âm")
     private BigDecimal exchangeRate;
 
+    @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
     private String notesVi;
 
+    @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
     private String notesEn;
 
     private String fileLink;

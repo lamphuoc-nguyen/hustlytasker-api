@@ -61,7 +61,7 @@ class AuthServiceTest {
     @Mock
     private AuthMetrics authMetrics;
     @Mock
-    private xyz.hustlytasker.auth.audit.AuthAuditPort authAuditPort;
+    private xyz.hustlytasker.common.audit.AuditPort authAuditPort; // OC D11: port chung
     @Mock
     private java.time.Clock clock;
 
@@ -114,21 +114,46 @@ class AuthServiceTest {
         verify(sessionRepository, times(1)).save(any());
     }
 
+    // OC B7 (Q-OC-7 = c): thay shouldLockAccountAfter5FailedAttempts — khoá không còn đọc bộ đếm vĩnh viễn
+    // failedLoginAttempts mà đếm LoginAttempt trong cửa sổ 15 phút; hành vi đầu-cuối ghim ở LoginLockoutWindowIntegrationTest.
     @Test
-    void shouldLockAccountAfter5FailedAttempts() {
+    void shouldLockAccountWhenTheAccountWideWindowReachesTwentyFailures() {
         LoginRequest request = new LoginRequest("test@example.com", "WrongPass!");
-        testUser.setFailedLoginAttempts(4);
 
         when(rateLimitService.isLoginIpAllowed(any())).thenReturn(true);
         when(userService.findByEmail("test@example.com")).thenReturn(Optional.of(testUser));
         when(passwordEncoder.matches("WrongPass!", "encoded_password")).thenReturn(false);
+        when(loginAttemptRepository.countFailuresFromIpSince(eq("user-uuid-1"), eq("127.0.0.1"), eq("Invalid credentials"), any()))
+                .thenReturn(1L);
+        when(loginAttemptRepository.countFailuresSince(eq("user-uuid-1"), eq("Invalid credentials"), any())).thenReturn(20L);
 
         AppException exception = assertThrows(AppException.class, () ->
                 authService.login(request, ClientType.WEB, "127.0.0.1", "Mozilla"));
 
         assertEquals(ErrorCode.INVALID_CREDENTIALS, exception.getErrorCode());
-        assertEquals(5, testUser.getFailedLoginAttempts());
         assertNotNull(testUser.getLockedUntil());
+        verify(authMetrics, times(1)).recordAccountLocked();
+    }
+
+    @Test
+    void shouldRefuseTheCorrectPasswordFromAnIpThatReachedFiveFailuresWithoutLockingTheAccount() {
+        LoginRequest request = new LoginRequest("test@example.com", "Password123!");
+
+        when(rateLimitService.isLoginIpAllowed(any())).thenReturn(true);
+        when(userService.findByEmail("test@example.com")).thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches("Password123!", "encoded_password")).thenReturn(true);
+        when(loginAttemptRepository.countFailuresFromIpSince(eq("user-uuid-1"), eq("127.0.0.1"), eq("Invalid credentials"), any()))
+                .thenReturn(5L);
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.login(request, ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        assertEquals(ErrorCode.INVALID_CREDENTIALS, exception.getErrorCode());
+        // Bcrypt vẫn chạy — cùng lý do chống timing như nhánh khoá.
+        verify(passwordEncoder, times(1)).matches(any(), any());
+        assertNull(testUser.getLockedUntil());
+        verify(sessionRepository, never()).save(any());
+        verify(loginAttemptRepository, never()).countFailuresSince(any(), any(), any());
     }
 
     @Test

@@ -11,8 +11,12 @@ import java.util.Optional;
 
 public interface UserService {
 
-    // Khai báo hàm tìm user theo username
-    User getUserByUsername(String username);
+    /**
+     * Tra hồ sơ công khai theo username. OC B2 (OPEN_ITEMS N47-6, Q-OC-2 = c): trần 30/phút theo người gọi (429), và chỉ
+     * trả người CHUNG ít nhất một profile đang hoạt động với người gọi (hoặc chính người gọi); còn lại {@code USER_NOT_FOUND}
+     * giống hệt username không tồn tại, để endpoint không thành máy dò tài khoản xuyên tenant.
+     */
+    User getUserByUsername(String callerUserId, String username);
 
     /**
      * P8 Giai đoạn B — cập nhật hồ sơ cá nhân của CHÍNH người gọi.
@@ -25,7 +29,7 @@ public interface UserService {
      * @return entity {@code User} sau khi ghi, để controller dựng {@code UserResponse} từ dữ liệu
      *         vừa lưu chứ không từ bản detached mà filter đã load trước đó.
      */
-    User updateMyProfile(String callerUserId, UpdateMyProfileRequest request);
+    User updateMyProfile(String callerUserId, String impersonatorId, UpdateMyProfileRequest request);
 
     /**
      * P8 F1 — đổi ảnh đại diện của CHÍNH mình. Guard là D3 y hệt {@link #updateMyProfile}: không có
@@ -33,7 +37,7 @@ public interface UserService {
      * {@code userId} từ client ở đúng hàm này và phải vá ("AUDIT R1 — BLOCKER",
      * {@code upload-actions.ts:122-125}).
      */
-    User updateAvatar(String callerUserId, org.springframework.web.multipart.MultipartFile file);
+    User updateAvatar(String callerUserId, String impersonatorId, org.springframework.web.multipart.MultipartFile file);
 
     /**
      * P8 F1 + {@code P8-9} — ảnh QR nhận tiền, GHI CÙNG LƯỢT với tên ngân hàng và số tài khoản.
@@ -43,8 +47,13 @@ public interface UserService {
      * cùng một form. Tách ra thành hai đường ghi sẽ tạo ra một trạng thái hệ cũ chưa từng có — ảnh QR
      * của tài khoản này, số hiển thị của tài khoản kia — trên đúng màn hình để người khác chuyển
      * tiền vào. Đó là lý do Giai đoạn B đã LOẠI hai cột này khỏi {@code PATCH /users/me}.
+     *
+     * <p><b>OC B1 (OPEN_ITEMS N47-5, Q-OC-1 chốt 2026-09-17) — áp cho cả ba đường ghi hồ sơ cá nhân.</b>
+     * {@code impersonatorId} khác {@code null} (claim của phiên đóng vai) ⇒ {@code IMPERSONATE_ACTION_BLOCKED} (1252)
+     * trước mọi lượt đọc/ghi/xử lý ảnh: admin đóng vai không được đổi hồ sơ, ảnh đại diện, và nhất là tài khoản nhận
+     * lương của nạn nhân. Bố cục dashboard KHÔNG thuộc nhóm này (FE lưu tự động, không phải dữ liệu nhận dạng).
      */
-    User updatePaymentQr(String callerUserId, org.springframework.web.multipart.MultipartFile file,
+    User updatePaymentQr(String callerUserId, String impersonatorId, org.springframework.web.multipart.MultipartFile file,
                          String bankName, String accountNum);
 
     Optional<User> findById(String id);

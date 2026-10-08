@@ -149,6 +149,37 @@ class ReviewCommentIntegrationTest {
     }
 
     @Test
+    void aRangedFreehandDrawingIsAcceptedAndAnOversizedOneRejected() throws Exception {
+        Scene s = scene();
+        // The Velox review page's shape: a section (timecode + duration) with freehand strokes in 0..1 frame space.
+        Map<String, Object> drawing = Map.of("kind", "freehand", "v", 1, "strokes",
+                List.of(Map.of("color", "#ef4444", "width", 0.006, "points", List.of(List.of(0.1, 0.2), List.of(0.4, 0.5)))));
+        Map<String, Object> ranged = new HashMap<>();
+        ranged.put("body", "Tighten the opening");
+        ranged.put("timecodeMs", 1000);
+        ranged.put("durationMs", 2000);
+        ranged.put("annotation", drawing);
+        postComment(s.version(), s.editor(), ranged)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.durationMs").value(2000))
+                .andExpect(jsonPath("$.data.annotation.strokes[0].points[1][0]").value(0.4));
+
+        // Over 64 KB serialized: refused before anything is written (1367), the counter untouched.
+        List<List<Double>> points = new java.util.ArrayList<>();
+        for (int i = 0; i < 6000; i++) {
+            points.add(List.of(0.123456789, 0.987654321));
+        }
+        Map<String, Object> huge = new HashMap<>();
+        huge.put("timecodeMs", 1000);
+        huge.put("annotation", Map.of("kind", "freehand", "v", 1, "strokes",
+                List.of(Map.of("color", "#ef4444", "width", 0.006, "points", points))));
+        postComment(s.version(), s.editor(), huge)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1367));
+        assertEquals(1, reload(s.version()).getCommentCount());
+    }
+
+    @Test
     void aCommentWithNeitherBodyNorAnnotationNorAttachmentIsRejected() throws Exception {
         Scene s = scene();
 
@@ -591,6 +622,23 @@ class ReviewCommentIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(Map.of(
                         "workspaceId", s.workspace().getId(), "fileName", fileName, "mimeType", mimeType, "sizeBytes", sizeBytes))));
+    }
+
+    // OC D7 (OPEN_ITEMS N30 (b)): `sizeBytes` từng là `long` — thiếu trường ⇒ Jackson không bind được ⇒ 400 "không đọc được"
+    // không nói trường nào. Là trường BẮT BUỘC nên phải là lỗi validation thường (400 kèm `data.sizeBytes`), cùng khuôn mọi
+    // @NotBlank khác của body này. Guest DTO cùng hình dạng, cùng sửa.
+    @Test
+    void initiateAttachment_withoutSizeBytes_isAFieldValidationError() throws Exception {
+        Scene s = scene();
+
+        mockMvc.perform(post("/api/v1/review/comment-attachments/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(s.admin()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workspaceId", s.workspace().getId(), "fileName", "a.png", "mimeType", "image/png"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.sizeBytes").exists());
     }
 
     private static Map<String, Object> attachmentInput(String attachmentId, String fileName, String mimeType) {

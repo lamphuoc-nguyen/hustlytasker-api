@@ -70,6 +70,23 @@ public interface NotificationRepository extends JpaRepository<Notification, Stri
             "order by n.createdAt desc, n.id desc")
     List<Notification> findFirstPage(@Param("userId") String userId, Pageable pageable);
 
+    /**
+     * VX-NOTIFICATIONS-001 — trang đầu của những thông báo ĐÃ lưu trữ. Trước đây không câu nào đọc được chúng: lưu trữ xong
+     * là biến mất khỏi mọi danh sách, chỉ còn nút xoá vĩnh viễn — nghĩa là lưu trữ nhầm thì không có đường quay lại.
+     */
+    @Query("select n from Notification n where n.userId = :userId and n.isArchived = true " +
+            "order by n.createdAt desc, n.id desc")
+    List<Notification> findFirstPageArchived(@Param("userId") String userId, Pageable pageable);
+
+    /** Trang sau con trỏ, chỉ đã lưu trữ. */
+    @Query("select n from Notification n where n.userId = :userId and n.isArchived = true " +
+            "and (n.createdAt < :cursorCreatedAt or (n.createdAt = :cursorCreatedAt and n.id < :cursorId)) " +
+            "order by n.createdAt desc, n.id desc")
+    List<Notification> findPageAfterCursorArchived(@Param("userId") String userId,
+                                                   @Param("cursorCreatedAt") LocalDateTime cursorCreatedAt,
+                                                   @Param("cursorId") String cursorId,
+                                                   Pageable pageable);
+
     /** Trang đầu, chỉ chưa đọc ({@code unreadOnly = true}). */
     @Query("select n from Notification n where n.userId = :userId and n.isArchived = false " +
             "and n.isRead = false order by n.createdAt desc, n.id desc")

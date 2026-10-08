@@ -93,6 +93,22 @@ public class ClientAdminServiceImpl implements ClientAdminService {
         // rào phòng thủ, không phải guard nghiệp vụ (đúng ranh giới "cổng ghi thuần").
         Client client = clientRepository.findById(clientId).orElseThrow();
         client.setParentId(newParentId);
+        // V29/V57: only root clients carry a sidebar folder — becoming a sub-client drops it, so it can't
+        // resurface later if the campaign is ever promoted back to a brand.
+        if (newParentId != null) {
+            client.setBrandFolderId(null);
+        }
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setTimeline(Integer clientId, java.time.LocalDate startDate, java.time.LocalDate endDate) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence and the range.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setStartDate(startDate);
+        client.setEndDate(endDate);
         client.setUpdatedAt(LocalDateTime.now());
         clientRepository.save(client);
     }
@@ -120,6 +136,39 @@ public class ClientAdminServiceImpl implements ClientAdminService {
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
+    public void setRequireLinkPassword(Integer clientId, boolean required) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setRequireLinkPassword(required);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setBrandFolder(Integer clientId, String brandFolderId) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setBrandFolderId(brandFolderId);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setBrief(Integer clientId, String brief, String updatedById) {
+        // Same defensive orElseThrow() as renameClient — crm.ClientService already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        LocalDateTime now = LocalDateTime.now();
+        client.setBrief(brief);
+        client.setBriefUpdatedAt(now);
+        client.setBriefUpdatedById(updatedById);
+        client.setUpdatedAt(now);
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
     public void updateSortOrders(Map<Integer, Integer> sortOrderByClientId) {
         if (sortOrderByClientId.isEmpty()) {
             return;
@@ -133,5 +182,33 @@ public class ClientAdminServiceImpl implements ClientAdminService {
             c.setUpdatedAt(now);
         }
         clientRepository.saveAll(rows);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setBrandKind(Integer clientId, xyz.hustlytasker.client.entity.BrandKind kind) {
+        // Same defensive orElseThrow() as renameClient — crm already checked existence.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setBrandKind(kind);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void setLogoUrl(Integer clientId, String logoUrl) {
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setLogoUrl(logoUrl);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void markSample(Integer clientId) {
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setIsSample(true);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
     }
 }

@@ -54,8 +54,9 @@ public class PasswordResetOTP {
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();
 
-    public boolean isExpired() {
-        return expiresAt.isBefore(LocalDateTime.now());
+    /** OC D6 (N11): {@code now} do caller lấy từ bean {@code Clock} — entity không tự đọc đồng hồ hệ thống. */
+    public boolean isExpired(LocalDateTime now) {
+        return expiresAt.isBefore(now);
     }
 
     public boolean isConsumed() {
@@ -66,7 +67,7 @@ public class PasswordResetOTP {
         return invalidatedAt != null;
     }
 
-    public boolean isValid() {
-        return !isExpired() && !isConsumed() && !isInvalidated() && attemptCount < 5;
+    public boolean isValid(LocalDateTime now) {
+        return !isExpired(now) && !isConsumed() && !isInvalidated() && attemptCount < 5;
     }
 }

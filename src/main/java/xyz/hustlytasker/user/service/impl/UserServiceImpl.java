@@ -10,10 +10,11 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.media.service.ImageVariant;
 import xyz.hustlytasker.media.service.MediaService;
-import xyz.hustlytasker.user.audit.UserAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.user.dto.request.UpdateMyProfileRequest;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.lookup.UserLookupGuardPort;
 import xyz.hustlytasker.user.repository.UserRepository;
 import xyz.hustlytasker.user.service.UserService;
 
@@ -25,16 +26,23 @@ import java.time.LocalDateTime;
 public class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
-    private final UserAuditPort userAuditPort;
+    private final AuditPort userAuditPort;
     private final MediaService mediaService;
+    private final UserLookupGuardPort userLookupGuardPort;
 
     @Override
-    public User getUserByUsername(String username) {
-        log.info("Fetching user by username: {}", username);
-
-        // Tìm trong DB, nếu không thấy thì ném lỗi chuẩn của hệ thống common đã định nghĩa
-        return userRepository.findByUsername(username)
+    public User getUserByUsername(String callerUserId, String username) {
+        // OC B2: trần TRƯỚC lượt đọc DB — người quét không mua được câu SELECT miễn phí nào.
+        if (!userLookupGuardPort.isLookupAllowed(callerUserId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+        // Không chung profile ⇒ CÙNG mã với "không tồn tại": tách mã là trả lời hộ kẻ dò rằng username này có thật.
+        if (!user.getId().equals(callerUserId) && !userLookupGuardPort.sharesAnActiveProfile(callerUserId, user.getId())) {
+            throw new AppException(ErrorCode.USER_NOT_FOUND);
+        }
+        return user;
     }
 
     /**
@@ -68,7 +76,8 @@ public class UserServiceImpl implements UserService {
      */
     @Override
     @Transactional
-    public User updateMyProfile(String callerUserId, UpdateMyProfileRequest request) {
+    public User updateMyProfile(String callerUserId, String impersonatorId, UpdateMyProfileRequest request) {
+        rejectDuringImpersonation(callerUserId, impersonatorId, "updateMyProfile");
         // Load lại từ DB thay vì dùng bản `User` mà filter đã gắn vào SecurityContext: bản đó
         // detached (load ngoài transaction), nên set field trên nó sẽ không được flush.
         User user = userRepository.findById(callerUserId)
@@ -84,7 +93,8 @@ public class UserServiceImpl implements UserService {
 
     @Override
     @Transactional
-    public User updateAvatar(String callerUserId, org.springframework.web.multipart.MultipartFile file) {
+    public User updateAvatar(String callerUserId, String impersonatorId, org.springframework.web.multipart.MultipartFile file) {
+        rejectDuringImpersonation(callerUserId, impersonatorId, "updateAvatar");
         User user = userRepository.findById(callerUserId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
@@ -102,8 +112,9 @@ public class UserServiceImpl implements UserService {
 
     @Override
     @Transactional
-    public User updatePaymentQr(String callerUserId, org.springframework.web.multipart.MultipartFile file,
+    public User updatePaymentQr(String callerUserId, String impersonatorId, org.springframework.web.multipart.MultipartFile file,
                                 String bankName, String accountNum) {
+        rejectDuringImpersonation(callerUserId, impersonatorId, "updatePaymentQr");
         User user = userRepository.findById(callerUserId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
@@ -136,6 +147,20 @@ public class UserServiceImpl implements UserService {
      */
     private void recordProfileUpdateAudit(String userId) {
         recordAudit(userId, "user.profile_updated");
+    }
+
+    /**
+     * OC B1 (OPEN_ITEMS N47-5, Q-OC-1): cùng khuôn H22 của {@code AuthServiceImpl.changePassword} — đứng TRƯỚC mọi thứ
+     * (không tốn một lượt đọc DB, không xử lý ảnh, không đẩy R2). {@code impersonatorId} đến từ claim JWT qua controller,
+     * không đọc {@code SecurityContextHolder} ở service để guard unit-test được. Log dòng WARN chứ không ghi AuditLog: thao
+     * tác không xảy ra, không có gì để đối chiếu ngoài việc admin đã thử.
+     */
+    private static void rejectDuringImpersonation(String callerUserId, String impersonatorId, String action) {
+        if (impersonatorId != null) {
+            log.warn("event=IMPERSONATE_ACTION_BLOCKED action={} impersonatorId={} targetUserId={}",
+                    action, impersonatorId, callerUserId);
+            throw new AppException(ErrorCode.IMPERSONATE_ACTION_BLOCKED);
+        }
     }
 
     /** Dùng chung cho cả ba hành động tự-sửa-hồ-sơ. Bọc — luật P7 F1 vế (a), hàng User còn nguyên. */

@@ -41,12 +41,9 @@ import java.time.ZoneOffset;
  * {@code userId = NULL}, và {@code emailTried} là {@code NOT NULL} nên dòng đó vẫn đọc được. <b>Sweep
  * này là đường DUY NHẤT bảng đó co lại.</b>
  *
- * <p>90 ngày hiện tại là chính sách <i>tự do</i>: hai query đọc của
- * {@code LoginAttemptRepository} ({@code countRecentFailedAttemptsByEmail}, {@code countAttemptsByIpSince})
- * <b>chưa có caller nào</b> trong cây — {@code OPEN_ITEMS.md} <b>N15</b>, bảng này đang CHỈ-GHI. Ngày N15
- * được nối dây thật, cửa sổ khoá brute-force sẽ tính bằng phút/giờ, nên 90 ngày vẫn dư — nhưng phải đọc
- * lại lúc đó thay vì cho là hiển nhiên. F16 <b>không</b> nối N15: bật lại một cơ chế chống brute-force
- * chưa từng chạy là quyết định bảo mật riêng, không phải việc kèm của một cron dọn dẹp.
+ * <p>Từ OC B7 (N15, 2026-09-17) {@code AuthServiceImpl.login} đọc bảng này để khoá đăng nhập theo cửa sổ trượt
+ * <b>15 phút</b> ({@code LoginAttemptRepository.countFailuresSince}/{@code countFailuresFromIpSince}). 90 ngày dư xa;
+ * ràng buộc duy nhất: retention không được nhỏ hơn cửa sổ đó, nếu không cron này tắt luôn khoá brute-force.
  *
  * <h2>Cùng khuôn với {@code NotificationCleanupScheduler}</h2>
  * UTC pin cả hai nửa (D3), ba câu {@code DELETE} gộp với transaction nằm trên chính query, mỗi câu bọc

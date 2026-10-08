@@ -60,6 +60,16 @@ public interface ClientRepository extends JpaRepository<Client, Integer> {
 
     List<Client> findByProfileIdAndParentIdAndStatus(String profileId, Integer parentId, String status);
 
+    /**
+     * Every live sub-client of a profile in ONE query, for getClients to group by parent itself.
+     *
+     * <p>Before this, getClients read the roots and then asked for each root's children separately: an agency
+     * with 50 brands cost 51 queries for one list, and the dashboard asks for that list on every page. The
+     * existing {@code Client_profileId_status_idx} covers this the same way it covered the per-parent reads,
+     * so the saving costs no new index.
+     */
+    List<Client> findByProfileIdAndParentIdIsNotNullAndStatus(String profileId, String status);
+
     // F15 Giai đoạn G — permanentlyDeleteClient's D6 guard: chặn nếu còn con status khác MERGED (con ACTIVE
     // hoặc SOFT_DELETED đều tính, chỉ MERGED mới coi là "không còn sống độc lập").
     boolean existsByParentIdAndStatusNot(Integer parentId, String status);
@@ -105,6 +115,8 @@ public interface ClientRepository extends JpaRepository<Client, Integer> {
      * gọi, nên không có id nào lọt vào từ phía client. Một caller tương lai lấy id từ thân request
      * <b>không được</b> dùng method này — dùng {@link #findByIdAndProfileId}.
      */
+    @xyz.hustlytasker.common.repository.CrossProfileQuery("OC D10 — tập id lấy từ Task.clientId của những task ĐÃ lọc theo "
+            + "workspaceId của người gọi (analytics E1), nên trục tenant đã được kẹp một tầng trên; không có id nào từ thân request.")
     List<IdNameProjection> findByIdIn(java.util.Collection<Integer> ids);
 
     interface IdNameProjection {

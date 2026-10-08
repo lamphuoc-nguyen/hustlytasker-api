@@ -54,9 +54,10 @@ public interface WorkspaceInvitationRepository extends JpaRepository<WorkspaceIn
                          @Param("respondedAt") LocalDateTime respondedAt);
 
     /**
-     * AF D5 — E4 gỡ một người khỏi profile xoá cứng MỌI hàng lời mời của họ ở mọi workspace (mọi trạng thái) của profile đó. Mọi
-     * status chứ không riêng PENDING: unique V1 {@code (workspaceId, invitedUserId, status)} phủ mọi status, nên hàng ACCEPTED còn sót
-     * làm lượt accept sau khi được mời lại va unique (xem OPEN_ITEMS N54 cho các đường va còn lại).
+     * AF D5 — E4 gỡ một người khỏi profile xoá cứng MỌI hàng lời mời của họ ở mọi workspace (mọi trạng thái) của profile đó. Lý do
+     * gốc "mọi status": unique V1 {@code (workspaceId, invitedUserId, status)} phủ mọi status, nên hàng ACCEPTED còn sót làm lượt accept
+     * sau khi được mời lại va unique. OC D1 (V50) thu unique về partial {@code WHERE status = 'PENDING'} nên va không còn (N54 đóng);
+     * vẫn xoá mọi status vì người đã rời profile không cần giữ lịch sử mời ở đó.
      */
     @CrossWorkspaceQuery("Gỡ một người khỏi PROFILE dọn lời mời của họ ở mọi workspace thuộc profile đó — phạm vi đúng là profile, " +
             "không phải một workspaceId.")

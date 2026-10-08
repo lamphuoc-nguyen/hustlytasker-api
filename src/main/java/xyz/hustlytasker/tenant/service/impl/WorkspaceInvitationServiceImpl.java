@@ -68,6 +68,11 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     private final NotificationEmailGate notificationEmailGate;
     private final InvitationLazyExpiryWriter invitationLazyExpiryWriter;
     private final ProfileQuotaPort profileQuotaPort;
+    /**
+     * OC D6 (OPEN_ITEMS N11, F05 A9): bốn QUYẾT ĐỊNH "lời mời còn hạn không" (mời lại, nhận, từ chối, danh sách đang chờ) đọc
+     * bean {@code Clock}; hai chỗ chỉ đóng dấu {@code respondedAt} (thu hồi, thêm thẳng) cố ý giữ {@code LocalDateTime.now()}.
+     */
+    private final java.time.Clock clock;
 
     @Override
     @Transactional
@@ -103,7 +108,11 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
 
         // Bước 5: tìm target theo email/username — không tồn tại thì lộ lỗi rõ ràng (chấp nhận có
         // chủ đích, xem B2 bước 5 trong F03_MEMBERSHIP_INVITE_CHECKLIST.md).
-        User target = userRepository.findByEmailOrUsername(request.getUsernameOrEmail())
+        // OC D3 (OPEN_ITEMS N56): đăng ký lưu email/username đã `toLowerCase().trim()` và đăng nhập cũng chuẩn hoá chuỗi
+        // nhập (AuthServiceImpl) — JPQL so khớp tuyệt đối, nên đường mời phải chuẩn hoá y hệt, không thì "  User@Mail.com "
+        // nhận 404 dù đăng nhập bằng đúng chuỗi đó vẫn được.
+        String identifier = request.getUsernameOrEmail().trim().toLowerCase();
+        User target = userRepository.findByEmailOrUsername(identifier)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
         // Bước 6: rate limit cặp (workspace, target) — 5 lời mời/24h, chống spam 1 người bị mời liên tục.
@@ -181,7 +190,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         Optional<WorkspaceInvitation> existingOpt = workspaceInvitationRepository
                 .findByWorkspaceIdAndInvitedUserIdAndStatus(workspace.getId(), target.getId(), InvitationStatus.PENDING);
 
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         boolean reinvite;
         WorkspaceInvitation invitation;
         try {
@@ -195,14 +204,15 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
                 reinvite = true;
             } else {
                 // F0 lazy-check: nếu có 1 dòng PENDING cũ nhưng đã hết hạn, lazy-write EXPIRED trước khi
-                // tạo dòng mới — nếu không, unique constraint (workspaceId, invitedUserId, status) sẽ
-                // đụng nhau vì cả 2 dòng đều có status=PENDING tại thời điểm insert.
+                // tạo dòng mới — nếu không, unique partial "một PENDING mỗi cặp (workspaceId, invitedUserId)"
+                // (V50, OC D1/N54; trước đó V1 phủ mọi status) sẽ đụng nhau vì cả 2 dòng đều PENDING lúc insert.
+                // Từ V50, UPDATE về EXPIRED không còn va hàng EXPIRED cũ của cùng cặp (N54 (1)).
                 // Bug thật bắt được lúc chạy test Giai đoạn F (không phải compile): dùng save() thường ở
                 // đây (thay vì saveAndFlush()) khiến UPDATE này chỉ được stage trong persistence context,
                 // chưa thật sự chạy. saveAndFlush() ở INSERT bên dưới flush TOÀN BỘ context — nhưng
                 // Hibernate mặc định thực thi mọi EntityInsertAction trước EntityUpdateAction trong cùng 1
                 // flush (bất kể thứ tự gọi trong code), nên INSERT dòng PENDING mới chạy trước UPDATE dòng
-                // cũ về EXPIRED, va unique constraint (workspaceId, invitedUserId, status) ngay tại INSERT.
+                // cũ về EXPIRED, va unique partial PENDING ngay tại INSERT.
                 // saveAndFlush() ở đây buộc UPDATE chạy ngay, xong hẳn trước khi INSERT dòng mới.
                 existingOpt.ifPresent(stale -> {
                     stale.setStatus(InvitationStatus.EXPIRED);
@@ -222,8 +232,9 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
                 reinvite = false;
             }
         } catch (DataIntegrityViolationException e) {
-            // Backstop DB-level (constraint có sẵn trong V1 baseline, xem A8) cho race giữa 2 request
-            // cùng lúc đều pass qua bước check ở trên rồi cùng insert/update.
+            // Backstop DB-level (unique partial WHERE status='PENDING', V50 — thay unique V1 phủ mọi status, xem A8)
+            // cho race giữa 2 request cùng lúc đều pass qua bước check ở trên rồi cùng insert. Chỉ hai hàng PENDING
+            // cùng cặp mới tới được đây; hàng lịch sử DECLINED/EXPIRED/REVOKED trùng nhau không còn va (OC D1, N54).
             throw new AppException(ErrorCode.INVITATION_RACE_CONFLICT);
         }
 
@@ -321,7 +332,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         if (invitation.getStatus() != InvitationStatus.PENDING) {
             throw new AppException(ErrorCode.INVITATION_ALREADY_PROCESSED);
         }
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         if (!invitation.getExpiresAt().isAfter(now)) {
             // F0 lazy-write: REQUIRES_NEW (xem InvitationLazyExpiryWriter) để write này commit độc lập,
             // sống sót qua rollback của transaction hiện tại khi throw ngay bên dưới.
@@ -388,7 +399,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         if (invitation.getStatus() != InvitationStatus.PENDING) {
             throw new AppException(ErrorCode.INVITATION_ALREADY_PROCESSED);
         }
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         if (!invitation.getExpiresAt().isAfter(now)) {
             invitationLazyExpiryWriter.markExpiredIfStillPending(invitationId);
             throw new AppException(ErrorCode.INVITATION_EXPIRED);
@@ -414,7 +425,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     public List<WorkspaceInvitationResponse> getMyPendingInvitations(String callerId) {
         // F0 lazy-check: lọc expiresAt > now ngay trong query, không chỉ dựa vào status='PENDING'.
         return workspaceInvitationRepository
-                .findByInvitedUserIdAndStatusAndExpiresAtAfter(callerId, InvitationStatus.PENDING, LocalDateTime.now())
+                .findByInvitedUserIdAndStatusAndExpiresAtAfter(callerId, InvitationStatus.PENDING, LocalDateTime.now(clock))
                 .stream()
                 .map(WorkspaceInvitationResponse::fromEntity)
                 .toList();

@@ -168,6 +168,47 @@ class AvailabilityWriteIntegrationTest {
         assertNotEquals(member.getId(), rules.get(0).getProfileId());
     }
 
+    /**
+     * OC A6 (OPEN_ITEMS N47-9): trước bản vá chỉ {@code @NotBlank} ⇒ chuỗi rác được lưu, rồi nổ 500 ở {@code isAvailable}
+     * mỗi lần ai đó giao việc cho người này. Chặn ngay lúc ghi bằng 400 có mã.
+     */
+    @Test
+    void upsertScheduleRule_withAGarbageTimezoneOrTime_isRejectedAs400AndNothingIsSaved() throws Exception {
+        Workspace ws = newWorkspace("write_rule_bad");
+        User member = newMember(ws, "member");
+
+        for (String body : List.of(
+                "{\"dayOfWeek\":1,\"startTime\":\"09:00\",\"endTime\":\"17:00\",\"timezone\":\"xx\",\"isActive\":true}",
+                "{\"dayOfWeek\":1,\"startTime\":\"9h\",\"endTime\":\"17:00\",\"timezone\":\"Asia/Ho_Chi_Minh\",\"isActive\":true}",
+                "{\"dayOfWeek\":1,\"startTime\":\"09:00\",\"endTime\":\"25:99\",\"timezone\":\"Asia/Ho_Chi_Minh\",\"isActive\":true}")) {
+            mockMvc.perform(put(base(ws) + "/rules")
+                            .with(csrf()).header("Authorization", bearerFor(member))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(1361));
+        }
+        assertTrue(scheduleRuleRepository.findByWorkspaceIdAndUserId(ws.getId(), member.getId()).isEmpty());
+    }
+
+    @Test
+    void createBatchExceptions_withAGarbageTime_isRejectedAs400AndNoRowOfTheBatchIsSaved() throws Exception {
+        Workspace ws = newWorkspace("write_exc_bad");
+        User member = newMember(ws, "member");
+
+        mockMvc.perform(post(base(ws) + "/exceptions/batch")
+                        .with(csrf()).header("Authorization", bearerFor(member))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"exceptions\":[{\"date\":\"2026-09-10T00:00:00\",\"startTime\":\"09:00\",\"endTime\":\"12:00\","
+                                + "\"type\":\"BLOCK\"},"
+                                + "{\"date\":\"2026-09-11T00:00:00\",\"startTime\":\"abc\",\"endTime\":\"18:00\",\"type\":\"ADD\"}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1361));
+
+        assertTrue(scheduleExceptionRepository.findByWorkspaceIdAndUserIdAndDateBetween(ws.getId(), member.getId(),
+                LocalDate.of(2026, 9, 1).atStartOfDay(), LocalDate.of(2026, 9, 30).atStartOfDay()).isEmpty());
+    }
+
     @Test
     void createBatchExceptions_persistsEveryRow_withProfileIdTakenFromTheWorkspace() throws Exception {
         Workspace ws = newWorkspace("write_exc");

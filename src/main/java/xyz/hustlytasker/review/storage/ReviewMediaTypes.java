@@ -46,6 +46,14 @@ public final class ReviewMediaTypes {
     private ReviewMediaTypes() {
     }
 
+    /** VX-E07 — the one document type a review version may be. */
+    public static final String PDF = "application/pdf";
+
+    /** @return true when {@code mimeType} is a PDF (the only document review takes). */
+    public static boolean isPdf(String mimeType) {
+        return PDF.equals(base(mimeType));
+    }
+
     /** @return mime chuẩn nếu {@code mimeType} là ảnh trong allowlist, ngược lại {@code null} */
     public static String canonicalImageMime(String mimeType) {
         String base = base(mimeType);

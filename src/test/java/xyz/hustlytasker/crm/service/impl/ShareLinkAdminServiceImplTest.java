@@ -42,6 +42,8 @@ class ShareLinkAdminServiceImplTest {
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private ProfileAccessService profileAccessService;
     @Mock private ClientShareLinkAdminService clientShareLinkAdminService;
+    @Mock private xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
+    @Mock private xyz.hustlytasker.auth.service.EmailService emailService;
 
     private ShareLinkAdminServiceImpl service;
 
@@ -50,7 +52,12 @@ class ShareLinkAdminServiceImplTest {
         service = new ShareLinkAdminServiceImpl(workspaceRepository, profileAccessService,
                 clientShareLinkAdminService,
                 // F17 E: gate gói/quota — mock no-op
-                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class));
+                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class),
+                // VX-D28: guest invitation email — project/agency names and the mail sender, unused on these paths.
+                org.mockito.Mockito.mock(xyz.hustlytasker.client.repository.ClientRepository.class),
+                agencyBrandService,
+                emailService,
+                java.time.Clock.systemUTC());
         when(workspaceRepository.findById(WORKSPACE_ID)).thenReturn(Optional.of(
                 Workspace.builder().id(WORKSPACE_ID).profileId(PROFILE_ID).status(WorkspaceStatus.ACTIVE).build()));
     }
@@ -113,7 +120,8 @@ class ShareLinkAdminServiceImplTest {
     // D4 — no separate isSessionLive call exists; gating a live caller is exactly one call.
     @Test
     void createClientShareLink_gate_isExactlyOneProfileAccessCheckNoMore() {
-        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID))
+        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID,
+                ClientShareLinkAdminService.LinkAccess.FULL))
                 .thenReturn(new ClientShareLinkAdminService.CreatedShareLink("raw-token",
                         view("link-1", 1)));
 
@@ -125,7 +133,8 @@ class ShareLinkAdminServiceImplTest {
 
     @Test
     void createClientShareLink_success_urlCarriesRawTokenOnlyOnce() {
-        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID))
+        when(clientShareLinkAdminService.createClientShareLink(1, PROFILE_ID, ADMIN_ID,
+                ClientShareLinkAdminService.LinkAccess.FULL))
                 .thenReturn(new ClientShareLinkAdminService.CreatedShareLink("raw-token", view("link-1", 1)));
 
         ClientShareLinkResponse response = service.createClientShareLink(ADMIN_ID, WORKSPACE_ID, 1);
@@ -155,6 +164,22 @@ class ShareLinkAdminServiceImplTest {
 
     private static ClientShareLinkAdminService.ShareLinkView view(String id, Integer clientId) {
         return new ClientShareLinkAdminService.ShareLinkView(id, clientId, PROFILE_ID, "admin-1",
-                LocalDateTime.now(), null, null, null, 0);
+                LocalDateTime.now(), null, null, null, 0, true, true, null, false);
+    }
+
+    /** OC F1 (BG6): lời mời guest đi với thương hiệu của profile sở hữu workspace — đúng giá trị AgencyBrandService trả. */
+    @Test
+    void createClientShareLink_guestInvitationCarriesTheWorkspaceAgencysBrand() {
+        xyz.hustlytasker.billing.service.AgencyBrand brand =
+                new xyz.hustlytasker.billing.service.AgencyBrand("Blue Fox Studio", null, null, true, true);
+        when(agencyBrandService.forProfile(PROFILE_ID)).thenReturn(brand);
+        when(clientShareLinkAdminService.createClientShareLink(eq(1), eq(PROFILE_ID), eq(ADMIN_ID), any()))
+                .thenReturn(new ClientShareLinkAdminService.CreatedShareLink("raw-token", view("link-1", 1)));
+
+        service.createClientShareLink(ADMIN_ID, WORKSPACE_ID, 1, new xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest(
+                xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest.PortalLinkRole.VIEWER, null, "guest@example.com", null));
+
+        verify(emailService).sendProjectGuestInvitationEmail(eq("guest@example.com"), anyString(), anyString(),
+                anyString(), any(), eq(brand.toMailBrand()));
     }
 }

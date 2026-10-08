@@ -272,6 +272,33 @@ class AvailabilityServiceImplTest {
         assertTrue(availabilityService.isAvailable(workspaceId, userId, queryTime));
     }
 
+    /**
+     * OC A6 (OPEN_ITEMS N47-9): timezone/giờ rác đã lỡ nằm trong DB (upsert trước bản vá chỉ {@code @NotBlank}) làm
+     * {@code ZoneId.of}/{@code LocalTime.parse} ném ⇒ giao task và VeloxHelper trả 500 cho cả workspace. Dòng hỏng bị bỏ
+     * qua; các dòng lành vẫn quyết định như cũ.
+     */
+    @Test
+    void isAvailable_aRuleWithAGarbageTimezoneIsSkipped_theHealthyRuleStillDecides() {
+        stubNoExceptions();
+        ScheduleRule broken = rule(dayOfWeek % 7 + 1, true, "09:00", "18:00");
+        broken.setTimezone("xx");
+        when(scheduleRuleRepository.findByWorkspaceIdAndUserId(workspaceId, userId))
+            .thenReturn(List.of(broken, rule(dayOfWeek, true, "09:00", "18:00")));
+        stubNoDailyRecord();
+
+        assertTrue(availabilityService.isAvailable(workspaceId, userId, queryTime));
+    }
+
+    @Test
+    void isAvailable_anExceptionWithAGarbageTimeIsSkipped_insteadOfThrowing() {
+        when(scheduleExceptionRepository.findByWorkspaceIdAndUserIdAndDateBetween(workspaceId, userId, rangeStart, rangeEnd))
+            .thenReturn(List.of(exception(ScheduleExceptionType.BLOCK, "9h", "25:99")));
+        when(scheduleRuleRepository.findByWorkspaceIdAndUserId(workspaceId, userId)).thenReturn(Collections.emptyList());
+        stubNoDailyRecord();
+
+        assertTrue(availabilityService.isAvailable(workspaceId, userId, queryTime));
+    }
+
     @Test
     void isAvailable_blockInDifferentTimezone_convertsBeforeComparing_returnsFalse() {
         // Clock ở Asia/Ho_Chi_Minh (+7): 2026-09-08 15:00 HCM == 2026-09-08 08:00 UTC. Exception khai

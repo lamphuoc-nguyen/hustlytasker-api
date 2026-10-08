@@ -1,6 +1,7 @@
 package xyz.hustlytasker.review.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.RateLimitService;
@@ -121,6 +122,10 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     private final RateLimitService rateLimitService;
     private final R2Storage r2Storage;
     private final Clock clock;
+    private final ObjectMapper objectMapper;
+
+    /** Serialized size cap for {@code annotation} — see {@link #requireAnnotationSize}. */
+    static final int MAX_ANNOTATION_CHARS = 64 * 1024;
 
     /** Comment sống + version của nó + vai trò của caller trong workspace — kết quả của một lượt kiểm quyền (nhân viên). */
     private record CommentContext(ReviewComment comment, ReviewVersion version, WorkspaceRole callerRole) {
@@ -193,6 +198,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         List<CommentAttachmentInput> attachmentInputs = request.getAttachments() == null ? List.of() : request.getAttachments();
         requireSomething(body, request.getAnnotation(), attachmentInputs);
         validateTimecode(version, request.getTimecodeMs(), request.getDurationMs());
+        validatePage(version, request.getPageNumber(), request.getTimecodeMs(), request.getParentId());
 
         // RV-4 + kế thừa: reply nằm trong luồng của cha, nên hiện ở đâu cha hiện (cha của khách ⇒ reply công khai).
         boolean internal = true;
@@ -210,6 +216,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
                 .body(body)
                 .timecodeMs(request.getTimecodeMs())
                 .durationMs(request.getDurationMs())
+                .pageNumber(request.getPageNumber())
                 .annotation(request.getAnnotation())
                 .internal(internal)
                 .authorId(userId)
@@ -443,6 +450,34 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
 
     @Override
     @Transactional
+    public CommentResponse setGuestThreadResolved(String slug, String unlockToken, String guestToken, String commentId,
+                                                  boolean resolved) {
+        ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
+        if (!share.isAllowComments()) {
+            throw new AppException(ErrorCode.GUEST_COMMENTS_DISABLED);
+        }
+        GuestSession guest = requireGuest(share, guestToken);
+        GuestCommentContext ctx = loadPublicGuestComment(share, commentId, guest);
+        if (ctx.comment().getParentId() != null) {
+            throw new AppException(ErrorCode.REVIEW_COMMENT_REPLY_NOT_RESOLVABLE);
+        }
+        if (ctx.comment().getGuestSessionId() == null) {
+            throw new AppException(ErrorCode.GUEST_COMMENT_NOT_OWNER);
+        }
+        // resolvedById is a staff id — a guest leaves it null, which reads as "resolved by the client".
+        int updated = resolved
+                ? commentRepository.resolveRootIfOpen(commentId, LocalDateTime.now(clock), null)
+                : commentRepository.reopenRootIfResolved(commentId);
+        if (updated == 1) {
+            AUDIT_LOG.info("event={} shareLinkId={} guestSessionId={} commentId={}",
+                    resolved ? "REVIEW_GUEST_COMMENT_RESOLVE" : "REVIEW_GUEST_COMMENT_REOPEN",
+                    share.getId(), guest.getId(), commentId);
+        }
+        return reload(commentId, Viewer.guest(guest, slug));
+    }
+
+    @Override
+    @Transactional
     public CommentDeleteResponse deleteGuestComment(String slug, String unlockToken, String guestToken, String commentId) {
         GuestCommentContext ctx = loadOwnGuestComment(slug, unlockToken, guestToken, commentId);
         // Mọi reply dưới một gốc công khai đều công khai (kế thừa ở createComment) — xoá cây là xoá thứ chính khách thấy.
@@ -581,9 +616,23 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     // ================================================================================ Chung — luật dùng cả hai phía
 
     /** msg#11 — phải có ít nhất một trong ba. */
-    private static void requireSomething(String body, Object annotation, List<CommentAttachmentInput> attachments) {
+    private void requireSomething(String body, Object annotation, List<CommentAttachmentInput> attachments) {
         if (body.isEmpty() && annotation == null && attachments.isEmpty()) {
             throw new AppException(ErrorCode.REVIEW_COMMENT_EMPTY);
+        }
+        requireAnnotationSize(annotation);
+    }
+
+    /**
+     * {@code annotation} is free-form JSON (a drawing's strokes), stored as jsonb and returned with every comment list —
+     * capped so one comment can't bloat every read of its version. The Velox review page's freehand strokes are a few KB.
+     */
+    private void requireAnnotationSize(Object annotation) {
+        if (annotation == null) {
+            return;
+        }
+        if (objectMapper.writeValueAsString(annotation).length() > MAX_ANNOTATION_CHARS) {
+            throw new AppException(ErrorCode.REVIEW_COMMENT_ANNOTATION_TOO_LARGE);
         }
     }
 
@@ -615,6 +664,26 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         }
         if (timecodeMs < 0 || (version.getDurationMs() != null && timecodeMs > version.getDurationMs())) {
             throw new AppException(ErrorCode.REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE);
+        }
+    }
+
+    /** A document has pages, not a timeline — the upper bound of a PDF's own page count, far above any real review. */
+    static final int MAX_PDF_PAGE = 10_000;
+
+    /**
+     * VX-E07: a page anchors a comment on a PDF, a timecode on a video — never both, and a page only on a PDF. A reply sits
+     * in its parent's thread and carries no anchor of its own.
+     */
+    private static void validatePage(ReviewVersion version, Integer pageNumber, Integer timecodeMs, String parentId) {
+        boolean pdf = version.getMediaKind() == ReviewMediaKind.PDF;
+        if (pageNumber == null) {
+            if (pdf && timecodeMs != null) {
+                throw new AppException(ErrorCode.REVIEW_COMMENT_PAGE_INVALID);
+            }
+            return;
+        }
+        if (!pdf || parentId != null || timecodeMs != null || pageNumber < 1 || pageNumber > MAX_PDF_PAGE) {
+            throw new AppException(ErrorCode.REVIEW_COMMENT_PAGE_INVALID);
         }
     }
 

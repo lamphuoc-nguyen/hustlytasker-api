@@ -13,11 +13,21 @@ import java.time.LocalDateTime;
 @Repository
 public interface LoginAttemptRepository extends JpaRepository<LoginAttempt, String> {
 
-    @Query("SELECT COUNT(l) FROM LoginAttempt l WHERE l.emailTried = :email AND l.success = false AND l.createdAt >= :since")
-    long countRecentFailedAttemptsByEmail(@Param("email") String email, @Param("since") LocalDateTime since);
+    /**
+     * OC B7 (OPEN_ITEMS N15, Q-OC-7 = c) — trần chung của tài khoản trong cửa sổ khoá. Đếm theo {@code userId}, không theo
+     * {@code emailTried}: login nhận cả email lẫn username, đếm theo chuỗi gõ vào thì đổi qua lại là nhân đôi số lượt đoán.
+     * Chỉ đếm dòng có {@code failReason} truyền vào (sai mật khẩu) — lượt bị chặn/khoá không được đẩy tài khoản vào khoá tiếp.
+     */
+    @Query("SELECT COUNT(l) FROM LoginAttempt l WHERE l.userId = :userId AND l.success = false"
+            + " AND l.failReason = :failReason AND l.createdAt >= :since")
+    long countFailuresSince(@Param("userId") String userId, @Param("failReason") String failReason,
+                            @Param("since") LocalDateTime since);
 
-    @Query("SELECT COUNT(l) FROM LoginAttempt l WHERE l.ipAddress = :ipAddress AND l.createdAt >= :since")
-    long countAttemptsByIpSince(@Param("ipAddress") String ipAddress, @Param("since") LocalDateTime since);
+    /** OC B7 — cùng vị ngữ {@link #countFailuresSince}, thu hẹp về một IP: trần theo (tài khoản, IP). */
+    @Query("SELECT COUNT(l) FROM LoginAttempt l WHERE l.userId = :userId AND l.ipAddress = :ipAddress AND l.success = false"
+            + " AND l.failReason = :failReason AND l.createdAt >= :since")
+    long countFailuresFromIpSince(@Param("userId") String userId, @Param("ipAddress") String ipAddress,
+                                  @Param("failReason") String failReason, @Param("since") LocalDateTime since);
 
     /**
      * F16 D5 (cron auth-cleanup, edge #17) — giữ 90 ngày, xoá phần cũ hơn.
@@ -28,11 +38,9 @@ public interface LoginAttemptRepository extends JpaRepository<LoginAttempt, Stri
      * User cũng chỉ để lại dòng với {@code userId = NULL} — {@code emailTried} là {@code NOT NULL}
      * nên dòng đó vẫn đọc được. Sweep này là đường DUY NHẤT bảng co lại.
      *
-     * <p><b>90 ngày là một lựa chọn CHÍNH SÁCH, không phải ràng buộc kỹ thuật</b> — và hiện tại nó
-     * hoàn toàn tự do: hai query đọc của repository này ({@link #countRecentFailedAttemptsByEmail},
-     * {@link #countAttemptsByIpSince}) <b>chưa có caller nào</b> trong toàn bộ cây (OPEN_ITEMS N15),
-     * nên không logic nào phụ thuộc vào việc dòng cũ còn nằm đó. Ngày N15 được nối dây, cửa sổ khoá
-     * (phút/giờ) sẽ nhỏ hơn 90 ngày rất nhiều, nên con số này vẫn an toàn — nhưng phải đọc lại lúc đó.
+     * <p><b>90 ngày là một lựa chọn CHÍNH SÁCH, không phải ràng buộc kỹ thuật</b>. Từ OC B7 (N15) login đọc bảng này qua
+     * {@link #countFailuresSince}/{@link #countFailuresFromIpSince} với cửa sổ 15 phút — retention chỉ cần lớn hơn cửa sổ
+     * đó; hạ xuống dưới 15 phút là tắt khoá brute-force.
      */
     @Transactional
     @Modifying

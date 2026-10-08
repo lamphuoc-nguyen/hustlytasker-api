@@ -47,4 +47,18 @@ public interface ClientShareLinkUnlockRepository extends JpaRepository<ClientSha
     @Modifying(clearAutomatically = true)
     @Query("DELETE FROM ClientShareLinkUnlock u WHERE u.expiresAt < :now")
     int deleteExpired(@Param("now") LocalDateTime now);
+
+    /**
+     * OC A7 (OPEN_ITEMS N47-11 (b)) — đặt/gỡ mật khẩu link ⇒ mọi unlock của link đó chết ngay, cùng luật {@code RV-9} của
+     * link review ({@code ShareLinkUnlockRepository.deleteByShareLinkId}).
+     *
+     * <p>⚠️ {@code flushAutomatically} nhưng KHÔNG {@code clearAutomatically}, khác bản của review: caller
+     * ({@code ClientShareLinkAdminServiceImpl.setClientShareLinkPassphrase}) vừa sửa {@code passphraseHash} trên một entity
+     * ĐANG QUẢN LÝ. Clear sẽ tách entity đó khỏi persistence context trước lượt flush cuối ⇒ mật khẩu mới mất im lặng
+     * (bản review an toàn vì nó ghi bằng một câu CAS, không qua entity).
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM ClientShareLinkUnlock u WHERE u.clientShareLinkId = :clientShareLinkId")
+    int deleteByClientShareLinkId(@Param("clientShareLinkId") String clientShareLinkId);
 }

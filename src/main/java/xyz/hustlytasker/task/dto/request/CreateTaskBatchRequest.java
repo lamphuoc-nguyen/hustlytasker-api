@@ -1,5 +1,7 @@
 package xyz.hustlytasker.task.dto.request;
 
+import xyz.hustlytasker.task.entity.TaskKind;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -26,8 +28,11 @@ public class CreateTaskBatchRequest {
     @Valid
     private List<Row> rows;
 
+    // OC D7 (OPEN_ITEMS N30 (b)): Boolean, không phải boolean — Jackson bind qua constructor all-args, trường vắng thành null và
+    // null vào boolean là HttpMessageNotReadable ⇒ 400 lỗi chung cho một trường TUỲ CHỌN. Reader coi null như false
+    // (Boolean.TRUE.equals). Builder giữ mặc định false cho caller Java (ScanFolderServiceImpl).
     @Builder.Default
-    private boolean skipInvalid = false;
+    private Boolean skipInvalid = false;
 
     @Getter
     @Setter
@@ -48,6 +53,9 @@ public class CreateTaskBatchRequest {
         private LocalDateTime deadline;
 
         private String type;
+
+        // VX-D26 — null = MEDIA, as on the single-task path.
+        private TaskKind kind;
 
         private BigDecimal value;
 

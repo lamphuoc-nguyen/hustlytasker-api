@@ -20,8 +20,9 @@
 
     <appender name="AUDIT_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <encoder>
-            <!-- Include traceId in audit log -->
-            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - [traceId=%X{traceId}] %msg%n</pattern>
+            <!-- Include traceId in audit log. BG7 C4: via/mcpToken phân biệt thao tác đi qua máy chủ MCP (MDC do
+                 McpTokenAuthenticationFilter đặt) với thao tác trên app web. -->
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - [traceId=%X{traceId}] [via=%X{via:-web} mcpToken=%X{mcpTokenId:-}] %msg%n</pattern>
         </encoder>
         <file>${AUDIT_LOG_FILE}</file>
         <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">

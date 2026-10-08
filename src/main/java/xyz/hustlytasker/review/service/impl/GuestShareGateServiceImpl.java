@@ -5,6 +5,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.RateLimitService;
+import xyz.hustlytasker.billing.service.AgencyBrand;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.config.ReviewProperties;
@@ -27,6 +29,15 @@ import xyz.hustlytasker.review.entity.ReviewState;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.tenant.service.WorkspaceSettingsService;
 
 /**
  * F08 B2/B3/B5. Đối chiếu sequence cụm 1 (#1-16) + msg#34-35 (requireShare trong cụm quyết định).
@@ -40,10 +51,14 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     private final ShareLinkUnlockRepository shareLinkUnlockRepository;
     private final ShareLinkItemRepository shareLinkItemRepository;
     private final ReviewVersionRepository versionRepository;
+    private final TaskRepository taskRepository;
+    private final ClientRepository clientRepository;
+    private final WorkspaceSettingsService workspaceSettingsService;
     private final RateLimitService rateLimitService;
     private final PasswordEncoder passwordEncoder;
     private final ReviewProperties reviewProperties;
     private final Clock clock;
+    private final AgencyBrandService agencyBrandService;
 
     /**
      * <b>KHÔNG có {@code @Transactional} — cố ý</b> (F08-2, vòng review 5). Đây là đường phục vụ một
@@ -66,6 +81,11 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
         if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
             return new GateResult(GateStatus.EXPIRED, share);
         }
+        if (share.getPasswordHash() == null && brandRequiresPassword(share)) {
+            // VX-R08 — the brand demands a password and this link has none: not a working link (asking for a
+            // password nobody set would leave the client nowhere).
+            return new GateResult(GateStatus.UNAVAILABLE, null);
+        }
         if (share.getPasswordHash() != null && !isUnlocked(share.getId(), unlockToken)) {
             return new GateResult(GateStatus.PASSWORD_REQUIRED, share);
         }
@@ -87,6 +107,9 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
         if (share.getExpiresAt() != null && share.getExpiresAt().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.SHARE_EXPIRED);
         }
+        if (share.getPasswordHash() == null && brandRequiresPassword(share)) {
+            throw new AppException(ErrorCode.SHARE_UNAVAILABLE);
+        }
         if (share.getPasswordHash() != null && !isUnlocked(share.getId(), unlockToken)) {
             throw new AppException(ErrorCode.SHARE_PASSWORD_REQUIRED);
         }
@@ -95,10 +118,10 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
 
     @Override
     @Transactional
-    public String unlock(String slug, String rawPassword) {
+    public String unlock(String slug, String rawPassword, String ipAddress) {
         // Key theo slug (không phải shareLinkId — chưa tra được share lúc rate-limit check), đúng
         // tài nguyên đang bị brute-force. checkRateLimit fail-closed sẵn (msg#11 failClosed).
-        if (!rateLimitService.isShareUnlockAllowed(slug)) {
+        if (!rateLimitService.isShareUnlockAllowed(slug, ipAddress)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
@@ -134,6 +157,20 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
      * cùng lý do F08-2 đã gỡ {@code @Transactional} khỏi {@code resolveGate}. Lượt xem đã được đếm
      * ở {@code /gate}; endpoint này không đếm lần thứ hai, nếu không mỗi lần mở trang cộng 2.
      */
+    /**
+     * VX-R08 — does the brand behind this link require a password? Read through the link's task, which is the only
+     * thing that names a brand: a link the team made by hand on the Files page has no task and no brand to ask.
+     */
+    private boolean brandRequiresPassword(ShareLink share) {
+        if (share.getTaskId() == null) {
+            return false;
+        }
+        Integer clientId = taskRepository.findById(share.getTaskId()).map(Task::getClientId).orElse(null);
+        return clientId != null && clientRepository.findById(clientId)
+                .map(c -> Boolean.TRUE.equals(c.getRequireLinkPassword()))
+                .orElse(false);
+    }
+
     @Override
     @Transactional(readOnly = true)
     public ShareContentResponse getContent(String slug, String unlockToken) {
@@ -141,16 +178,56 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
 
         List<ReviewAsset> assets = shareLinkItemRepository.findAssetsForShare(share.getId(), share.getWorkspaceId());
 
+        // Scoped to the link's workspace: an asset only ever points at a task of its own workspace, but the header must
+        // never be the place that proves otherwise.
+        Map<String, Task> tasks = taskRepository.findAllById(assets.stream()
+                        .map(ReviewAsset::getTaskId).filter(Objects::nonNull).distinct().toList()).stream()
+                .filter(t -> share.getWorkspaceId().equals(t.getWorkspaceId()))
+                .collect(Collectors.toMap(Task::getId, Function.identity()));
+        Map<Integer, String> projectNames = clientRepository.findAllById(tasks.values().stream()
+                        .map(Task::getClientId).filter(Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(Client::getId, Client::getName));
+
         List<ShareContentResponse.Asset> payload = assets.stream()
-                .map(asset -> ShareContentResponse.Asset.fromEntity(asset, visibleVersions(share, asset)))
+                .map(asset -> {
+                    Task task = asset.getTaskId() == null ? null : tasks.get(asset.getTaskId());
+                    return ShareContentResponse.Asset.fromEntity(asset, visibleVersions(share, asset),
+                            task == null ? null : task.getTitle(),
+                            task == null || task.getClientId() == null ? null : projectNames.get(task.getClientId()));
+                })
                 .toList();
 
+        AgencyBrand agency = agencyBrandService.forWorkspace(share.getWorkspaceId());
+        String downloadRule = downloadRule(share, tasks);
         return ShareContentResponse.builder()
                 .allowComments(share.isAllowComments())
-                .allowDownload(share.isAllowDownload())
+                .allowDownload(!"OFF".equals(downloadRule))
+                .downloadRule(downloadRule)
                 .showAllVersions(share.isShowAllVersions())
                 .assets(payload)
+                .brand(new ShareContentResponse.Brand(agency.agencyName(), agency.logoUrl(), agency.accent(),
+                        agency.showAgencyBranding(), agency.whiteLabel()))
                 .build();
+    }
+
+    /**
+     * VX-R02 — what the board may say about downloads. A task's client link follows the agency's policy (and, under
+     * MANUAL, whether this task was opened); a staff-made link keeps its own flags. Per-version approval is left to the
+     * page: it already knows each version's decision.
+     */
+    private String downloadRule(ShareLink share, Map<String, Task> tasks) {
+        if (share.getTaskId() == null) {
+            if (!share.isAllowDownload()) {
+                return "OFF";
+            }
+            return share.isDownloadOnlyWhenApproved() ? "AFTER_APPROVAL" : "ALWAYS";
+        }
+        Task task = tasks.get(share.getTaskId());
+        return switch (workspaceSettingsService.clientDownloadPolicy(share.getWorkspaceId())) {
+            case ALWAYS -> "ALWAYS";
+            case AFTER_APPROVAL -> "AFTER_APPROVAL";
+            case MANUAL -> task != null && task.isClientDownloadGranted() ? "GRANTED" : "OFF";
+        };
     }
 
     /**

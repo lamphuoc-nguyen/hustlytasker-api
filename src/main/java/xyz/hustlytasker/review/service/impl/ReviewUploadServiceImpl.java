@@ -36,13 +36,15 @@ import xyz.hustlytasker.review.repository.UploadSessionRepository;
 import xyz.hustlytasker.review.service.ReviewUploadService;
 import xyz.hustlytasker.review.storage.R2Storage;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
+import xyz.hustlytasker.review.util.ReviewAssetHeadPointer;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
+import xyz.hustlytasker.review.util.ReviewSendPolicy;
+import xyz.hustlytasker.review.util.ReviewVersionDiscarder;
 import xyz.hustlytasker.review.storage.ReviewMediaTypes;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
-import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 
 import java.time.Clock;
@@ -50,6 +52,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -79,6 +82,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final ReviewFolderRepository folderRepository;
     private final ReviewAssetRepository assetRepository;
     private final ReviewVersionRepository versionRepository;
+    private final ReviewSendPolicy reviewSendPolicy;
     private final UploadSessionRepository uploadSessionRepository;
     private final TaskRepository taskRepository;
     private final TaskAccessGuard taskAccessGuard;
@@ -86,6 +90,9 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final R2Storage r2Storage;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final ReviewVersionDiscarder versionDiscarder;
+    /** OC C4 — luật head chung của RV H cho ảnh READY. */
+    private final ReviewAssetHeadPointer headPointer;
     private final EntitlementsService entitlementsService;
     private final QuotaService quotaService;
     private final WorkspaceRepository workspaceRepository;
@@ -216,6 +223,10 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         String image = ReviewMediaTypes.canonicalImageMime(mimeType);
         if (image != null) {
             return new ResolvedMedia(ReviewMediaKind.IMAGE, image);
+        }
+        // VX-E07: a PDF is reviewed page by page. Declared type is only the first filter — the bytes are sniffed at complete.
+        if (ReviewMediaTypes.isPdf(mimeType)) {
+            return new ResolvedMedia(ReviewMediaKind.PDF, ReviewMediaTypes.PDF);
         }
         // A4 nhận MỌI ĐỊNH DẠNG video, nhưng "mọi định dạng" vẫn phải là video. mimeType do client
         // khai nên đây mới chỉ là bộ lọc thô; bộ lọc thật là magic-byte sniff sau khi file đã lên R2.
@@ -430,12 +441,16 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                                                          boolean reused) {
         Duration ttl = Duration.ofHours(properties.getUpload().getSessionTtlHours());
         List<InitiateUploadResponse.PresignedPart> parts;
+        Map<String, String> requiredHeaders;
         if (R2Storage.SINGLE_PART_UPLOAD_ID.equals(session.getR2UploadId())) {
+            // OC C5: cùng chuỗi đã đưa vào chữ ký ở dưới — một nguồn, không để FE tự đoán.
+            requiredHeaders = Map.of("Content-Type", version.getMimeType());
             parts = List.of(InitiateUploadResponse.PresignedPart.builder()
                     .partNumber(1)
                     .url(r2Storage.presignPutObject(session.getR2Key(), version.getMimeType(), ttl))
                     .build());
         } else {
+            requiredHeaders = Map.of();
             parts = r2Storage
                     .presignUploadParts(session.getR2Key(), session.getR2UploadId(), session.getPartsTotal(), ttl)
                     .stream()
@@ -453,6 +468,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .partSizeBytes(session.getPartSizeBytes())
                 .partsTotal(session.getPartsTotal())
                 .parts(parts)
+                .requiredHeaders(requiredHeaders)
                 .expiresAt(session.getExpiresAt())
                 .reused(reused)
                 .build();
@@ -501,16 +517,22 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
             throw new AppException(ErrorCode.REVIEW_UPLOAD_EXPIRED);
         }
 
+        // OC C4 (ảnh): ảnh READY ngay trong request này và trỏ head ⇒ khoá hàng asset TRƯỚC khi claim version — cùng thứ tự
+        // asset → version với thùng rác / webhook READY, và hai ảnh của cùng asset complete nối tiếp nên repoint thấy nhau.
+        if (version.getMediaKind() == ReviewMediaKind.IMAGE || version.getMediaKind() == ReviewMediaKind.PDF) {
+            assetRepository.findAndLockById(version.getAssetId());
+        }
+
         // #20: claim atomic TRƯỚC khi gọi R2. N request cùng complete một phiên thì đúng một cái
         // thắng — cái thua thấy 0 dòng và nhận 409, không cái nào chạy finalize hai lần.
         if (versionRepository.casClaimUploaded(version.getId()) == 0) {
             throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
         }
 
-        R2Storage.StoredObject stored = finalizeOnR2(session, version, request);
-        requireStoredSizeMatchesDeclaration(session, version, stored);
-        promoteToFinalKey(session, version);
-        if (version.getMediaKind() == ReviewMediaKind.IMAGE) {
+        Finalized finalized = finalizeOnR2(session, version, request);
+        requireStoredSizeMatchesDeclaration(session, version, finalized);
+        promoteToFinalKey(session, version, finalized.promoted());
+        if (version.getMediaKind() == ReviewMediaKind.IMAGE || version.getMediaKind() == ReviewMediaKind.PDF) {
             requireStoredBytesAreAnImage(session, version);
         }
 
@@ -537,15 +559,26 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      * sau, và khi đổi thì không ai suy lại chuỗi lập luận trên. Test F4 kiểm KẾT QUẢ (state UPLOADING
      * + 502), không kiểm cơ chế, nên nó vẫn đúng dù sau này bỏ một trong hai lớp.
      */
-    private R2Storage.StoredObject finalizeOnR2(UploadSession session, ReviewVersion version, CompleteUploadRequest request) {
+    private Finalized finalizeOnR2(UploadSession session, ReviewVersion version, CompleteUploadRequest request) {
         try {
             if (!R2Storage.SINGLE_PART_UPLOAD_ID.equals(session.getR2UploadId())) {
-                r2Storage.completeMultipartUpload(
-                        session.getR2Key(), session.getR2UploadId(), toUploadedParts(session, request));
+                try {
+                    r2Storage.completeMultipartUpload(
+                            session.getR2Key(), session.getR2UploadId(), toUploadedParts(session, request));
+                } catch (RuntimeException e) {
+                    Finalized earlier = assembledByEarlierAttempt(session);
+                    if (earlier == null) {
+                        throw e;
+                    }
+                    log.warn("OC C2 (N50): versionId={} uploadId={} đã đóng nhưng object đã ghép ở lượt trước (promoted={}) — đi tiếp",
+                            version.getId(), session.getR2UploadId(), earlier.promoted());
+                    return earlier;
+                }
             }
             // Single-part: object phải có sẵn. Multipart: head SAU khi ghép để lấy kích thước thật cho AF A1.1.
-            return r2Storage.headObject(session.getR2Key())
-                    .orElseThrow(() -> new IllegalStateException("R2 chưa thấy object " + session.getR2Key()));
+            return new Finalized(r2Storage.headObject(session.getR2Key())
+                    .orElseThrow(() -> new IllegalStateException("R2 chưa thấy object " + session.getR2Key())),
+                    session.getR2Key(), false);
         } catch (AppException e) {
             versionRepository.revertFinalizeClaim(version.getId());
             throw e;
@@ -557,22 +590,47 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     }
 
     /**
+     * Kết quả của {@link #finalizeOnR2}: object thật đang nằm ở {@code key}; {@code promoted} ⇒ lượt trước đã copy sang key cuối
+     * và xoá staging (OC C2), {@link #promoteToFinalKey} không copy lại.
+     */
+    private record Finalized(R2Storage.StoredObject stored, String key, boolean promoted) {
+    }
+
+    /**
+     * <b>OC C2 (N50).</b> {@code completeMultipartUpload} lỗi — thường là {@code NoSuchUpload} vì lượt complete trước đã ghép
+     * xong rồi một bước SAU lỗi (copy key cuối, ghi DB) và rollback về UPLOADING. uploadId đã đóng ở R2 nên gọi lại không bao giờ
+     * thành công: trước C2 đó là 502 vĩnh viễn. Multipart chỉ sinh object ở key khi ghép xong (part lẻ không phải object), nên
+     * object có ở staging ⇒ đã ghép; staging không còn mà key cuối có ⇒ lượt trước đã copy xong. Không có cả hai ⇒ {@code null},
+     * caller giữ 502 như cũ. Kích thước vẫn qua AF A1.1 ở bước sau — đường thử lại không phải cửa lách.
+     */
+    private Finalized assembledByEarlierAttempt(UploadSession session) {
+        String staging = session.getR2Key();
+        R2Storage.StoredObject atStaging = r2Storage.headObject(staging).orElse(null);
+        if (atStaging != null) {
+            return new Finalized(atStaging, staging, false);
+        }
+        String finalKey = finalKeyFor(staging);
+        return r2Storage.headObject(finalKey).map(stored -> new Finalized(stored, finalKey, true)).orElse(null);
+    }
+
+    /**
      * AF A1.1 (D-AF-1, OPEN_ITEMS N43 (1)). Quota "đặt chỗ" theo {@code sizeBytes} client khai ở initiate, còn presigned PUT
      * không ký {@code Content-Length} — số khai chỉ là lời hứa, và đây là chỗ duy nhất kiểm lời hứa ấy bằng số thật của R2.
      * Khai 1 byte rồi PUT 5 GB là qua cổng trần trước bản vá. Lệch (dù nhỏ hơn: part ngắn, PUT đứt giữa chừng) ⇒ xoá object,
      * đóng phiên, version FAILED, ném {@link SizeMismatchException} (không rollback — xem javadoc của nó). Không gọi
      * {@code assertCanStore} lần hai: usage = SUM {@code sizeBytes} của version còn sống, và số ấy vừa được chứng minh là số thật.
      */
-    private void requireStoredSizeMatchesDeclaration(UploadSession session, ReviewVersion version, R2Storage.StoredObject stored) {
+    private void requireStoredSizeMatchesDeclaration(UploadSession session, ReviewVersion version, Finalized finalized) {
+        R2Storage.StoredObject stored = finalized.stored();
         long declared = version.getSizeBytes() == null ? -1L : version.getSizeBytes();
         if (stored.sizeBytes() == declared) {
             return;
         }
         String reason = "Kích thước tệp trên kho (" + stored.sizeBytes() + " byte) không khớp số khai báo (" + declared + " byte)";
         log.warn("AF A1.1: versionId={} key={} {} — xoá object, đánh FAILED", version.getId(), session.getR2Key(), reason);
-        r2Storage.deleteObject(session.getR2Key());
+        r2Storage.deleteObject(finalized.key());
         uploadSessionRepository.markAborted(session.getId(), LocalDateTime.now(clock));
-        versionRepository.casFailed(version.getId(), reason);
+        versionRepository.casFailed(version.getId(), reason, LocalDateTime.now(clock));
         AUDIT_LOG.info("event=REVIEW_UPLOAD_SIZE_MISMATCH userId={} workspaceId={} versionId={} declared={} actual={}",
                 version.getUploaderId(), version.getWorkspaceId(), version.getId(), declared, stored.sizeBytes());
         throw new SizeMismatchException();
@@ -585,8 +643,14 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      * key staging để janitor/abort vẫn biết dọn gì. R2 lỗi ⇒ trả claim về UPLOADING + 502 như finalize — client thử lại được
      * với single-part; multipart đã ghép thì lượt sau nổ NoSuchUpload (hạn chế đã có từ trước bản vá, ghi OPEN_ITEMS).
      */
-    private void promoteToFinalKey(UploadSession session, ReviewVersion version) {
+    private void promoteToFinalKey(UploadSession session, ReviewVersion version, boolean alreadyPromoted) {
         String finalKey = finalKeyFor(session.getR2Key());
+        if (alreadyPromoted) {
+            // OC C2: lượt trước đã copy + xoá staging; chỉ còn trỏ r2Key (câu UPDATE đó đã bị rollback cùng lượt ấy).
+            versionRepository.updateR2Key(version.getId(), finalKey);
+            version.setR2Key(finalKey);
+            return;
+        }
         try {
             r2Storage.copyObject(session.getR2Key(), finalKey);
             r2Storage.deleteObject(session.getR2Key());
@@ -621,14 +685,15 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
             log.error("AF C1: đọc đầu file lỗi cho versionId={} key={}", version.getId(), version.getR2Key(), e);
             throw new AppException(ErrorCode.REVIEW_UPSTREAM_ERROR);
         }
-        if (MagicByteSniffer.looksLike(head, ReviewMediaKind.IMAGE)) {
+        if (MagicByteSniffer.looksLike(head, version.getMediaKind())) {
             return;
         }
         log.warn("AF C1: versionId={} key={} khai ảnh nhưng nội dung không phải ảnh raster — xoá object, đánh FAILED",
                 version.getId(), version.getR2Key());
         r2Storage.deleteObject(version.getR2Key());
         uploadSessionRepository.markAborted(session.getId(), LocalDateTime.now(clock));
-        versionRepository.casFailed(version.getId(), "Nội dung file không phải ảnh hợp lệ");
+        versionRepository.casFailed(version.getId(), version.getMediaKind() == ReviewMediaKind.PDF
+                ? "Nội dung file không phải PDF hợp lệ" : "Nội dung file không phải ảnh hợp lệ", LocalDateTime.now(clock));
         AUDIT_LOG.info("event=REVIEW_VERSION_REJECTED_MAGIC_BYTES userId={} workspaceId={} versionId={} mimeType={}",
                 version.getUploaderId(), version.getWorkspaceId(), version.getId(), version.getMimeType());
         throw new NotAnImageException();
@@ -653,6 +718,14 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      * thumbnail cho ảnh trong F06. Ghi lại như lỗ hổng đã biết, không phải bỏ sót.
      */
     private void driveCompletion(ReviewVersion version, LocalDateTime now) {
+        // VX-E07: a PDF needs no transcoding either — ready as soon as it is stored, like an image (no raster preview).
+        if (version.getMediaKind() == ReviewMediaKind.PDF) {
+            if (versionRepository.casImageReady(version.getId(), ReviewState.AWAITING_REVIEW, now, now) == 0) {
+                throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
+            }
+            promoteToCurrentVersion(version);
+            return;
+        }
         if (version.getMediaKind() == ReviewMediaKind.IMAGE) {
             if (versionRepository.casImageReady(version.getId(), ReviewState.AWAITING_REVIEW, now, now) == 0) {
                 throw new AppException(ErrorCode.REVIEW_UPLOAD_STATE_INVALID);
@@ -670,17 +743,14 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     }
 
     /**
-     * Trỏ asset sang version mới và XOÁ {@code statusId} nếu nó đang giữ status "đã duyệt" (A6/FR-A04):
-     * một version mới làm mất hiệu lực phê duyệt của version cũ.
+     * Ảnh vừa READY ⇒ đặt lại head theo luật chung của RV H ({@link ReviewAssetHeadPointer#repoint}: READY số lớn nhất) — nó
+     * tự XOÁ {@code statusId} "đã duyệt" khi head đổi (A6/FR-A04).
      *
-     * <p>Dùng hằng của {@link TaskStatusCatalog} chứ không viết chuỗi tay — {@code statusId} chứa
-     * chuỗi status của Task (nó KHÔNG phải khoá ngoại, xem javadoc {@code ReviewAsset}), và F04 đã
-     * dựng catalog này để chấm dứt việc rải string literal.
+     * <p><b>OC C4 (cùng họ N38):</b> trước đây {@code setCurrentVersion} vô điều kiện ⇒ complete bản cũ SAU bản mới kéo head
+     * lùi, xoá phê duyệt và bridge lại. Và head bị trỏ cả khi asset trong thùng rác — đường video đã bỏ điều đó ở RV-31
+     * (khôi phục tự trỏ head + bridge), nay ảnh đi cùng đường.
      */
     private void promoteToCurrentVersion(ReviewVersion version) {
-        assetRepository.setCurrentVersion(version.getAssetId(), version.getId());
-        assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
-
         // RV H2 (Q-RV-20, chủ dự án chốt 2026-09-11): ảnh READY phát ReviewVersionReadyEvent y như video ở
         // ReviewPipelineServiceImpl.applyReady — thu hồi link khách còn sống, task A5/A6/A7 về A2, báo manager. Bỏ D-RV-4
         // (link cũ sống, khách thấy ngay bản chưa duyệt). Cùng ngoại lệ: version hoặc asset trong thùng rác thì không phát;
@@ -689,6 +759,10 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
         if (trashed) {
             log.warn("RV H2: ảnh {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task", version.getId());
+            return;
+        }
+        if (!headPointer.repoint(version.getWorkspaceId(), version.getAssetId()).forward()) {
+            log.info("OC C4: ảnh {} READY nhưng không phải head (đã có bản số lớn hơn READY) — không bridge", version.getId());
             return;
         }
         eventPublisher.publishEvent(new ReviewVersionReadyEvent(
@@ -709,9 +783,14 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         }
 
         r2Storage.abortMultipartUpload(session.getR2Key(), session.getR2UploadId());
-        r2Storage.deleteObject(session.getR2Key());
         uploadSessionRepository.markAborted(session.getId(), LocalDateTime.now(clock));
-        versionRepository.casFailed(version.getId(), "Người dùng đã huỷ upload");
+        // OC C3 (N34(1) + N40(7)): FAILED rồi vào thùng rác ngay — trả counter thư mục đã cộng lúc initiate, không để lại asset
+        // rỗng, xoá object (key phiên + key version). Trước C3 counter không bao giờ được trừ và asset rỗng nằm lại trong thư mục.
+        if (versionRepository.casFailed(version.getId(), "Người dùng đã huỷ upload", LocalDateTime.now(clock)) == 1) {
+            versionDiscarder.discard(version, userId);
+        } else {
+            r2Storage.deleteObject(session.getR2Key());
+        }
 
         AUDIT_LOG.info("event=REVIEW_UPLOAD_ABORT userId={} workspaceId={} versionId={}",
                 userId, version.getWorkspaceId(), version.getId());
@@ -755,12 +834,16 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
      */
     @Override
     @Transactional(readOnly = true)
-    public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId) {
+    public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId, String assetId) {
         var context = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
 
         // Version tạo gần nhất trên mọi asset của task, không theo asset mới nhất — lý do ở javadoc findLatestLiveForTask.
-        Optional<ReviewVersion> latest = versionRepository
-                .findLatestLiveForTask(context.task().getWorkspaceId(), taskId, Limit.of(1))
+        // VX-OUTPUTS-001: assetId (tùy chọn) thu phạm vi về ĐÚNG một output của task — mở "Opening clip A" phải ra chính nó,
+        // không phải bản upload sau cùng của cả task. assetId thuộc task khác ⇒ không khớp ⇒ null, như task chưa nộp gì.
+        Optional<ReviewVersion> latest = (assetId == null || assetId.isBlank()
+                ? versionRepository.findLatestLiveForTask(context.task().getWorkspaceId(), taskId, Limit.of(1))
+                : versionRepository.findLatestLiveForTaskAsset(
+                        context.task().getWorkspaceId(), taskId, assetId, Limit.of(1)))
                 .stream().findFirst();
         if (latest.isEmpty()) {
             return null;
@@ -770,6 +853,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         if (asset == null) {
             return null;
         }
+        String headVersionId = asset.getCurrentVersionId();
 
         return TaskReviewAssetResponse.builder()
                 .assetId(asset.getId())
@@ -785,6 +869,11 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .createdAt(asset.getCreatedAt())
                 .statusId(asset.getStatusId())
                 .rowVersion(asset.getRowVersion())
+                .headVersionId(headVersionId)
+                .headVersionNumber(headVersionId == null ? null
+                        : headVersionId.equals(version.getId()) ? version.getVersionNumber()
+                        : versionRepository.findVersionNumber(headVersionId))
+                .callerCanSendToClient(reviewSendPolicy.maySendToClient(userId, context.isAdmin(), context.task()))
                 .build();
     }
 

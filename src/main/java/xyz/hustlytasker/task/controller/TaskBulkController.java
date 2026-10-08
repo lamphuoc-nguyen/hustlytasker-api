@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.task.dto.request.BulkTaskAssignRequest;
+import xyz.hustlytasker.task.dto.request.BulkTaskFolderRequest;
 import xyz.hustlytasker.task.dto.request.BulkTaskStatusRequest;
 import xyz.hustlytasker.task.dto.request.BulkTaskUpdateRequest;
 import xyz.hustlytasker.task.dto.response.TaskBulkResultResponse;
@@ -55,5 +56,16 @@ public class TaskBulkController {
             @Valid @RequestBody BulkTaskUpdateRequest request
     ) {
         return ResponseEntity.ok(ApiResponse.success(taskBulkService.update(userId, workspaceId, request)));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/tasks/bulk/folder")
+    @Operation(summary = "Xếp task vào thư mục project hàng loạt (≤200 task, yêu cầu ADMIN+). projectFolderId null ⇒ về cấp project; "
+            + "thư mục phải cùng project với task (1366)")
+    public ResponseEntity<ApiResponse<TaskBulkResultResponse>> setFolder(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody BulkTaskFolderRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskBulkService.setFolder(userId, workspaceId, request)));
     }
 }

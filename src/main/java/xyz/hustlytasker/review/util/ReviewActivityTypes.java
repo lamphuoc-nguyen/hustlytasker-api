@@ -25,8 +25,14 @@ public final class ReviewActivityTypes {
     /** RV C2 — confirm-complete đưa task sang Hoàn tất từ một asset đã duyệt; meta {@code {fromStatus, toStatus}}. */
     public static final String TASK_COMPLETED_FROM_ASSET = "TASK_COMPLETED_FROM_ASSET";
 
-    /** RV C7 — các loại mà lịch sử trạng thái của asset đọc. */
+    /**
+     * RV C7 — các loại mà lịch sử trạng thái của asset đọc.
+     *
+     * <p>VX-R12: thêm {@link #TASK_SENT_TO_CLIENT}. Dòng đó vốn đã ghi kèm {@code assetId}, và nó là mốc mở đầu của
+     * mọi quyết định phía khách — thiếu nó thì lịch sử hiện "khách đã duyệt" mà không nói bản cắt đã được gửi đi lúc nào.
+     */
     public static final List<String> ASSET_STATUS_HISTORY_TYPES = List.of(
+            TASK_SENT_TO_CLIENT,
             GUEST_DECISION_APPROVED,
             GUEST_DECISION_CHANGES_REQUESTED,
             ASSET_STATUS_CHANGED,

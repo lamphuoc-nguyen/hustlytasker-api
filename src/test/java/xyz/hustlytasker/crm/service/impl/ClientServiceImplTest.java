@@ -81,7 +81,11 @@ class ClientServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new ClientServiceImpl(workspaceRepository, workspaceAccessService, clientRepository,
-                clientAdminService, projectRepository, auditLogService, FIXED_CLOCK,
+                clientAdminService,
+                // V57 — brand folders; this class tests none of them, so both are plain no-op mocks.
+                org.mockito.Mockito.mock(xyz.hustlytasker.client.repository.BrandFolderRepository.class),
+                org.mockito.Mockito.mock(xyz.hustlytasker.client.service.BrandFolderAdminService.class),
+                projectRepository, auditLogService, FIXED_CLOCK,
                 // F17 E: gate gói — mock no-op (trước enforcement-start mọi gate cho qua, test này không kiểm gói)
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                 // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
@@ -131,20 +135,26 @@ class ClientServiceImplTest {
     @Test
     void getClients_returnsRootsWithOneLevelOfSubsidiaries() {
         Client root = client(1, "Root", null);
+        Client otherRoot = client(3, "Other root", null);
         Client child = client(2, "Child", 1);
         when(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(PROFILE_ID, "ACTIVE"))
-                .thenReturn(List.of(root));
-        when(clientRepository.findByProfileIdAndParentIdAndStatus(PROFILE_ID, 1, "ACTIVE"))
+                .thenReturn(List.of(root, otherRoot));
+        // e183dc1: every sub-client of the profile in ONE query, grouped by parent — not one query per root.
+        when(clientRepository.findByProfileIdAndParentIdIsNotNullAndStatus(PROFILE_ID, "ACTIVE"))
                 .thenReturn(List.of(child));
 
         List<ClientResponse> result = service.getClients(ADMIN_ID, WORKSPACE_ID);
 
-        assertEquals(1, result.size());
+        assertEquals(2, result.size());
         assertEquals("Root", result.get(0).getName());
         assertEquals(1, result.get(0).getSubsidiaries().size());
         assertEquals("Child", result.get(0).getSubsidiaries().get(0).getName());
         // A sub-client's own DTO doesn't recurse further (checklist: "chỉ MỘT cấp sâu").
         assertNull(result.get(0).getSubsidiaries().get(0).getSubsidiaries());
+        // Grouping by parentId: the child lands only under its own root.
+        assertEquals("Other root", result.get(1).getName());
+        assertEquals(List.of(), result.get(1).getSubsidiaries());
+        verify(clientRepository, never()).findByProfileIdAndParentIdAndStatus(anyString(), anyInt(), anyString());
     }
 
     // ---- createClient -------------------------------------------------------------------------------

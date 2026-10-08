@@ -112,7 +112,16 @@ class PresenceIntegrationTest {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
     }
 
+    /**
+     * Token mang claim {@code activeProfileId} — dựng giống {@code ProfileServiceImpl.selectProfile}: claim chỉ được phát
+     * cho người CÓ {@code ProfileAccess}. OC A2 (OPEN_ITEMS N47-1) làm {@code AnalyticsCallerGuard} fail closed khi thiếu
+     * hàng đó, nên fixture phải có nó (role USER) — trừ khi test đã tự đặt một role (vd. CLIENT) trước khi gọi.
+     */
     private String bearerFor(User user, String activeProfileId) {
+        if (!profileAccessRepository.existsByUserIdAndProfileId(user.getId(), activeProfileId)) {
+            profileAccessRepository.save(ProfileAccess.builder()
+                    .userId(user.getId()).profileId(activeProfileId).role(ProfileRole.USER).build());
+        }
         return "Bearer " + jwtUtil.generateAccessToken(
                 user.getId(), user.getRole().name(), user.getSessionVersion(), activeProfileId);
     }
@@ -295,9 +304,12 @@ class PresenceIntegrationTest {
         assertTrue(userPresenceRepository.findById(stranger.getId()).isPresent());
     }
 
-    /** {@code D7} vế 1 — {@code User.role = CLIENT} ⇒ mảng rỗng ({@code AUDIT HT-034}). */
+    /**
+     * {@code D7} vế 1 — {@code User.role = CLIENT}. Trước OC B6 là "200 + mảng rỗng" (guard); từ OC B6 (Q-OC-6 = b) CLIENT toàn cục
+     * bị {@code JwtAuthenticationFilter} từ chối trước khi tới guard ⇒ 401. Vế ProfileAccess.role = CLIENT (test ngay dưới) vẫn là mảng rỗng.
+     */
     @Test
-    void live_returnsEmptyForGlobalClientAccount() throws Exception {
+    void live_isUnauthorizedForGlobalClientAccount() throws Exception {
         Profile profile = newProfile("d7_global");
         User client = newUser("d7_client", profile.getId(), UserRole.CLIENT);
         User staff = newUser("d7_staff", profile.getId(), UserRole.USER);
@@ -305,8 +317,7 @@ class PresenceIntegrationTest {
 
         mockMvc.perform(get("/api/v1/presence/live")
                         .header("Authorization", bearerFor(client, profile.getId())))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(0));
+                .andExpect(status().isUnauthorized());
     }
 
     /**
@@ -324,6 +335,32 @@ class PresenceIntegrationTest {
 
         mockMvc.perform(get("/api/v1/presence/live")
                         .header("Authorization", bearerFor(user, profile.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+    }
+
+    /**
+     * OC A2 (OPEN_ITEMS N47-1) — claim {@code activeProfileId} chỉ được phát khi còn {@code ProfileAccess}
+     * ({@code ProfileServiceImpl.selectProfile}), nhưng access token sống 15 phút. Người vừa bị thu hồi quyền vẫn cầm
+     * token cũ ⇒ guard phải fail closed khi không còn {@code ProfileAccess}, cùng hành vi "mảng rỗng" với khách.
+     */
+    @Test
+    void live_returnsEmptyOnceTheCallersProfileAccessIsRevoked_evenWithAStillValidToken() throws Exception {
+        Profile profile = newProfile("oc_a2");
+        User member = newUser("oc_a2_member", profile.getId(), UserRole.USER);
+        ProfileAccess access = profileAccessRepository.save(ProfileAccess.builder()
+                .userId(member.getId()).profileId(profile.getId()).role(ProfileRole.USER).build());
+        User staff = newUser("oc_a2_staff", profile.getId(), UserRole.USER);
+        seedPresence(staff.getId(), "ONLINE", LocalDateTime.now());
+        String tokenIssuedWhileAMember = bearerFor(member, profile.getId());
+
+        mockMvc.perform(get("/api/v1/presence/live").header("Authorization", tokenIssuedWhileAMember))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1));
+
+        profileAccessRepository.delete(access);
+
+        mockMvc.perform(get("/api/v1/presence/live").header("Authorization", tokenIssuedWhileAMember))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(0));
     }

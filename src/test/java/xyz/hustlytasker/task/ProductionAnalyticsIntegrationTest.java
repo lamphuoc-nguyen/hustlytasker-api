@@ -1,0 +1,197 @@
+package xyz.hustlytasker.task;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientTier;
+import xyz.hustlytasker.client.repository.ClientRepository;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Velox production analytics (VX-D25) against real Postgres: what is counted (each task once; cancelled left out), the
+ * stage roll-up, on-time delivery from the status history, the review queue, overdue, per-person load, and filters.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@AutoConfigureMockMvc
+@Testcontainers
+class ProductionAnalyticsIntegrationTest {
+
+    @Container
+    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private JwtUtil jwtUtil;
+    @Autowired private UserRepository userRepository;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private ClientRepository clientRepository;
+    @Autowired private TaskRepository taskRepository;
+    @Autowired private TaskStatusHistoryRepository historyRepository;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
+    private User member(Workspace ws, WorkspaceRole role, String name) {
+        User user = userRepository.save(User.builder().username("pa_" + UUID.randomUUID()).displayName(name)
+                .email("pa" + UUID.randomUUID() + "@example.com").role(UserRole.USER).sessionVersion(0).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        return user;
+    }
+
+    private Client client(Profile profile, String name, Integer parentId) {
+        return clientRepository.save(Client.builder().name(name).profileId(profile.getId()).parentId(parentId).status("ACTIVE")
+                .tier(ClientTier.standard).inputQuality(3).paymentRating(3)
+                .depositBalance(BigDecimal.ZERO).updatedAt(LocalDateTime.now()).build());
+    }
+
+    private Task task(Workspace ws, String status, User assignee, Client client, LocalDateTime deadline) {
+        return taskRepository.save(Task.builder().title("T_" + UUID.randomUUID()).workspaceId(ws.getId()).status(status)
+                .assigneeId(assignee == null ? null : assignee.getId()).clientId(client == null ? null : client.getId())
+                .deadline(deadline).isArchived(false).isPenalized(false).version(0).build());
+    }
+
+    /**
+     * VX-E17: complete a task the way the app does (the status menu clears its deadline) and check the DB trigger kept
+     * the due date it had; then pin the completion time, which the trigger stamps as "now", to the moment under test.
+     */
+    private void completeAt(Task t, User admin, LocalDateTime when) throws Exception {
+        LocalDateTime due = taskRepository.findById(t.getId()).orElseThrow().getDeadline();
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .patch("/api/v1/tasks/" + t.getId() + "/status")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
+                        .header("Authorization", "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion()))
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"" + TaskStatusCatalog.COMPLETED + "\",\"version\":"
+                                + taskRepository.findById(t.getId()).orElseThrow().getVersion() + "}"))
+                .andExpect(status().isOk());
+        Task done = taskRepository.findById(t.getId()).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertNull(done.getDeadline(), "completing clears the deadline (F04 D2)");
+        org.junit.jupiter.api.Assertions.assertEquals(due, done.getDeadlineAtCompletion(), "the trigger kept the due date");
+        org.junit.jupiter.api.Assertions.assertNotNull(done.getCompletedAt(), "the trigger stamped the completion");
+        jdbcTemplate.update("UPDATE \"Task\" SET \"completedAt\" = ? WHERE id = ?", when, t.getId());
+    }
+
+    @Test
+    void countsEachTaskOnceAndDeliveryOnTimeFromTheCompletionStamp() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("PA_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("PA_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        User admin = member(ws, WorkspaceRole.ADMIN, "Admin");
+        User an = member(ws, WorkspaceRole.MEMBER, "An Nguyen");
+        User minh = member(ws, WorkspaceRole.MEMBER, "Minh Le");
+        Client brand = client(profile, "Northstar", null);
+        Client campaign = client(profile, "September campaign", brand.getId());
+        Client other = client(profile, "Other brand", null);
+
+        LocalDateTime sep10 = LocalDateTime.of(2026, 9, 10, 18, 0);
+        LocalDateTime past = LocalDateTime.now().minusDays(2);
+        LocalDateTime future = LocalDateTime.now().plusDays(5);
+        // An: one on time, one late, one in internal review.
+        Task onTime = task(ws, TaskStatusCatalog.IN_PROGRESS, an, campaign, sep10);
+        completeAt(onTime, admin, sep10.minusHours(3));
+        Task late = task(ws, TaskStatusCatalog.IN_PROGRESS, an, campaign, sep10);
+        completeAt(late, admin, sep10.plusDays(1));
+        task(ws, TaskStatusCatalog.REVIEW_A3, an, brand, future);
+        // Minh: client review, and an open task past its due date.
+        task(ws, TaskStatusCatalog.REVIEW_A5, minh, other, future);
+        task(ws, TaskStatusCatalog.IN_PROGRESS, minh, other, past);
+        // Nobody on it yet; and a cancelled one that must not count.
+        task(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null, brand, null);
+        task(ws, TaskStatusCatalog.CANCELLED, an, brand, future);
+
+        String base = "/api/v1/workspaces/" + ws.getId() + "/production-analytics";
+        String auth = "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion());
+        mockMvc.perform(get(base).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks").value(6))
+                .andExpect(jsonPath("$.data.completed").value(2))
+                .andExpect(jsonPath("$.data.completedWithDueDate").value(2))
+                .andExpect(jsonPath("$.data.onTimeCompleted").value(1))
+                .andExpect(jsonPath("$.data.awaitingInternalReview").value(1))
+                .andExpect(jsonPath("$.data.awaitingClientReview").value(1))
+                .andExpect(jsonPath("$.data.overdue").value(1))
+                .andExpect(jsonPath("$.data.pipeline.waiting").value(1))
+                .andExpect(jsonPath("$.data.pipeline.inProgress").value(1))
+                .andExpect(jsonPath("$.data.pipeline.completed").value(2))
+                .andExpect(jsonPath("$.data.unassignedOpen").value(1))
+                .andExpect(jsonPath("$.data.team[0].name").value("Minh Le"))
+                .andExpect(jsonPath("$.data.team[0].open").value(2))
+                .andExpect(jsonPath("$.data.team[0].overdue").value(1))
+                .andExpect(jsonPath("$.data.team[1].completed").value(2));
+
+        // A brand includes its campaigns; a member filter narrows to their tasks.
+        mockMvc.perform(get(base).param("clientId", String.valueOf(brand.getId())).header("Authorization", auth))
+                .andExpect(jsonPath("$.data.tasks").value(4));
+        mockMvc.perform(get(base).param("assigneeId", minh.getId()).header("Authorization", auth))
+                .andExpect(jsonPath("$.data.tasks").value(2));
+        // Date range by due date: only the two deliveries due Sep 10 (the others are due later or dated today).
+        mockMvc.perform(get(base).param("from", "2026-09-01").param("to", "2026-09-12").header("Authorization", auth))
+                .andExpect(jsonPath("$.data.tasks").value(2))
+                .andExpect(jsonPath("$.data.onTimeCompleted").value(1));
+        mockMvc.perform(get(base).param("from", "2026-09-30").param("to", "2026-09-01").header("Authorization", auth))
+                .andExpect(status().isBadRequest());
+
+        // Reopening a completed task clears its stamp; it no longer counts as delivered at all.
+        jdbcTemplate.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.IN_PROGRESS, late.getId());
+        Task reopened = taskRepository.findById(late.getId()).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertNull(reopened.getCompletedAt());
+        org.junit.jupiter.api.Assertions.assertNull(reopened.getDeadlineAtCompletion());
+        mockMvc.perform(get(base).header("Authorization", auth))
+                .andExpect(jsonPath("$.data.completedWithDueDate").value(1))
+                .andExpect(jsonPath("$.data.onTimeCompleted").value(1))
+                .andExpect(jsonPath("$.data.timeZone").isNotEmpty());
+
+        // Workspace managers only.
+        String memberAuth = "Bearer " + jwtUtil.generateAccessToken(an.getId(), an.getRole().name(), an.getSessionVersion());
+        mockMvc.perform(get(base).header("Authorization", memberAuth)).andExpect(status().is4xxClientError());
+    }
+}

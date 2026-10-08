@@ -27,6 +27,10 @@ public interface ReviewActivityRepository extends JpaRepository<ReviewActivity, 
      */
     List<ReviewActivity> findByWorkspaceIdAndVersionIdOrderByCreatedAtAsc(String workspaceId, String versionId);
 
+    /** VX-E11 — one kind of activity for many assets at once (a task list's outputs), oldest first. */
+    List<ReviewActivity> findByWorkspaceIdAndAssetIdInAndTypeOrderByCreatedAtAsc(
+            String workspaceId, java.util.Collection<String> assetIds, String type);
+
     /**
      * RV C7 — lịch sử trạng thái của một asset: các loại activity cho trước, cũ nhất trước. {@code workspaceId}
      * trong WHERE cùng lý do câu trên.

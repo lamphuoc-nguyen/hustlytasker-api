@@ -134,7 +134,17 @@ class PortalDocumentIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
         Integer client = newClient(profile.getId());
         String token = newLink(client, profile.getId(), allowDownload);
+        // VX-R02: what a client may download is the agency's policy now, not the link's `allowDownload` column (which
+        // never had a writer). These fixtures mean "the client can take the files" — that is what ALWAYS says.
+        setDownloadPolicy(ws.getId(), allowDownload ? "ALWAYS" : "MANUAL");
         return new Fixture(profile, ws, client, token, newFolder(ws.getId()));
+    }
+
+    /** VX-R02 — the workspace's client download policy (ALWAYS | AFTER_APPROVAL | MANUAL). */
+    private void setDownloadPolicy(String workspaceId, String policy) {
+        jdbc.update("INSERT INTO \"WorkspaceSettings\" (\"workspaceId\", \"clientDownloadPolicy\", \"updatedAt\") "
+                        + "VALUES (?, ?, now()) ON CONFLICT (\"workspaceId\") DO UPDATE SET \"clientDownloadPolicy\" = ?",
+                workspaceId, policy, policy);
     }
 
     private ReviewFolder newFolder(String workspaceId) {
@@ -284,20 +294,55 @@ class PortalDocumentIntegrationTest {
                 .andExpect(jsonPath("$.data[0].previewUrl").isNotEmpty());
     }
 
+    /**
+     * VX-R02 — "Manual access": nothing is listed or zipped until the team opens downloads for that task. Replaces the
+     * old per-link {@code allowDownload} test: that column never had a writer, so it closed Files for every client.
+     */
     @Test
-    void allowDownloadFalseClosesListingLinksAndZipAlike() throws Exception {
+    void manualPolicyWithoutAGrantClosesListingLinksAndZipAlike() throws Exception {
         Fixture f = newFixture(false);
         ReviewAsset asset = newReadyAsset(f, newRequestedTask(f, f.client()), "a.mp4", "x".getBytes());
 
         mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value(1171));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
 
         mockMvc.perform(get(BASE + f.token() + "/documents/zip")
                         .param("assetIds", asset.getId())
                         .header("X-Forwarded-For", isolatedIp()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(1171));
+
+        // The team opens this one task: same client, same link, now with the file on it.
+        jdbc.update("UPDATE \"Task\" SET \"clientDownloadGranted\" = true WHERE id = ?",
+                assetRepository.findById(asset.getId()).orElseThrow().getTaskId());
+        mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1));
+    }
+
+    /** VX-R02 — the default policy: a deliverable reaches Files once the client has approved it, not before. */
+    @Test
+    void afterApprovalPolicyListsOnlyWhatTheClientApproved() throws Exception {
+        Fixture f = newFixture();
+        setDownloadPolicy(f.workspace().getId(), "AFTER_APPROVAL");
+        ReviewAsset asset = newReadyAsset(f, newRequestedTask(f, f.client()), "a.mp4", "x".getBytes());
+
+        mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+        mockMvc.perform(get(BASE + f.token() + "/documents/download-links")
+                        .param("versionIds", asset.getCurrentVersionId())
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        jdbc.update("UPDATE \"ReviewVersion\" SET \"reviewState\" = 'APPROVED' WHERE id = ?",
+                asset.getCurrentVersionId());
+        mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].versionId").value(asset.getCurrentVersionId()));
     }
 
     @Test

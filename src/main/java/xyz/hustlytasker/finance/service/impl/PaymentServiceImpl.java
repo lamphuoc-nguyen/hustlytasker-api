@@ -2,6 +2,7 @@ package xyz.hustlytasker.finance.service.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Service;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
@@ -32,6 +33,8 @@ import java.util.List;
  * {@code invoice.update(status PAID)} (msg#52, best-effort) — đúng ngữ nghĩa "hai opt độc lập, không lồng
  * nhau" mà checklist §3 cụm 4 nhấn mạnh: một lỗi ở bước cập nhật invoice hoặc ghi audit KHÔNG được kéo
  * theo rollback khoản thanh toán đã ghi.
+ *
+ * <p>Ngoại lệ duy nhất: {@link #deletePayment} có {@code @Transactional} từ OC D4 — xem javadoc ở đó.
  */
 @Slf4j
 @Service
@@ -64,19 +67,20 @@ public class PaymentServiceImpl implements PaymentService {
         Client client = clientRepository.findByIdAndStatusAndProfileId(request.getClientId(), "ACTIVE", profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.FINANCE_CLIENT_NOT_FOUND));
 
-        // msg#50 opt — chỉ để quyết định nhánh best-effort PAID bên dưới. KHÔNG gate việc lưu
-        // Payment.invoiceId: cột đó ghi nguyên văn request.invoiceId dù lookup này không khớp (xem javadoc
-        // lớp và Decisions §4 của plan Giai đoạn C — checklist §3 tự mô tả hành vi này).
+        // msg#50 opt. OC B3 (OPEN_ITEMS N47-7, Q-OC-3 = b, 2026-09-17): lookup nay GATE việc ghi — invoiceId gửi lên mà không
+        // thuộc (workspace, client) ⇒ 404 FINANCE_INVOICE_NOT_FOUND TRƯỚC khi lưu Payment. Bản F14 C (Decisions §4) ghi nguyên
+        // văn id lạ và báo thành công trong khi hoá đơn không hề được đánh PAID — sổ tiền mang id của workspace khác, admin
+        // tưởng đã thu. Hệ cũ lưu null; Java chọn báo lỗi rõ vì đây là đường tiền. Nhánh đánh PAID bên dưới vẫn best-effort.
         Invoice linkedInvoice = request.getInvoiceId() == null ? null
                 : invoiceRepository.findByIdAndWorkspaceIdAndClientId(
                                 request.getInvoiceId(), workspaceId, request.getClientId())
-                        .orElse(null);
+                        .orElseThrow(() -> new AppException(ErrorCode.FINANCE_INVOICE_NOT_FOUND));
 
         Payment payment = Payment.builder()
                 .clientId(client.getId())
                 .workspaceId(workspaceId)
                 .profileId(profileId)
-                .invoiceId(request.getInvoiceId())
+                .invoiceId(linkedInvoice == null ? null : linkedInvoice.getId())
                 .amount(request.getAmount())
                 .paidAt(LocalDateTime.now(clock))
                 .method(request.getMethod())
@@ -105,10 +109,18 @@ public class PaymentServiceImpl implements PaymentService {
         return toResponse(payment);
     }
 
+    /**
+     * OC D4 (OPEN_ITEMS N19, Q-OC-15 = b) — method DUY NHẤT trong class có {@code @Transactional}, cố ý khác
+     * {@link #recordPayment} (xem javadoc class): xoá cứng không để lại vết nào ngoài dòng audit, nên xoá và audit phải
+     * cùng sống cùng chết. {@code AuditLogService.record} là {@code REQUIRES_NEW} (commit riêng), vì thế: audit ném ⇒
+     * transaction này rollback ⇒ hàng Payment còn nguyên (luật P7 F1, giao điểm (a)+(b) ⇒ TRẦN). {@code flush()} trước
+     * audit để lỗi của chính lệnh xoá nổ TRƯỚC khi dòng audit kịp commit, không thì audit kể một vụ xoá chưa xảy ra.
+     */
     @Override
+    @Transactional
     public void deletePayment(String callerUserId, String workspaceId, String paymentId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
-        // F17 F: khoá ghi theo gói — phải đứng TRƯỚC delete() vì method này không có @Transactional (xem bên dưới).
+        // F17 F: khoá ghi theo gói.
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
         entitlementsService.assertWriteAllowed(profileId);
         Payment payment = paymentRepository.findByIdAndWorkspaceId(paymentId, workspaceId)
@@ -116,21 +128,11 @@ public class PaymentServiceImpl implements PaymentService {
         // D8 — KHÔNG đảo ngược một status PAID mà payment này có thể đã gây ra; không có cơ sở diagram
         // nào cho hành vi đảo ngược đó, ghi lại như một giới hạn đã biết (checklist §1 D8).
         paymentRepository.delete(payment);
-        try {
-            // P7 D11 — deletePayment không có profileId trong scope (khác recordPayment). Resolve
-            // TRONG khối try đã có: resolveProfileId ném khi Workspace.profileId null, và ở đây một
-            // lỗi audit không được kéo theo rollback lệnh xoá đã chạy xong — đúng luật P7-8.
-            //
-            // P7 F1 — BỌC vì vế (b) của luật (javadoc AuditLogService), KHÔNG vì action này vô hại.
-            // Vế (a) đúng: hàng Payment bị xoá cứng, mất vết hoàn toàn. Nhưng method này KHÔNG có
-            // @Transactional, nên delete() ở trên đã commit xong rồi — để ném ở đây không rollback được
-            // gì cả, chỉ trả 500 cho một thao tác đã thành công. ⚠️ Nghĩa là đây là một trong ba chỗ
-            // luật không bảo vệ được; muốn an toàn thật phải kéo method vào @Transactional trước.
-            auditLogService.record(workspaceId, profileId,
-                    callerUserId, "finance.payment_deleted", "Payment", paymentId);
-        } catch (RuntimeException e) {
-            log.warn("finance.payment.delete_audit_write_failed paymentId={}", paymentId, e);
-        }
+        paymentRepository.flush();
+        // P7 F1 — TRẦN từ OC D4 (trước đó BỌC chỉ vì vế (b): method không có @Transactional nên ném cũng không rollback
+        // được gì). P7 D11: profileId resolve ở trên, cùng transaction.
+        auditLogService.record(workspaceId, profileId,
+                callerUserId, "finance.payment_deleted", "Payment", paymentId);
     }
 
     @Override

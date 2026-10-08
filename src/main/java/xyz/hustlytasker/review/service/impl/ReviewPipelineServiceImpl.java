@@ -20,6 +20,7 @@ import xyz.hustlytasker.webhook.entity.WebhookEvent;
 import xyz.hustlytasker.review.event.MuxWebhookReceivedEvent;
 import xyz.hustlytasker.review.media.MuxAssetInfo;
 import xyz.hustlytasker.review.media.MuxAssetPayloadReader;
+import xyz.hustlytasker.review.media.MuxEncodeProfile;
 import xyz.hustlytasker.review.media.MuxInputCodecs;
 import xyz.hustlytasker.review.media.MuxService;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
@@ -27,8 +28,11 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.service.ReviewPipelineService;
 import xyz.hustlytasker.review.storage.R2Storage;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
-import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.review.util.ReviewAssetHeadPointer;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -63,12 +67,17 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
     private final NotificationRepository notificationRepository;
     private final R2Storage r2Storage;
     private final MuxService muxService;
+    /** BG3: gói hiệu lực của profile sở hữu workspace quyết định nút chi phí Mux (D-BG-1). */
+    private final WorkspaceRepository workspaceRepository;
+    private final EntitlementsService entitlementsService;
     private final ApplicationEventPublisher eventPublisher;
     // Bean auto-config của Spring Boot 4.1 là Jackson 3 (tools.jackson.databind.ObjectMapper), KHÔNG
     // phải com.fasterxml Jackson 2 — cả hai jar cùng nằm trên classpath (jjwt-jackson kéo bản 2 vào),
     // và inject nhầm thì compile vẫn xanh rồi context chết lúc khởi động. Xem RestAuthenticationEntryPoint.
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    /** OC C4 — luật head chung của RV H. */
+    private final ReviewAssetHeadPointer headPointer;
 
     // ================================================================================ E1
 
@@ -120,7 +129,7 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // cứ thứ gì. Đọc vài chục byte đầu bằng range-request (không tải cả file về VPS).
         byte[] head = r2Storage.readHead(version.getR2Key(), MagicByteSniffer.BYTES_NEEDED);
         if (!MagicByteSniffer.looksLike(head, version.getMediaKind())) {
-            versionRepository.casFailed(versionId, "Nội dung file không phải video hợp lệ");
+            versionRepository.casFailed(versionId, "Nội dung file không phải video hợp lệ", LocalDateTime.now(clock));
             AUDIT_LOG.info("event=REVIEW_VERSION_REJECTED_MAGIC_BYTES versionId={} workspaceId={}",
                     versionId, version.getWorkspaceId());
             return;
@@ -129,9 +138,10 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // #35-36: đưa Mux một URL và để nó tự kéo. Byte không đi qua VPS ở bước này cũng vậy.
         Duration ttl = Duration.ofHours(properties.getR2().getIngestUrlTtlHours());
         String inputUrl = r2Storage.presignGetObject(version.getR2Key(), ttl);
+        MuxEncodeProfile encodeProfile = encodeProfileFor(version);
         String muxAssetId;
         try {
-            muxAssetId = muxService.createAssetFromUrl(inputUrl, versionId);
+            muxAssetId = muxService.createAssetFromUrl(inputUrl, versionId, encodeProfile);
         } catch (RuntimeException e) {
             // KHÔNG đánh FAILED ở đây: lỗi mạng/5xx tạm thời của Mux đáng được thử lại, và sự kiện
             // bền của Modulith sẽ tự thử lại. Đánh FAILED là chốt cửa vĩnh viễn (retry = version mới).
@@ -145,6 +155,24 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         if (versionRepository.attachMuxAsset(versionId, muxAssetId) == 0) {
             log.warn("F06: không gắn được muxAssetId={} vào versionId={} — trạng thái đã đổi", muxAssetId, versionId);
         }
+    }
+
+    /**
+     * BG3 (D-BG-1): profile encode theo gói HIỆU LỰC (H24: gói giữ lại sau hạ gói) của profile sở hữu workspace — và
+     * KHÔNG nhìn {@code enforced}: đây là cần gạt chi phí của ta, không phải khoá đối với khách. Không có workspace /
+     * profile / gói ⇒ {@link MuxEncodeProfile#DEFAULT} = hành vi trước BG3 (BG-2), không đổi hoá đơn Mux của ai.
+     */
+    private MuxEncodeProfile encodeProfileFor(ReviewVersion version) {
+        String profileId = workspaceRepository.findById(version.getWorkspaceId())
+                .map(Workspace::getProfileId)
+                .orElse(null);
+        if (profileId == null) {
+            return MuxEncodeProfile.DEFAULT;
+        }
+        MuxEncodeProfile profile = MuxEncodeProfile.forPlanQuality(
+                entitlementsService.getEntitlements(profileId).videoQuality());
+        log.debug("BG3: versionId={} workspaceId={} ⇒ Mux {}", version.getId(), version.getWorkspaceId(), profile);
+        return profile;
     }
 
     // ================================================================================ E3
@@ -196,6 +224,9 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // (xem MuxAssetInfo). Phải hỏi riêng endpoint input-info, và lời gọi đó cố ý không bao giờ
         // ném: nó chỉ điền hai cột metadata, không được phép chặn version sang READY.
         MuxInputCodecs codecs = muxService.getInputCodecs(version.getMuxAssetId());
+        // OC C4 (N38): khoá hàng asset TRƯỚC casMuxReady — cùng thứ tự asset → version với thùng rác / RV H, và hai READY của
+        // cùng asset chạy nối tiếp nên repoint ở dưới luôn thấy READY của lượt kia. Gọi Mux ở trên, ngoài khoá.
+        assetRepository.findAndLockById(version.getAssetId());
         int updated = versionRepository.casMuxReady(
                 version.getId(),
                 ReviewState.AWAITING_REVIEW,
@@ -224,12 +255,10 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // không có ca version trong thùng rác mà asset còn sống; `version.getDeletedAt()` rẻ nên vẫn giữ.
         boolean trashed = version.getDeletedAt() != null
                 || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
-        if (!trashed) {
-            assetRepository.setCurrentVersion(version.getAssetId(), version.getId());
-            // A6/FR-A04: version mới làm mất hiệu lực phê duyệt cũ. Chỉ XOÁ, không bao giờ GHI statusId —
-            // phần ghi thuộc F07.
-            assetRepository.clearApprovedStatus(version.getAssetId(), TaskStatusCatalog.COMPLETED);
-        }
+        // OC C4 (N38): head theo luật chung của RV H (READY số lớn nhất), không "bản vừa READY". Trước đây setCurrentVersion vô
+        // điều kiện ⇒ READY trễ của bản CŨ kéo head lùi, xoá phê duyệt và bridge lại. repoint tự clearApprovedStatus khi head
+        // đổi (A6/FR-A04); head không đổi ⇒ không đụng gì.
+        boolean headForward = !trashed && headPointer.repoint(version.getWorkspaceId(), version.getAssetId()).forward();
 
         // Người up vẫn được báo kể cả khi bản đã vào thùng rác — giữ từ trước RV (hệ cũ không báo).
         notifyUploader(version);
@@ -241,6 +270,9 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         if (trashed) {
             log.warn("RV-B: version {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task",
                     version.getId());
+        } else if (!headForward) {
+            // OC C4: bản cũ READY trễ — head vẫn là bản mới hơn, task/link khách không có gì mới để bridge.
+            log.info("OC C4: version {} READY nhưng không phải head (đã có bản số lớn hơn READY) — không bridge", version.getId());
         } else {
             eventPublisher.publishEvent(new xyz.hustlytasker.review.event.ReviewVersionReadyEvent(
                     version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId()));
@@ -257,7 +289,7 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
      */
     private void applyErrored(ReviewVersion version, String reason) {
         String message = (reason == null || reason.isBlank()) ? "Mux xử lý video thất bại" : reason;
-        versionRepository.casFailed(version.getId(), message);
+        versionRepository.casFailed(version.getId(), message, LocalDateTime.now(clock));
         AUDIT_LOG.info("event=REVIEW_VERSION_FAILED versionId={} workspaceId={} reason=mux_errored",
                 version.getId(), version.getWorkspaceId());
     }

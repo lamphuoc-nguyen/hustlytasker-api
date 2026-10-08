@@ -3,6 +3,8 @@ package xyz.hustlytasker.task.dto.response;
 import lombok.Builder;
 import lombok.Data;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskKind;
+import xyz.hustlytasker.task.util.TaskResourceFormat;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -17,15 +19,19 @@ public class TaskListItemResponse {
     private String title;
     private String status;
     private String type;
+    private TaskKind kind;
     private LocalDateTime deadline;
     private String assigneeId;
     private Integer clientId;
+    private String projectFolderId;
     private String workspaceId;
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
     private Boolean isArchived;
     private Boolean isPenalized;
     private Integer version;
+    /** The RAW link out of {@code Task.resources} (see {@link TaskResourceFormat}); {@code null} when none is set. */
+    private String rawFootageUrl;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -35,17 +41,24 @@ public class TaskListItemResponse {
                 .title(task.getTitle())
                 .status(task.getStatus())
                 .type(task.getType())
+                .kind(task.getKind())
                 .deadline(task.getDeadline())
                 .assigneeId(task.getAssigneeId())
                 .clientId(task.getClientId())
+                .projectFolderId(task.getProjectFolderId())
                 .workspaceId(task.getWorkspaceId())
                 .jobPriceUSD(task.getJobPriceUSD())
                 .profitVND(task.getProfitVND())
                 .isArchived(task.getIsArchived())
                 .isPenalized(task.getIsPenalized())
                 .version(task.getVersion())
+                .rawFootageUrl(blankToNull(TaskResourceFormat.parseResources(task.getResources()).linkRaw()))
                 .createdAt(task.getCreatedAt())
                 .updatedAt(task.getUpdatedAt())
                 .build();
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 }

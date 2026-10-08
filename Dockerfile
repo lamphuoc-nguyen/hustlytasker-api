@@ -26,7 +26,13 @@ WORKDIR /app
 # "avatar nằm nghiêng", đúng lỗi hệ cũ đã ghi hẳn chú thích để vá), và (2) cắt kiểu cover canh giữa
 # (thiếu nó thì avatar/logo/banner bị méo thay vì được cắt). Xem javadoc ImageMagickMediaService.
 # `imagemagick-webp` là delegate webp — thiếu nó thì `magick ... webp:out` báo "no encode delegate".
-RUN apk add --no-cache imagemagick imagemagick-webp
+#
+# OC C9 (N52): Alpine tách MỌI delegate thành gói con. Allowlist avatar (ImageMagickMediaService.ALLOWED_MIME) và review
+# (ReviewMediaTypes) nhận JPEG/HEIC/HEIF/AVIF/TIFF, nên thiếu gói con = ảnh iPhone (HEIC) ra IMAGE_PROCESSING_FAILED /
+# preview 1342 mà không test nào bắt được. `imagemagick-heic` mang libheif (HEIC/HEIF + AVIF), `-jpeg`, `-tiff`.
+# ⚠️ Chưa build thử — chủ dự án build image rồi chạy `docker run --rm --entrypoint magick <image> -list format` và đối chiếu
+# JPEG/PNG/GIF/WEBP/HEIC/AVIF/TIFF/BMP đều có cờ đọc (r) — xem ImageMagickLiveTest.
+RUN apk add --no-cache imagemagick imagemagick-webp imagemagick-heic imagemagick-jpeg imagemagick-tiff
 
 RUN addgroup -S spring && adduser -S spring -G spring
 COPY --from=build /app/target/*.jar app.jar

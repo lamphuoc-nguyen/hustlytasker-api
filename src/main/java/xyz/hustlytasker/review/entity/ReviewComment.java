@@ -66,6 +66,10 @@ public class ReviewComment extends BaseEntity {
     @Column(name = "\"durationMs\"")
     private Integer durationMs;
 
+    /** V47 (VX-E07) — the PDF page this comment (and its drawing) is on, from 1. Only on PDF versions. */
+    @Column(name = "\"pageNumber\"")
+    private Integer pageNumber;
+
     /** Toạ độ vẽ tay trên khung hình tại {@code timecodeMs} (vd hình chữ nhật khoanh vùng lỗi). */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")

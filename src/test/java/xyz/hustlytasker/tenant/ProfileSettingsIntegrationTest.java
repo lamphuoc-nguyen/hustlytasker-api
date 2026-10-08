@@ -154,6 +154,35 @@ class ProfileSettingsIntegrationTest {
                 .andExpect(jsonPath("$.data.theme").doesNotExist());
     }
 
+    /** Velox VX-D20 — the portal appearance keys: defaults, merge per key, reset on null/invalid, legacy keys kept. */
+    @Test
+    void portalAppearance_defaultsMergesPerKeyAndResets_withoutTouchingLegacyKeys() throws Exception {
+        User owner = newUser("vx20_owner");
+        Map<String, Object> legacySettings = new LinkedHashMap<>();
+        legacySettings.put("theme", "dark");
+        Profile profile = newProfile("VX20", owner, ProfileRole.OWNER, legacySettings);
+
+        mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/settings").header("Authorization", bearerFor(owner)))
+                .andExpect(jsonPath("$.data.portalTheme").value("LIGHT"))
+                .andExpect(jsonPath("$.data.portalShowProjectHeader").value(true))
+                .andExpect(jsonPath("$.data.portalHeaderCollapsed").value(false))
+                .andExpect(jsonPath("$.data.portalShowAgencyBranding").value(true));
+
+        patchSettings(profile, owner, "{\"portalTheme\":\"dark\",\"portalHeaderCollapsed\":true,\"portalShowAgencyBranding\":false}");
+        Map<String, Object> after = profileRepository.findById(profile.getId()).orElseThrow().getSettings();
+        assertEquals("DARK", after.get("portalTheme"));
+        assertEquals(true, after.get("portalHeaderCollapsed"));
+        assertEquals(false, after.get("portalShowAgencyBranding"));
+        assertEquals("dark", after.get("theme"), "khoa la cua he cu phai song sot");
+
+        // An unknown theme and an explicit null both go back to the default — the accent's Reset rule.
+        patchSettings(profile, owner, "{\"portalTheme\":\"sepia\",\"portalHeaderCollapsed\":null}");
+        after = profileRepository.findById(profile.getId()).orElseThrow().getSettings();
+        assertFalse(after.containsKey("portalTheme"));
+        assertFalse(after.containsKey("portalHeaderCollapsed"));
+        assertEquals(false, after.get("portalShowAgencyBranding"), "a key not in the patch is kept");
+    }
+
     // ───────────────────────────────────────── D3 · merge vs ghi đè
 
     /**

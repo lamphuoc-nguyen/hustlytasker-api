@@ -25,6 +25,7 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
 
     private final WorkspaceAccessService workspaceAccessService;
     private final InvoicePdfRenderer invoicePdfRenderer;
+    private final xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
 
     @Override
     /** AF A3 allowlist (Q-AF-7 = (b)): PDF hoá đơn là dữ liệu cần lấy về khi gói LOCKED — IgnoringLock. */
@@ -33,6 +34,8 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
         workspaceAccessService.verifyAccessIgnoringLock(callerUserId, request.getWorkspaceId(), WorkspaceRole.ADMIN);
 
         InvoicePdfData data = InvoicePdfData.builder()
+                // OC F1 (BG6) D-OC-4: tra từ workspace đã qua guard ADMIN, không tin một trường tên trong payload.
+                .issuerName(agencyBrandService.forWorkspace(request.getWorkspaceId()).agencyName())
                 .invoiceNumber(request.getInvoiceNumber())
                 .issueDate(request.getIssueDate())
                 .dueDate(request.getDueDate())

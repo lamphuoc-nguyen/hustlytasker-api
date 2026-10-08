@@ -123,6 +123,13 @@ public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthServic
         // được dòng này nghĩa là người gọi chắc chắn cầm một token thật của một link còn sống. Chỉ khi
         // đó mới an toàn để nói một câu KHÁC 404 — nếu kiểm mật khẩu đứng trước những kiểm kia, mã 401
         // sẽ trở thành công cụ dò xem token nào có thật.
+        // VX-R08: the brand's own rule. A link that should carry a password but doesn't is simply not a working
+        // link — answered with the same uniform 404 as a revoked one, since asking for a password nobody set would
+        // be a dead end for the client.
+        if (link.getPassphraseHash() == null && requiresLinkPassword(scopeClients, effectiveClientId)) {
+            log.debug("portal.gate.brand_requires_password shareLinkId={}", link.getId());
+            throw unavailable();
+        }
         if (link.getPassphraseHash() != null && !isUnlocked(link.getId(), unlockToken, now)) {
             log.debug("portal.gate.passphrase_required shareLinkId={}", link.getId());
             throw new AppException(ErrorCode.PORTAL_PASSPHRASE_REQUIRED);
@@ -188,7 +195,7 @@ public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthServic
         String tokenHash = PortalTokenHasher.hash(rawToken);
         // Bucket THỨ HAI, theo tokenHash — đây là cái thật sự chống đoán mật khẩu (5/phút, đúng con số
         // msg#11 của F08 B3). Đặt sau khi đã băm nhưng TRƯỚC khi tra DB, cùng lý do trên.
-        if (!rateLimitService.isPortalUnlockAllowed(tokenHash)) {
+        if (!rateLimitService.isPortalUnlockAllowed(tokenHash, ipAddress)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
@@ -324,6 +331,14 @@ public class ClientShareLinkAuthServiceImpl implements ClientShareLinkAuthServic
             current = c.getMergedIntoId();
         }
         return null;
+    }
+
+    /** VX-R08 — whether the client this link opens onto (or the brand it belongs to) demands a password. */
+    private static boolean requiresLinkPassword(List<Client> scopeClients, Integer effectiveClientId) {
+        return scopeClients.stream()
+                .filter(c -> effectiveClientId == null || effectiveClientId.equals(c.getId())
+                        || effectiveClientId.equals(c.getParentId()))
+                .anyMatch(c -> Boolean.TRUE.equals(c.getRequireLinkPassword()));
     }
 
     private static AppException unavailable() {

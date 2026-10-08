@@ -1,5 +1,8 @@
 package xyz.hustlytasker.task.service.impl;
 
+import xyz.hustlytasker.notification.service.AgencyNotificationChannel;
+import xyz.hustlytasker.notification.service.AgencyNotificationDefaults;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -29,11 +32,15 @@ import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskRawFootageResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
+import xyz.hustlytasker.task.entity.ProjectFolder;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
 import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
+import xyz.hustlytasker.task.repository.ProjectFolderRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.service.TaskListFilter;
 import xyz.hustlytasker.task.service.TaskService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskAdminNotifier;
@@ -68,6 +75,7 @@ public class TaskServiceImpl implements TaskService {
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
     private final TaskRepository taskRepository;
+    private final ProjectFolderRepository projectFolderRepository;
     private final UserRepository userRepository;
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
@@ -99,6 +107,7 @@ public class TaskServiceImpl implements TaskService {
     // LocalDateTime.now() trần — cùng luật Clock mà ClockConfig áp cho toàn dự án.
     private final java.time.Clock clock;
     private final EntitlementsService entitlementsService;
+    private final AgencyNotificationDefaults agencyNotificationDefaults;
     @Override
     @Transactional
     public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
@@ -143,6 +152,7 @@ public class TaskServiceImpl implements TaskService {
                 .assigneeId(request.getAssigneeId())
                 .deadline(request.getDeadline())
                 .type(request.getType() != null ? request.getType() : "Short form")
+                .kind(request.getKind() != null ? request.getKind() : TaskKind.MEDIA)
                 .value(value)
                 .jobPriceUSD(jobPriceUSD)
                 .wageVND(wageVND)
@@ -183,6 +193,27 @@ public class TaskServiceImpl implements TaskService {
         }
 
         return TaskResponse.fromEntity(task);
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse setProjectFolder(String callerUserId, String taskId, String folderId, Integer version) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        Workspace workspace = loadActiveWorkspace(task);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        if (folderId != null) {
+            ProjectFolder folder = projectFolderRepository.findByIdAndWorkspaceId(folderId, task.getWorkspaceId())
+                    .orElseThrow(() -> new AppException(ErrorCode.PROJECT_FOLDER_NOT_FOUND));
+            if (!folder.getClientId().equals(task.getClientId())) {
+                throw new AppException(ErrorCode.PROJECT_FOLDER_CLIENT_MISMATCH);
+            }
+        }
+        if (taskRepository.casSetProjectFolder(taskId, folderId, version) == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        Task updated = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
     }
 
     @Override
@@ -301,7 +332,7 @@ public class TaskServiceImpl implements TaskService {
             CreateTaskBatchRequest.Row row = request.getRows().get(i);
             String reason = validateRow(row, workspaceId, workspace.getProfileId());
             if (reason != null) {
-                if (request.isSkipInvalid()) {
+                if (Boolean.TRUE.equals(request.getSkipInvalid())) { // OC D7: null (trường vắng) = false
                     skipped.add(TaskBatchResultResponse.SkippedRow.builder()
                             .rowIndex(i)
                             .reason(reason)
@@ -323,6 +354,7 @@ public class TaskServiceImpl implements TaskService {
                     .assigneeId(row.getAssigneeId())
                     .deadline(row.getDeadline())
                     .type(row.getType() != null ? row.getType() : "Short form")
+                    .kind(row.getKind() != null ? row.getKind() : TaskKind.MEDIA)
                     .value(rowValue)
                     .jobPriceUSD(rowJobPriceUSD)
                     .wageVND(rowWageVND)
@@ -365,7 +397,8 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable) {
+    public Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId,
+                                               Integer clientId, TaskListFilter filter, Pageable pageable) {
         // Một query duy nhất vừa làm guard MEMBER+ vừa cho biết caller có phải admin không (để mask
         // field theo B5) — trước đây verifyAccess rồi query lại chính row WorkspaceMember đó lần nữa.
         WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
@@ -376,11 +409,69 @@ public class TaskServiceImpl implements TaskService {
         assertStaffAccess(workspaceId);
         boolean isAdmin = isAdmin(member.getRole());
 
-        Page<Task> tasks = taskRepository.findByWorkspaceIdWithFilters(workspaceId, status, assigneeId, pageable);
+        Page<Task> tasks;
+        if (filter != null && !filter.isEmpty()) {
+            tasks = findFiltered(workspaceId, status, assigneeId, clientId, filter, pageable);
+        } else if (clientId == null) {
+            tasks = taskRepository.findByWorkspaceIdWithFilters(workspaceId, status, assigneeId, pageable);
+        } else {
+            List<Integer> clientIds = clientScope(workspaceId, clientId);
+            tasks = clientIds.isEmpty()
+                    ? Page.empty(pageable)
+                    : taskRepository.findByWorkspaceIdWithFiltersAndClientIds(workspaceId, status, assigneeId, clientIds, pageable);
+        }
         return tasks.map(task -> {
             TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
             return TaskFieldMasker.mask(res, isAdmin);
         });
+    }
+
+    /**
+     * VX-D27: the list with several assignees / kinds. The single legacy {@code assigneeId} joins the set. Empty
+     * collections are replaced by a sentinel (never matched) and the matching any* flag, so JPQL {@code IN} stays valid.
+     */
+    private Page<Task> findFiltered(String workspaceId, String status, String assigneeId, Integer clientId,
+                                    TaskListFilter filter, Pageable pageable) {
+        List<Integer> clientIds = clientId == null ? List.of(-1) : clientScope(workspaceId, clientId);
+        if (clientIds.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        java.util.Set<String> assignees = new java.util.HashSet<>(filter.assigneeIds());
+        if (assigneeId != null) {
+            assignees.add(assigneeId);
+        }
+        boolean anyAssignee = assignees.isEmpty() && !filter.unassigned();
+        return taskRepository.findForTaskList(workspaceId, status,
+                clientId == null, clientIds,
+                anyAssignee, assignees.isEmpty() ? List.of("") : assignees, filter.unassigned(),
+                filter.kinds().isEmpty(), filter.kinds().isEmpty() ? List.of(TaskKind.MEDIA) : filter.kinds(),
+                pageable);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<TaskListItemResponse> searchTasks(String callerUserId, String workspaceId, String text, Pageable pageable) {
+        // Cùng guard của getTasks: một query WorkspaceMember vừa kiểm MEMBER+ vừa cho biết có che tiền không.
+        WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        if (!member.getRole().isAtLeast(WorkspaceRole.MEMBER)) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
+        assertStaffAccess(workspaceId);
+        boolean isAdmin = isAdmin(member.getRole());
+
+        String trimmed = text == null ? "" : text.trim();
+        if (trimmed.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        String pattern = "%" + escapeLike(trimmed.toLowerCase(java.util.Locale.ROOT)) + "%";
+        return taskRepository.searchByTitle(workspaceId, pattern, pageable)
+                .map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin));
+    }
+
+    /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
+    private static String escapeLike(String s) {
+        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     @Override
@@ -424,6 +515,28 @@ public class TaskServiceImpl implements TaskService {
             return;
         }
         workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).ifPresent(entitlementsService::assertStaffAccessAllowed);
+    }
+
+    /**
+     * The client plus, for a root client, its ACTIVE sub-clients — scoped to the workspace's profile, so a
+     * foreign client id resolves to an empty list (empty page) exactly like a missing one.
+     */
+    private List<Integer> clientScope(String workspaceId, Integer clientId) {
+        String profileId = workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).orElse(null);
+        if (profileId == null) {
+            return List.of();
+        }
+        return clientRepository.findByIdAndProfileId(clientId, profileId)
+                .map(client -> {
+                    List<Integer> ids = new ArrayList<>();
+                    ids.add(client.getId());
+                    if (client.getParentId() == null) {
+                        clientRepository.findByProfileIdAndParentIdAndStatus(profileId, client.getId(), "ACTIVE")
+                                .forEach(child -> ids.add(child.getId()));
+                    }
+                    return ids;
+                })
+                .orElseGet(List::of);
     }
 
     private static boolean isAdmin(WorkspaceRole role) {
@@ -583,21 +696,29 @@ public class TaskServiceImpl implements TaskService {
             }
             // Gửi thông báo & email cho Editor mới
             User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
-            if (assignee != null) {
+            // VX-E18: the agency's defaults for "Task assigned" — in-app and email each.
+            boolean inApp = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                    AgencyNotificationEvent.TASK_ASSIGNED, AgencyNotificationChannel.IN_APP);
+            boolean mail = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                    AgencyNotificationEvent.TASK_ASSIGNED, AgencyNotificationChannel.EMAIL);
+            if (assignee != null && (inApp || mail)) {
                 // F12 retrofit (1/5): saveAndFlush chứ không save — cổng email chạy một câu UPDATE
                 // theo id (claimForEmail) và một dòng chưa flush thì update trúng 0 dòng.
-                Notification saved = notificationRepository.saveAndFlush(Notification.builder()
+                Notification saved = notificationRepository.saveAndFlush(AgencyNotificationDefaults.quietIfInAppOff(
+                        Notification.builder()
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
                         .taskId(task.getId())
                         .title("Bạn được giao task mới")
                         .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
                         .actorId(task.getAssignedById())
-                        .build());
+                        .build(), inApp));
                 // F12: thư này KHÔNG đổi một chữ nào — chỉ đi thêm qua cổng gác preference. Trước F12
                 // nó bắn vô điều kiện, tức "tắt email" trên trang cài đặt không có tác dụng gì ở đây.
-                notificationEmailGate.maybeSend(saved, email ->
-                        emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
+                if (mail) {
+                    notificationEmailGate.maybeSend(saved, email ->
+                            emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
+                }
             }
         } catch (Exception e) {
             log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
@@ -643,20 +764,28 @@ public class TaskServiceImpl implements TaskService {
     private void sendAssignmentNotificationAndEmail(Task task, Workspace workspace) {
         try {
             User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
-            if (assignee != null) {
+            // VX-E18: the agency's defaults for "Task assigned".
+            boolean inApp = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                    AgencyNotificationEvent.TASK_ASSIGNED, AgencyNotificationChannel.IN_APP);
+            boolean mail = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                    AgencyNotificationEvent.TASK_ASSIGNED, AgencyNotificationChannel.EMAIL);
+            if (assignee != null && (inApp || mail)) {
                 // Save notification — F12 retrofit (2/5), xem sendAssignmentEvent về saveAndFlush.
-                Notification saved = notificationRepository.saveAndFlush(Notification.builder()
+                Notification saved = notificationRepository.saveAndFlush(AgencyNotificationDefaults.quietIfInAppOff(
+                        Notification.builder()
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
                         .taskId(task.getId())
                         .title("Bạn được giao task mới")
                         .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
                         .actorId(task.getAssignedById())
-                        .build());
+                        .build(), inApp));
 
                 // Send email — qua cổng gác preference của F12, nội dung thư giữ nguyên.
-                notificationEmailGate.maybeSend(saved, email ->
-                        emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
+                if (mail) {
+                    notificationEmailGate.maybeSend(saved, email ->
+                            emailService.sendTaskAssignedEmail(email, task.getTitle(), workspace.getName()));
+                }
             }
         } catch (Exception e) {
             log.error("Failed to send task assignment notification/email for task {}", task.getId(), e);
@@ -905,13 +1034,44 @@ public class TaskServiceImpl implements TaskService {
                     taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_DELIVERED, title, body, callerUserId);
                 }
             }
+            // VX-E08: the editor submitted a version for internal review. Since a finished upload no longer moves the
+            // task by itself, this is the moment the manager hears about it (the same people the upload used to tell).
+            else if (TaskStatusCatalog.REVIEW_A2.equals(newStatus)) {
+                // VX-E18: "Internal review requested" is in-app only; the agency may have switched it off.
+                if (!agencyNotificationDefaults.allows(workspace.getProfileId(),
+                        AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED, AgencyNotificationChannel.IN_APP)) {
+                    return;
+                }
+                String title = "Editor đã gửi bản để duyệt";
+                String body = "Editor đã gửi bản mới của task: " + newTask.getTitle() + " để duyệt nội bộ." + notesSuffix;
+                if (newTask.getAssignedById() != null) {
+                    if (!newTask.getAssignedById().equals(callerUserId)) {
+                        notificationRepository.save(Notification.builder()
+                                .userId(newTask.getAssignedById())
+                                .type(NotificationType.TASK_STATUS_CHANGED)
+                                .taskId(newTask.getId())
+                                .title(title)
+                                .body(body)
+                                .actorId(callerUserId)
+                                .build());
+                    }
+                } else {
+                    taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_STATUS_CHANGED, title, body, callerUserId);
+                }
+            }
             // 3. E1 hoàn tất (#57): báo cho editor kèm tiền công. Ở lại trong D1 chứ không tách endpoint
             // riêng như E3 — caller thật sự tự chọn đích "Hoàn tất", guard terminal đã có sẵn, thêm
             // đường hoàn tất thứ hai chỉ tạo thêm bề mặt rule × path.
             else if (TaskStatusCatalog.COMPLETED.equals(newStatus)) {
-                if (newTask.getAssigneeId() != null) {
+                // VX-E18: the agency's defaults for "Task completed" — in-app and email each.
+                boolean inApp = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                        AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.IN_APP);
+                boolean mail = agencyNotificationDefaults.allows(workspace.getProfileId(),
+                        AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.EMAIL);
+                if (newTask.getAssigneeId() != null && (inApp || mail)) {
                     // F12 retrofit (3/5), xem sendAssignmentEvent về saveAndFlush.
-                    Notification saved = notificationRepository.saveAndFlush(Notification.builder()
+                    Notification saved = notificationRepository.saveAndFlush(AgencyNotificationDefaults.quietIfInAppOff(
+                            Notification.builder()
                             .userId(newTask.getAssigneeId())
                             .type(NotificationType.TASK_STATUS_CHANGED)
                             .taskId(newTask.getId())
@@ -919,14 +1079,16 @@ public class TaskServiceImpl implements TaskService {
                             .body("Task: " + newTask.getTitle() + " trong workspace " + workspace.getName()
                                     + " đã được duyệt hoàn tất." + notesSuffix)
                             .actorId(callerUserId)
-                            .build());
+                            .build(), inApp));
 
                     // Cổng email tự resolve userId → email, nên lời gọi userRepository.findById ở đây
                     // không còn cần nữa — một lượt tra ít đi, và địa chỉ dùng để gửi luôn là địa chỉ
                     // mà chính cổng đã kiểm.
-                    notificationEmailGate.maybeSend(saved, email ->
-                            emailService.sendTaskCompletedEmail(email, newTask.getTitle(),
-                                    workspace.getName(), newTask.getWageVND()));
+                    if (mail) {
+                        notificationEmailGate.maybeSend(saved, email ->
+                                emailService.sendTaskCompletedEmail(email, newTask.getTitle(),
+                                        workspace.getName(), newTask.getWageVND()));
+                    }
                 }
             }
             // 4. Other status changes

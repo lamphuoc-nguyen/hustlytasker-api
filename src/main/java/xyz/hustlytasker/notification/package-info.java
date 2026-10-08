@@ -53,6 +53,8 @@
                 "common::exception",
                 "common::dto-response",
                 "common::util",
+                // OC E1 (Q-OC-17 = a): ScheduledJobLock cho NotificationDigestScheduler.
+                "common::scheduling",
                 "auth::service",
                 "user::entity",
                 "user::repository"

@@ -28,6 +28,8 @@ public class RateLimitService {
     private static final int PASSWORD_CHANGE_LIMIT_PER_HOUR = 10;
     private static final int WORKSPACE_CREATE_LIMIT_PER_HOUR = 20;
     private static final int INVITE_CALLER_LIMIT_PER_HOUR = 40;
+    // OC B2 (OPEN_ITEMS N47-6) — SUY RA: tra username là thao tác tay (xem hồ sơ đồng nghiệp); 30/phút đủ cho người thật, chặn quét.
+    private static final int USER_LOOKUP_LIMIT_PER_MINUTE = 30;
     private static final int INVITE_TARGET_LIMIT_PER_DAY = 5;
     private static final int MARKETPLACE_TOGGLE_LIMIT_PER_HOUR = 20;
     private static final int TASK_CLAIM_LIMIT_PER_HOUR = 60;
@@ -37,10 +39,14 @@ public class RateLimitService {
     private static final int GUEST_ATTACHMENT_INITIATE_LIMIT_PER_HOUR = 30;
     private static final int GUEST_DOWNLOAD_LIMIT_PER_MINUTE = 30;
     private static final int SHARE_UNLOCK_LIMIT_PER_MINUTE = 5;
+    // OC B5 (OPEN_ITEMS Q1, Q-OC-5 = b, 2026-09-17): 5 là trần theo (link, IP); trần chung theo link và theo IP cùng 20 như portal.
+    private static final int SHARE_UNLOCK_LINK_CAP_PER_MINUTE = 20;
+    private static final int SHARE_UNLOCK_IP_LIMIT_PER_MINUTE = 20;
     private static final int GUEST_IDENTITY_LIMIT_PER_MINUTE = 10;
     private static final int SHARE_GATE_LIMIT_PER_MINUTE = 60;
     private static final int PORTAL_GATE_LIMIT_PER_MINUTE = 60;
     private static final int PORTAL_UNLOCK_LIMIT_PER_MINUTE = 5;
+    private static final int PORTAL_UNLOCK_TOKEN_CAP_PER_MINUTE = 20;
     private static final int PORTAL_UNLOCK_IP_LIMIT_PER_MINUTE = 20;
     private static final int PORTAL_INVOICE_PDF_LIMIT = 10;
     private static final int PORTAL_INVOICE_PDF_WINDOW_SECONDS = 300;
@@ -195,6 +201,11 @@ public class RateLimitService {
         return checkRateLimit("ratelimit:workspace:create:" + userId, WORKSPACE_CREATE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
+    /** OC B2 — {@code GET /api/v1/users/{username}}, key theo NGƯỜI GỌI (endpoint đòi đăng nhập). */
+    public boolean isUserLookupAllowed(String callerUserId) {
+        return checkRateLimit("ratelimit:user:lookup:" + callerUserId, USER_LOOKUP_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    }
+
     // F03 B2 bước 4: chống 1 caller (ADMIN của bất kỳ workspace nào) spam gửi lời mời.
     public boolean isInviteCallerAllowed(String userId) {
         return checkRateLimit("ratelimit:invite:caller:" + userId, INVITE_CALLER_LIMIT_PER_HOUR, Duration.ofHours(1));
@@ -226,6 +237,17 @@ public class RateLimitService {
     // mà không chạm người thật đang sửa vài rule.
     public boolean isPricingWriteAllowed(String userId) {
         return checkRateLimit("ratelimit:pricing:write:" + userId, 60, Duration.ofMinutes(1));
+    }
+
+    // BG7 C (D-BG7-12): mọi request tới /api/mcp của MỘT token, kể cả initialize/tools/list. Trần theo token chứ không theo
+    // user để một AI chạy vòng lặp chỉ tự khoá chính kết nối của nó; limit riêng của từng service (tạo task, bulk…) vẫn áp.
+    public boolean isMcpCallAllowed(String tokenId, int limitPerMinute) {
+        return checkRateLimit("ratelimit:mcp:token:" + tokenId, limitPerMinute, Duration.ofMinutes(1));
+    }
+
+    // BG7 E (D-BG7-12): lượt gọi tool GHI qua /api/mcp — theo USER, gộp mọi token của người đó (tạo thêm token không nới được trần).
+    public boolean isMcpWriteAllowed(String userId, int limitPerMinute) {
+        return checkRateLimit("ratelimit:mcp:write:user:" + userId, limitPerMinute, Duration.ofMinutes(1));
     }
 
     // F05 A7/B2: chống admin bật/tắt phiên chợ liên tục (spam cả team), key theo workspaceId chứ
@@ -295,8 +317,18 @@ public class RateLimitService {
     // đọc Redis, chứ không phải sau khi ai đó đọc lại javadoc này.
     //
     // failClosed đã là hành vi MẶC ĐỊNH của checkRateLimit (catch Exception → false) — không cần logic riêng.
-    public boolean isShareUnlockAllowed(String slug) {
-        return checkRateLimit("ratelimit:review:share-unlock:slug:" + slug, SHARE_UNLOCK_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    //
+    // OC B5 (OPEN_ITEMS Q1, Q-OC-5 = b, 2026-09-17) — BA bucket, kiểm theo thứ tự và DỪNG ở bucket đầu tiên từ chối (`&&`):
+    //   1. theo IP 20/phút — một IP quét nhiều link chạm trần trước;
+    //   2. theo (slug, IP) 5/phút — con số msg#11 giờ áp cho từng người gửi, nên ai cầm link đốt 5 lượt sai CHỈ khoá chính họ;
+    //   3. trần CHUNG theo slug 20/phút — vẫn chặn đoán phân tán (≥4 IP mới khoá được khách thật; trước đây 1 IP là đủ).
+    // Short-circuit là cố ý: lượt đã bị bucket 2 chặn không được ăn vào trần chung của bucket 3, nếu không một IP gửi dồn
+    // vẫn đốt hết trần của link. Giá phải trả: trần đoán mật khẩu từ 5 lên 20/phút cho kẻ có ≥4 IP (chủ dự án chấp nhận).
+    public boolean isShareUnlockAllowed(String slug, String ipAddress) {
+        Duration minute = Duration.ofMinutes(1);
+        return checkRateLimit("ratelimit:review:share-unlock:ip:" + ipAddress, SHARE_UNLOCK_IP_LIMIT_PER_MINUTE, minute)
+                && checkRateLimit("ratelimit:review:share-unlock:slug-ip:" + slug + ":" + ipAddress, SHARE_UNLOCK_LIMIT_PER_MINUTE, minute)
+                && checkRateLimit("ratelimit:review:share-unlock:slug:" + slug, SHARE_UNLOCK_LINK_CAP_PER_MINUTE, minute);
     }
 
     // F08 B4: diagram không ghi rõ limiter cho POST .../identity riêng (chỉ có ở comments, C1) nhưng
@@ -343,9 +375,14 @@ public class RateLimitService {
     // ⚠️ Vượt trần trả **429**, KHÔNG phải 404 như isPortalGateAllowed ngay trên. Cùng lý lẽ đã cho
     // isPortalInvoicePdfAllowed lệch khỏi cổng: tới được đây nghĩa là token ĐÃ hợp lệ, nên không còn gì
     // để giấu — và im lặng 404 với người đang gõ mật khẩu thì họ chỉ gõ tiếp, đúng thứ ta muốn chặn.
-    public boolean isPortalUnlockAllowed(String tokenHash) {
-        return checkRateLimit("ratelimit:portal:unlock:token:" + tokenHash,
-                PORTAL_UNLOCK_LIMIT_PER_MINUTE, Duration.ofMinutes(1));
+    //
+    // OC B5 (OPEN_ITEMS Q1, Q-OC-5 = b, 2026-09-17): bucket theo token một mình là đòn khoá-chéo mà khối comment dưới mô tả —
+    // bucket IP bên cạnh KHÔNG cứu được khách vì kẻ kia vẫn đốt hết 5 lượt của token. Nay 5/phút theo (token, IP) rồi mới tới
+    // trần chung 20/phút theo token, dừng ở bucket đầu tiên từ chối (cùng lý lẽ isShareUnlockAllowed).
+    public boolean isPortalUnlockAllowed(String tokenHash, String ipAddress) {
+        Duration minute = Duration.ofMinutes(1);
+        return checkRateLimit("ratelimit:portal:unlock:token-ip:" + tokenHash + ":" + ipAddress, PORTAL_UNLOCK_LIMIT_PER_MINUTE, minute)
+                && checkRateLimit("ratelimit:portal:unlock:token:" + tokenHash, PORTAL_UNLOCK_TOKEN_CAP_PER_MINUTE, minute);
     }
 
     /*
@@ -536,6 +573,22 @@ public class RateLimitService {
                 PORTAL_NOTIFY_PIN_MAX_ATTEMPTS, Duration.ofMinutes(PORTAL_NOTIFY_PIN_ATTEMPT_WINDOW_MINUTES));
     }
 
+    /**
+     * OC A3 (OPEN_ITEMS N47-3) — ĐỌC bộ đếm của {@link #isPortalNotifyPinAttemptAllowed}, không tăng. Bộ đếm chỉ tăng ở
+     * nhánh sai mã, nên nếu chỉ kiểm ở đó thì mã ĐÚNG sau khi đã chạm trần vẫn qua — trần không chặn được việc đoán trúng.
+     * Caller gọi hàm này TRƯỚC khi so hash. Redis lỗi ⇒ {@code true} (fail closed, cùng {@link #checkRateLimit}).
+     */
+    public boolean isPortalNotifyPinAttemptsExhausted(String shareLinkId) {
+        String key = "ratelimit:portal:notify-pin-attempt:" + shareLinkId;
+        try {
+            String raw = redisTemplate.opsForValue().get(key);
+            return raw != null && Long.parseLong(raw) >= PORTAL_NOTIFY_PIN_MAX_ATTEMPTS;
+        } catch (Exception e) {
+            log.error("Redis error reading rate limit for key: {}", key, e);
+            return true;
+        }
+    }
+
     // E3 — liệt kê tài liệu / xin link tải. Diagram không vẽ số cho hai method này (không có sequence
     // coverage cho ShareDocumentActions) — cùng tiền lệ isShareGateAllowed của F08: endpoint đọc DB ẩn
     // danh vẫn cần một limiter dù diagram im lặng.
@@ -656,6 +709,13 @@ public class RateLimitService {
     // xác thực (verifyFinanceAccess), không phải bề mặt ẩn danh như đường portal.
     public boolean isFinancePdfGenerateAllowed(String userId) {
         return checkRateLimit("ratelimit:finance:pdf-generate:" + userId,
+                FINANCE_PDF_GENERATE_LIMIT, Duration.ofSeconds(FINANCE_PDF_GENERATE_WINDOW_SECONDS));
+    }
+
+    // BG5 (2026-09-15, D-BG-9) — xuất XLSX backup task theo tháng: đọc cả bảng Task của workspace + dựng file trong RAM,
+    // nặng cỡ render PDF nên cùng con số/cửa sổ với isFinancePdfGenerateAllowed, key theo userId (admin đã xác thực).
+    public boolean isTaskExportAllowed(String userId) {
+        return checkRateLimit("ratelimit:payroll:task-export:" + userId,
                 FINANCE_PDF_GENERATE_LIMIT, Duration.ofSeconds(FINANCE_PDF_GENERATE_WINDOW_SECONDS));
     }
 

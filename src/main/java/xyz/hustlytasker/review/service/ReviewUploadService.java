@@ -40,5 +40,5 @@ public interface ReviewUploadService {
      * Asset đang được xem xét của một task (nếu có) — xem javadoc {@link TaskReviewAssetResponse}
      * cho lý do endpoint này tồn tại. {@code null} = task chưa có video nào được nộp.
      */
-    TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId);
+    TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId, String assetId);
 }

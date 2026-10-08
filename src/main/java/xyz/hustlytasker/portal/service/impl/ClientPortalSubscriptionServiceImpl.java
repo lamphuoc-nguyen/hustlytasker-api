@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
@@ -42,6 +43,7 @@ public class ClientPortalSubscriptionServiceImpl implements ClientPortalSubscrip
     private final RateLimitService rateLimitService;
     private final EmailService emailService;
     private final Clock clock;
+    private final AgencyBrandService agencyBrandService;
 
     @Override
     @Transactional
@@ -58,7 +60,8 @@ public class ClientPortalSubscriptionServiceImpl implements ClientPortalSubscrip
         String displayName = clientRepository.findById(scope.rootClientId())
                 .map(Client::getName)
                 .orElse("khách hàng của bạn");
-        emailService.sendPortalNotifyPin(normalized, pin, displayName);
+        emailService.sendPortalNotifyPin(normalized, pin, displayName,
+                agencyBrandService.forProfile(scope.profileId()).toMailBrand());
 
         AUDIT_LOG.info("event=PORTAL_NOTIFY_PIN_REQUESTED shareLinkId={}", scope.shareLinkId());
     }
@@ -76,6 +79,11 @@ public class ClientPortalSubscriptionServiceImpl implements ClientPortalSubscrip
                 || link.getNotifyEmailCodeExpiresAt() == null
                 || link.getNotifyEmailCodeExpiresAt().isBefore(LocalDateTime.now(clock))) {
             throw new AppException(ErrorCode.PORTAL_NOTIFY_PIN_INVALID);
+        }
+
+        // OC A3 (OPEN_ITEMS N47-3): kiểm trần TRƯỚC khi so hash — đã khoá thì mã đúng cũng bị từ chối.
+        if (rateLimitService.isPortalNotifyPinAttemptsExhausted(scope.shareLinkId())) {
+            throw new AppException(ErrorCode.PORTAL_NOTIFY_PIN_TOO_MANY_ATTEMPTS);
         }
 
         String expectedHash = link.getNotifyEmailCodeHash();

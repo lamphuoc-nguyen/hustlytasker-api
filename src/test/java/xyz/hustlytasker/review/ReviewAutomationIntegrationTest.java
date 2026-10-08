@@ -1,0 +1,351 @@
+package xyz.hustlytasker.review;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.ObjectMapper;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.review.entity.ReviewAsset;
+import xyz.hustlytasker.review.entity.ReviewFolder;
+import xyz.hustlytasker.review.entity.ReviewMediaKind;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
+import xyz.hustlytasker.review.entity.ReviewState;
+import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.entity.ShareLink;
+import xyz.hustlytasker.review.repository.ReviewAssetRepository;
+import xyz.hustlytasker.review.repository.ReviewFolderRepository;
+import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
+import xyz.hustlytasker.review.repository.ShareLinkRepository;
+import xyz.hustlytasker.review.scheduler.ClientFeedbackReopenJob;
+import xyz.hustlytasker.review.service.TaskSyncService;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.entity.TaskKind;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceSettings;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * VX-E06 "Media &amp; workflow" automations against real Postgres: a parent goes to the client once every output is
+ * approved (and only by someone who may send), quiet client comments reopen a task after the delay, and a revised cut
+ * that finished processing submits itself — each only when its workspace rule is on, each leaving a history row that
+ * says which rule moved the task.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@AutoConfigureMockMvc
+@Testcontainers
+class ReviewAutomationIntegrationTest {
+
+    @Container
+    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+
+    @Container
+    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @MockitoBean private JavaMailSender javaMailSender;
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private ObjectMapper objectMapper;
+    @Autowired private JwtUtil jwtUtil;
+    @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private WorkspaceSettingsRepository settingsRepository;
+    @Autowired private UserRepository userRepository;
+    @Autowired private TaskRepository taskRepository;
+    @Autowired private TaskStatusHistoryRepository historyRepository;
+    @Autowired private ReviewFolderRepository folderRepository;
+    @Autowired private ReviewAssetRepository assetRepository;
+    @Autowired private ReviewVersionRepository versionRepository;
+    @Autowired private ShareLinkRepository shareLinkRepository;
+    @Autowired private ShareLinkItemRepository shareLinkItemRepository;
+    @Autowired private TaskSyncService taskSyncService;
+    @Autowired private ClientFeedbackReopenJob reopenJob;
+
+    // ---- fixtures ----
+
+    private Workspace newWorkspace(boolean advance, boolean reopen, boolean autoSubmit) {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("WS_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        settingsRepository.save(WorkspaceSettings.builder().workspaceId(ws.getId())
+                .advanceParentOnOutputsApproved(advance).reopenAfterClientFeedback(reopen).autoSubmitRevisedVersions(autoSubmit)
+                .build());
+        return ws;
+    }
+
+    private User member(Workspace ws, WorkspaceRole role) {
+        String username = "u_" + UUID.randomUUID();
+        User user = userRepository.save(User.builder().username(username).email(username + "@example.com")
+                .role(UserRole.USER).sessionVersion(0).build());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        return user;
+    }
+
+    private String auth(User user) {
+        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    private Task task(Workspace ws, User assignee, String status, TaskKind kind) {
+        return taskRepository.save(Task.builder().title("Task_" + UUID.randomUUID()).status(status).kind(kind)
+                .workspaceId(ws.getId()).assigneeId(assignee.getId()).value(BigDecimal.ZERO).build());
+    }
+
+    private ReviewFolder folder(Workspace ws, Task task) {
+        return folderRepository.save(ReviewFolder.builder().workspaceId(ws.getId()).name("root").path("/").depth(0)
+                .systemKey("root:" + UUID.randomUUID()).taskId(task.getId()).build());
+    }
+
+    /** An output with a READY head version. */
+    private ReviewAsset output(Workspace ws, ReviewFolder folder, Task task, User uploader) {
+        ReviewAsset asset = assetRepository.save(ReviewAsset.builder().folderId(folder.getId()).workspaceId(ws.getId())
+                .taskId(task.getId()).name("out_" + UUID.randomUUID()).mediaKind(ReviewMediaKind.VIDEO)
+                .createdById(uploader.getId()).build());
+        ReviewVersion head = versionRepository.save(ReviewVersion.builder().assetId(asset.getId()).versionNumber(1)
+                .workspaceId(ws.getId()).fileName("v1.mp4").mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4")
+                .sizeBytes(1024L).pipelineStatus(ReviewPipelineStatus.READY).reviewState(ReviewState.AWAITING_REVIEW)
+                .uploaderId(uploader.getId()).build());
+        asset.setCurrentVersionId(head.getId());
+        return assetRepository.save(asset);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions decide(User user, ReviewAsset asset, String statusId)
+            throws Exception {
+        java.util.Map<String, Object> body = new java.util.HashMap<>();
+        body.put("statusId", statusId);
+        return mockMvc.perform(put("/api/v1/review/assets/" + asset.getId() + "/status").with(csrf())
+                .header("Authorization", auth(user)).contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(body)));
+    }
+
+    private Task reload(Task task) {
+        return taskRepository.findById(task.getId()).orElseThrow();
+    }
+
+    private TaskStatusHistory lastHistory(Task task) {
+        List<TaskStatusHistory> all = historyRepository.findByTaskIdOrderByCreatedAtAsc(task.getId());
+        return all.get(all.size() - 1);
+    }
+
+    private void awaitUntil(String what, java.util.function.BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 15_000;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Not within 15s: " + what);
+    }
+
+    // ---- the settings themselves ----
+
+    @Test
+    void theRulesAreSavedOneByOneAndOnlyByAnAdmin() throws Exception {
+        Workspace ws = newWorkspace(false, false, false);
+        User admin = member(ws, WorkspaceRole.ADMIN);
+        User editor = member(ws, WorkspaceRole.MEMBER);
+        String url = "/api/v1/workspaces/" + ws.getId() + "/settings";
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(url).with(csrf())
+                        .header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reopenAfterClientFeedback\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reopenAfterClientFeedback").value(true))
+                .andExpect(jsonPath("$.data.advanceParentOnOutputsApproved").value(false))
+                .andExpect(jsonPath("$.data.autoSubmitRevisedVersions").value(false))
+                .andExpect(jsonPath("$.data.supervisorReviewEveryRound").value(true));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(url).with(csrf())
+                        .header("Authorization", auth(editor)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"autoSubmitRevisedVersions\":true}"))
+                .andExpect(status().is4xxClientError());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url)
+                        .header("Authorization", auth(editor)))
+                .andExpect(jsonPath("$.data.reopenAfterClientFeedback").value(true))
+                .andExpect(jsonPath("$.data.autoSubmitRevisedVersions").value(false));
+    }
+
+    // ---- 1. advance parent after all outputs approved ----
+
+    @Test
+    void aParentGoesToTheClientWhenItsLastOutputIsApprovedBySomeoneWhoMaySend() throws Exception {
+        Workspace ws = newWorkspace(true, false, false);
+        User admin = member(ws, WorkspaceRole.ADMIN);
+        User editor = member(ws, WorkspaceRole.MEMBER);
+        Task parent = task(ws, editor, TaskStatusCatalog.REVIEW_A2, TaskKind.PARENT);
+        ReviewFolder folder = folder(ws, parent);
+        ReviewAsset wide = output(ws, folder, parent, editor);
+        ReviewAsset vertical = output(ws, folder, parent, editor);
+
+        // One of two approved: the parent waits.
+        decide(editor, wide, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.parentAdvance").value("OUTPUTS_PENDING"));
+        // All approved, but by an editor who may not send (no extended permissions): still waits, says why.
+        decide(editor, vertical, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.parentAdvance").value("NEEDS_SENDER"));
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(parent).getStatus());
+
+        // An admin's approval of the last output carries it.
+        decide(admin, wide, null).andExpect(status().isOk());
+        decide(admin, wide, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.parentAdvance").value("SENT"))
+                .andExpect(jsonPath("$.data.statusId").doesNotExist());
+
+        assertEquals(TaskStatusCatalog.REVIEW_A5, reload(parent).getStatus());
+        assertEquals("advanceParentOnOutputsApproved", lastHistory(parent).getReason());
+        // Output decisions reset for the client's round; the task's one client link holds every output.
+        assertNull(assetRepository.findById(wide.getId()).orElseThrow().getStatusId());
+        assertNull(assetRepository.findById(vertical.getId()).orElseThrow().getStatusId());
+        awaitUntil("the client link holds both outputs", () -> {
+            Integer items = jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM \"ShareLinkItem\" i JOIN \"ShareLink\" s ON s.id = i.\"shareLinkId\" "
+                            + "WHERE s.\"taskId\" = ? AND s.\"revokedAt\" IS NULL", Integer.class, parent.getId());
+            return items != null && items == 2;
+        });
+
+        // VX-E11: after the move each output is pending for the client, and still says the team approved it.
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/workspaces/" + ws.getId() + "/tasks/media-summary").param("taskIds", parent.getId())
+                        .header("Authorization", auth(admin)))
+                .andExpect(jsonPath("$.data[0].outputs.length()").value(2))
+                .andExpect(jsonPath("$.data[0].outputs[0].statusId").doesNotExist())
+                .andExpect(jsonPath("$.data[0].outputs[0].reviewState").value("AWAITING_REVIEW"))
+                .andExpect(jsonPath("$.data[0].outputs[0].teamApprovedAt").isNotEmpty())
+                .andExpect(jsonPath("$.data[0].outputs[1].teamApprovedAt").isNotEmpty());
+    }
+
+    @Test
+    void withTheRuleOffApprovingEveryOutputMovesNothing() throws Exception {
+        Workspace ws = newWorkspace(false, false, false);
+        User admin = member(ws, WorkspaceRole.ADMIN);
+        Task parent = task(ws, admin, TaskStatusCatalog.REVIEW_A2, TaskKind.PARENT);
+        ReviewAsset only = output(ws, folder(ws, parent), parent, admin);
+
+        decide(admin, only, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.parentAdvance").doesNotExist());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(parent).getStatus());
+    }
+
+    // ---- 2. reopen after client feedback ----
+
+    @Test
+    void quietClientCommentsReopenTheTaskAfterTheDelay() throws Exception {
+        Workspace ws = newWorkspace(false, true, false);
+        User admin = member(ws, WorkspaceRole.ADMIN);
+        User editor = member(ws, WorkspaceRole.MEMBER);
+        Task sent = task(ws, editor, TaskStatusCatalog.REVIEW_A5, TaskKind.MEDIA);
+        jdbcTemplate.update("UPDATE \"Task\" SET \"clientReview\" = 'AWAITING' WHERE id = ?", sent.getId());
+        historyRepository.save(TaskStatusHistory.builder().taskId(sent.getId()).fromStatus(TaskStatusCatalog.REVIEW_A2)
+                .toStatus(TaskStatusCatalog.REVIEW_A5).changedByUserId(admin.getId())
+                .source(TaskStatusHistory.Source.INTERNAL).createdAt(LocalDateTime.now().minusHours(2)).build());
+        ReviewAsset cut = output(ws, folder(ws, sent), sent, editor);
+        ShareLink share = shareLinkRepository.save(ShareLink.builder().slug("s-" + UUID.randomUUID())
+                .workspaceId(ws.getId()).createdById(admin.getId()).allowComments(true).allowDownload(false)
+                .downloadOnlyWhenApproved(true).showAllVersions(false).build());
+        shareLinkItemRepository.insertIfAbsentForAsset(UUID.randomUUID().toString(), share.getId(), cut.getId());
+
+        mockMvc.perform(post("/api/v1/review/share/" + share.getSlug() + "/comments").with(csrf())
+                        .header("X-Forwarded-For", "203.0.113." + (Math.abs(UUID.randomUUID().hashCode()) % 250 + 1))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "versionId", cut.getCurrentVersionId(), "body", "logo too small at 0:12",
+                                "timecodeMs", 12000, "guestName", "Client", "guestEmail", "client@example.com"))))
+                .andExpect(status().isCreated());
+
+        // Still inside the quiet period: nothing moves.
+        reopenJob.reopenQuietFeedback();
+        assertEquals(TaskStatusCatalog.REVIEW_A5, reload(sent).getStatus());
+
+        // 31 minutes later, no newer comment: reopened as if they had asked for changes.
+        jdbcTemplate.update("UPDATE \"ReviewComment\" SET \"createdAt\" = ? WHERE \"versionId\" = ?",
+                LocalDateTime.now().minusMinutes(31), cut.getCurrentVersionId());
+        reopenJob.reopenQuietFeedback();
+        Task reopened = reload(sent);
+        assertEquals(TaskStatusCatalog.REVIEW_A6, reopened.getStatus());
+        assertEquals("CHANGES", reopened.getClientReview());
+        TaskStatusHistory last = lastHistory(sent);
+        assertEquals(TaskStatusHistory.Source.SYSTEM, last.getSource());
+        assertEquals("reopenAfterClientFeedback", last.getReason());
+
+        // Running again changes nothing (idempotent).
+        reopenJob.reopenQuietFeedback();
+        assertEquals(2, historyRepository.findByTaskIdOrderByCreatedAtAsc(sent.getId()).size());
+    }
+
+    // ---- 3. submit revised versions automatically ----
+
+    @Test
+    void aProcessedRevisionSubmitsItselfOnlyWhenTheRuleIsOn() throws Exception {
+        Workspace on = newWorkspace(false, false, true);
+        User editorOn = member(on, WorkspaceRole.MEMBER);
+        Task revising = task(on, editorOn, TaskStatusCatalog.REVIEW_A3, TaskKind.MEDIA);
+        ReviewAsset cutOn = output(on, folder(on, revising), revising, editorOn);
+
+        taskSyncService.syncTaskOnVersionReady(on.getId(), cutOn.getId(), cutOn.getCurrentVersionId(), editorOn.getId());
+        assertEquals(TaskStatusCatalog.REVIEW_A4, reload(revising).getStatus());
+        TaskStatusHistory last = lastHistory(revising);
+        assertEquals("autoSubmitRevisedVersions", last.getReason());
+        assertEquals(editorOn.getId(), last.getChangedByUserId());
+        // A replayed READY event doesn't submit twice (the existing A4 -> A2 re-upload edge may still apply).
+        taskSyncService.syncTaskOnVersionReady(on.getId(), cutOn.getId(), cutOn.getCurrentVersionId(), editorOn.getId());
+        assertEquals(1, historyRepository.findByTaskIdOrderByCreatedAtAsc(revising.getId()).stream()
+                .filter(h -> "autoSubmitRevisedVersions".equals(h.getReason())).count());
+
+        Workspace off = newWorkspace(false, false, false);
+        User editorOff = member(off, WorkspaceRole.MEMBER);
+        Task waiting = task(off, editorOff, TaskStatusCatalog.REVIEW_A3, TaskKind.MEDIA);
+        ReviewAsset cutOff = output(off, folder(off, waiting), waiting, editorOff);
+        taskSyncService.syncTaskOnVersionReady(off.getId(), cutOff.getId(), cutOff.getCurrentVersionId(), editorOff.getId());
+        assertEquals(TaskStatusCatalog.REVIEW_A3, reload(waiting).getStatus());
+    }
+}

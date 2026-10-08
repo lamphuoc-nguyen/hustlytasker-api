@@ -26,7 +26,8 @@ import java.math.BigDecimal;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class BonusConfig extends BaseEntity {
+// OC D10 (OPEN_ITEMS N16): Profile-scoped (D9) ⇒ khai ProfileScopedEntity cho trục thứ hai của WorkspaceScopedRepositoryTest.
+public class BonusConfig extends BaseEntity implements xyz.hustlytasker.common.entity.ProfileScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

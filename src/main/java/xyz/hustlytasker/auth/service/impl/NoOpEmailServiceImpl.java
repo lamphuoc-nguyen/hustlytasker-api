@@ -4,6 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.auth.service.MailBrand;
 
 @Slf4j
 @Service
@@ -50,23 +51,24 @@ public class NoOpEmailServiceImpl implements EmailService {
     }
 
     @Override
-    public void sendGuestSubscriptionPin(String toEmail, String pin, String shareName) {
+    public void sendGuestSubscriptionPin(String toEmail, String pin, String shareName, MailBrand brand) {
         // Log CẢ pin ở đây là cố ý và chỉ đúng ở bản NoOp: profile local không gửi thư thật, nên đây
         // là đường DUY NHẤT để test thủ công lấy được mã. Cùng khuôn dòng OTP ngay đầu file này.
-        log.warn("[DEV EMAIL - NOT SENT] Guest subscription PIN for {} => pin={}, share={}",
-                toEmail, pin, shareName);
+        log.warn("[DEV EMAIL - NOT SENT] Guest subscription PIN for {} => pin={}, share={}, brand={}",
+                toEmail, pin, shareName, brand);
     }
 
     @Override
-    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl) {
-        log.warn("[DEV EMAIL - NOT SENT] Guest asset ready for {} => asset={}, review={}, unsubscribe={}",
-                toEmail, assetName, reviewUrl, unsubscribeUrl);
+    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl,
+                                         MailBrand brand) {
+        log.warn("[DEV EMAIL - NOT SENT] Guest asset ready for {} => asset={}, review={}, unsubscribe={}, brand={}",
+                toEmail, assetName, reviewUrl, unsubscribeUrl, brand);
     }
 
     @Override
-    public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName) {
-        log.warn("[DEV EMAIL - NOT SENT] Portal notify PIN for {} => pin={}, client={}",
-                toEmail, pin, clientDisplayName);
+    public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName, MailBrand brand) {
+        log.warn("[DEV EMAIL - NOT SENT] Portal notify PIN for {} => pin={}, client={}, brand={}",
+                toEmail, pin, clientDisplayName, brand);
     }
 
     @Override
@@ -86,8 +88,16 @@ public class NoOpEmailServiceImpl implements EmailService {
 
     @Override
     public void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue,
-                                        String currency) {
-        log.warn("[DEV EMAIL - NOT SENT] Invoice created for {} => invoiceNumber={}, totalDue={}{}",
-                toEmail, invoiceNumber, currency, totalDue);
+                                        String currency, MailBrand brand) {
+        log.warn("[DEV EMAIL - NOT SENT] Invoice created for {} => invoiceNumber={}, totalDue={}{}, brand={}",
+                toEmail, invoiceNumber, currency, totalDue, brand);
+    }
+
+    @Override
+    public void sendProjectGuestInvitationEmail(String toEmail, String projectName, String roleLabel,
+                                                String portalUrl, java.time.LocalDateTime expiresAt, MailBrand brand) {
+        // Local profile only: the link is logged so a developer can open it (no mail is sent here).
+        log.warn("[DEV EMAIL - NOT SENT] Project guest invitation for {} => project={}, role={}, expiresAt={}, url={}, brand={}",
+                toEmail, projectName, roleLabel, expiresAt, portalUrl, brand);
     }
 }

@@ -1,5 +1,8 @@
 package xyz.hustlytasker.portal.service.impl;
 
+import xyz.hustlytasker.review.portal.ClientDeliverableQuery;
+import xyz.hustlytasker.billing.service.AgencyBrandService;
+import xyz.hustlytasker.portal.util.PortalTaskStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -13,7 +16,10 @@ import xyz.hustlytasker.portal.service.ShareLinkScope;
 import xyz.hustlytasker.portal.util.PortalDerive;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.tenant.entity.PortalAppearance;
+import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
 import java.util.Comparator;
@@ -44,6 +50,9 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
     private final PortalInvoiceService invoiceService;
     private final WorkspaceRepository workspaceRepository;
     private final ClientRepository clientRepository;
+    private final ClientDeliverableQuery clientDeliverableQuery;
+    private final ProfileRepository profileRepository;
+    private final AgencyBrandService agencyBrandService;
 
     @Override
     public PortalSnapshotResponse build(ShareLinkScope scope) {
@@ -51,6 +60,9 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
         // client with nothing shared is exactly who needs to file their first request.
         List<PortalSnapshotResponse.PortalPeriod> periods = toPeriods(scope);
         List<PortalSnapshotResponse.PortalBrand> brands = toBrands(scope);
+        PortalSnapshotResponse.PortalAppearanceView appearance = toAppearance(scope.profileId());
+        PortalSnapshotResponse.PortalAccessView access =
+                new PortalSnapshotResponse.PortalAccessView(scope.allowVideoComments(), scope.canApprove());
 
         // Phạm vi rỗng thì không gọi DB: `IN ()` là JPQL không hợp lệ ở một số provider, và một link
         // không với tới workspace nào là chuyện có thật (profile chưa có workspace ACTIVE nào).
@@ -60,6 +72,8 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                     .invoices(List.of())
                     .periods(periods)
                     .brands(brands)
+                    .appearance(appearance)
+                    .access(access)
                     .build();
         }
 
@@ -76,17 +90,24 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                         .stream()
                         .collect(Collectors.groupingBy(InvoicePortalQuery.InvoiceItemView::invoiceId));
 
+        List<Task> visible = tasks.stream()
+                // State diagram: task đã huỷ chỉ hiện tombstone nếu khách TỪNG hành động.
+                .filter(t -> PortalDerive.isVisibleToClient(t.getClientReview(), Boolean.TRUE.equals(t.getIsArchived())))
+                .toList();
+        // Media only for work the client has been sent: an IN_PROGRESS task's cut is still internal.
+        Map<String, ClientDeliverableQuery.DeliverablePreview> previews = clientDeliverableQuery.previews(
+                scope.workspaceIds(),
+                visible.stream().filter(t -> clientStatus(t) != PortalTaskStatus.IN_PROGRESS).map(Task::getId).toList());
+
         return PortalSnapshotResponse.builder()
-                .tasks(tasks.stream()
-                        // State diagram: task đã huỷ chỉ hiện tombstone nếu khách TỪNG hành động.
-                        .filter(t -> PortalDerive.isVisibleToClient(t.getClientReview(), Boolean.TRUE.equals(t.getIsArchived())))
-                        .map(this::toPortalTask)
-                        .toList())
+                .tasks(visible.stream().map(t -> toPortalTask(t, previews.get(t.getId()))).toList())
                 .invoices(invoices.stream()
                         .map(i -> invoiceService.toPortalInvoice(i, itemsByInvoice.getOrDefault(i.id(), List.of())))
                         .toList())
                 .periods(periods)
                 .brands(brands)
+                .appearance(appearance)
+                .access(access)
                 .build();
     }
 
@@ -130,12 +151,33 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .toList();
     }
 
-    private PortalSnapshotResponse.PortalTask toPortalTask(Task t) {
+    /** The agency's portal look (defaults when it set nothing, or the profile row is somehow gone). */
+    private PortalSnapshotResponse.PortalAppearanceView toAppearance(String profileId) {
+        Profile profile = profileRepository.findById(profileId).orElse(null);
+        PortalAppearance a = PortalAppearance.read(profile == null ? null : profile.getSettings());
+        return PortalSnapshotResponse.PortalAppearanceView.builder()
+                .agencyName(profile == null ? null : profile.getName())
+                .logoUrl(profile == null ? null : profile.getLogoUrl())
+                .accent(a.accent())
+                .theme(a.theme().name())
+                .showProjectHeader(a.showProjectHeader())
+                .headerCollapsed(a.headerCollapsed())
+                .showAgencyBranding(a.showAgencyBranding())
+                // OC F1 (BG6): cùng luật gate WHITE_LABEL với thư gửi khách (AgencyBrandService, D-OC-2).
+                .hideProductMark(profile != null && agencyBrandService.forProfile(profileId).whiteLabel())
+                .build();
+    }
+
+    private static PortalTaskStatus clientStatus(Task t) {
+        return PortalDerive.deriveClientStatus(t.getStatus(), t.getClientReview(), Boolean.TRUE.equals(t.getIsArchived()));
+    }
+
+    private PortalSnapshotResponse.PortalTask toPortalTask(Task t, ClientDeliverableQuery.DeliverablePreview preview) {
         boolean archived = Boolean.TRUE.equals(t.getIsArchived());
         return PortalSnapshotResponse.PortalTask.builder()
                 .id(t.getId())
                 .title(t.getTitle())
-                .status(PortalDerive.deriveClientStatus(t.getStatus(), t.getClientReview(), archived))
+                .status(clientStatus(t))
                 .needsYourAction(PortalDerive.needsClientAction(t.getStatus(), t.getClientReview(), archived))
                 .deadline(t.getDeadline())
                 .productLink(t.getProductLink())
@@ -143,6 +185,15 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .clientReviewedAt(t.getClientReviewedAt())
                 .workspaceId(t.getWorkspaceId())
                 .clientId(t.getClientId())
+                .deliverable(preview == null ? null : PortalSnapshotResponse.PortalDeliverable.builder()
+                        .versionNumber(preview.versionNumber())
+                        .sizeBytes(preview.sizeBytes())
+                        .mediaKind(preview.mediaKind())
+                        .durationMs(preview.durationMs())
+                        .uploadedAt(preview.uploadedAt())
+                        .playbackId(preview.playbackId())
+                        .thumbnailToken(preview.thumbnailToken())
+                        .build())
                 .build();
     }
 

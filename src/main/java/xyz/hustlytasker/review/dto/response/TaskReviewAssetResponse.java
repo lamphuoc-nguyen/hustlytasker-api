@@ -48,4 +48,16 @@ public class TaskReviewAssetResponse {
      */
     private String statusId;
     private Integer rowVersion;
+
+    /**
+     * OC C7 (N34(3) · Q-OC-11 = (a)) — head của CÙNG asset ({@code ReviewAsset.currentVersionId}: bản READY số lớn nhất, bản
+     * khách đang thấy). Các trường ở trên vẫn là bản TẠO GẦN NHẤT (có thể UPLOADING/PROCESSING/FAILED) để trang review hiện
+     * tiến trình; hai trường này cho phép vẫn phát/comment bản head trong lúc đó. {@code null} = asset chưa có bản READY nào.
+     * Bằng {@code versionId} khi bản mới nhất chính là head.
+     */
+    private String headVersionId;
+    private Integer headVersionNumber;
+
+    /** Velox — whether the caller may Approve &amp; send this task's cut to the client (see {@code ReviewSendPolicy}). */
+    private boolean callerCanSendToClient;
 }

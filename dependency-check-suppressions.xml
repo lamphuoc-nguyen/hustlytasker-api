@@ -45,6 +45,16 @@
 
     <suppress>
         <notes><![CDATA[
+        False positive (BG7 A1, 2026-09-25): CVE-2025-15104 is Nu Html Checker (validator.nu), matched to
+        com.networknt:json-schema-validator (pulled in by io.modelcontextprotocol.sdk:mcp) only through the generic
+        CPE validator:validator. Same CPE collision as the hibernate-validator suppression below.
+        ]]></notes>
+        <packageUrl regex="true">^pkg:maven/com\.networknt/json\-schema\-validator@.*$</packageUrl>
+        <cve>CVE-2025-15104</cve>
+    </suppress>
+
+    <suppress>
+        <notes><![CDATA[
         False positive: CVE-2026-49844 affects log4j-core, not log4j-api.
         ]]></notes>
         <packageUrl regex="true">^pkg:maven/org\.apache\.logging\.log4j/log4j\-api@.*$</packageUrl>

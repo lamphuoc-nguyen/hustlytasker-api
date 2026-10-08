@@ -27,7 +27,8 @@ public interface GuestShareGateService {
     ShareLink requireShare(String slug, String unlockToken);
 
     /** @return the raw bearer token (only chance the caller gets to see it — only its sha256 is stored). */
-    String unlock(String slug, String rawPassword);
+    /** OC B5: {@code ipAddress} để rate limit theo (slug, IP) + trần chung theo slug/IP — xem {@code RateLimitService.isShareUnlockAllowed}. */
+    String unlock(String slug, String rawPassword, String ipAddress);
 
     /**
      * F08 B6 — the board behind the gate: which assets this link exposes and which versions of each.

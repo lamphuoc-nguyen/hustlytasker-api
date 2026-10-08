@@ -39,11 +39,20 @@ public class UpdateProfileSettingsRequest {
     private String bannerUrl;
     private String logoUrl;
     private String portalAccent;
+    /** Velox portal appearance (VX-D20) — see {@code PortalAppearance}. "LIGHT"/"DARK"; null or anything else resets. */
+    private String portalTheme;
+    private Boolean portalShowProjectHeader;
+    private Boolean portalHeaderCollapsed;
+    private Boolean portalShowAgencyBranding;
 
     private boolean nameProvided;
     private boolean bannerUrlProvided;
     private boolean logoUrlProvided;
     private boolean portalAccentProvided;
+    private boolean portalThemeProvided;
+    private boolean portalShowProjectHeaderProvided;
+    private boolean portalHeaderCollapsedProvided;
+    private boolean portalShowAgencyBrandingProvided;
 
     public void setName(String name) {
         this.name = name;
@@ -65,8 +74,30 @@ public class UpdateProfileSettingsRequest {
         this.portalAccentProvided = true;
     }
 
+    public void setPortalTheme(String portalTheme) {
+        this.portalTheme = portalTheme;
+        this.portalThemeProvided = true;
+    }
+
+    public void setPortalShowProjectHeader(Boolean portalShowProjectHeader) {
+        this.portalShowProjectHeader = portalShowProjectHeader;
+        this.portalShowProjectHeaderProvided = true;
+    }
+
+    public void setPortalHeaderCollapsed(Boolean portalHeaderCollapsed) {
+        this.portalHeaderCollapsed = portalHeaderCollapsed;
+        this.portalHeaderCollapsedProvided = true;
+    }
+
+    public void setPortalShowAgencyBranding(Boolean portalShowAgencyBranding) {
+        this.portalShowAgencyBranding = portalShowAgencyBranding;
+        this.portalShowAgencyBrandingProvided = true;
+    }
+
     /** Không trường nào có mặt trong JSON ⇒ hệ cũ trả *"Không có thay đổi nào."* thay vì im lặng OK. */
     public boolean isEmptyPatch() {
-        return !nameProvided && !bannerUrlProvided && !logoUrlProvided && !portalAccentProvided;
+        return !nameProvided && !bannerUrlProvided && !logoUrlProvided && !portalAccentProvided
+                && !portalThemeProvided && !portalShowProjectHeaderProvided && !portalHeaderCollapsedProvided
+                && !portalShowAgencyBrandingProvided;
     }
 }

@@ -21,6 +21,7 @@ import xyz.hustlytasker.review.dto.response.ReviewTrashItemResponse;
 import xyz.hustlytasker.review.dto.response.ReviewTrashListResponse;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewFolder;
+import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.event.ReviewVersionReadyEvent;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
@@ -36,6 +37,8 @@ import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.Objects;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -438,7 +441,7 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         }
         if (folders.isEmpty() && assets.isEmpty() && versions.isEmpty()) {
             return RestoreReviewItemsResponse.builder()
-                    .restored(List.of()).movedToRoot(List.of()).versions(0).build();
+                    .restored(List.of()).movedToRoot(List.of()).versions(0).skipped(List.of()).build();
         }
 
         // ── RV H4 · version khôi phục LẺ cần asset của nó còn sống ─────────────────────────────────
@@ -472,11 +475,11 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                 .filter(f -> f.getParentId() != null
                         && !restoredFolderIds.contains(f.getParentId())
                         && !isAlive(parentsOutsideBatch.get(f.getParentId())))
-                .toList();
+                .collect(Collectors.toCollection(ArrayList::new));
         List<ReviewAsset> assetsToReHome = assets.stream()
                 .filter(a -> !restoredFolderIds.contains(a.getFolderId())
                         && !isAlive(parentsOutsideBatch.get(a.getFolderId())))
-                .toList();
+                .collect(Collectors.toCollection(ArrayList::new));
 
         // Chỉ chạm tới thư mục gốc khi THẬT SỰ cần: ensureRootFolder có thể TẠO row, và một lượt khôi
         // phục không có gì mồ côi thì không có lý do gì sinh hạ tầng mới.
@@ -484,9 +487,21 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                 ? null
                 : folderPathResolver.ensureRootFolder(workspaceId, userId);
 
+        // OC C8 (Q-OC-12 = Q6 = (b)): va tên được phát hiện ở ĐÂY, trước mọi UPDATE — lỗi unique giữa chừng làm hỏng cả
+        // transaction PG nên không thể "thử rồi bỏ qua". Mục va chạm + cây con của nó rời khỏi mẻ; phần còn lại đi tiếp.
+        List<RestoreReviewItemsResponse.SkippedItem> skipped =
+                skipNameConflicts(workspaceId, folders, assets, versions, foldersToReHome, assetsToReHome, root);
+        restoredFolderIds.retainAll(folders.stream().map(ReviewFolder::getId).collect(Collectors.toSet()));
+        if (!skipped.isEmpty() && folders.isEmpty() && assets.isEmpty() && versions.isEmpty()) {
+            // Không còn gì về được: một lỗi rõ ràng hữu ích hơn một 200 không làm gì (cùng luật "node gốc vẫn ném" của lane Client).
+            throw new AppException(ErrorCode.REVIEW_TRASH_RESTORE_NAME_CONFLICT);
+        }
+
         // F17 F: byte sắp sống lại = byte "đang vào" đối với trần dung lượng — kiểm TRƯỚC khi gỡ dấu, cùng phép cộng
         // null-safe của decrementFolderCounters. Có thể ném BILLING_STORAGE_CAP_EXCEEDED; chưa ghi gì nên không có gì để rollback.
+        // OC C1 (N51): version FAILED không nằm trong SUM hạn mức ⇒ khôi phục nó cũng không "đang vào" byte nào.
         long restoredBytes = versions.stream()
+                .filter(v -> v.getPipelineStatus() != ReviewPipelineStatus.FAILED)
                 .mapToLong(v -> v.getSizeBytes() == null ? 0L : v.getSizeBytes()).sum();
         quotaService.assertCanStore(billingProfileId, restoredBytes);
 
@@ -543,14 +558,109 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
                     workspaceId, folders.size(), assets.size(), restoredVersions, movedToRoot.size(), bridges.size(), userId);
 
             return RestoreReviewItemsResponse.builder()
-                    .restored(restored).movedToRoot(movedToRoot).versions(restoredVersions).build();
+                    .restored(restored).movedToRoot(movedToRoot).versions(restoredVersions).skipped(skipped).build();
         } catch (DataIntegrityViolationException e) {
-            // `review_folder_name_per_parent` (V1:3630) / `review_asset_name_per_folder` (V1:3623) — cả
-            // hai là partial unique WHERE deletedAt IS NULL, nên tên của một mục trong thùng rác tái dùng
-            // được và lượt này đẩy nó trở lại tập còn sống. Cùng ca F02-1 của restoreWorkspace, và xử lý
-            // như nó: hỏng cả lượt, báo bằng mã riêng. Xem P6-21 cho phương án khôi-phục-một-phần.
+            // `review_folder_name_per_parent` (V1:3630) / `review_asset_name_per_folder` (V1:3623). OC C8 đã lọc va tên ở
+            // skipNameConflicts; tới được đây chỉ còn đua (ai đó tạo đúng tên đó giữa lúc kiểm và lúc ghi) hoặc lower() của PG
+            // khác Locale.ROOT với ký tự hiếm ⇒ hỏng cả lượt như trước C8, rollback sạch.
             throw new AppException(ErrorCode.REVIEW_TRASH_RESTORE_NAME_CONFLICT);
         }
+    }
+
+    /**
+     * <b>OC C8 (Q-OC-12 = Q6 = (b))</b> — gỡ khỏi mẻ khôi phục mọi mục sẽ va một trong hai partial unique index
+     * ({@code review_folder_name_per_parent}: ({@code parentId}, lower(name)) khi {@code parentId} có; {@code
+     * review_asset_name_per_folder}: ({@code folderId}, lower(name))) ở CHỖ ĐỨNG CUỐI (gốc nếu re-home). Hai luật của lane Client
+     * ({@code RestoreClientResponse}): không chọn hộ bên thắng giữa hai mục cùng lượt; bỏ thư mục thì bỏ cả cây con trong mẻ
+     * (asset trong đó, version của asset). Sửa TẠI CHỖ các danh sách truyền vào.
+     */
+    private List<RestoreReviewItemsResponse.SkippedItem> skipNameConflicts(String workspaceId,
+                                                                          List<ReviewFolder> folders,
+                                                                          List<ReviewAsset> assets,
+                                                                          List<ReviewVersion> versions,
+                                                                          List<ReviewFolder> foldersToReHome,
+                                                                          List<ReviewAsset> assetsToReHome,
+                                                                          ReviewFolder root) {
+        Set<String> reHomedFolders = foldersToReHome.stream().map(ReviewFolder::getId).collect(Collectors.toSet());
+        Set<String> reHomedAssets = assetsToReHome.stream().map(ReviewAsset::getId).collect(Collectors.toSet());
+        Map<String, String> parentOf = new HashMap<>();
+        folders.forEach(f -> parentOf.put(f.getId(), reHomedFolders.contains(f.getId()) ? root.getId() : f.getParentId()));
+        Map<String, String> folderOf = new HashMap<>();
+        assets.forEach(a -> folderOf.put(a.getId(), reHomedAssets.contains(a.getId()) ? root.getId() : a.getFolderId()));
+
+        Set<String> parentIds = parentOf.values().stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<String> liveFolderKeys = parentIds.isEmpty() ? Set.of()
+                : folderRepository.findByWorkspaceIdAndParentIdInAndDeletedAtIsNull(workspaceId, parentIds).stream()
+                        .map(f -> nameKey(f.getParentId(), f.getName())).collect(Collectors.toSet());
+        Set<String> assetFolderIds = new HashSet<>(folderOf.values());
+        Set<String> liveAssetKeys = assetFolderIds.isEmpty() ? Set.of()
+                : assetRepository.findByWorkspaceIdAndFolderIdInAndDeletedAtIsNull(workspaceId, assetFolderIds).stream()
+                        .map(a -> nameKey(a.getFolderId(), a.getName())).collect(Collectors.toSet());
+
+        Map<String, Long> folderKeyCount = folders.stream()
+                .filter(f -> parentOf.get(f.getId()) != null)
+                .collect(Collectors.groupingBy(f -> nameKey(parentOf.get(f.getId()), f.getName()), Collectors.counting()));
+        Map<String, Long> assetKeyCount = assets.stream()
+                .collect(Collectors.groupingBy(a -> nameKey(folderOf.get(a.getId()), a.getName()), Collectors.counting()));
+
+        Map<String, RestoreReviewItemsResponse.SkipReason> skippedFolders = new LinkedHashMap<>();
+        for (ReviewFolder folder : folders) {
+            String parent = parentOf.get(folder.getId());
+            if (parent == null) {
+                continue;   // thư mục cấp đỉnh — index không ràng buộc parentId NULL
+            }
+            String key = nameKey(parent, folder.getName());
+            if (liveFolderKeys.contains(key)) {
+                skippedFolders.put(folder.getId(), RestoreReviewItemsResponse.SkipReason.DUPLICATE_NAME_WITH_LIVE);
+            } else if (folderKeyCount.get(key) > 1) {
+                skippedFolders.put(folder.getId(), RestoreReviewItemsResponse.SkipReason.DUPLICATE_NAME_WITHIN_RESTORE);
+            }
+        }
+        boolean grew = !skippedFolders.isEmpty();
+        while (grew) {                                   // lan xuống cây con trong mẻ tới điểm dừng
+            grew = false;
+            for (ReviewFolder folder : folders) {
+                if (!skippedFolders.containsKey(folder.getId()) && skippedFolders.containsKey(parentOf.get(folder.getId()))) {
+                    skippedFolders.put(folder.getId(), RestoreReviewItemsResponse.SkipReason.PARENT_SKIPPED);
+                    grew = true;
+                }
+            }
+        }
+        Map<String, RestoreReviewItemsResponse.SkipReason> skippedAssets = new LinkedHashMap<>();
+        for (ReviewAsset asset : assets) {
+            String folderId = folderOf.get(asset.getId());
+            String key = nameKey(folderId, asset.getName());
+            if (skippedFolders.containsKey(folderId)) {
+                skippedAssets.put(asset.getId(), RestoreReviewItemsResponse.SkipReason.PARENT_SKIPPED);
+            } else if (liveAssetKeys.contains(key)) {
+                skippedAssets.put(asset.getId(), RestoreReviewItemsResponse.SkipReason.DUPLICATE_NAME_WITH_LIVE);
+            } else if (assetKeyCount.get(key) > 1) {
+                skippedAssets.put(asset.getId(), RestoreReviewItemsResponse.SkipReason.DUPLICATE_NAME_WITHIN_RESTORE);
+            }
+        }
+        if (skippedFolders.isEmpty() && skippedAssets.isEmpty()) {
+            return List.of();
+        }
+
+        List<RestoreReviewItemsResponse.SkippedItem> skipped = new ArrayList<>();
+        folders.stream().filter(f -> skippedFolders.containsKey(f.getId())).forEach(f -> skipped.add(
+                new RestoreReviewItemsResponse.SkippedItem(ReviewTrashItemType.FOLDER, f.getId(), f.getName(),
+                        skippedFolders.get(f.getId()))));
+        assets.stream().filter(a -> skippedAssets.containsKey(a.getId())).forEach(a -> skipped.add(
+                new RestoreReviewItemsResponse.SkippedItem(ReviewTrashItemType.ASSET, a.getId(), a.getName(),
+                        skippedAssets.get(a.getId()))));
+
+        folders.removeIf(f -> skippedFolders.containsKey(f.getId()));
+        foldersToReHome.removeIf(f -> skippedFolders.containsKey(f.getId()));
+        assets.removeIf(a -> skippedAssets.containsKey(a.getId()));
+        assetsToReHome.removeIf(a -> skippedAssets.containsKey(a.getId()));
+        versions.removeIf(v -> skippedAssets.containsKey(v.getAssetId()));
+        return skipped;
+    }
+
+    /** Khoá so tên của hai partial unique index: (cha, lower(name)). */
+    private static String nameKey(String parentId, String name) {
+        return parentId + "/" + (name == null ? "" : name.toLowerCase(Locale.ROOT));
     }
 
     /**

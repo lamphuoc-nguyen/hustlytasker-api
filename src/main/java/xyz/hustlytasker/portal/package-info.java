@@ -68,6 +68,8 @@
 // đã import `User` sẵn từ trước F11 nên không cần allowedDependencies riêng ở phía `tenant`).
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
+                // VX-D30: a brand's client conversation — read and written through discussion's port.
+                "discussion::api",
                 "client::entity",
                 "client::repository",
                 "task::entity",
@@ -79,47 +81,29 @@
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",
-                // F16 D7 (2026-09-02) — cạnh MỚI, và nó đi ngược khuôn `portal::audit` mà
-                // `payroll`/`finance`/`crm` dùng: `tenant` KHÔNG được phụ thuộc `portal::audit` vì ba
-                // dòng ngay trên đã tạo cạnh `portal -> tenant`, nên chiều ngược sẽ ĐÓNG VÒNG và
-                // Modulith từ chối thẳng. Nên `tenant` khai port `TenantAuditPort` và `portal` — chủ
-                // sở hữu bảng `AuditLog` — implement nó (`portal.audit.TenantAuditPortAdapter`).
-                // Cạnh này cùng chiều với ba dòng trên, không vòng nào bị đóng.
-                "tenant::audit",
+                // OC D11 (2026-09-22) — năm cạnh `tenant::audit` (F16 D7), `user::audit` (P8 B), `auth::audit` (P8 C),
+                // `billing::audit` (F17 E), `task::audit` (AF G) từng nằm ở đây, mỗi cạnh là một port do module kia khai để `portal`
+                // (chủ bảng `AuditLog`) implement mà không đóng vòng. Nay cả năm gộp thành `common::audit` (dòng cuối danh sách):
+                // `portal.audit.AuditPortAdapter` implement một lần. Lý lẽ gốc ở javadoc `common.audit.AuditPort`.
                 "user::entity",
                 "user::repository",
-                // P8 Giai đoạn B (2026-09-05) — cạnh MỚI, cùng khuôn `tenant::audit` ngay trên và
-                // cùng lý do: hai dòng ngay trước đã tạo cạnh `portal -> user` từ F11, nên
-                // `user -> portal::audit` sẽ ĐÓNG VÒNG. `user` khai port `UserAuditPort`, `portal`
-                // implement (`portal.audit.UserAuditPortAdapter`). Cạnh này cùng chiều với hai
-                // dòng trên, không vòng nào bị đóng.
-                "user::audit",
-                // AF G (2026-09-14) — cạnh MỚI, cùng khuôn `tenant::audit`/`user::audit` ngay trên và cùng lý do: `portal -> task::*`
-                // (sáu dòng đầu) đã có, nên `task -> portal::audit` sẽ ĐÓNG VÒNG. `task` khai port `TaskAuditPort`, `portal`
-                // implement (`portal.audit.TaskAuditPortAdapter`). Caller: PricingRule/PriceTemplate CRUD (audit `pricing_rule.*`,
-                // `price_template.*` — tên action là dữ liệu bộ lọc P7, phải khớp hệ cũ).
-                "task::audit",
                 "notification::entity",
                 "notification::repository",
+                // VX-E18: a client's decision notifies staff only as the agency's notification defaults allow.
+                "notification::service",
                 "review::entity",
                 "review::repository",
                 "review::storage",
+                // Velox deliverable grid (2026-09-20): signed poster + version for tasks sent to the client — see
+                // review/portal/package-info.java. review never depends on portal, so no cycle.
+                "review::portal",
                 "auth::service",
                 // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
-                "billing::audit",
-                // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
                 "billing::service",
-                // P8 Giai đoạn C (2026-09-05) — cạnh MỚI, port audit thứ BA (sau `tenant::audit` và
-                // `user::audit` ở trên). Cùng lý do: dòng ngay trên đã tạo cạnh `portal -> auth`, nên
-                // `auth -> portal::audit` sẽ ĐÓNG VÒNG. `auth` khai `AuthAuditPort`, `portal`
-                // implement (`portal.audit.AuthAuditPortAdapter`).
-                // ⚠️ Ba dòng `*::audit` trong danh sách này giống hệt nhau về mục đích — nếu cần cái
-                // thứ TƯ, hãy nâng interface lên `common` thay vì chép tiếp. Xem javadoc AuthAuditPort.
-                "auth::audit",
                 // P5 (2026-09-06) — `AuditLogServiceImpl` đọc `CustomUserDetails.getImpersonatorId()`
                 // từ `SecurityContextHolder` để chú thích dòng audit khi thao tác diễn ra trong phiên
                 // đóng vai. Cạnh một chiều, không vòng: `auth` không import gì của `portal` (nó đi
-                // qua `AuthAuditPort` ở dòng trên). Lượt P5 wire cạnh này mà không khai ở đây.
+                // qua `common.audit.AuditPort`, OC D11). Lượt P5 wire cạnh này mà không khai ở đây.
                 // ⚠️ Cạnh này là một QUYẾT ĐỊNH chưa được rà: nó buộc tầng audit phải biết kiểu cụ
                 // thể của Spring Security. Khuôn `*::audit` phía trên (port do bên kia khai) là lối
                 // thoát có sẵn nếu muốn cắt phụ thuộc đó — chưa làm, vì P5 chưa qua vòng rà soát nào.
@@ -128,7 +112,11 @@
                 "common::exception",
                 "common::dto-response",
                 "common::repository",
-                "common::util"
+                "common::util",
+                // OC D11 (2026-09-22): `portal` implement port audit chung (`AuditPortAdapter`) — xem chú thích ở nhóm tenant.
+                "common::audit",
+                // OC E1 (Q-OC-17 = a): ScheduledJobLock cho AuditLogRetentionJanitor.
+                "common::scheduling"
         }
 )
 package xyz.hustlytasker.portal;

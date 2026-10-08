@@ -29,7 +29,9 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Client {
+// OC D10 (OPEN_ITEMS N16): bảng khoá theo profileId, không có workspaceId — khai ProfileScopedEntity để trục thứ hai của
+// WorkspaceScopedRepositoryTest ép mọi query nhiều dòng của ClientRepository lọc profileId hoặc khai @CrossProfileQuery.
+public class Client implements xyz.hustlytasker.common.entity.ProfileScopedEntity {
 
     // DB dùng serial int (Client_id_seq), KHÔNG phải text/UUID như mọi entity khác trong dự án.
     @Id
@@ -145,6 +147,64 @@ public class Client {
     @Builder.Default
     @Column(name = "\"acceptsRequests\"", nullable = false)
     private Boolean acceptsRequests = true;
+
+    /**
+     * V57 — the sidebar folder this brand is filed under, or null for one at the tree's top level. Root clients
+     * only: a campaign shows under its brand, never under a heading of its own.
+     *
+     * <p>Replaces the pre-V57 {@code clientGroup} enum, whose column is still in the database as the record of
+     * what these rows were, and is deliberately not mapped here — one source of truth in the code.
+     */
+    @Column(name = "\"brandFolderId\"", columnDefinition = "text")
+    private String brandFolderId;
+
+    /**
+     * V53 (VX-R08) — this brand's own rule: a client link that shows its work must carry a password. Request-time
+     * only: a link with no password set doesn't open while this is on, and an existing one can't be cleared. Only
+     * write path is {@code ClientAdminService#setRequireLinkPassword}.
+     */
+    @Builder.Default
+    @Column(name = "\"requireLinkPassword\"", nullable = false)
+    private Boolean requireLinkPassword = false;
+
+    /** V43 (VX-E01) — a client's brand or the agency's own; read on the root. Written by ClientAdminService only. */
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "\"brandKind\"", nullable = false, columnDefinition = "text")
+    private BrandKind brandKind = BrandKind.CLIENT;
+
+    /** V43 — the brand's image (public URL from the image pipeline); null = initials. */
+    @Column(name = "\"logoUrl\"", columnDefinition = "text")
+    private String logoUrl;
+
+    /** V44 (VX-E03) — the ready-made example brand; set on its root only. Written by ClientAdminService only. */
+    @Builder.Default
+    @Column(name = "\"isSample\"", nullable = false)
+    private Boolean isSample = false;
+
+    /**
+     * V31 migration — the project brief (rich-text HTML), {@code null} = none. Deliberately NOT part of
+     * {@code ClientResponse}: {@code getClients} returns every client, and briefs can be long — the project
+     * page reads it through {@code ClientService#getBrief}. Only write path is {@code ClientAdminService#setBrief}.
+     */
+    /**
+     * VX-NAV-TIMELINE (V56) — the project's own period. Both null = automatic: the project is described by its
+     * tasks' deadlines instead, which is what {@code ProjectProgressResponse} reports.
+     */
+    @Column(name = "\"startDate\"")
+    private java.time.LocalDate startDate;
+
+    @Column(name = "\"endDate\"")
+    private java.time.LocalDate endDate;
+
+    @Column(name = "brief", columnDefinition = "text")
+    private String brief;
+
+    @Column(name = "\"briefUpdatedAt\"")
+    private LocalDateTime briefUpdatedAt;
+
+    @Column(name = "\"briefUpdatedById\"", columnDefinition = "text")
+    private String briefUpdatedById;
 
     // CỐ Ý CHƯA MAP: aiScore, frictionIndex, workspaceId, createdAt — không diagram nào của F15 đọc chúng
     // (checklist §0/§1 "Answerable"). `workspaceId` đặc biệt: `Client` ở lại Profile-scoped, không phải

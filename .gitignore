@@ -56,6 +56,11 @@ logs/
 # Đó là điều mong muốn ở đây — nhưng nếu sau này cần public một tài liệu (README.md chẳng hạn)
 # thì phải thêm dòng phủ định, ví dụ: !README.md
 *.md
+# NGOẠI LỆ (chủ repo, 2026-09-15): bản đồ trạng thái dự án và các báo cáo FE được commit — chúng là thứ
+# người khác (FE, người vào sau) cần đọc ngay trên GitHub, không phải sổ tay nội bộ. Dòng phủ định phải
+# đứng SAU `*.md`; git chỉ nhận phủ định ở cùng cấp thư mục gốc.
+!PROJECT_STATE.md
+!*_FE_REPORT.md
 
 ### Rác sinh ra bởi công cụ — liệt kê ĐÍCH DANH ###
 # (Luật cũ 2026-08-29 "cố ý KHÔNG dùng *.txt" đã bị THAY bởi khối "File .txt và script" ở cuối file — chủ repo chốt

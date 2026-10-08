@@ -109,4 +109,25 @@ public interface ClientAdminService {
      * ACTIVE checks are {@code crm.ClientService}'s job before calling.
      */
     void setAcceptsRequests(Integer clientId, boolean acceptsRequests);
+
+    /** Sidebar folder — writes {@code brandFolderId} ({@code null} puts the brand at the top level). */
+    /** VX-R08 — this brand's "links need a password" rule. Nothing else on the client is touched. */
+    void setRequireLinkPassword(Integer clientId, boolean required);
+
+    void setBrandFolder(Integer clientId, String brandFolderId);
+
+    /** VX-E01 — the brand's kind. Same pure-write boundary: root-only and link checks are crm's job. */
+    void setBrandKind(Integer clientId, xyz.hustlytasker.client.entity.BrandKind kind);
+
+    /** VX-NAV-TIMELINE — the project's period; both null clears it back to automatic. Same pure-write boundary. */
+    void setTimeline(Integer clientId, java.time.LocalDate startDate, java.time.LocalDate endDate);
+
+    /** VX-E01 — the brand's image URL ({@code null} clears it). Same pure-write boundary. */
+    void setLogoUrl(Integer clientId, String logoUrl);
+
+    /** VX-E03 — marks the example brand (root only). Same pure-write boundary. */
+    void markSample(Integer clientId);
+
+    /** Project brief — {@code null} clears it; stamps {@code briefUpdatedAt}/{@code briefUpdatedById}. Same pure-write boundary. */
+    void setBrief(Integer clientId, String brief, String updatedById);
 }

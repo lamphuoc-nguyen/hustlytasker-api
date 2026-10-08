@@ -172,8 +172,9 @@ class AccountRoleLockIntegrationTest {
         // Cùng mã, cùng câu với lượt sai mật khẩu của một tài khoản bình thường.
         jsonPath("$.message").value(ErrorCode.INVALID_CREDENTIALS.getMessage()).match(wrong);
         assertFalse(hasSession(locked.getId()), "không được tạo Session cho tài khoản LOCKED");
-        assertEquals(1, loginAttemptRepository.countRecentFailedAttemptsByEmail(
-                locked.getEmail(), LocalDateTime.now().minusMinutes(5)));
+        // OC B7: query theo email đã xoá (N15, không caller main) — đọc thẳng bảng, cùng mệnh đề "đúng một dòng thất bại".
+        assertEquals(1, loginAttemptRepository.findAll().stream()
+                .filter(a -> locked.getEmail().equals(a.getEmailTried()) && !a.getSuccess()).count());
         // Khoá thủ công không phải đoán mật khẩu — không được đẩy tài khoản vào cửa sổ khoá tạm.
         assertEquals(0, userRepository.findById(locked.getId()).orElseThrow().getFailedLoginAttempts());
     }
@@ -251,5 +252,56 @@ class AccountRoleLockIntegrationTest {
 
         assertEquals(ErrorCode.INVALID_CREDENTIALS, ex.getErrorCode());
         assertFalse(hasSession(user.getId()));
+    }
+
+    // ───────────────────────────────────────────────── OC B6 (OPEN_ITEMS N57, Q-OC-6 = b) · role CLIENT toàn cục
+
+    /*
+     * Java không bao giờ tạo User role CLIENT (đăng ký/Google ⇒ USER); hàng CLIENT là tồn dư hệ cũ, nơi cổng khách theo tài
+     * khoản đã bị gỡ (khách vào bằng link /share) và middleware đẩy mọi phiên CLIENT về /login. Trước bản vá Java để CLIENT
+     * đăng nhập, refresh và OAuth như nhân viên. Nay User.isLockedAt coi CLIENT như LOCKED ở mọi cửa.
+     */
+
+    @Test
+    void clientRole_withTheCorrectPassword_isRefusedExactlyLikeAWrongPassword() throws Exception {
+        User client = newUser("b6_login_client", UserRole.CLIENT);
+
+        MvcResult refused = login(client.getEmail(), PASSWORD, randomIp());
+
+        assertEquals(401, refused.getResponse().getStatus());
+        assertNull(refused.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE));
+        jsonPath("$.code").value(ErrorCode.INVALID_CREDENTIALS.getCode()).match(refused);
+        jsonPath("$.message").value(ErrorCode.INVALID_CREDENTIALS.getMessage()).match(refused);
+        assertFalse(hasSession(client.getId()));
+        assertEquals(0, userRepository.findById(client.getId()).orElseThrow().getFailedLoginAttempts());
+    }
+
+    @Test
+    void anAccessTokenOfAClientRoleAccount_isRejected() throws Exception {
+        User client = newUser("b6_token_client", UserRole.CLIENT);
+
+        mockMvc.perform(get("/api/v1/users/me").header("Authorization", bearerFor(client))).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void aRefreshTokenOfAClientRoleAccount_isRefusedAndItsSessionRevoked() throws Exception {
+        User client = newUser("b6_refresh_client", UserRole.CLIENT);
+        String raw = openSession(client);
+
+        mockMvc.perform(post("/api/auth/refresh").with(csrf()).cookie(new Cookie(CookieUtil.REFRESH_TOKEN_COOKIE, raw)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(ErrorCode.INVALID_TOKEN.getCode()));
+        assertNotNull(sessionRepository.findByRefreshTokenHash(jwtUtil.hashToken(raw)).orElseThrow().getRevokedAt());
+    }
+
+    @Test
+    void oauthLogin_ofAClientRoleAccount_isRefusedWithoutCreatingASession() {
+        User client = newUser("b6_oauth_client", UserRole.CLIENT);
+
+        AppException ex = assertThrows(AppException.class,
+                () -> authService.loginWithOAuth2(client.getId(), ClientType.WEB, "10.0.0.1", "ua"));
+
+        assertEquals(ErrorCode.INVALID_CREDENTIALS, ex.getErrorCode());
+        assertFalse(hasSession(client.getId()));
     }
 }

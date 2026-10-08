@@ -1,5 +1,8 @@
 package xyz.hustlytasker.review.service.impl;
 
+import xyz.hustlytasker.notification.service.AgencyNotificationChannel;
+import xyz.hustlytasker.notification.service.AgencyNotificationDefaults;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -72,6 +75,7 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
     private static final String ACTIVITY_GUEST_CHANGES_REQUESTED =
             xyz.hustlytasker.review.util.ReviewActivityTypes.GUEST_DECISION_CHANGES_REQUESTED;
 
+    private final AgencyNotificationDefaults agencyNotificationDefaults;
     private final ReviewVersionRepository versionRepository;
     private final ReviewAssetRepository assetRepository;
     private final ReviewCommentRepository commentRepository;
@@ -263,6 +267,11 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
 
         try {
             Task task = taskRepository.findById(taskId).orElse(null);
+            // VX-E18: "Client feedback received" (in-app) — unless the agency switched it off.
+            if (task != null && !agencyNotificationDefaults.allows(task.getProfileId(),
+                    AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED, AgencyNotificationChannel.IN_APP)) {
+                return;
+            }
             if (task != null && task.getAssigneeId() != null) {
                 notificationRepository.saveAndFlush(Notification.builder()
                         .userId(task.getAssigneeId())

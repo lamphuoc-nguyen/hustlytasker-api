@@ -23,19 +23,21 @@ public interface EmailService {
      * mới được đóng dấu và họ mới bắt đầu nhận thư (A11/A12).
      *
      * @param shareName tên link chia sẻ, để khách biết mã này thuộc về việc gì
+     * @param brand     OC F1 (BG6) — agency của link; xem {@link MailBrand}
      */
-    void sendGuestSubscriptionPin(String toEmail, String pin, String shareName);
+    void sendGuestSubscriptionPin(String toEmail, String pin, String shareName, MailBrand brand);
 
     /**
      * F08 D4 — báo cho khách ĐÃ XÁC MINH rằng có bản mới để xem. Đây là email duy nhất của hệ thống
      * gửi tới một người KHÔNG có tài khoản, nên nó là email duy nhất bắt buộc phải mang link huỷ
      * đăng ký.
      */
-    void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl);
+    void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl,
+                                  MailBrand brand);
 
     /** F09 D3 — mã xác minh email đăng ký nhận thông báo trên client portal. Cùng khuôn PIN với
      * {@link #sendGuestSubscriptionPin}, nhưng KHÔNG log mã (cùng lý do D8 của F08). */
-    void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName);
+    void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName, MailBrand brand);
 
     /**
      * F12 msg#16-17 — thư thông báo TỨC THÌ, mẫu CHUNG. Chỉ dùng bởi những loại chưa từng có mẫu thư
@@ -74,5 +76,18 @@ public interface EmailService {
      * @param currency lấy từ {@code billingSnapshot.currency} — có thể null (xem cách xử lý null ở
      *                 {@code OpenPdfInvoiceRenderer.amount}, cùng quy tắc "thiếu thì in số trần").
      */
-    void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue, String currency);
+    void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue, String currency,
+                                 MailBrand brand);
+
+    /**
+     * VX-D28 — a guest invited to one project: which project, from which agency, what the link lets them do and
+     * until when. Sent straight to someone with no account (like {@link #sendInvoiceCreatedEmail}), so it doesn't go
+     * through {@code NotificationEmailGate}. {@code portalUrl} carries the link's token — the only copy the guest
+     * gets, so it's never logged by the real sender.
+     *
+     * @param expiresAt null = the link doesn't expire
+     * @param brand     OC F1 (BG6) — the inviting agency; its name heads the subject and body in every mode
+     */
+    void sendProjectGuestInvitationEmail(String toEmail, String projectName, String roleLabel,
+                                         String portalUrl, java.time.LocalDateTime expiresAt, MailBrand brand);
 }

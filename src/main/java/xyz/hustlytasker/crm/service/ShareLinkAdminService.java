@@ -21,7 +21,20 @@ import java.util.List;
 public interface ShareLinkAdminService {
 
     /** msg#21/#26-31 — tạo link mới cho {@code clientId}, sau khi qua {@code gateShareLinkAdmin}. */
-    ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId);
+    default ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId) {
+        return createClientShareLink(callerUserId, workspaceId, clientId, null);
+    }
+
+    /**
+     * VX-D28 — with a role and expiry ({@code null} request = Approver, no expiry, as before). With a guest email the
+     * link is that guest's and is emailed to them with the project, role and expiry.
+     */
+    ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId,
+                                                  xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest request);
+
+    /** VX-D28 — change an active link's role and expiry (a guest's email stays as it was). */
+    ClientShareLinkResponse updateClientShareLinkAccess(String callerUserId, String workspaceId, String linkId,
+                                                        xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest request);
 
     /** msg#33/#36-41 — thu hồi hiệu lực ngay lập tức, sau khi qua {@code gateShareLinkAdmin}. */
     void revokeClientShareLink(String callerUserId, String workspaceId, String linkId);

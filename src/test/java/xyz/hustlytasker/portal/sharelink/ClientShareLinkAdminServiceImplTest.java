@@ -13,6 +13,7 @@ import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
+import xyz.hustlytasker.portal.repository.ClientShareLinkUnlockRepository;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -38,6 +39,7 @@ class ClientShareLinkAdminServiceImplTest {
     private static final String LINK_ID = "link-1";
 
     @Mock private ClientShareLinkRepository clientShareLinkRepository;
+    @Mock private ClientShareLinkUnlockRepository clientShareLinkUnlockRepository;
     @Mock private ClientRepository clientRepository;
     @Mock private AuditLogService auditLogService;
     @Mock private PasswordEncoder passwordEncoder;
@@ -46,7 +48,7 @@ class ClientShareLinkAdminServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new ClientShareLinkAdminServiceImpl(clientShareLinkRepository, clientRepository,
+        service = new ClientShareLinkAdminServiceImpl(clientShareLinkRepository, clientShareLinkUnlockRepository, clientRepository,
                 auditLogService, passwordEncoder);
         doThrow(new RuntimeException("audit down")).when(auditLogService)
                 .record(any(), anyString(), anyString(), anyString(), anyString(), anyString());

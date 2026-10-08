@@ -42,5 +42,22 @@ public class ClientResponse {
     private Integer paymentRating;
     private BigDecimal depositBalance;
     private Boolean acceptsRequests;
+
+    /** VX-R08 — this brand's client links must carry a password before they open. */
+    private Boolean requireLinkPassword;
+    /** Sidebar group ({@code RETAINER}/{@code ONE_OFF}), {@code null} = none. Only ever set on root clients. */
+    /** V57 — the sidebar folder this brand is filed under; null = the tree's top level. Root clients only. */
+    private String brandFolderId;
+
+    /** VX-NAV-TIMELINE — the project's own period; both null = automatic (its tasks' deadlines describe it). */
+    private java.time.LocalDate startDate;
+
+    private java.time.LocalDate endDate;
+    /** VX-E01 — CLIENT or INTERNAL; meaningful on a root (a campaign follows its brand). */
+    private String brandKind;
+    /** VX-E01 — the brand's image; null = initials. */
+    private String logoUrl;
+    /** VX-E03 — the ready-made example brand (root only). */
+    private Boolean sample;
     private List<ClientResponse> subsidiaries;
 }

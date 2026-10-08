@@ -54,14 +54,15 @@ public class ReviewPipelineListener {
     /** #33-38: version VIDEO vừa nằm yên trên R2 ⇒ sniff nội dung rồi giao cho Mux. */
     @ApplicationModuleListener
     public void onUploadCompleted(ReviewUploadCompletedEvent event) {
-        log.debug("F06: xử lý ReviewUploadCompletedEvent versionId={}", event.versionId());
+        // OC C6 (N39(5)): INFO — ở DEBUG thì log prod không có dòng nào giữa complete và READY.
+        log.info("F06: xử lý ReviewUploadCompletedEvent versionId={}", event.versionId());
         pipelineService.dispatchToMux(event.versionId());
     }
 
     /** #45-49: áp dụng một webhook đã ghi sổ. */
     @ApplicationModuleListener
     public void onMuxWebhook(MuxWebhookReceivedEvent event) {
-        log.debug("F06: xử lý MuxWebhookReceivedEvent webhookEventId={}", event.webhookEventId());
+        log.info("F06: xử lý MuxWebhookReceivedEvent webhookEventId={}", event.webhookEventId());
         pipelineService.applyWebhook(event.webhookEventId());
     }
 }

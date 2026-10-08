@@ -48,9 +48,9 @@ app:
   # bản nháp đầu tiên của chính khối này đã bị append xuống cuối file và biến thành con của
   # `server:` mà không có lỗi nào; đó chính xác là cái bẫy được cảnh báo ở đây.
   #
-  # Credential R2/Mux hiện đang trống (A8 — user sẽ cấp). Cho tới lúc đó, prod phải chạy
-  # REVIEW_MOCK=true, nếu không app fail lúc boot kèm tên biến còn trống. Không có trạng thái
-  # "chạy tiếp mà im lặng" — xem R2StorageImpl/MuxServiceImpl.
+  # Credential R2/Mux đi qua biến môi trường (R2_*, MUX_*) — mặc định REVIEW_MOCK=false. Thiếu biến nào thì app
+  # fail lúc boot kèm tên biến còn trống; không có trạng thái "chạy tiếp mà im lặng" — xem R2StorageImpl/MuxServiceImpl.
+  # REVIEW_MOCK=true chỉ dành cho môi trường chưa có credential, KHÔNG dùng ở prod thật (OC C6 / N39(5)).
   # P2: client HTTP thật đã có cho Google Drive + Dropbox (`false` gọi thật); Frame.io vẫn chưa —
   # thiếu client thì lượt quét trả 501 · 1258 nói rõ "chưa cấu hình", không phải nhánh mock ở prod.
   # CỐ Ý không đặt `true` ở prod: một adapter giả chạy trên môi trường thật sẽ tạo task từ dữ liệu
@@ -78,6 +78,8 @@ app:
       session-ttl-hours: ${REVIEW_UPLOAD_SESSION_TTL_HOURS:24}
       stuck-uploaded-minutes: ${REVIEW_STUCK_UPLOADED_MINUTES:60}
       stuck-processing-minutes: ${REVIEW_STUCK_PROCESSING_MINUTES:15}
+      failed-retention-days: ${REVIEW_UPLOAD_FAILED_RETENTION_DAYS:7}
+      failed-sweep-batch-size: ${REVIEW_UPLOAD_FAILED_SWEEP_BATCH_SIZE:200}
     r2:
       account-id: ${R2_ACCOUNT_ID:}
       access-key-id: ${R2_ACCESS_KEY_ID:}

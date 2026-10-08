@@ -19,6 +19,11 @@ import java.util.List;
  */
 @Builder
 public record InvoicePdfData(
+        /**
+         * OC F1 (BG6) — D-OC-4: agency phát hành ({@code Profile.name}), in ở đầu tờ. Cả hai nơi dựng tự tra từ workspace
+         * của hoá đơn/request — không nhận từ payload. {@code null} ⇒ renderer dùng tên người thụ hưởng.
+         */
+        String issuerName,
         String invoiceNumber,
         LocalDateTime issueDate,
         LocalDateTime dueDate,

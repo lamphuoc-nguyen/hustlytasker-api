@@ -113,7 +113,7 @@ public class TagServiceImpl implements TagService {
         // kia vào đây là SIẾT hành vi (§1.1). Xem `P8-17`.
         String trimmed = trimOrThrow(request.getName());
 
-        TagCategory tag = loadOwnedTag(userId, tagId);
+        TagCategory tag = loadOwnedTag(userId, workspaceId, tagId);
         tag.setName(trimmed);
         return TagCategoryResponse.fromEntity(tagCategoryRepository.save(tag));
     }
@@ -124,7 +124,7 @@ public class TagServiceImpl implements TagService {
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
         assertWriteAllowedFor(workspaceId);
 
-        TagCategory tag = loadOwnedTag(userId, tagId);
+        TagCategory tag = loadOwnedTag(userId, workspaceId, tagId);
         // KHÔNG xoá tay TaskTag: FK `TaskTag_tagCategoryId_fkey` là ON DELETE CASCADE
         // (`V1__baseline.sql:4558`). Đã kiểm schema, không suy đoán — bài học `P6-2`: cùng chữ
         // "cascade" trên diagram có thể là SET NULL, RESTRICT hoặc CASCADE tuỳ FK, và ba kết cục đó
@@ -142,8 +142,9 @@ public class TagServiceImpl implements TagService {
      *   <li><b>Workspace</b> đọc RA TỪ hàng {@code Task}, rồi mới {@code verifyAccess(ADMIN)}. Không
      *       tin {@code workspaceId} nào từ client — đây là pattern {@code loadTaskForCaller} của F04.</li>
      *   <li><b>Quyền sở hữu tag</b>: mọi id trong danh sách phải là tag của CHÍNH người gọi
-     *       ({@code tag-actions.ts:159-164}). Đây là thứ chặn "gán tag của người khác vào task của
-     *       mình", và cũng chặn luôn tag của workspace khác vì tag mang {@code userId}.</li>
+     *       ({@code tag-actions.ts:159-164}) <b>và thuộc workspace của task</b>. Vế đầu chặn "gán tag của
+     *       người khác vào task của mình"; vế sau thêm ở OC A5 (OPEN_ITEMS N47-8) — {@code userId} một mình
+     *       KHÔNG chặn được tag của chính người gọi ở workspace khác (cùng người là ADMIN hai workspace).</li>
      * </ol>
      *
      * <h2>⚠️ Khử trùng lặp danh sách trước khi ghi</h2>
@@ -153,7 +154,7 @@ public class TagServiceImpl implements TagService {
      * không phải đổi hành vi: kết quả quan sát được (task có đúng tập tag đó) không đổi.
      *
      * <h2>So sánh ĐỘ DÀI sau khi khử trùng lặp, không trước</h2>
-     * {@code findByIdInAndUserId} trả về tag phân biệt; nếu so với độ dài danh sách gốc (có trùng)
+     * {@code findByIdInAndUserIdAndWorkspaceId} trả về tag phân biệt; nếu so với độ dài danh sách gốc (có trùng)
      * thì một request hợp lệ gửi id lặp sẽ bị từ chối nhầm là "tag không thuộc về bạn".
      */
     @Override
@@ -168,7 +169,7 @@ public class TagServiceImpl implements TagService {
 
         List<TagCategory> owned = List.of();
         if (!requestedIds.isEmpty()) {
-            owned = tagCategoryRepository.findByIdInAndUserId(requestedIds, userId);
+            owned = tagCategoryRepository.findByIdInAndUserIdAndWorkspaceId(requestedIds, userId, task.getWorkspaceId());
             if (owned.size() != requestedIds.size()) {
                 throw new AppException(ErrorCode.TAG_NOT_OWNED);
             }
@@ -248,9 +249,13 @@ public class TagServiceImpl implements TagService {
      * "Defense-in-depth" của hệ cũ ({@code tag-actions.ts:109-110}, {@code :136-137}): ADMIN của
      * workspace vẫn KHÔNG sửa/xoá được tag của người khác. Thư viện tag là của từng người, không
      * phải tài sản chung của workspace.
+     *
+     * <p>OC A5 (OPEN_ITEMS N47-8): tag phải thuộc ĐÚNG workspace của route, nếu không thì như không tồn tại (404). Trước
+     * đó chỉ so {@code userId} ⇒ ADMIN của W_A sửa/xoá được tag của mình ở W_B qua route W_A, kể cả sau khi đã rời W_B.
      */
-    private TagCategory loadOwnedTag(String userId, String tagId) {
+    private TagCategory loadOwnedTag(String userId, String workspaceId, String tagId) {
         TagCategory tag = tagCategoryRepository.findById(tagId)
+                .filter(t -> workspaceId.equals(t.getWorkspaceId()))
                 .orElseThrow(() -> new AppException(ErrorCode.TAG_NOT_FOUND));
         if (!userId.equals(tag.getUserId())) {
             // Cùng mã với "không tồn tại" thì tốt hơn cho việc chống dò, nhưng hệ cũ trả hai thông

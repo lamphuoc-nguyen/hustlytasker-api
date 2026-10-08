@@ -8,7 +8,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.auth.audit.AuthAuditPort;
+import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.auth.dto.response.AdminUserResponse;
 import xyz.hustlytasker.auth.repository.SessionRepository;
 import xyz.hustlytasker.auth.service.AuthService;
@@ -35,15 +35,18 @@ public class UserAdminServiceImpl implements UserAdminService {
 
     private static final int MAX_QUERY_LENGTH = 100;
     private static final int MAX_PAGE_SIZE = 100;
-    /** D-AF-17: mở khoá không phải đường nâng quyền — ADMIN/AGENCY_ADMIN không nhận qua body. */
-    private static final Set<UserRole> UNLOCK_ROLES = EnumSet.of(UserRole.USER, UserRole.CLIENT);
+    /**
+     * D-AF-17: mở khoá không phải đường nâng quyền — ADMIN/AGENCY_ADMIN không nhận qua body. OC B6 (Q-OC-6 = b): bỏ CLIENT — role đó
+     * nay bị {@code User.isLockedAt} khoá ở mọi cửa, "mở khoá về CLIENT" là trả về một tài khoản vẫn không đăng nhập được.
+     */
+    private static final Set<UserRole> UNLOCK_ROLES = EnumSet.of(UserRole.USER);
 
     private final SystemAdminGuard systemAdminGuard;
     private final UserService userService;
     private final SessionRepository sessionRepository;
     private final AuthService authService;
     private final RateLimitService rateLimitService;
-    private final AuthAuditPort authAuditPort;
+    private final AuditPort authAuditPort;
 
     @Override
     @Transactional(readOnly = true)
@@ -98,7 +101,8 @@ public class UserAdminServiceImpl implements UserAdminService {
             return AdminUserResponse.from(user);
         }
         UserRole restored = requestedRole != null ? requestedRole : user.getRoleBeforeLock();
-        if (restored == null) {
+        // OC B6: roleBeforeLock = CLIENT (khoá trước bản vá) không được tự khôi phục — cùng mã với "không có role cũ", admin chọn USER.
+        if (restored == null || restored == UserRole.CLIENT) {
             throw new AppException(ErrorCode.USER_UNLOCK_ROLE_REQUIRED);
         }
         int updated = userService.unlockIfLocked(targetUserId, restored, LocalDateTime.now());

@@ -23,6 +23,8 @@
 // `Task.workspaceId` của F05 R1.
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
+                // VX-E01: a brand's image goes through the shared image pipeline.
+                "media::service",
                 "client::entity",
                 "client::repository",
                 "client::service",
@@ -30,6 +32,8 @@
                 "portal::audit",
                 "task::entity",
                 "task::repository",
+                // VX-E03: the example project's tasks and folders are written by task's own SampleTaskService.
+                "task::service",
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",

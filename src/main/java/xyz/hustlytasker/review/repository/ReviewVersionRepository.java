@@ -213,24 +213,48 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
      * <p>Loại trừ theo tập trạng thái thay vì chỉ một trạng thái nguồn: đường vào FAILED có tới 4
      * (magic-bytes sai, Mux errored, user abort, 2 janitor) và chúng không chia sẻ trạng thái nguồn.
      * Chặn READY là bắt buộc — một video đã xem được không được phép bị một webhook đến muộn đánh hỏng.
+     *
+     * <p><b>OC C1 (N51):</b> ghi {@code updatedAt = now} — câu UPDATE JPQL bỏ qua auditing, mà janitor dọn version FAILED
+     * đếm {@code failed-retention-days} từ chính cột này. Thiếu nó, version tạo 10 ngày trước vừa hỏng hôm nay bị dọn ngay.
      */
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("""
             UPDATE ReviewVersion v
                SET v.pipelineStatus = :target,
-                   v.errorMessage = :errorMessage
+                   v.errorMessage = :errorMessage,
+                   v.updatedAt = :now
              WHERE v.id = :id
                AND v.pipelineStatus NOT IN :terminalStatuses
             """)
     int casFailed(@Param("id") String id,
                   @Param("target") ReviewPipelineStatus target,
                   @Param("terminalStatuses") Collection<ReviewPipelineStatus> terminalStatuses,
-                  @Param("errorMessage") String errorMessage);
+                  @Param("errorMessage") String errorMessage,
+                  @Param("now") LocalDateTime now);
 
-    default int casFailed(String id, String errorMessage) {
+    default int casFailed(String id, String errorMessage, LocalDateTime now) {
         return casFailed(id, ReviewPipelineStatus.FAILED,
-                List.of(ReviewPipelineStatus.READY, ReviewPipelineStatus.FAILED), errorMessage);
+                List.of(ReviewPipelineStatus.READY, ReviewPipelineStatus.FAILED), errorMessage, now);
+    }
+
+    /**
+     * OC C1 (N51 · Q-OC-9) — version FAILED còn sống, hỏng trước {@code cutoff}, cũ nhất trước. Janitor xoá mềm từng cái
+     * trong transaction riêng; {@code limit} chặn một lượt nạp cả bảng.
+     */
+    @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
+    @Query("""
+            SELECT v FROM ReviewVersion v
+             WHERE v.pipelineStatus = :status
+               AND v.deletedAt IS NULL AND v.updatedAt < :cutoff
+             ORDER BY v.updatedAt
+            """)
+    List<ReviewVersion> findByStatusUpdatedBefore(@Param("status") ReviewPipelineStatus status,
+                                                  @Param("cutoff") LocalDateTime cutoff, Limit limit);
+
+    @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor C1 dọn FAILED quá hạn, không có workspace nào để scope theo")
+    default List<ReviewVersion> findExpiredFailed(LocalDateTime cutoff, Limit limit) {
+        return findByStatusUpdatedBefore(ReviewPipelineStatus.FAILED, cutoff, limit);
     }
 
     // ---- CAS reviewState (F08 C3) ------------------------------------------------------------
@@ -294,6 +318,25 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
                                               @Param("taskId") String taskId,
                                               Limit limit);
 
+    /**
+     * VX-OUTPUTS-001 — the same rule as {@link #findLatestLiveForTask}, narrowed to ONE of the task's outputs: a task
+     * can carry several separate deliverables (a main video and its opening clips), and opening one of them must not
+     * land on whichever was uploaded last across all of them. The taskId stays in the query so an assetId from another
+     * task can't be read through a task the caller does have.
+     */
+    @Query("""
+            SELECT v FROM ReviewVersion v
+            WHERE v.workspaceId = :workspaceId AND v.deletedAt IS NULL AND v.assetId = :assetId
+              AND EXISTS (SELECT 1 FROM ReviewAsset a
+                          WHERE a.id = :assetId AND a.workspaceId = :workspaceId
+                            AND a.taskId = :taskId AND a.deletedAt IS NULL)
+            ORDER BY v.createdAt DESC, v.id DESC
+            """)
+    List<ReviewVersion> findLatestLiveForTaskAsset(@Param("workspaceId") String workspaceId,
+                                                   @Param("taskId") String taskId,
+                                                   @Param("assetId") String assetId,
+                                                   Limit limit);
+
     /** Janitor F2 (edge7): version kẹt ở UPLOADED quá lâu vì không ai gọi được driveCompletion. */
     @CrossWorkspaceQuery("Cron quét toàn hệ thống — janitor không có workspace nào để scope theo")
     List<ReviewVersion> findByPipelineStatusAndUpdatedAtBefore(ReviewPipelineStatus status, LocalDateTime before);
@@ -345,6 +388,50 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
             "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id)")
     long countPurgeCandidatesHeldByHeadGuard(@Param("cutoff") LocalDateTime cutoff);
+
+    // ── BG4 (D-BG-5) · purge theo bucket cửa sổ gói ────────────────────────────────────────────────────────────────
+    //
+    // Cửa sổ phải nằm TRONG câu truy vấn (BG-4): lọc sau trong Java thì 200 hàng cũ nhất có thể toàn hàng Scale còn hạn
+    // và hàng Studio quá hạn phía sau không bao giờ tới lượt. Chủ của cửa sổ là Profile (gói gắn vào profile), đi qua
+    // Workspace.profileId — JPQL theo tên entity, `review` không import lớp nào của `billing`.
+
+    /** Ứng viên purge của các workspace thuộc {@code profileIds} (một bucket cửa sổ), cùng ba điều kiện của {@link #findPurgeCandidates}. */
+    @CrossWorkspaceQuery("Cron purge quét theo bucket gói — nhiều workspace của nhiều profile trong một câu, không có workspace nào để scope theo")
+    @Query("SELECT v FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND NOT EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds) " +
+            "ORDER BY v.deletedAt ASC")
+    List<ReviewVersion> findPurgeCandidatesForProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                       @Param("profileIds") Collection<String> profileIds, Pageable pageable);
+
+    /** Ứng viên purge của các workspace KHÔNG thuộc profile nào trong {@code profileIds} (bucket mặc định: không gói, hoặc profileId null). */
+    @CrossWorkspaceQuery("Cron purge bucket mặc định — phần bù của tập profile có gói, quét toàn hệ thống có chủ ý")
+    @Query("SELECT v FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND NOT EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND NOT EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds) " +
+            "ORDER BY v.deletedAt ASC")
+    List<ReviewVersion> findPurgeCandidatesOutsideProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                           @Param("profileIds") Collection<String> profileIds, Pageable pageable);
+
+    /** Vế head-guard của {@link #findPurgeCandidatesForProfiles} — cho dry-run nói "đã bỏ qua N bản vì là head" đúng từng bucket. */
+    @CrossWorkspaceQuery("Cron purge quét theo bucket gói — đếm toàn hệ thống trong bucket")
+    @Query("SELECT count(v) FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds)")
+    long countPurgeCandidatesHeldByHeadGuardForProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                        @Param("profileIds") Collection<String> profileIds);
+
+    /** Như trên cho bucket mặc định. */
+    @CrossWorkspaceQuery("Cron purge bucket mặc định — đếm toàn hệ thống ngoài tập profile có gói")
+    @Query("SELECT count(v) FROM ReviewVersion v " +
+            "WHERE v.deletedAt IS NOT NULL AND v.deletedAt < :cutoff " +
+            "AND EXISTS (SELECT 1 FROM ReviewAsset a WHERE a.currentVersionId = v.id) " +
+            "AND NOT EXISTS (SELECT 1 FROM Workspace w WHERE w.id = v.workspaceId AND w.profileId IN :profileIds)")
+    long countPurgeCandidatesHeldByHeadGuardOutsideProfiles(@Param("cutoff") LocalDateTime cutoff,
+                                                            @Param("profileIds") Collection<String> profileIds);
 
     // ── RV Giai đoạn H1 · purge đếm tham chiếu (RV-10) + kiểm lại dưới khoá (RV-26) ─────────────────────
 
@@ -540,9 +627,53 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
             """)
     List<Object[]> liveStatsByAsset(@Param("workspaceId") String workspaceId, @Param("assetIds") Collection<String> assetIds);
 
-    /** F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row. */
-    @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL")
-    long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
+    /**
+     * F17 E (StorageUsagePort): byte file CÒN SỐNG trong các workspace — thùng rác không tính (legacy D5). Scalar, không phải multi-row.
+     * <p>OC C1 (N51): version FAILED không tính — không có file dùng được, và trước đây nó chiếm hạn mức vĩnh viễn. UPLOADING vẫn
+     * tính (= "đặt chỗ" của F17 E: initiate đã được duyệt theo số khai).
+     */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v
+             WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL
+               AND v.pipelineStatus <> :excluded
+            """)
+    long sumLiveBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds,
+                                    @Param("excluded") ReviewPipelineStatus excluded);
+
+    /** Tham số thay literal enum — literal sinh cast sai kiểu PG (xem javadoc đầu interface). */
+    default long sumLiveBytesByWorkspaceIds(Collection<String> workspaceIds) {
+        return sumLiveBytesByWorkspaceIds(workspaceIds, ReviewPipelineStatus.FAILED);
+    }
+
+    // ── Velox Storage (VX-D24): the same live bytes, split by what the version is. Scalars.
+
+    /** Current versions of live assets attached to a task — "Deliverables". */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v, ReviewAsset a
+             WHERE v.assetId = a.id AND a.currentVersionId = v.id AND a.taskId IS NOT NULL
+               AND v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL AND a.deletedAt IS NULL
+            """)
+    long sumCurrentDeliverableBytes(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /** Current versions of live assets on no task — "Raw sources" (footage, brand assets uploaded to Storage). */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v, ReviewAsset a
+             WHERE v.assetId = a.id AND a.currentVersionId = v.id AND a.taskId IS NULL
+               AND v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL AND a.deletedAt IS NULL
+            """)
+    long sumCurrentRawBytes(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /** Live versions that are no longer an asset's current one — "Old versions", the first thing worth cleaning. */
+    @Query("""
+            SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v, ReviewAsset a
+             WHERE v.assetId = a.id AND (a.currentVersionId IS NULL OR a.currentVersionId <> v.id)
+               AND v.workspaceId IN :workspaceIds AND v.deletedAt IS NULL AND a.deletedAt IS NULL
+            """)
+    long sumOldVersionBytes(@Param("workspaceIds") Collection<String> workspaceIds);
+
+    /** Versions in the trash (soft-deleted, not yet purged) — not counted against the plan, but still stored. */
+    @Query("SELECT COALESCE(SUM(v.sizeBytes), 0) FROM ReviewVersion v WHERE v.workspaceId IN :workspaceIds AND v.deletedAt IS NOT NULL")
+    long sumTrashBytesByWorkspaceIds(@Param("workspaceIds") Collection<String> workspaceIds);
 
     /**
      * AF A1.3 (D-AF-2) — trỏ {@code r2Key} sang key cuối sau khi complete copy object khỏi key staging. Câu UPDATE riêng

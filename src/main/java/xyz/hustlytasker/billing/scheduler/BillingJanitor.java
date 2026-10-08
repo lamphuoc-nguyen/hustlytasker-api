@@ -15,6 +15,7 @@ import xyz.hustlytasker.billing.gateway.PaymentGateway;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.billing.repository.SubscriptionEventRepository;
 import xyz.hustlytasker.billing.service.BillingNotifier;
+import xyz.hustlytasker.common.scheduling.ScheduledJobLock;
 import xyz.hustlytasker.webhook.entity.WebhookEvent;
 import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 
@@ -48,6 +49,9 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class BillingJanitor {
 
+    /** OC E1 — tên khoá {@code ScheduledJobLock}: một lượt (a)(b)(c) trên toàn cụm (c gọi Paddle). */
+    public static final String LOCK_HOURLY = "billing.janitor-hourly";
+
     static final int TRIAL_ENDING_DAYS = 3;
     static final String TRIAL_ENDING_EVENT = "trial_ending_notified";
     private static final int BATCH = 200;
@@ -61,13 +65,16 @@ public class BillingJanitor {
     private final BillingWebhookReenqueueWorker reenqueueWorker;
     private final BillingNotifier notifier;
     private final Clock clock;
+    private final ScheduledJobLock jobLock;
 
     @Scheduled(cron = "0 35 * * * *", zone = "UTC")
     public void hourly() {
-        LocalDateTime now = LocalDateTime.now(clock.withZone(ZoneOffset.UTC));
-        reenqueueUnprocessedWebhooks(now);
-        expireByTime(now);
-        reconcileWithGateway();
+        jobLock.runExclusive(LOCK_HOURLY, () -> {
+            LocalDateTime now = LocalDateTime.now(clock.withZone(ZoneOffset.UTC));
+            reenqueueUnprocessedWebhooks(now);
+            expireByTime(now);
+            reconcileWithGateway();
+        });
     }
 
     // ---- (a) --------------------------------------------------------------------------------------------

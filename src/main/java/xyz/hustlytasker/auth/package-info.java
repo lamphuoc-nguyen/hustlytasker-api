@@ -5,7 +5,9 @@
                 "user::dto-response",
                 "common::exception",
                 "common::dto-response",
-                "common::util"
+                "common::util",
+                // OC D11 (2026-09-22): port audit chung thay `auth::audit` (P8 C) — `portal` implement một lần (common/audit).
+                "common::audit"
         }
 )
 package xyz.hustlytasker.auth;

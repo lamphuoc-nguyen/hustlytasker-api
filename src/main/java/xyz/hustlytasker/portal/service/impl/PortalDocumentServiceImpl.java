@@ -16,6 +16,7 @@ import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewMediaKind;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
+import xyz.hustlytasker.review.portal.ClientDownloadAccess;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.storage.R2Storage;
@@ -26,6 +27,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -51,20 +53,21 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
     private final ReviewVersionRepository reviewVersionRepository;
     private final ClientTaskRequestRepository clientTaskRequestRepository;
     private final TaskRepository taskRepository;
+    private final ClientDownloadAccess clientDownloadAccess;
     private final R2Storage r2Storage;
 
     @Override
     @Transactional(readOnly = true)
     public List<PortalDocumentResponse> listDocuments(ShareLinkScope scope) {
-        requireAllowDownload(scope);
-
         Map<String, ReviewAsset> assetsById = loadScopedAssetsById(scope);
         if (assetsById.isEmpty()) {
             return List.of();
         }
         List<ReviewVersion> readyVersions = readyVersionsFor(scope, assetsById.keySet());
+        Set<String> downloadable = downloadableVersionIds(readyVersions, assetsById);
 
         return readyVersions.stream()
+                .filter(v -> downloadable.contains(v.getId()))
                 .filter(v -> scope.showAllVersions()
                         || v.getId().equals(assetsById.get(v.getAssetId()).getCurrentVersionId()))
                 .map(v -> toResponse(v, assetsById.get(v.getAssetId())))
@@ -76,7 +79,6 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
     @Override
     @Transactional(readOnly = true)
     public List<PortalDocumentLink> presignDownloadLinks(ShareLinkScope scope, Set<String> versionIds) {
-        requireAllowDownload(scope);
         if (versionIds == null || versionIds.isEmpty()) {
             return List.of();
         }
@@ -90,9 +92,12 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
         }
         List<ReviewVersion> readyVersions = readyVersionsFor(scope, assetsById.keySet());
 
-        // Id ngoài phạm vi âm thầm vắng mặt — xem javadoc interface về lý do không ném lỗi cho một batch.
+        Set<String> downloadable = downloadableVersionIds(readyVersions, assetsById);
+
+        // Id ngoài phạm vi âm thầm vắng mặt — xem javadoc interface về lý do không ném lỗi cho một batch. VX-R02: một
+        // bản khách chưa được phép tải cũng vắng mặt y hệt, không phải lỗi riêng.
         return readyVersions.stream()
-                .filter(v -> versionIds.contains(v.getId()) && v.getR2Key() != null)
+                .filter(v -> versionIds.contains(v.getId()) && downloadable.contains(v.getId()) && v.getR2Key() != null)
                 .map(v -> PortalDocumentLink.builder()
                         .versionId(v.getId())
                         // attachment theo tên file: trình duyệt lưu file thay vì mở video ngay trong tab.
@@ -108,7 +113,6 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
     @Override
     @Transactional(readOnly = true)
     public List<DocumentZipEntry> resolveZipEntries(ShareLinkScope scope, Set<String> assetIds) {
-        requireAllowDownload(scope);
         if (assetIds == null || assetIds.isEmpty()) {
             throw new AppException(ErrorCode.PORTAL_LINK_UNAVAILABLE);
         }
@@ -119,10 +123,12 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
         Map<String, ReviewAsset> assetsById = loadScopedAssetsById(scope);
         List<ReviewVersion> readyVersions = readyVersionsFor(scope, assetsById.keySet());
 
+        Set<String> downloadable = downloadableVersionIds(readyVersions, assetsById);
+
         // Zip luôn lấy BẢN HIỆN HÀNH của mỗi asset yêu cầu, bất kể showAllVersions — xem javadoc interface.
         Set<String> usedNames = new HashSet<>();
         List<DocumentZipEntry> entries = readyVersions.stream()
-                .filter(v -> assetIds.contains(v.getAssetId()))
+                .filter(v -> assetIds.contains(v.getAssetId()) && downloadable.contains(v.getId()))
                 .filter(v -> v.getId().equals(assetsById.get(v.getAssetId()).getCurrentVersionId()))
                 .map(v -> new DocumentZipEntry(uniqueFileName(usedNames, v.getFileName()), v.getR2Key()))
                 .filter(e -> e.r2Key() != null)
@@ -161,10 +167,27 @@ public class PortalDocumentServiceImpl implements PortalDocumentService {
 
     // ================================================================================ Chung
 
-    private void requireAllowDownload(ShareLinkScope scope) {
-        if (!scope.allowDownload()) {
-            throw new AppException(ErrorCode.PORTAL_LINK_UNAVAILABLE);
+    /**
+     * VX-R02 — which of these versions the client may take, under the agency's download policy (ALWAYS / after they
+     * approved it / only tasks the team opened). {@code review} owns the rule; assets can span workspaces, so it is
+     * asked once per workspace.
+     *
+     * <p>This replaced the old {@code ClientShareLink.allowDownload} gate: that column has never had a writer, so the
+     * Files tab answered "not available" for every client of every agency.
+     */
+    private Set<String> downloadableVersionIds(List<ReviewVersion> versions, Map<String, ReviewAsset> assetsById) {
+        Map<String, Map<String, String>> byWorkspace = new HashMap<>();
+        for (ReviewVersion version : versions) {
+            ReviewAsset asset = assetsById.get(version.getAssetId());
+            if (asset != null) {
+                byWorkspace.computeIfAbsent(asset.getWorkspaceId(), k -> new HashMap<>())
+                        .put(version.getId(), asset.getTaskId());
+            }
         }
+        Set<String> allowed = new HashSet<>();
+        byWorkspace.forEach((workspaceId, candidates) ->
+                allowed.addAll(clientDownloadAccess.downloadableVersions(workspaceId, candidates)));
+        return allowed;
     }
 
     /**

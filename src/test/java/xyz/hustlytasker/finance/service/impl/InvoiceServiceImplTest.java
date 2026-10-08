@@ -64,6 +64,9 @@ class InvoiceServiceImplTest {
     private static final String WORKSPACE_ID = "ws-1";
     private static final String ADMIN_ID = "admin-1";
     private static final String PROFILE_ID = "profile-1";
+    /** OC F1 (BG6): brand của đúng profile hoá đơn — test email kiểm nơi gọi truyền đúng giá trị này. */
+    private static final xyz.hustlytasker.billing.service.AgencyBrand BRAND =
+            new xyz.hustlytasker.billing.service.AgencyBrand("Studio Một", null, null, true, true);
 
     @Mock private WorkspaceAccessService workspaceAccessService;
     @Mock private FinanceProfileResolver financeProfileResolver;
@@ -75,6 +78,7 @@ class InvoiceServiceImplTest {
     @Mock private BillingProfileRepository billingProfileRepository;
     @Mock private EmailService emailService;
     @Mock private EntityManager entityManager;
+    @Mock private xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
 
     private InvoiceServiceImpl service;
 
@@ -85,9 +89,12 @@ class InvoiceServiceImplTest {
                 clientBillingService, taskRepository, invoiceRepository, invoiceItemRepository,
                 billingProfileRepository, emailService, new ObjectMapper(), clock, entityManager,
                 // F17 E: gate gói/quota — mock no-op
-                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class));
+                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class),
+                // OC F1 (BG6): thương hiệu thư gửi khách — mock trả null được thay bằng giá trị thật ở test email
+                agencyBrandService);
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
+        when(agencyBrandService.forProfile(PROFILE_ID)).thenReturn(BRAND);
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> {
             Invoice i = inv.getArgument(0);
             if (i.getId() == null) i.setId("inv-1");
@@ -408,7 +415,7 @@ class InvoiceServiceImplTest {
                 baseCreateRequest().clientEmail("client@example.com").build());
 
         verify(emailService).sendInvoiceCreatedEmail(eq("client@example.com"), anyString(),
-                eq(BigDecimal.valueOf(20)), eq("USD"));
+                eq(BigDecimal.valueOf(20)), eq("USD"), eq(BRAND.toMailBrand()));
     }
 
     // ---- getClientInvoices ---------------------------------------------------------------------------

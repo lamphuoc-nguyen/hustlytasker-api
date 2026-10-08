@@ -21,6 +21,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
+import xyz.hustlytasker.portal.sharelink.ClientShareLinkAdminService;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
 import xyz.hustlytasker.task.entity.Task;
@@ -70,6 +71,7 @@ class PortalCommentIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private ClientShareLinkAdminService linkAdmin;
 
     private ch.qos.logback.classic.Logger auditLogger;
     private ListAppender<ILoggingEvent> auditAppender;
@@ -196,6 +198,50 @@ class PortalCommentIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1171));
     }
 
+    /**
+     * OC A4 (OPEN_ITEMS N47-4): đường nhân viên ({@code TaskCommentActionsServiceImpl.create}) kiểm {@code parentId}, đường
+     * khách thì không — id rác va FK (500), còn comment INTERNAL hay comment của task khác thì được nhận làm cha.
+     */
+    @Test
+    void aReplyOnlyHangsOffAVisibleLiveCommentOfTheSameTask() throws Exception {
+        Fixture f = newFixture();
+        Fixture other = newFixture();
+        String internal = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'STAFF', 'INTERNAL', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "internal only");
+        String foreignTask = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'CLIENT', 'CLIENT', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), other.task().getId(), "task khác");
+        String deleted = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'CLIENT', 'CLIENT', ?, true, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "đã xoá");
+        String visible = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'STAFF', 'CLIENT', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), f.task().getId(), "gửi khách");
+
+        for (String badParent : java.util.List.of(UUID.randomUUID().toString(), internal, foreignTask, deleted)) {
+            mockMvc.perform(post(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                            .header("X-Forwarded-For", isolatedIp())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"body\":\"trả lời\",\"parentId\":\"" + badParent + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(1189));
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"TaskComment\" WHERE \"taskId\" = ? AND \"authorType\" = 'CLIENT' AND body = 'trả lời'",
+                Integer.class, f.task().getId()));
+
+        mockMvc.perform(post(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"trả lời\",\"parentId\":\"" + visible + "\"}"))
+                .andExpect(status().isOk());
+    }
+
     @Test
     void togglingAReactionAddsThenRemovesIt() throws Exception {
         Fixture f = newFixture();
@@ -248,5 +294,37 @@ class PortalCommentIntegrationTest {
                         .content("{\"emoji\":\"👍\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(1171));
+    }
+
+    /**
+     * VX-D28: a Viewer link (a guest's here) reads the thread but can't post or react, and its snapshot says so;
+     * switching it to Commenter lets the same link post.
+     */
+    @Test
+    void aViewerLinkReadsCommentsButCannotPostUntilMadeCommenter() throws Exception {
+        Fixture f = newFixture();
+        ClientShareLinkAdminService.CreatedShareLink viewer = linkAdmin.createClientShareLink(f.client(),
+                f.profile().getId(), null,
+                new ClientShareLinkAdminService.LinkAccess(false, false, LocalDateTime.now().plusDays(7), "guest@example.com"));
+        String comments = BASE + viewer.rawToken() + "/tasks/" + f.task().getId() + "/comments";
+
+        mockMvc.perform(get(BASE + viewer.rawToken()).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.access.canComment").value(false))
+                .andExpect(jsonPath("$.data.access.canApprove").value(false));
+        mockMvc.perform(get(comments).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(comments).header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"body\":\"Looks good\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1387));
+
+        ClientShareLinkAdminService.ShareLinkView updated = linkAdmin.updateClientShareLinkAccess(viewer.view().id(),
+                f.profile().getId(), new ClientShareLinkAdminService.LinkAccess(true, false, null, null), true, null);
+        org.junit.jupiter.api.Assertions.assertEquals("guest@example.com", updated.guestEmail(),
+                "changing the role never changes whose link it is");
+        mockMvc.perform(post(comments).header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"body\":\"Looks good\"}"))
+                .andExpect(status().isOk());
     }
 }

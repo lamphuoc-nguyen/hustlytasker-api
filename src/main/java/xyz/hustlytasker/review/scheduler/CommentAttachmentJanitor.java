@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import xyz.hustlytasker.common.scheduling.ScheduledJobLock;
 import xyz.hustlytasker.review.entity.CommentAttachment;
 import xyz.hustlytasker.review.repository.CommentAttachmentRepository;
 import xyz.hustlytasker.review.storage.R2Storage;
@@ -35,19 +36,25 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class CommentAttachmentJanitor {
 
+    /** OC E1 — tên khoá {@code ScheduledJobLock}: một lượt quét R2 trên toàn cụm. */
+    public static final String LOCK_ORPHANS = "review.comment-attachment-orphans";
+
     static final String PREFIX = "review-attach/";
     static final Duration ORPHAN_AGE = Duration.ofHours(24);
 
     private final R2Storage r2Storage;
     private final CommentAttachmentRepository attachmentRepository;
     private final Clock clock;
+    private final ScheduledJobLock jobLock;
 
     @Scheduled(cron = "0 0 4 * * *")
     public void sweepOrphans() {
-        int deleted = sweepOrphansNow();
-        if (deleted > 0) {
-            log.info("RV D6 janitor: đã xoá {} ảnh đính kèm mồ côi trên R2", deleted);
-        }
+        jobLock.runExclusive(LOCK_ORPHANS, () -> {
+            int deleted = sweepOrphansNow();
+            if (deleted > 0) {
+                log.info("RV D6 janitor: đã xoá {} ảnh đính kèm mồ côi trên R2", deleted);
+            }
+        });
     }
 
     /** Tách ra để test gọi thẳng mà không chờ cron. @return số object đã xoá. */

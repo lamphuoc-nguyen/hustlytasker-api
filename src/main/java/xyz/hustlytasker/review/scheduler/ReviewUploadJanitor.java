@@ -2,9 +2,11 @@ package xyz.hustlytasker.review.scheduler;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import xyz.hustlytasker.common.scheduling.ScheduledJobLock;
 import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
@@ -52,6 +54,13 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ReviewUploadJanitor {
 
+    /** OC E1 — tên khoá {@code ScheduledJobLock}, mỗi cron một khoá riêng (năm nhịp khác nhau, không chặn lẫn nhau). */
+    public static final String LOCK_EXPIRE_INFLIGHT = "review.upload.expire-inflight";
+    public static final String LOCK_STUCK_UPLOADED = "review.upload.stuck-uploaded";
+    public static final String LOCK_STUCK_PROCESSING = "review.upload.stuck-processing";
+    public static final String LOCK_REENQUEUE_WEBHOOKS = "review.upload.reenqueue-webhooks";
+    public static final String LOCK_TRASH_EXPIRED_FAILED = "review.upload.trash-expired-failed";
+
     private final ReviewProperties properties;
     private final UploadSessionRepository uploadSessionRepository;
     private final ReviewVersionRepository versionRepository;
@@ -66,10 +75,15 @@ public class ReviewUploadJanitor {
      */
     private final ReviewWebhookReenqueueWorker reenqueueWorker;
     private final Clock clock;
+    private final ScheduledJobLock jobLock;
 
     /** F1 / edge8: phiên quá hạn mà chưa complete cũng chưa abort. */
     @Scheduled(cron = "0 15 * * * *")
     public void expireInflightUploads() {
+        jobLock.runExclusive(LOCK_EXPIRE_INFLIGHT, this::expireInflightUploadsLocked);
+    }
+
+    private void expireInflightUploadsLocked() {
         List<UploadSession> expired = uploadSessionRepository.findExpiredInflight(LocalDateTime.now(clock));
         if (expired.isEmpty()) {
             return;
@@ -93,6 +107,10 @@ public class ReviewUploadJanitor {
      */
     @Scheduled(cron = "0 45 * * * *")
     public void reconcileStuckUploadedVersions() {
+        jobLock.runExclusive(LOCK_STUCK_UPLOADED, this::reconcileStuckUploadedVersionsLocked);
+    }
+
+    private void reconcileStuckUploadedVersionsLocked() {
         LocalDateTime threshold = LocalDateTime.now(clock)
                 .minusMinutes(properties.getUpload().getStuckUploadedMinutes());
         List<ReviewVersion> stuck = versionRepository
@@ -122,6 +140,10 @@ public class ReviewUploadJanitor {
      */
     @Scheduled(cron = "0 5/10 * * * *")
     public void reconcileStuckProcessingVersions() {
+        jobLock.runExclusive(LOCK_STUCK_PROCESSING, this::reconcileStuckProcessingVersionsLocked);
+    }
+
+    private void reconcileStuckProcessingVersionsLocked() {
         LocalDateTime threshold = LocalDateTime.now(clock)
                 .minusMinutes(properties.getUpload().getStuckProcessingMinutes());
         List<ReviewVersion> stuck = versionRepository
@@ -178,6 +200,10 @@ public class ReviewUploadJanitor {
      */
     @Scheduled(cron = "0 25 * * * *", zone = "UTC")
     public void reenqueueUnprocessedWebhooks() {
+        jobLock.runExclusive(LOCK_REENQUEUE_WEBHOOKS, this::reenqueueUnprocessedWebhooksLocked);
+    }
+
+    private void reenqueueUnprocessedWebhooksLocked() {
         ReviewProperties.Webhook config = properties.getWebhook();
         LocalDateTime now = LocalDateTime.now(clock.withZone(ZoneOffset.UTC));
         LocalDateTime notAfter = now.minusHours(config.getReenqueueMinAgeHours());
@@ -208,6 +234,40 @@ public class ReviewUploadJanitor {
             log.warn("F16 janitor (d): webhook {} (nhận {}) quá {} ngày vẫn chưa xử lý — THƯ CHẾT, "
                             + "không phát lại nữa, dòng được giữ nguyên làm bằng chứng",
                     event.getId(), event.getReceivedAt(), config.getReenqueueMaxAgeDays());
+        }
+    }
+    /**
+     * <b>OC C1 (N51 · Q-OC-9 = 7 ngày)</b> — version FAILED quá {@code failed-retention-days} ⇒ thùng rác + xoá object R2.
+     *
+     * <p>Hạn mức đã được trả NGAY lúc FAILED ({@code sumLiveBytesByWorkspaceIds} loại FAILED); sweep này chỉ dọn rác R2 (nhánh
+     * magic-bytes sai và Mux errored để object lại) và để danh sách của khách không đầy bản hỏng. Giữ 7 ngày để khách kịp thấy
+     * bản hỏng mà up lại. Purge thùng rác F16 còn dry-run (H16) nên object phải xoá ở đây, không chờ purge.
+     *
+     * <p>Gắn vào janitor sẵn có, không phải cron đánh số mới. Ngày một lần, 03:35 UTC — phút 35 không đụng :05/:15/:25/:45 trên
+     * pool 1 thread (D13/H20). Cùng khuôn per-item: một version hỏng không kéo cả lượt.
+     */
+    @Scheduled(cron = "0 35 3 * * *", zone = "UTC")
+    public void trashExpiredFailedVersions() {
+        jobLock.runExclusive(LOCK_TRASH_EXPIRED_FAILED, this::trashExpiredFailedVersionsLocked);
+    }
+
+    private void trashExpiredFailedVersionsLocked() {
+        ReviewProperties.Upload config = properties.getUpload();
+        LocalDateTime cutoff = LocalDateTime.now(clock).minusDays(config.getFailedRetentionDays());
+        List<ReviewVersion> expired = versionRepository.findExpiredFailed(cutoff, Limit.of(config.getFailedSweepBatchSize()));
+        int trashed = 0;
+        for (ReviewVersion version : expired) {
+            try {
+                if (worker.trashExpiredFailed(version.getId(), version.getAssetId(), cutoff)) {
+                    trashed++;
+                }
+            } catch (RuntimeException e) {
+                log.error("OC C1 janitor: không dọn được version FAILED {}", version.getId(), e);
+            }
+        }
+        if (trashed > 0) {
+            log.info("OC C1 janitor: {} version FAILED quá {} ngày đã vào thùng rác, object R2 đã xoá",
+                    trashed, config.getFailedRetentionDays());
         }
     }
 }

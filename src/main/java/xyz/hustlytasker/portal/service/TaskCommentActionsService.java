@@ -20,6 +20,15 @@ public interface TaskCommentActionsService {
 
     StaffCommentResponse create(String userId, String taskId, CreateTaskCommentRequest request);
 
+    /**
+     * BG7 E (D-BG7-11 (5)) — bình luận NỘI BỘ, cho tool {@code add_comment} của MCP: phạm vi cố định {@code INTERNAL} ngay trong
+     * service, để chữ khách viết không lái được AI nhắn ra cổng khách. Mọi luật khác của {@link #create} giữ nguyên.
+     */
+    default StaffCommentResponse createInternal(String userId, String taskId, String body, String parentId) {
+        return create(userId, taskId, CreateTaskCommentRequest.builder()
+                .body(body).visibility(xyz.hustlytasker.portal.entity.CommentVisibility.INTERNAL).parentId(parentId).build());
+    }
+
     StaffCommentResponse edit(String userId, String commentId, EditTaskCommentRequest request);
 
     void delete(String userId, String commentId);

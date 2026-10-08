@@ -26,8 +26,8 @@ import java.util.List;
 @Builder
 public class CompleteUploadRequest {
 
-    @Valid
-    private List<Part> parts;
+    // OC C6 (N39(5)): @Valid trên phần tử, không trên List — HV000271 (container-level @Valid đã deprecated).
+    private List<@Valid Part> parts;
 
     @Getter
     @Setter

@@ -47,7 +47,8 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ClientShareLink {
+// OC D10 (OPEN_ITEMS N16): phạm vi (profileId, clientId) ⇒ khai ProfileScopedEntity cho trục thứ hai của WorkspaceScopedRepositoryTest.
+public class ClientShareLink implements xyz.hustlytasker.common.entity.ProfileScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -96,6 +97,13 @@ public class ClientShareLink {
     @Builder.Default
     @Column(name = "\"canApprove\"", nullable = false)
     private boolean canApprove = true;
+
+    /**
+     * VX-D28 (V39) — the invited guest this link was sent to; null = the project's general link. Display and
+     * bookkeeping only: the link grants exactly what any holder of it gets, email or not.
+     */
+    @Column(name = "\"guestEmail\"", columnDefinition = "text")
+    private String guestEmail;
 
     /** Mật khẩu của LINK — xem javadoc class về việc không gộp với {@code notifyEmail*}. */
     @Column(name = "\"passphraseHash\"", columnDefinition = "text")

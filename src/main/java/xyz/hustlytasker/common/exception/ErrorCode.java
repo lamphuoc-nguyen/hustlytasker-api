@@ -710,6 +710,97 @@ public enum ErrorCode {
     IMPERSONATE_TARGET_ADMIN(1358, "Không thể đóng vai một quản trị viên hệ thống khác",
             HttpStatus.FORBIDDEN),
 
+    // setClientGroup: only root clients sit under a sidebar group — a sub-client shows under its parent.
+    CRM_CLIENT_GROUP_ROOT_ONLY(1359, "Chỉ brand gốc mới được xếp vào folder", HttpStatus.BAD_REQUEST),
+
+    // VX-NAV-FOLDER-CREATE (V57) — brand folders.
+    BRAND_FOLDER_NOT_FOUND(1412, "Không tìm thấy folder brand", HttpStatus.NOT_FOUND),
+    BRAND_FOLDER_NAME_TAKEN(1413, "Đã có folder trùng tên", HttpStatus.CONFLICT),
+    BRAND_FOLDER_NAME_REQUIRED(1415, "Tên folder không được để trống", HttpStatus.BAD_REQUEST),
+
+    BRAND_FOLDER_LIMIT(1414, "Mỗi agency tối đa 50 folder brand", HttpStatus.BAD_REQUEST),
+    // Velox project links (V30). NOT_FOUND also covers another profile's link id (probe-safe).
+    CRM_CLIENT_TIMELINE_INVALID(1411,
+            "Ngày kết thúc phải sau ngày bắt đầu, và phải đặt cả hai hoặc bỏ trống cả hai", HttpStatus.BAD_REQUEST),
+
+    CRM_CLIENT_LINK_NOT_FOUND(1360, "Không tìm thấy link", HttpStatus.NOT_FOUND),
+    CRM_CLIENT_LINK_INVALID_URL(1361, "Link phải là địa chỉ http(s) hợp lệ", HttpStatus.BAD_REQUEST),
+    CRM_CLIENT_LINK_LIMIT(1362, "Project đã đủ 50 link", HttpStatus.BAD_REQUEST),
+    // Velox project folders (V32). NOT_FOUND also covers another workspace's folder id (probe-safe).
+    PROJECT_FOLDER_NOT_FOUND(1363, "Không tìm thấy thư mục", HttpStatus.NOT_FOUND),
+    PROJECT_FOLDER_NAME_TAKEN(1364, "Project đã có thư mục trùng tên", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_LIMIT(1365, "Project đã đủ 100 thư mục", HttpStatus.BAD_REQUEST),
+    // A task only files into a folder of its own project.
+    PROJECT_FOLDER_CLIENT_MISMATCH(1366, "Task không thuộc project của thư mục này", HttpStatus.BAD_REQUEST),
+    // Review comment drawing (annotation jsonb) over 64 KB serialized.
+    REVIEW_COMMENT_ANNOTATION_TOO_LARGE(1367, "Hình vẽ quá lớn — hãy vẽ ít nét hơn", HttpStatus.BAD_REQUEST),
+    // Velox HQ (V34). NOT_FOUND also covers another agency's board/folder id (probe-safe).
+    HQ_BOARD_NOT_FOUND(1368, "Không tìm thấy board", HttpStatus.NOT_FOUND),
+    HQ_FOLDER_NOT_FOUND(1369, "Không tìm thấy thư mục", HttpStatus.NOT_FOUND),
+    HQ_FOLDER_NAME_TAKEN(1370, "HQ đã có thư mục trùng tên", HttpStatus.CONFLICT),
+    HQ_LIMIT(1371, "HQ đã đủ số board / thư mục tối đa", HttpStatus.BAD_REQUEST),
+    HQ_NOT_EDITOR(1372, "Chỉ người tạo hoặc quản trị agency mới sửa được", HttpStatus.FORBIDDEN),
+    HQ_NAME_REQUIRED(1373, "Tên board không được để trống", HttpStatus.BAD_REQUEST),
+    HQ_STAGE_NOT_FOUND(1374, "Không tìm thấy cột", HttpStatus.NOT_FOUND),
+    HQ_ITEM_NOT_FOUND(1375, "Không tìm thấy item", HttpStatus.NOT_FOUND),
+    HQ_LAST_STAGE(1376, "Board phải còn ít nhất một cột", HttpStatus.BAD_REQUEST),
+    HQ_ASSIGNEE_NOT_ON_TEAM(1377, "Người này không thuộc team của agency", HttpStatus.BAD_REQUEST),
+    // HQ item page (V36). The document autosaves with compare-and-set: a stale base version is refused, never merged.
+    HQ_DOCUMENT_CONFLICT(1378, "Tài liệu vừa được người khác lưu — tải lại để xem bản mới", HttpStatus.CONFLICT),
+    HQ_NOTHING_TO_ANNOUNCE(1379, "Không có thay đổi nào chưa thông báo", HttpStatus.BAD_REQUEST),
+    HQ_COMMENT_NOT_FOUND(1380, "Không tìm thấy bình luận", HttpStatus.NOT_FOUND),
+    HQ_FILE_NOT_FOUND(1381, "Không tìm thấy file", HttpStatus.NOT_FOUND),
+    HQ_FILE_TOO_LARGE(1382, "File vượt quá 200 MB", HttpStatus.BAD_REQUEST),
+    HQ_FILE_NOT_UPLOADED(1383, "File chưa được tải lên xong", HttpStatus.BAD_REQUEST),
+    // VX-D26 — a DOCUMENT task's text autosaves with compare-and-set, like the HQ document.
+    TASK_DOCUMENT_CONFLICT(1384, "Tài liệu vừa được người khác lưu — tải lại để xem bản mới", HttpStatus.CONFLICT),
+    TASK_NOT_DOCUMENT(1385, "Task này không phải loại tài liệu", HttpStatus.BAD_REQUEST),
+    // VX-D28 — a Viewer portal link can read comments but not post or react.
+    // VX-D29 — project discussion (team only).
+    DISCUSSION_PROJECT_NOT_FOUND(1388, "Không tìm thấy dự án", HttpStatus.NOT_FOUND),
+    DISCUSSION_MESSAGE_NOT_FOUND(1389, "Không tìm thấy tin nhắn", HttpStatus.NOT_FOUND),
+    DISCUSSION_BAD_REFERENCE(1390, "Task được nhắc tới không thuộc dự án này", HttpStatus.BAD_REQUEST),
+    DISCUSSION_NOT_AUTHOR(1391, "Chỉ người gửi mới xoá được tin nhắn", HttpStatus.FORBIDDEN),
+    DISCUSSION_BODY_REQUIRED(1392, "Tin nhắn không được để trống", HttpStatus.BAD_REQUEST),
+    // VX-E01 — an internal brand is the team's own: no portal, no client conversation.
+    CRM_INTERNAL_BRAND_NO_PORTAL(1394, "Brand nội bộ không có cổng khách hàng", HttpStatus.CONFLICT),
+    CRM_BRAND_HAS_PORTAL_LINKS(1395, "Brand còn link cổng khách đang hoạt động — thu hồi trước khi chuyển sang nội bộ", HttpStatus.CONFLICT),
+    // VX-E04 — document review: versions and anchored comments / suggestions.
+    DOCUMENT_COMMENT_NOT_FOUND(1396, "Không tìm thấy góp ý", HttpStatus.NOT_FOUND),
+    TASK_DOCUMENT_EMPTY(1397, "Tài liệu đang trống — viết nội dung trước khi tạo phiên bản", HttpStatus.BAD_REQUEST),
+    DOCUMENT_COMMENT_INVALID(1398, "Góp ý không hợp lệ", HttpStatus.BAD_REQUEST),
+    DOCUMENT_COMMENT_NOT_AUTHOR(1399, "Chỉ người viết mới xoá được góp ý này", HttpStatus.FORBIDDEN),
+    // VX-E07 — a page anchor only on a PDF version, from 1, never with a timecode, never on a reply.
+    REVIEW_COMMENT_PAGE_INVALID(1401, "Trang của bình luận không hợp lệ", HttpStatus.BAD_REQUEST),
+    REVIEW_CLIENT_LINK_NOT_ALLOWED(1402, "Quyền nhóm không cho bạn đưa việc này tới khách — nhờ quản trị workspace gửi",
+            HttpStatus.FORBIDDEN),
+    GUEST_DOWNLOAD_NOT_GRANTED(1403, "Đội ngũ chưa mở tải về cho việc này", HttpStatus.FORBIDDEN),
+    // VX-TASK-COLUMN-MENU-001 — cột tự đặt của danh sách task một project (V55).
+    TASK_COLUMN_NOT_FOUND(1406, "Không tìm thấy cột", HttpStatus.NOT_FOUND),
+    TASK_COLUMN_NAME_TAKEN(1407, "Project này đã có cột trùng tên", HttpStatus.CONFLICT),
+    TASK_COLUMN_LIMIT(1408, "Một project tối đa 12 cột tự đặt", HttpStatus.BAD_REQUEST),
+    TASK_COLUMN_VALUE_INVALID(1409, "Giá trị không đúng kiểu của cột", HttpStatus.BAD_REQUEST),
+    TASK_COLUMN_WRONG_PROJECT(1410, "Cột này không thuộc project của task", HttpStatus.BAD_REQUEST),
+    // VX-R14 — một board HQ giới hạn thành viên: nói thẳng "không có quyền" thay vì giả vờ board không tồn tại;
+    // cả hai bên đều là người trong cùng agency, và câu trả lời mơ hồ chỉ khiến người ta đi hỏi vòng.
+    HQ_BOARD_NO_ACCESS(1405, "Board này chỉ mở cho một số thành viên", HttpStatus.FORBIDDEN),
+    CLIENT_REQUIRES_LINK_PASSWORD(1404, "Brand này yêu cầu link khách phải có mật khẩu — đặt mật khẩu mới thay vì gỡ",
+            HttpStatus.BAD_REQUEST),
+    // BG7 B (OC F2, 2026-09-25) — token MCP. 1416 dùng chung cho "không tồn tại" và "không phải của bạn / không thuộc
+    // profile này" — cùng khuôn 404-generic của 1253/1254, không cho dò token của người khác bằng id.
+    MCP_TOKEN_NOT_FOUND(1416, "Không tìm thấy token MCP", HttpStatus.NOT_FOUND),
+    MCP_TOKEN_LIMIT_REACHED(1417, "Bạn đã có 5 token MCP còn hiệu lực trong profile này — thu hồi bớt trước khi tạo mới", HttpStatus.CONFLICT),
+    MCP_TOKEN_EXPIRY_INVALID(1418, "Hạn của token MCP chỉ được là 30, 90 hoặc 365 ngày", HttpStatus.BAD_REQUEST),
+    // BG7 E (D-BG7-10/11/14) — chỉ đi ra dưới dạng tool error của /api/mcp, không qua REST.
+    MCP_WRITE_SCOPE_REQUIRED(1419, "Token MCP này chỉ đọc — tạo token \"Đọc + ghi\" để dùng tool ghi", HttpStatus.FORBIDDEN),
+    MCP_BULK_LIMIT_EXCEEDED(1420, "Qua MCP mỗi lượt chỉ được tối đa 50 task", HttpStatus.BAD_REQUEST),
+    MCP_IDEMPOTENCY_IN_PROGRESS(1421, "Lượt tạo task với cùng idempotencyKey đang chạy — đợi vài giây rồi gọi lại",
+            HttpStatus.CONFLICT),
+    DOCUMENT_SUGGESTION_DECIDE_DENIED(1400, "Chỉ quản trị workspace hoặc người đang được giao mới chấp nhận / từ chối được đề xuất sửa", HttpStatus.FORBIDDEN),
+    DISCUSSION_CHANNEL_NOT_FOUND(1393, "Không tìm thấy cuộc trò chuyện", HttpStatus.NOT_FOUND),
+    PORTAL_COMMENT_NOT_ALLOWED(1387, "Link này chỉ có quyền xem — không bình luận được", HttpStatus.FORBIDDEN),
+    TASK_DOCUMENT_EDIT_DENIED(1386, "Chỉ quản trị workspace hoặc người đang được giao mới sửa được tài liệu", HttpStatus.FORBIDDEN),
+
     // Loi P1 - Availability - 1253/1254.
     //
     // ⚠️ HAI MA NAY CO Y KHONG PHAN BIET "khong ton tai" voi "cua nguoi khac" - khuon 404-generic
@@ -994,7 +1085,20 @@ public enum ErrorCode {
     // D-AF-34: trần 15 mẫu giá mỗi workspace của hệ cũ, giữ bằng advisory lock theo workspace.
     PRICE_TEMPLATE_LIMIT_REACHED(1353, "Mỗi workspace tối đa 15 mẫu giá", HttpStatus.BAD_REQUEST),
     // D-AF-33: per_minute/tiered_duration cần độ dài video > 0 — hệ cũ trả tier đầu/0 im lặng khi Dropbox không trả độ dài.
-    PRICING_QUOTE_DURATION_REQUIRED(1354, "Bảng giá này cần độ dài video (durationSeconds > 0) để tính", HttpStatus.BAD_REQUEST);
+    PRICING_QUOTE_DURATION_REQUIRED(1354, "Bảng giá này cần độ dài video (durationSeconds > 0) để tính", HttpStatus.BAD_REQUEST),
+
+    // ---- BG5 · xuất XLSX backup task theo tháng (2026-09-15, BG_PRICING_TABLE_CHECKLIST §2.3) ----------------------
+    // D-BG-10: thiếu ?month và tên workspace không có "M/YYYY" — hệ cũ trả 400 chữ thường, đây là mã riêng để FE nhắc nhập tháng.
+    EXPORT_MONTH_UNRESOLVED(1359, "Không xác định được tháng cần xuất — truyền ?month=YYYY-MM", HttpStatus.BAD_REQUEST),
+    // D-BG-13: file dựng trong bộ nhớ; trần mềm 20 000 hàng để không OOM VPS 2GB (Neon: 1311 task toàn hệ thống).
+    EXPORT_TOO_LARGE(1360, "Workspace có quá nhiều task để xuất một lần (tối đa 20 000)", HttpStatus.BAD_REQUEST),
+
+    // ---- OC · code còn mở (2026-09-17, OC_OPEN_CODE_CHECKLIST) ------------------------------------------------------
+    // OC A6 (OPEN_ITEMS N47-9): trước đây chỉ @NotBlank ⇒ chuỗi rác được lưu rồi nổ 500 ở isAvailable mỗi lần giao việc.
+    SCHEDULE_TIME_INVALID(1361, "Giờ (HH:mm) hoặc múi giờ của lịch không hợp lệ", HttpStatus.BAD_REQUEST),
+    // OC B3 (OPEN_ITEMS N47-7, Q-OC-3 = b): recordPayment kèm invoiceId không thuộc (workspace, client) — trước đây lưu nguyên
+    // id lạ vào sổ và báo thành công. Một mã cho "không tồn tại" lẫn "của workspace/khách khác" (không thành máy dò).
+    FINANCE_INVOICE_NOT_FOUND(1362, "Hoá đơn không tồn tại cho khách hàng này trong workspace", HttpStatus.NOT_FOUND);
 
     private final int code;
     private final String message;

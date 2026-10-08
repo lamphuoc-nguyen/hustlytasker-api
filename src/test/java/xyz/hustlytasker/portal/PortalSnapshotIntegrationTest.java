@@ -71,6 +71,10 @@ class PortalSnapshotIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private xyz.hustlytasker.review.repository.ReviewAssetRepository assetRepository;
+    @Autowired private xyz.hustlytasker.review.repository.ReviewVersionRepository versionRepository;
+    @Autowired private xyz.hustlytasker.review.util.ReviewFolderPathResolver folderPathResolver;
+    @Autowired private xyz.hustlytasker.user.repository.UserRepository userRepository;
 
     private static final String BASE = "/api/v1/portal/share/";
 
@@ -142,6 +146,51 @@ class PortalSnapshotIntegrationTest {
                 // msg#11: A5 + clientReview null ⇒ AWAITING_REVIEW, và đang chờ khách bấm.
                 .andExpect(jsonPath("$.data.tasks[0].status").value("AWAITING_REVIEW"))
                 .andExpect(jsonPath("$.data.tasks[0].needsYourAction").value(true));
+    }
+
+    /** A READY video output of {@code task}, current at {@code versionNumber}. */
+    private void newReadyOutput(Workspace ws, Task task, int versionNumber) {
+        var uploader = userRepository.save(xyz.hustlytasker.user.entity.User.builder()
+                .username("up_" + UUID.randomUUID()).email(UUID.randomUUID() + "@example.com")
+                .role(xyz.hustlytasker.user.entity.UserRole.USER).sessionVersion(0).build());
+        var root = folderPathResolver.ensureRootFolder(ws.getId(), uploader.getId());
+        var asset = assetRepository.saveAndFlush(xyz.hustlytasker.review.entity.ReviewAsset.builder()
+                .folderId(root.getId()).workspaceId(ws.getId()).taskId(task.getId()).name("a_" + UUID.randomUUID())
+                .mediaKind(xyz.hustlytasker.review.entity.ReviewMediaKind.VIDEO).createdById(uploader.getId()).build());
+        var version = versionRepository.saveAndFlush(xyz.hustlytasker.review.entity.ReviewVersion.builder()
+                .assetId(asset.getId()).versionNumber(versionNumber).workspaceId(ws.getId()).fileName("v.mp4")
+                .mediaKind(xyz.hustlytasker.review.entity.ReviewMediaKind.VIDEO).mimeType("video/mp4").sizeBytes(4_200_000L)
+                .pipelineStatus(xyz.hustlytasker.review.entity.ReviewPipelineStatus.READY)
+                .muxPlaybackId("pb-" + UUID.randomUUID()).durationMs(42_000)
+                .reviewState(xyz.hustlytasker.review.entity.ReviewState.AWAITING_REVIEW).uploaderId(uploader.getId()).build());
+        assetRepository.setCurrentVersion(asset.getId(), version.getId());
+    }
+
+    @Test
+    void aDeliverableSentToTheClientCarriesItsVersionSizeAndPosterButWorkInProgressShowsNoMedia() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        Integer client = newClient(profile.getId());
+        Task sent = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A5, null, false);
+        newReadyOutput(ws, sent, 2);
+        // An internal cut: the client sees the task as in progress, never its media.
+        Task internal = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A3, null, false);
+        newReadyOutput(ws, internal, 1);
+
+        mockMvc.perform(get(BASE + newLink(client, profile.getId())).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + sent.getId() + "')].deliverable.versionNumber").value(2))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + sent.getId() + "')].deliverable.sizeBytes").value(4_200_000))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + sent.getId() + "')].deliverable.thumbnailToken").isNotEmpty())
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + internal.getId() + "')].deliverable").value(
+                        org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
+                // Nothing set by the agency: the defaults, with its name for the top bar.
+                .andExpect(jsonPath("$.data.appearance.agencyName").value(profile.getName()))
+                .andExpect(jsonPath("$.data.appearance.theme").value("LIGHT"))
+                .andExpect(jsonPath("$.data.appearance.showProjectHeader").value(true))
+                .andExpect(jsonPath("$.data.appearance.showAgencyBranding").value(true));
     }
 
     @Test
@@ -377,5 +426,38 @@ class PortalSnapshotIntegrationTest {
         ClientShareLink after = shareLinkRepository.findByTokenHash(PortalTokenHasher.hash(token)).orElseThrow();
         org.junit.jupiter.api.Assertions.assertEquals(1, after.getAccessCount());
         org.junit.jupiter.api.Assertions.assertNotNull(after.getLastAccessedAt());
+    }
+
+    // ---- OC F1 (BG6): cờ ẩn dấu sản phẩm — luật requireFeature(WHITE_LABEL), trả boolean thay vì ném ----------
+
+    @Autowired private xyz.hustlytasker.billing.config.BillingProperties billingProperties;
+
+    private String newPortalToken() {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        return newLink(newClient(profile.getId()), profile.getId());
+    }
+
+    @Test
+    void beforeEnforcementTheSnapshotTellsTheFrontendToHideTheProductMark() throws Exception {
+        mockMvc.perform(get(BASE + newPortalToken()).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appearance.hideProductMark").value(true));
+    }
+
+    /** Sau mốc cưỡng chế, agency không có gói (LOCKED — cổng khách vẫn chạy, AF A3) hiện dấu sản phẩm. */
+    @Test
+    void onceEnforcedAnAgencyWithoutAPlanShowsTheProductMark() throws Exception {
+        String original = billingProperties.getEnforcementStart();
+        billingProperties.setEnforcementStart("2000-01-01T00:00:00");
+        try {
+            mockMvc.perform(get(BASE + newPortalToken()).header("X-Forwarded-For", isolatedIp()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.appearance.hideProductMark").value(false));
+        } finally {
+            billingProperties.setEnforcementStart(original);
+        }
     }
 }

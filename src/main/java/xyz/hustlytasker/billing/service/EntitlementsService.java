@@ -27,4 +27,13 @@ public interface EntitlementsService {
      * request (test gọi service thẳng, cron) thì tính mỗi lần. Cổng khách/link /r/ không đi qua các guard này nên không bị.
      */
     void assertStaffAccessAllowed(String profileId);
+
+    /**
+     * BG4 (D-BG-5) — cửa sổ giữ "nhật ký & thùng rác" theo gói cho MỌI profile đang có gói hiệu lực (ACTIVE/GRACE — cùng
+     * phép dẫn xuất {@link EntitlementsCalculator#derive}, kể cả H24 gói giữ lại), dạng {@code profileId → Plan.retentionDays}.
+     * Profile không có trong map = không có gói hiệu lực ⇒ người gọi áp cửa sổ mặc định toàn hệ thống. Dành cho sweep chạy
+     * đêm (purge thùng rác review, retention {@code AuditLog}); không phụ thuộc {@code enforcement-start} (cửa sổ là cam kết
+     * trên bảng giá, không phải khoá).
+     */
+    java.util.Map<String, Integer> retentionDaysByProfile();
 }

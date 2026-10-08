@@ -43,6 +43,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -262,7 +263,7 @@ class PortalWizardRatingNotifyIntegrationTest {
                 .andExpect(status().isOk());
 
         ArgumentCaptor<String> pinCaptor = ArgumentCaptor.forClass(String.class);
-        verify(emailService, times(1)).sendPortalNotifyPin(eq(email), pinCaptor.capture(), any());
+        verify(emailService, times(1)).sendPortalNotifyPin(eq(email), pinCaptor.capture(), any(), any());
         String pin = pinCaptor.getValue();
 
         mockMvc.perform(post(BASE + f.token() + "/notify/verify-pin")
@@ -307,6 +308,45 @@ class PortalWizardRatingNotifyIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1183));
     }
 
+    /**
+     * OC A3 (OPEN_ITEMS N47-3): bộ đếm chỉ tăng ở nhánh SAI mã ⇒ trước bản vá, mã ĐÚNG sau khi đã chạm trần vẫn
+     * {@code VERIFIED} — trần 5 lần chỉ chặn được việc báo "sai", không chặn được việc đoán trúng.
+     */
+    @Test
+    void theCorrectPinIsAlsoRefusedOnceTheAttemptCapIsReached() throws Exception {
+        Fixture f = newFixture();
+        String email = "client_" + UUID.randomUUID() + "@example.com";
+
+        mockMvc.perform(post(BASE + f.token() + "/notify/request-pin")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isOk());
+        ArgumentCaptor<String> pinCaptor = ArgumentCaptor.forClass(String.class);
+        verify(emailService, times(1)).sendPortalNotifyPin(eq(email), pinCaptor.capture(), any(), any());
+        String pin = pinCaptor.getValue();
+        String wrong = String.format("%06d", (Integer.parseInt(pin) + 1) % 1_000_000);
+
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(post(BASE + f.token() + "/notify/verify-pin")
+                            .header("X-Forwarded-For", isolatedIp())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"code\":\"" + wrong + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(1182));
+        }
+
+        mockMvc.perform(post(BASE + f.token() + "/notify/verify-pin")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"" + pin + "\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value(1183));
+
+        ClientShareLink link = shareLinkRepository.findByTokenHash(PortalTokenHasher.hash(f.token())).orElseThrow();
+        assertNull(link.getNotifyEmailVerifiedAt(), "đã khoá thì mã đúng cũng không được xác minh");
+    }
+
     @Test
     void unsubscribingIsIdempotentAndPreviewNeverActsAsASideEffect() throws Exception {
         Fixture f = newFixture();
@@ -317,7 +357,7 @@ class PortalWizardRatingNotifyIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + email + "\"}"));
         ArgumentCaptor<String> pinCaptor = ArgumentCaptor.forClass(String.class);
-        verify(emailService).sendPortalNotifyPin(eq(email), pinCaptor.capture(), any());
+        verify(emailService).sendPortalNotifyPin(eq(email), pinCaptor.capture(), any(), any());
         mockMvc.perform(post(BASE + f.token() + "/notify/verify-pin")
                         .header("X-Forwarded-For", isolatedIp())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -349,5 +389,23 @@ class PortalWizardRatingNotifyIntegrationTest {
                         .content("{\"token\":\"" + unsubToken + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("UNSUBSCRIBED"));
+    }
+
+    // ================================================================================ OC F1 (BG6)
+
+    /** OC F1 (BG6): mã xác minh của cổng khách mang thương hiệu agency sở hữu link, giấu dấu trước mốc thu phí. */
+    @Test
+    void theNotifyPinMailCarriesTheBrandOfTheAgencyThatOwnsThePortal() throws Exception {
+        Fixture f = newFixture();
+        String email = "client_" + UUID.randomUUID() + "@example.com";
+
+        mockMvc.perform(post(BASE + f.token() + "/notify/request-pin")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isOk());
+
+        verify(emailService).sendPortalNotifyPin(eq(email), anyString(), any(),
+                eq(new xyz.hustlytasker.auth.service.MailBrand(f.profile().getName(), true)));
     }
 }
