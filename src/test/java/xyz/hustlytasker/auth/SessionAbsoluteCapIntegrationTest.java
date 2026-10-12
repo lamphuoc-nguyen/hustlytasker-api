@@ -4,21 +4,11 @@ import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.entity.ClientType;
 import xyz.hustlytasker.auth.entity.Session;
 import xyz.hustlytasker.auth.repository.SessionRepository;
@@ -44,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 
 /**
  * QA R1 VQ-09 (ACC-13/ACC-19): every refresh issued a new {@code Session} that expired 7 days from "now", so a client refreshing
@@ -56,33 +47,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Time is driven through the application {@link Clock} (frozen per step), the same pattern as
  * {@code AuthCleanupSchedulerIntegrationTest}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 // print = NONE: a failing MockMvc call would otherwise dump request headers (session cookies, bearer tokens) into the log.
-@AutoConfigureMockMvc(print = org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint.NONE)
-@Testcontainers
-class SessionAbsoluteCapIntegrationTest {
+class SessionAbsoluteCapIntegrationTest extends AbstractClockIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
     private static final String PASSWORD = "OldPass@2026x";
     private static final AtomicInteger NEXT_IP = new AtomicInteger();
     private static final ZoneId ZONE = ZoneId.systemDefault();
 
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private Clock clock;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;

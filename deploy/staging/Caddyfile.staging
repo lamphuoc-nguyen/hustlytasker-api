@@ -1,0 +1,48 @@
+# Staging proxy — same routing as ../../Caddyfile, plus:
+#  - a password on the whole site: staging holds a copy of REAL customer data at a public address, and a real user who
+#    found it could sign in with their own password and work on data that is thrown away;
+#  - webhooks (Paddle sandbox, Mux test) and MCP (Bearer token) stay reachable without the password — they authenticate
+#    themselves (signature / token) and cannot answer a browser password prompt;
+#  - noindex, so the staging host never lands in a search engine.
+# DNS A record staging.hustlytasker.xyz -> new VPS IP must exist before the first start (Let's Encrypt).
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://*.mux.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src https://*.paddle.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+		-X-Powered-By
+	}
+}
+
+staging.hustlytasker.xyz {
+	tls admin@hustlytasker.xyz
+	encode zstd gzip
+
+	@needs_password {
+		not path /api/v1/webhooks/* /api/mcp /api/mcp/*
+	}
+	basic_auth @needs_password {
+		{$STAGING_AUTH_USER} {$STAGING_AUTH_HASH}
+	}
+
+	@backend {
+		path /api/* /oauth2/* /login/oauth2/*
+	}
+	handle @backend {
+		request_body {
+			max_size 50MB
+		}
+		reverse_proxy api:8080 {
+			transport http {
+				response_header_timeout 300s
+			}
+		}
+	}
+	handle {
+		reverse_proxy web:80
+	}
+
+	import security_headers
+}

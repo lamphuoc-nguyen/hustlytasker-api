@@ -7,20 +7,10 @@ import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.tenant.entity.Profile;
@@ -54,6 +44,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
+import xyz.hustlytasker.support.SharedContainers;
 
 /**
  * QA R1 VQ-08 (ACC-07): an access token copied before logout kept reading data after logout, because logout only revoked the
@@ -64,32 +56,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * everywhere" ends all of them, tokens minted before the change (no {@code sid}) live out their own 15 minutes and never longer,
  * and impersonation tokens follow the same rule.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 // print = NONE: a failing MockMvc call would otherwise dump request headers (session cookies, bearer tokens) into the log.
-@AutoConfigureMockMvc(print = org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint.NONE)
-@Testcontainers
-class SessionRevocationIntegrationTest {
+class SessionRevocationIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
     private static final String PASSWORD = "OldPass@2026x";
     /** Login is capped at 10 a minute per IP: every sign-in comes from its own documentation address (RFC 5737). */
     private static final AtomicInteger NEXT_IP = new AtomicInteger();
 
-    @MockitoBean private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -505,8 +481,8 @@ class SessionRevocationIntegrationTest {
         String family = jwtUtil.extractSessionId(device.access());
         assertNotNull(family);
         String rotatedRaw = "r3-rotated-" + UUID.randomUUID();
-        try (Connection refreshTx = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-             Connection probe = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+        try (Connection refreshTx = DriverManager.getConnection(SharedContainers.jdbcUrl(), SharedContainers.username(), SharedContainers.password());
+             Connection probe = DriverManager.getConnection(SharedContainers.jdbcUrl(), SharedContainers.username(), SharedContainers.password())) {
             refreshTx.setAutoCommit(false);
             String rowId;
             try (PreparedStatement ps = refreshTx.prepareStatement(
@@ -573,7 +549,7 @@ class SessionRevocationIntegrationTest {
 
         String rotated = endWhileARefreshRotates(user, device, () -> webLogout(device));
 
-        try (Connection probe = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+        try (Connection probe = DriverManager.getConnection(SharedContainers.jdbcUrl(), SharedContainers.username(), SharedContainers.password())) {
             assertEquals(0, count(probe, "SELECT count(*) FROM \"Session\" WHERE \"familyId\" = ? AND \"revokedAt\" IS NULL", family),
                     "logout ends the sign-in even when a refresh of it commits meanwhile");
         }
@@ -594,7 +570,7 @@ class SessionRevocationIntegrationTest {
 
         String rotated = endWhileARefreshRotates(user, phone, () -> logoutAllDevices(laptop));
 
-        try (Connection probe = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+        try (Connection probe = DriverManager.getConnection(SharedContainers.jdbcUrl(), SharedContainers.username(), SharedContainers.password())) {
             assertEquals(0, count(probe, "SELECT count(*) FROM \"Session\" WHERE \"userId\" = ? AND \"revokedAt\" IS NULL", user.getId()),
                     "sign out everywhere leaves no live session, even one rotated meanwhile");
         }

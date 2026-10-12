@@ -5,23 +5,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.service.EmailDeliveryException;
 import xyz.hustlytasker.auth.service.EmailService;
@@ -59,7 +48,6 @@ import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
-import xyz.hustlytasker.review.scheduler.ClientFeedbackReopenJob;
 import xyz.hustlytasker.review.service.ClientFeedbackReopenService;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
@@ -111,6 +99,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractEmailServiceSpyIntegrationTest;
 
 /**
  * Status automation v2 §11, client column (W5-D) on real Postgres, through the real endpoints and the client channel layer
@@ -132,35 +121,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   <li>§4/§12: no client email ever prints an internal (Vietnamese) status name.</li>
  * </ul>
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ClientMessagesIntegrationTest {
+class ClientMessagesIntegrationTest extends AbstractEmailServiceSpyIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
     private static final String WEBHOOK = "https://hooks.slack.com/services/T0001/B0002/abcdWXYZ";
     private static final String SHARE = "/api/v1/review/share/";
     private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 12, 31, 18, 0);
 
-    @MockitoBean private JavaMailSender javaMailSender;
-    /** The real (mock-mode) EmailService, watched: what each client email says, and a failing channel on demand. */
-    @MockitoSpyBean private EmailService emailService;
     /** T2's minute job is replaced so its cron cannot fire between steps; {@link #runReopen} sweeps in its place. */
-    @MockitoBean private ClientFeedbackReopenJob reopenJob;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;

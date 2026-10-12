@@ -3,32 +3,22 @@ package xyz.hustlytasker.auth;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.entity.ClientType;
 import xyz.hustlytasker.auth.entity.PasswordResetOTP;
 import xyz.hustlytasker.auth.entity.Session;
 import xyz.hustlytasker.auth.repository.PasswordResetOTPRepository;
 import xyz.hustlytasker.auth.repository.SessionRepository;
-import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
+import xyz.hustlytasker.support.AbstractEmailServiceIntegrationTest;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -67,31 +57,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@link #lock_shutsEveryDoorAtOnce} đi qua đủ ba cửa bằng request thật — cùng lý lẽ C10 của
  * {@code ChangePasswordIntegrationTest}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class UserAdminIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
+class UserAdminIntegrationTest extends AbstractEmailServiceIntegrationTest {
 
     private static final String BASE = "/api/v1/admin/users";
     private static final String PASSWORD = "OldPass@2026x";
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private EmailService emailService;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;

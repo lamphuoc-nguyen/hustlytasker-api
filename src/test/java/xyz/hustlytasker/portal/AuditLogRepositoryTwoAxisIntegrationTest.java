@@ -2,19 +2,12 @@ package xyz.hustlytasker.portal;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -50,27 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>Giai đoạn E sẽ ghim lại điều này ở tầng endpoint (kèm guard, phân trang, IDOR). Ở đây là tầng truy
  * vấn — nếu tầng này sai thì mọi assertion ở tầng trên đều đang đo nhầm thứ.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class AuditLogRepositoryTwoAxisIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    private JavaMailSender javaMailSender;
+class AuditLogRepositoryTwoAxisIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private AuditLogService auditLogService;
     @Autowired private AuditLogRepository auditLogRepository;

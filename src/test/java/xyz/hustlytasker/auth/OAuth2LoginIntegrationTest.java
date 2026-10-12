@@ -2,19 +2,12 @@ package xyz.hustlytasker.auth;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -33,31 +26,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code AuthSecurityIntegrationTest.testOAuth2EndpointNotExposedWhenDisabled}, vì nó cần một
  * ApplicationContext không có property này.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-public class OAuth2LoginIntegrationTest {
+public class OAuth2LoginIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
+    /** Khoá riêng của lớp này (context riêng, có chủ đích — D-CI-8); container dùng chung ở lớp cha. */
     @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    static void classSpecificProperties(DynamicPropertyRegistry registry) {
         // Credential giả: đủ để dựng ClientRegistration và sinh URL redirect, không gọi ra ngoài.
         registry.add("app.oauth2.google.client-id", () -> "test-client-id");
         registry.add("app.oauth2.google.client-secret", () -> "test-client-secret");
     }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     @Autowired
     private MockMvc mockMvc;

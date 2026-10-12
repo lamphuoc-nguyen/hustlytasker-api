@@ -2,9 +2,11 @@ package xyz.hustlytasker;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
+ * {@code @EnableScheduling} nằm ở {@code common.config.SchedulingConfig} (N68: bật/tắt bằng {@code app.scheduling.enabled},
+ * mặc định bật). Lịch cron và pool dưới đây vẫn đúng như cũ.
+ *
  * <h2>Pool scheduler = 2 (OC E2, 2026-09-23) — đọc trước khi đổi</h2>
  * {@code spring.task.scheduling.pool.size} ({@code application.yml}, env {@code SCHEDULER_POOL_SIZE}, mặc định 2), thread
  * {@code hustly-cron-*}. Trước E2 không có khoá đó ⇒ pool mặc định 1 thread, mọi cron xếp hàng tuần tự (F16 D13).
@@ -43,7 +45,6 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * {@code SimpleAsyncTaskScheduler} và bỏ qua {@code pool.size} — {@code SchedulerPoolIntegrationTest} sẽ đỏ; quyết lại cả đoạn này.
  */
 @SpringBootApplication
-@EnableScheduling
 public class HustlytaskerApiApplication {
 
 	public static void main(String[] args) {

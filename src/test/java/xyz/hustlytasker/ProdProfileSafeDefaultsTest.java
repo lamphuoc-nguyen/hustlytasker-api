@@ -100,4 +100,14 @@ class ProdProfileSafeDefaultsTest {
         assertTrue(Files.readString(Path.of("docker-compose.local.yml")).contains("SPRING_PROFILES_ACTIVE: local"),
                 "compose local phải tự đặt profile, nếu không nó sẽ nhận `prod` từ image");
     }
+
+    @Test
+    void schedulingIsNeverSwitchedOffInProd() throws IOException {
+        // N68: test tắt cron bằng app.scheduling.enabled=false; prod phải để trống (mặc định bật) hoặc true.
+        // Kiểm cả application.yml vì prod nạp nó trước application-prod.yml.
+        List<PropertySource<?>> baseYml = new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"));
+        Binder baseBinder = new Binder(ConfigurationPropertySources.from(baseYml), new PropertySourcesPlaceholdersResolver(baseYml));
+        assertTrue(baseBinder.bind("app.scheduling.enabled", Boolean.class).orElse(true), "application.yml tắt cron");
+        assertTrue(prodBinder.bind("app.scheduling.enabled", Boolean.class).orElse(true), "application-prod.yml tắt cron");
+    }
 }

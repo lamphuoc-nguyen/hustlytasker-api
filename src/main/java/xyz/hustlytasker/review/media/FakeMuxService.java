@@ -33,6 +33,12 @@ public class FakeMuxService implements MuxService {
     /** assetId mà Mux còn đang nén. Đặt bởi {@link #markPreparing}; mặc định fake coi mọi asset là ready. */
     private final java.util.Set<String> preparingAssets = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicLong assetSequence = new AtomicLong();
+    /**
+     * N68: id phải duy nhất giữa các INSTANCE, không chỉ trong một instance — {@code ReviewVersion.muxAssetId} là unique. Test
+     * dùng chung DB giữa nhiều Spring context (mỗi context một fake, bộ đếm cùng bắt đầu từ 1), và local dev khởi động lại app
+     * trên DB cũ cũng đếm lại từ 1.
+     */
+    private final String instanceTag = java.util.UUID.randomUUID().toString().substring(0, 8);
 
     public FakeMuxService() {
         log.warn("F06: đang chạy FakeMuxService (app.review.mock=true) — không có video nào lên Mux thật.");
@@ -41,8 +47,8 @@ public class FakeMuxService implements MuxService {
     @Override
     public String createAssetFromUrl(String inputUrl, String passthrough, MuxEncodeProfile profile) {
         long index = assetSequence.incrementAndGet();
-        String assetId = "fake-asset-" + index;
-        assets.put(assetId, new CreatedAsset(assetId, "fake-playback-" + index, inputUrl, passthrough, profile));
+        String assetId = "fake-asset-" + instanceTag + "-" + index;
+        assets.put(assetId, new CreatedAsset(assetId, "fake-playback-" + instanceTag + "-" + index, inputUrl, passthrough, profile));
         return assetId;
     }
 

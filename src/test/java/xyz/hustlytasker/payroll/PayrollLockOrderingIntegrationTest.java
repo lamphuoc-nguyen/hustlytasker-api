@@ -2,15 +2,6 @@ package xyz.hustlytasker.payroll;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.payroll.entity.BonusConfig;
 import xyz.hustlytasker.payroll.entity.BonusTier;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
@@ -51,6 +42,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * Payroll period round A — what used to pin the PayrollLock write order (D10 backfill) now pins its retirement: the period's
@@ -59,27 +51,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * bonus comes from {@code BonusTier}). Lock → Unlock → Lock re-creates exactly one rank and one bonus per editor, keyed by
  * the period, carrying the legacy month of a legacy period.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class PayrollLockOrderingIntegrationTest {
+class PayrollLockOrderingIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     @Autowired private PayrollBonusService payrollBonusService;
     @Autowired private UserRepository userRepository;

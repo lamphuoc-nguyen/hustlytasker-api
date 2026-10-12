@@ -2,16 +2,7 @@ package xyz.hustlytasker.billing;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.billing.entity.BillingInterval;
 import xyz.hustlytasker.billing.entity.Plan;
 import xyz.hustlytasker.billing.entity.PlanCode;
@@ -23,6 +14,7 @@ import xyz.hustlytasker.billing.repository.PlanRedemptionCodeRepository;
 import xyz.hustlytasker.billing.repository.PlanRepository;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionMemberRepository;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 
@@ -43,27 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code consumeOneUse} chỉ thắng đúng {@code maxUses} lần; (4) hai CHECK/UNIQUE của V17 chặn thật —
  * override không note, và một profile ở hai pool.
  */
-@SpringBootTest
-@Testcontainers
-class BillingRepositorySmokeTest {
-
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    JavaMailSender javaMailSender;
+class BillingRepositorySmokeTest extends AbstractIntegrationTest {
 
     @Autowired PlanRepository planRepository;
     @Autowired PlanSubscriptionRepository subscriptionRepository;

@@ -4,18 +4,8 @@ import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.json.JsonMapper;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.mcp.entity.McpAccessToken;
@@ -56,38 +46,22 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractMcpIntegrationTest;
 
 /**
  * BG7 D — tool đọc của {@code /api/mcp}: mỗi tool một ca chạy đúng, che tiền như app (B5), rào profile qua MỌI tool nhận id
  * (D-BG7-6, BG7-F1), trần phân trang (D-BG7-7), lỗi validation/quyền là tool error có mã (D-BG7-8), {@code %}/{@code _} trong
  * search là chữ thường. Chỉ nói JSON-RPC qua HTTP ⇒ lượt đỏ chạy được trên main cũ (tool chưa có ⇒ lỗi "unknown tool").
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class McpReadToolsIntegrationTest {
+class McpReadToolsIntegrationTest extends AbstractMcpIntegrationTest {
 
     static final List<String> READ_TOOLS = List.of("whoami", "list_my_workspaces", "list_tasks", "search_tasks", "get_task",
             "get_task_activity", "list_members", "list_marketplace_tasks", "list_task_statuses", "get_my_performance",
             "get_leaderboard", "get_production_analytics", "list_payroll_periods");
 
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-        registry.add("app.mcp.calls-per-minute", () -> 1000);
-    }
 
-    @MockitoBean JavaMailSender javaMailSender;
 
     @Autowired MockMvc mockMvc;
     @Autowired JsonMapper jsonMapper;

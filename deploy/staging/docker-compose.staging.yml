@@ -1,0 +1,107 @@
+# Staging stack — plan docs/plans/2026-10-12-gitnexus-plan-preprod-review-staging-test.md (C5), runbook
+# deploy/PREPARATION_RUNBOOK.md. Runs on the NEW VPS before go-live, on a COPY of real data: every outbound channel is
+# mocked in .env.staging and the whole site sits behind a password (Caddyfile.staging).
+#
+# Self-contained on purpose (not an override of ../../docker-compose.yml): an override would merge the prod `.env`
+# into the api container, and any variable .env.staging forgot would silently fall back to a LIVE key.
+#
+#   cd ~/hustlytasker-api/deploy/staging
+#   docker compose --env-file .env.staging -f docker-compose.staging.yml up -d
+#
+# Staging and prod both bind 80/443 and need ~3 GB RAM each: never run both. Before cutover:
+#   docker compose --env-file .env.staging -f docker-compose.staging.yml down -v   (-v deletes the staging DB copy)
+name: hustlytasker-staging
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hustlytasker}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env.staging}
+    volumes:
+      - stg_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    image: ${API_IMAGE:?Đặt API_IMAGE = tag RC trong .env.staging}
+    restart: unless-stopped
+    env_file: .env.staging
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-hustlytasker}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
+      SPRING_PROFILES_ACTIVE: prod
+      TZ: UTC
+      # Heap cap so api + db fit the 4 GB box with room to spare (VPS_MONITORING_CHECKLIST MON-3).
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError"
+    mem_limit: 1536m
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  web:
+    image: ${WEB_IMAGE:?Đặt WEB_IMAGE = tag RC trong .env.staging}
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      # Only what Caddyfile.staging reads — the rest of .env.staging stays out of this container.
+      STAGING_AUTH_USER: ${STAGING_AUTH_USER:?Đặt STAGING_AUTH_USER trong .env.staging}
+      STAGING_AUTH_HASH: ${STAGING_AUTH_HASH:?Đặt STAGING_AUTH_HASH (caddy hash-password) trong .env.staging}
+    volumes:
+      - ./Caddyfile.staging:/etc/caddy/Caddyfile:ro
+      - stg_caddy_data:/data
+      - stg_caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+
+volumes:
+  stg_pgdata:
+  stg_caddy_data:
+  stg_caddy_config:

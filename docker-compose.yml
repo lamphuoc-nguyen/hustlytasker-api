@@ -75,14 +75,15 @@ services:
       start_period: 40s
 
   # ---------------------------------------------------------------------------
-  # 4. Frontend (React SPA phục vụ bằng Nginx nội bộ)
+  # 4. Frontend (Next.js standalone — hustlytasker-web FE/Dockerfile)
   # ---------------------------------------------------------------------------
   web:
     image: ${WEB_IMAGE:-ghcr.io/lamphuoc-nguyen/hustlytasker-web:latest}
     restart: unless-stopped
-    env_file: .env
+    # Không env_file: NEXT_PUBLIC_* đã nướng vào image lúc build, server web không đọc biến nào khác — nạp .env ở đây
+    # chỉ đưa JWT_SECRET / khoá R2 / Paddle... vào một container không cần chúng.
     expose:
-      - "80" # Nginx bên trong image React sẽ chạy ở port 80
+      - "80" # `node server.js` trong image chạy port 80
     depends_on:
       - api
     healthcheck:

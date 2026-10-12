@@ -4,20 +4,9 @@ import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.service.EmailDeliveryException;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -100,6 +89,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractEmailServiceSpyIntegrationTest;
 
 /**
  * W5-C — personal invite links and the client channel layer against real Postgres (V73):
@@ -109,31 +99,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * invite / archived contact / unknown token refused alike; the session carries the contact's identity and is ended by a
  * revoke; the recipient directory W5-D uses.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ClientInviteIntegrationTest {
+class ClientInviteIntegrationTest extends AbstractEmailServiceSpyIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
     private static final String WEBHOOK = "https://hooks.slack.com/services/T0001/B0002/abcdWXYZ";
 
-    @MockitoBean private JavaMailSender javaMailSender;
-    /** The real (mock-mode) EmailService, watched: the invite email's English copy and its unsubscribe link. */
-    @MockitoSpyBean private EmailService emailService;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;

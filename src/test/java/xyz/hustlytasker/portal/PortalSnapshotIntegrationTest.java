@@ -2,21 +2,12 @@ package xyz.hustlytasker.portal;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -42,28 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>B6 và B7 nằm chung một file có chủ đích, cùng lý lẽ F08 gộp B6+E: nếu danh sách trên trang và luật
  * phạm vi từng lệch nhau, nó lộ ra ở đây chứ không phải thành một nút chết trên giao diện khách.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class PortalSnapshotIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class PortalSnapshotIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ClientShareLinkRepository shareLinkRepository;
@@ -482,12 +452,15 @@ class PortalSnapshotIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
         Integer client = newClient(profile.getId());
         String invoiceId = UUID.randomUUID().toString();
+        // N68: DB dùng chung giữa các lớp test và "invoiceNumber" là unique — PortalInvoicePdfIntegrationTest cũng dựng
+        // INV-2026-273, nên số ở đây mang hậu tố duy nhất; các dòng hoá đơn (thứ lớp này ghim) giữ nguyên.
+        String invoiceNumber = "INV-2026-273-" + UUID.randomUUID().toString().substring(0, 8);
 
         jdbc.update("INSERT INTO \"Invoice\" (id, \"invoiceNumber\", \"clientId\", \"createdBy\", "
                         + "\"issueDate\", \"subtotalAmount\", \"depositDeducted\", \"taxPercent\", "
                         + "\"taxAmount\", \"totalDue\", status, \"billingSnapshot\", \"workspaceId\", \"updatedAt\") "
                         + "VALUES (?, ?, ?, ?, now(), 45, 0, 0, 0, 45, 'SENT', ?::jsonb, ?, now())",
-                invoiceId, "INV-2026-273", client, "tester", "{\"currency\":\"USD\"}", ws.getId());
+                invoiceId, invoiceNumber, client, "tester", "{\"currency\":\"USD\"}", ws.getId());
         jdbc.update("INSERT INTO \"InvoiceItem\" (id, \"invoiceId\", description, quantity, \"unitPrice\", amount) "
                         + "VALUES (?, ?, ?, 1, 45, 45)",
                 UUID.randomUUID().toString(), invoiceId, "Production services [Ronda]");
@@ -497,7 +470,7 @@ class PortalSnapshotIntegrationTest {
 
         mockMvc.perform(get(BASE + newLink(client, profile.getId())).header("X-Forwarded-For", isolatedIp()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.invoices[0].invoiceNumber").value("INV-2026-273"))
+                .andExpect(jsonPath("$.data.invoices[0].invoiceNumber").value(invoiceNumber))
                 .andExpect(jsonPath("$.data.invoices[0].items.length()").value(2))
                 .andExpect(jsonPath("$.data.invoices[0].items[?(@.description == 'Production services [Ronda]')]").exists())
                 .andExpect(jsonPath("$.data.invoices[0].items[?(@.quantity == 2)].amount").value(org.hamcrest.Matchers.contains(20)))

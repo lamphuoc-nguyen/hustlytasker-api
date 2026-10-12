@@ -3,15 +3,7 @@ package xyz.hustlytasker.portal;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.payroll.dto.request.RecordPayrollPaymentRequest;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
@@ -51,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import xyz.hustlytasker.support.AbstractAuditLogServiceIntegrationTest;
 
 /**
  * P7 F1 / G10 — chứng minh <b>vế (b)</b> của luật ở javadoc {@link AuditLogService} trên database THẬT:
@@ -86,31 +79,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * lại với {@code status = PAID} ⇒ còn vết). Nếu ai đó "dọn cho đồng bộ" hai method này về cùng một kiểu,
  * đúng một trong ba test dưới đây sẽ đỏ.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class AuditFailureRollbackIntegrationTest {
+class AuditFailureRollbackIntegrationTest extends AbstractAuditLogServiceIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     /** Cổng ghi audit bị ép hỏng — xem javadoc lớp về vì sao đây là mock chứ không phải bean thật. */
-    @MockitoBean
-    private AuditLogService auditLogService;
 
     @Autowired private PayrollPaymentService payrollPaymentService;
     @Autowired private PayrollAdjustmentService payrollAdjustmentService;

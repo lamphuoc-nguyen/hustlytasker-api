@@ -11,20 +11,12 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.json.JsonMapper;
 import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.billing.config.BillingProperties;
@@ -50,6 +42,7 @@ import xyz.hustlytasker.portal.entity.CommentVisibility;
 import xyz.hustlytasker.portal.entity.TaskComment;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
 import xyz.hustlytasker.portal.repository.TaskCommentRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -93,10 +86,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * INTERNAL, claim luôn cho chính mình, dấu {@code via=mcp} trên dòng AUTH_AUDIT và AuditLog (D-BG7-13). Hạng D và khoá kỳ lương
  * không lặp lại ở đây: tool đi đúng đường service mà test của chúng (P-rank, AF F4) đã ghim.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class McpWriteToolsIntegrationTest {
+class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
 
     static final int WRITES_PER_MINUTE = 10;
     /** Số của {@code ErrorCode.MCP_WRITE_SCOPE_REQUIRED} / {@code MCP_BULK_LIMIT_EXCEEDED} — viết số để lượt đỏ biên dịch được trên main cũ. */
@@ -109,24 +99,12 @@ class McpWriteToolsIntegrationTest {
     static final Set<String> DESTRUCTIVE = Set.of("update_task_status", "assign_task", "unassign_task", "bulk_update_status",
             "bulk_assign", "bulk_update", "set_marketplace_open");
 
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
+    /** Khoá riêng của lớp này (context riêng, có chủ đích — D-CI-8); container dùng chung ở lớp cha. */
     @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    static void classSpecificProperties(DynamicPropertyRegistry registry) {
         registry.add("app.mcp.calls-per-minute", () -> 1000);
         registry.add("app.mcp.writes-per-minute", () -> WRITES_PER_MINUTE);
     }
-
-    @MockitoBean JavaMailSender javaMailSender;
 
     @Autowired MockMvc mockMvc;
     @Autowired JsonMapper jsonMapper;
@@ -728,7 +706,9 @@ class McpWriteToolsIntegrationTest {
         auditLogService.record(ws.getId(), profile.getId(), admin.getId(), "test.e2", "Test", viaWeb);
 
         Map<String, AuditLog> rows = new LinkedHashMap<>();
-        auditLogRepository.findAll().stream().filter(r -> Set.of(viaMcp, viaWeb).contains(r.getTargetId()))
+        // N68: bảng AuditLog dùng chung giữa các lớp test, có dòng targetId = null của lớp khác — Set.of(...).contains(null)
+        // ném NPE (lộ khi đổi thứ tự chạy lớp), nên so bằng equals từ phía giá trị đã biết.
+        auditLogRepository.findAll().stream().filter(r -> viaMcp.equals(r.getTargetId()) || viaWeb.equals(r.getTargetId()))
                 .forEach(r -> rows.put(r.getTargetId(), r));
         String after = rows.get(viaMcp).getAfterData();
         assertNotNull(after);

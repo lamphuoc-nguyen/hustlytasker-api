@@ -4,15 +4,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 import xyz.hustlytasker.webhook.entity.WebhookEvent;
 import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.scheduler.ReviewUploadJanitor;
@@ -47,30 +39,10 @@ import static org.mockito.ArgumentMatchers.any;
  * {@code @ApplicationModuleListener} chạy bất đồng bộ — cùng lý do {@code ReviewPipelineIntegrationTest}
  * đã có {@code awaitUntil}. Assert ngay sau khi cron trả về là một cuộc đua.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class ReviewWebhookReenqueueIntegrationTest {
+class ReviewWebhookReenqueueIntegrationTest extends AbstractClockIntegrationTest {
 
     /** Mốc đứng yên. Cửa sổ re-enqueue mặc định là 1h..7d (F16 D8). */
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 9, 2, 12, 25);
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private Clock clock;
 
     @Autowired private ReviewUploadJanitor janitor;
     @Autowired private WebhookEventRepository webhookEventRepository;

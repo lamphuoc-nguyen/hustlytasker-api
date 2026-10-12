@@ -1,15 +1,9 @@
 package xyz.hustlytasker;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * Ép Hibernate đối chiếu MỌI {@code @Entity} trong repo với schema mà Flyway vừa dựng, bằng cách
@@ -38,30 +32,15 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  *       {@code V1__baseline.sql} và xác nhận nó không có ở đó.</li>
  * </ul>
  */
-@SpringBootTest
-@Testcontainers
-class SchemaEntityAlignmentTest {
+class SchemaEntityAlignmentTest extends AbstractIntegrationTest {
 
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
+    /** Khoá riêng của lớp này (context riêng, có chủ đích — D-CI-8); container dùng chung ở lớp cha. */
     @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    static void classSpecificProperties(DynamicPropertyRegistry registry) {
         // Chính là mệnh đề của test. Flyway vẫn chạy trước như thường lệ; `validate` chỉ nói
         // "sau khi migrate xong, mọi entity phải khớp" — nếu không, context không dựng được.
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
     }
-
-    @MockitoBean
-    JavaMailSender javaMailSender;
 
     /**
      * Thân test rỗng là CỐ Ý: mệnh đề nằm ở việc application context dựng được. Hibernate validate

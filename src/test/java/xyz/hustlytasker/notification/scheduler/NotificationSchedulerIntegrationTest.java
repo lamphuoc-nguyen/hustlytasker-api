@@ -8,18 +8,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.notification.entity.EmailDigestMode;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationPreference;
@@ -58,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import xyz.hustlytasker.support.AbstractClockEmailServiceIntegrationTest;
 
 /**
  * F12 Giai đoạn D — hai cron: {@link TaskDeadlineScheduler} (cụm 1, msg#4-9) và
@@ -70,29 +61,12 @@ import static org.mockito.Mockito.verify;
  * nào để lọc — xem {@code TaskDeadlineSweepRepository}); assert theo
  * dữ liệu của chính user đó là cách duy nhất để một test không thấy rác của test khác.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
 @TestPropertySource(properties = "app.notification.digest-batch-size=2")
-class NotificationSchedulerIntegrationTest {
+class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private EmailService emailService;
-    @MockitoBean private Clock clock;
 
     @Autowired private TaskDeadlineScheduler deadlineScheduler;
     @Autowired private NotificationDigestScheduler digestScheduler;
@@ -268,7 +242,7 @@ class NotificationSchedulerIntegrationTest {
 
         digestScheduler.sendDigest(EmailDigestMode.HOURLY);
 
-        verify(emailService, never()).sendNotificationDigestEmail(anyString(), anyString(), any(), anyString());
+        verify(emailService, never()).sendNotificationDigestEmail(eq(me.getEmail()), anyString(), any(), anyString());
         assertNull(reload(n).getEmailSentAt(), "hoãn, không phải bỏ — lượt sau phải còn nhặt được");
     }
 
@@ -285,7 +259,7 @@ class NotificationSchedulerIntegrationTest {
 
         digestScheduler.sendDigest(EmailDigestMode.HOURLY);
 
-        verify(emailService, never()).sendNotificationDigestEmail(anyString(), anyString(), any(), anyString());
+        verify(emailService, never()).sendNotificationDigestEmail(eq(me.getEmail()), anyString(), any(), anyString());
         assertNull(reload(n).getEmailSentAt());
     }
 
@@ -375,10 +349,13 @@ class NotificationSchedulerIntegrationTest {
 
         digestScheduler.sendDigest(EmailDigestMode.HOURLY);
 
-        verify(emailService, never()).sendNotificationDigestEmail(anyString(), anyString(), any(), anyString());
+        verify(emailService, never()).sendNotificationDigestEmail(eq(me.getEmail()), anyString(), any(), anyString());
         assertEquals(realtimeSentAt, reload(n).getEmailSentAt(),
                 "mốc của lần gửi đầu không được ghi đè bằng mốc muộn hơn");
     }
+
+    // N68: DB dùng chung giữa các lớp test — digest quét MỌI người có dòng chờ, nên "không gửi" chỉ khẳng định cho người
+    // dùng của chính test (eq(me.getEmail())), không cho cả bảng.
 
     // ==================================================== helpers
 
