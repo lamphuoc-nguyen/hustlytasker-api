@@ -38,6 +38,9 @@ public class ClientLinkRevoker {
     /** {@code Task.clientReview} values that mean "the link has been sent" (V7, decision 2026-10-03). */
     public static final Set<String> SENT_CLIENT_REVIEW = Set.of("AWAITING", "CHANGES", "APPROVED");
 
+    /** The task's client link ({@code SharesServiceImpl.PRIMARY_SHARE_NAME}). */
+    private static final String CLIENT_LINK_NAME = "CLIENT_BOARD";
+
     private final ShareLinkRepository shareLinkRepository;
     private final ReviewAssetRepository assetRepository;
     private final TaskRepository taskRepository;
@@ -59,6 +62,30 @@ public class ClientLinkRevoker {
         return revoke(workspaceId, assetId, task);
     }
 
+    /** What a backward head move did: links revoked, and whether V7's status part must run (the task is with the client). */
+    public record MovedBack(int linksRevoked, boolean taskWithTheClient) {
+        public static final MovedBack NONE = new MovedBack(0, false);
+    }
+
+    /**
+     * R5 (W3 fix) — the head of {@code assetId} moved BACK: the version the client was sent was binned or split off, and
+     * an older cut is the head now — possibly one that was never sent (a v2 rejected internally before v3 went out). While
+     * the task is with the client this is V7 like any new head: the client's links go, and the caller bridges the task back
+     * to internal review. A task not with the client keeps convention H-2 (a head that only moves back to a cut the team
+     * already had is no event): nothing is revoked.
+     */
+    public MovedBack revokeForMovedBackHead(String workspaceId, String assetId) {
+        ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId).orElse(null);
+        if (asset == null || asset.getTaskId() == null) {
+            return MovedBack.NONE;
+        }
+        Task task = taskRepository.findByIdAndWorkspaceId(asset.getTaskId(), workspaceId).orElse(null);
+        if (task == null || !withTheClient(task)) {
+            return MovedBack.NONE;
+        }
+        return new MovedBack(revoke(workspaceId, assetId, task), true);
+    }
+
     /** {@link #revokeForNewHead} for a task already loaded; idempotent — a second call finds nothing left to revoke. */
     public int revoke(String workspaceId, String assetId, Task task) {
         LocalDateTime now = LocalDateTime.now(clock);
@@ -66,6 +93,16 @@ public class ClientLinkRevoker {
             return shareLinkRepository.revokeLiveSharesOfTaskOrContainingAsset(workspaceId, task.getId(), assetId, now);
         }
         return shareLinkRepository.revokeLiveSharesContainingAsset(workspaceId, assetId, now);
+    }
+
+    /**
+     * 11-12 (W5 review fix): is the task's own client link (its CLIENT_BOARD) among the revoked links holding
+     * {@code assetId}? For a task that is not with the client — closed, or never sent but holding a client link copied
+     * before W3 — this tells "the client's link died" apart from "a staff share died". Read after the revoke ran.
+     */
+    public boolean revokedClientLinkHeld(String workspaceId, String taskId, String assetId) {
+        return taskId != null && assetId != null && shareLinkRepository.existsRevokedTaskLinkHoldingAsset(workspaceId,
+                taskId, CLIENT_LINK_NAME, assetId);
     }
 
     /** The task is open and with the client: in the client group, or still carrying the "sent" mark (AC12's case). */

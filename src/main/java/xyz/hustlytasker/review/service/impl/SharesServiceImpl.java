@@ -4,7 +4,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Limit;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.common.exception.AppException;
@@ -29,6 +28,7 @@ import xyz.hustlytasker.review.util.ReviewShareCursor;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -47,11 +47,11 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * F07 C2 message #27-29 ({@code getOrCreatePrimaryShareForAsset} + advisory lock), RV C5 "Copy link khách", và RV F (CRUD
- * link cho nhân viên — xem javadoc interface về quyền và về việc không có xoá cứng).
+ * RV C5 "Copy link khách" và RV F (CRUD link cho nhân viên — xem javadoc interface về quyền và về việc không có xoá cứng).
  *
- * <p>{@code getOrCreatePrimaryShareForAsset} chạy dưới {@code REQUIRES_NEW}: {@code TaskSyncServiceImpl} gọi nó từ
- * một {@code @TransactionalEventListener(AFTER_COMMIT)}, tức là KHÔNG có transaction cha nào để join.
+ * <p>Spec v2 §9.4 (W3-A): the task's client link ({@link #PRIMARY_SHARE_NAME}) is created only by the send itself —
+ * {@code ClientSendChain}, under the advisory lock {@link #LOCK_KEY_PREFIX} — in the send's own transaction. The F07
+ * after-commit {@code getOrCreatePrimaryShareForAsset} (REQUIRES_NEW) is gone with the bridge that called it.
  */
 @Service
 @RequiredArgsConstructor
@@ -59,7 +59,8 @@ public class SharesServiceImpl implements SharesService {
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
-    private static final String LOCK_KEY_PREFIX = "review:share:";
+    /** The advisory lock of a task's client link — taken by every send ({@code ClientSendChain}) before it reads the link. */
+    static final String LOCK_KEY_PREFIX = "review:share:";
     static final String PRIMARY_SHARE_NAME = "CLIENT_BOARD";
     /** F15 — cùng tên tính năng mà {@code ShareLinkAdminServiceImpl} gate cho mật khẩu link portal. */
     static final String PASSWORD_FEATURE = "SHARE_LINK_PROTECTION";
@@ -84,28 +85,13 @@ public class SharesServiceImpl implements SharesService {
     private final Clock clock;
     private final xyz.hustlytasker.review.util.EditorFileScope editorFileScope;
 
-    @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public ShareLink getOrCreatePrimaryShareForAsset(String workspaceId, String taskId, String assetId, String actorUserId) {
-        shareLinkRepository.acquireAdvisoryLock(LOCK_KEY_PREFIX + taskId);
-        ShareLink share = shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(taskId, PRIMARY_SHARE_NAME)
-                .orElseGet(() -> shareLinkRepository.save(ShareLink.builder()
-                        .slug(UUID.randomUUID().toString())
-                        .workspaceId(workspaceId)
-                        .taskId(taskId)
-                        .name(PRIMARY_SHARE_NAME)
-                        .createdById(actorUserId)
-                        .build()));
-        shareLinkItemRepository.insertIfAbsentForAsset(UUID.randomUUID().toString(), share.getId(), assetId);
-        return share;
-    }
-
     /**
      * Thứ tự guard của {@code TaskSyncServiceImpl.loadAssetTaskContext}: asset sống + thành viên (một mã cho cả hai) →
-     * asset có task → task chưa lưu trữ → workspace ACTIVE + khoá ghi theo gói (link mới là một lần ghi).
+     * asset có task → task chưa lưu trữ → workspace ACTIVE + khoá ghi theo gói (giữ nguyên cổng của đường ghi cũ: link
+     * khách là cửa vào của khách, kể cả khi chỉ đọc).
      *
-     * <p>Gọi {@link #getOrCreatePrimaryShareForAsset} từ bên trong class: proxy không chen vào nên nó chạy trong
-     * transaction này thay vì {@code REQUIRES_NEW} — advisory lock vẫn giữ tới hết transaction, đúng thứ cần.
+     * <p>Spec v2 R5 / §9.4 (W3-A): read-only — see the interface. Before W3-A an admin's copy minted a live link for a task
+     * still in internal review (the client then saw a cut nobody sent), or put another, unapproved output on the live one.
      */
     @Override
     @Transactional
@@ -128,17 +114,51 @@ public class SharesServiceImpl implements SharesService {
         boolean admin = isAdmin(callerUserId, asset.getWorkspaceId());
         reviewSendPolicy.requireMayRevealClientLink(callerUserId, admin, task);
 
-        if (!reviewSendPolicy.maySendToClient(callerUserId, admin, task)) {
-            // R5 / R6 / R11: someone who may not send only SEES the link the client already holds, with this cut on it.
-            // Minting one (after V7 revoked the last) or adding this cut to it would put a cut nobody approved in front
-            // of the client — that is approve-send's job (V4), with its A5 move and its mark.
-            ShareLink live = shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(task.getId(), PRIMARY_SHARE_NAME)
+        // R5 / R6 / R11: copying only SHOWS the link the client already holds, with this cut on it, while the task is with
+        // the client (or completed after it). Minting one — for a task never sent, or after V7 revoked the last — or adding
+        // this cut to it would put a cut nobody approved in front of the client: that is Approve & send's job (§9.4), with
+        // its A5 move and its mark.
+        boolean withTheClient = TaskStatusCatalog.CLIENT_REVIEW_GROUP.contains(task.getStatus())
+                || TaskStatusCatalog.COMPLETED.equals(task.getStatus());
+        boolean maySend = reviewSendPolicy.maySendToClient(callerUserId, admin, task);
+        if (withTheClient) {
+            // Only a link the client can open: an expired one is as gone as a revoked one (the /r/ gate, the send chain
+            // and ClientLinkLookup all read it so) — copying it hands staff a dead door.
+            LocalDateTime now = LocalDateTime.now(clock);
+            List<ShareLink> live = liveClientLinks(task).stream().filter(link -> !expired(link, now)).toList();
+            if (live.isEmpty()) {
+                // With the client, but its link died (expired, or revoked by hand): "send first" would be wrong — it was
+                // sent. Say what happened; re-sending replaces the link.
+                throw new AppException(maySend ? ErrorCode.REVIEW_CLIENT_LINK_GONE : ErrorCode.REVIEW_CLIENT_LINK_NOT_ALLOWED);
+            }
+            ShareLink carrying = live.stream()
                     .filter(link -> shareLinkItemRepository.existsByShareLinkIdAndAssetId(link.getId(), assetId))
-                    .orElseThrow(() -> new AppException(ErrorCode.REVIEW_CLIENT_LINK_NOT_ALLOWED));
-            return ShareLinkResponse.fromEntity(live, reviewProperties.getClientPortalBaseUrl());
+                    .findFirst().orElse(null);
+            if (carrying != null) {
+                return ShareLinkResponse.fromEntity(carrying, reviewProperties.getClientPortalBaseUrl());
+            }
         }
-        ShareLink share = getOrCreatePrimaryShareForAsset(asset.getWorkspaceId(), task.getId(), assetId, callerUserId);
-        return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl());
+        // Who may send is told what to do; anyone else, as before, that it is not theirs to hand out.
+        throw new AppException(maySend ? ErrorCode.REVIEW_CLIENT_LINK_SEND_FIRST : ErrorCode.REVIEW_CLIENT_LINK_NOT_ALLOWED);
+    }
+
+    /**
+     * The task's client link — the one Approve &amp; send creates ({@code taskId} set, {@link #PRIMARY_SHARE_NAME}). A
+     * staff-made link (Storage page) has no task, so it is never "the client" (T2, §7.2 step 6).
+     */
+    static boolean isTaskClientLink(ShareLink share) {
+        return share != null && share.getTaskId() != null && PRIMARY_SHARE_NAME.equals(share.getName());
+    }
+
+    /** Past its {@code expiresAt} — the {@code /r/} gate's reading ({@code GuestShareGateServiceImpl}). */
+    static boolean expired(ShareLink share, LocalDateTime now) {
+        return share.getExpiresAt() != null && share.getExpiresAt().isBefore(now);
+    }
+
+    /** The task's non-revoked client links, newest first — more than one only where an old row was revived by hand. */
+    private List<ShareLink> liveClientLinks(Task task) {
+        return shareLinkRepository.findByWorkspaceIdAndTaskIdAndNameAndRevokedAtIsNullOrderByCreatedAtDescIdDesc(
+                task.getWorkspaceId(), task.getId(), PRIMARY_SHARE_NAME);
     }
 
     // ================================================================================ RV F — CRUD cho nhân viên
@@ -307,6 +327,12 @@ public class SharesServiceImpl implements SharesService {
         // if trước nó.
         int expectedRowVersion = request.getExpectedRowVersion() != null ? request.getExpectedRowVersion() : share.getRowVersion();
         LocalDateTime now = LocalDateTime.now(clock);
+        if (share.getTaskId() != null && request.getName() != null
+                && !java.util.Objects.equals(blankToNull(request.getName()), share.getName())) {
+            // §9.4: the task's client link is found by its name too (the send chain, Copy link, T2, the A6/A7 move guard) —
+            // renamed, it would keep serving the client while the next send minted a second live link beside it.
+            throw new AppException(ErrorCode.REVIEW_CLIENT_LINK_TASK_BOUND);
+        }
 
         String passwordHash = share.getPasswordHash();
         boolean passwordChanged = false;
@@ -367,6 +393,12 @@ public class SharesServiceImpl implements SharesService {
         if (currentlyRevoked == revoked) {
             // Đã đúng trạng thái: không đổi gì, không bump rowVersion — cùng bất biến C3/F08 "không đổi thì không ghi".
             return ShareLinkResponse.fromEntity(share, reviewProperties.getClientPortalBaseUrl(), itemsOf(share));
+        }
+        if (!revoked && share.getTaskId() != null) {
+            // R5 / V7: a task's client link comes back only through Approve & send (a new link under the send's lock, the
+            // A5 move, the mark). Un-revoked, the old slug would serve whatever the head is now — a send without the §9.4
+            // chain — and beside a link a later send created it is a second live one (every send of the task then fails).
+            throw new AppException(ErrorCode.REVIEW_CLIENT_LINK_TASK_BOUND);
         }
         LocalDateTime now = LocalDateTime.now(clock);
         shareLinkRepository.setRevoked(share.getId(), revoked ? now : null, now);

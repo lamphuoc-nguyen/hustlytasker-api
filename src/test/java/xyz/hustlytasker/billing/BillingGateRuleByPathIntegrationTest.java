@@ -55,7 +55,9 @@ import xyz.hustlytasker.availability.service.AvailabilityService;
 import xyz.hustlytasker.finance.dto.request.BillingProfileRequest;
 import xyz.hustlytasker.finance.service.BillingProfileService;
 import xyz.hustlytasker.integration.service.IntegrationService;
-import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
+import xyz.hustlytasker.payroll.dto.request.CreatePayrollAdjustmentRequest;
+import xyz.hustlytasker.payroll.dto.request.RecordPayrollPaymentRequest;
+import xyz.hustlytasker.payroll.service.PayrollAdjustmentService;
 import xyz.hustlytasker.payroll.dto.request.UpdateBonusConfigRequest;
 import xyz.hustlytasker.payroll.service.BonusConfigService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
@@ -222,6 +224,7 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired InvoiceService invoiceService;
     @Autowired PaymentService paymentService;
     @Autowired PayrollBonusService payrollBonusService;
+    @Autowired xyz.hustlytasker.payroll.service.PayrollPeriodService payrollPeriodService;
     @Autowired MonthlyTaskExportService monthlyTaskExportService;
     @Autowired ClientRequestActionsService clientRequestActionsService;
     @Autowired AnalyticsCallerGuard analyticsCallerGuard;
@@ -233,6 +236,7 @@ class BillingGateRuleByPathIntegrationTest {
     @Autowired LeaderboardService leaderboardService;
     @Autowired PayrollPaymentService payrollPaymentService;
     @Autowired PayrollQueryService payrollQueryService;
+    @Autowired PayrollAdjustmentService payrollAdjustmentService;
     @Autowired BonusConfigService bonusConfigService;
     @Autowired TagService tagService;
     @Autowired TaskMarketplaceService taskMarketplaceService;
@@ -453,7 +457,7 @@ class BillingGateRuleByPathIntegrationTest {
         assertBilling(ErrorCode.BILLING_LOCKED, "finance.deletePayment", () ->
                 paymentService.deletePayment(o, t.ws(), UUID.randomUUID().toString()));
         assertBilling(ErrorCode.BILLING_LOCKED, "payroll.calculate", () ->
-                payrollBonusService.calculate(o, t.ws()));
+                payrollBonusService.lock(o, t.ws(), UUID.randomUUID().toString()));
         assertBilling(ErrorCode.BILLING_LOCKED, "portal.accept", () ->
                 clientRequestActionsService.accept(o, t.ws(), UUID.randomUUID().toString()));
         assertBilling(ErrorCode.BILLING_LOCKED, "analytics.callerIsClient", () ->
@@ -522,7 +526,7 @@ class BillingGateRuleByPathIntegrationTest {
                 clientService.renameClient(o, t.ws(), client.getId(), RenameClientRequest.builder().name("m").build()));
         assertBilling(ErrorCode.BILLING_READ_ONLY, "finance.recordPayment", () ->
                 paymentService.recordPayment(o, t.ws(), RecordPaymentRequest.builder().clientId(client.getId()).amount(BigDecimal.ONE).build()));
-        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.calculate", () -> payrollBonusService.calculate(o, t.ws()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.calculate", () -> payrollBonusService.lock(o, t.ws(), UUID.randomUUID().toString()));
         assertBilling(ErrorCode.BILLING_READ_ONLY, "portal.accept", () ->
                 clientRequestActionsService.accept(o, t.ws(), UUID.randomUUID().toString()));
         assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.createWorkspace", () ->
@@ -563,7 +567,7 @@ class BillingGateRuleByPathIntegrationTest {
         assertNotBilling("review.createShareLink × SHARE_LINK_PROTECTION", () ->
                 sharesService.createShareLink(o, CreateShareLinkRequest.builder().workspaceId(t.ws())
                         .assetIds(List.of(UUID.randomUUID().toString())).password("passphrase-1").build()));
-        assertNotBilling("payroll.calculate × PAYROLL_FULL", () -> payrollBonusService.calculate(o, t.ws()));
+        assertNotBilling("payroll.calculate × PAYROLL_FULL", () -> payrollBonusService.lock(o, t.ws(), UUID.randomUUID().toString()));
         // BG5 (2026-09-15): xuất XLSX là tính năng Agency+ — Studio nhận 1272 (N44 (4) bớt PAYROLL_EXPORT).
         assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "payroll.exportMonthlyTasks × PAYROLL_EXPORT", () ->
                 monthlyTaskExportService.exportMonthlyTasks(o, t.ws(), YearMonth.of(2026, 9)));
@@ -788,11 +792,17 @@ class BillingGateRuleByPathIntegrationTest {
     void payrollFullGatesEveryPayrollPathAndWritesAlsoHonourTheWriteLock() {
         Tenant locked = tenant("rp_payroll_locked");
         String lo = locked.owner.getId();
-        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getPayrollData", () -> payrollQueryService.getPayrollData(lo, locked.ws()));
-        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getLockStatus", () -> payrollBonusService.getLockStatus(lo, locked.ws()));
-        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.revertBonus", () -> payrollBonusService.revert(lo, locked.ws()));
-        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.confirmPayment", () -> payrollPaymentService.confirm(lo, locked.ws(), confirmPayment(lo)));
-        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.revertPayment", () -> payrollPaymentService.revert(lo, locked.ws(), lo));
+        // Payroll period round A: the money routes name a period — a random one is enough, the plan gate comes before 1603.
+        String anyPeriod = UUID.randomUUID().toString();
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getPeriodDetail", () -> payrollQueryService.getPeriodDetail(lo, locked.ws(), anyPeriod));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getDiscrepancies", () -> payrollQueryService.getDiscrepancies(lo, locked.ws(), anyPeriod));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getMyPendingPay", () -> payrollQueryService.getMyPendingPay(lo, locked.ws(), null));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.listPeriods", () -> payrollPeriodService.listPeriods(lo, locked.ws()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.revertBonus", () -> payrollBonusService.unlock(lo, locked.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.recordPayment", () -> payrollPaymentService.recordPayment(lo, locked.ws(), anyPeriod, recordPayment(lo)));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.revertPayment", () -> payrollPaymentService.revertPayment(lo, locked.ws(), anyPeriod, lo, "reason"));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.createAdjustment", () -> payrollAdjustmentService.createAdjustment(lo, locked.ws(), anyPeriod, adjustment(lo)));
+        assertBilling(ErrorCode.BILLING_LOCKED, "payroll.deleteAdjustment", () -> payrollAdjustmentService.deleteAdjustment(lo, locked.ws(), anyPeriod, anyPeriod));
         assertBilling(ErrorCode.BILLING_LOCKED, "payroll.getBonusConfig", () -> bonusConfigService.getBonusConfig(lo, locked.profile.getId()));
         assertBilling(ErrorCode.BILLING_LOCKED, "payroll.updateBonusConfig", () ->
                 bonusConfigService.updateBonusConfig(lo, locked.profile.getId(), bonusConfig()));
@@ -800,12 +810,16 @@ class BillingGateRuleByPathIntegrationTest {
         Tenant grace = tenant("rp_payroll_grace");
         seed(grace.profile, PlanCode.STUDIO, SubscriptionStatus.EXPIRED, LocalDateTime.now().minusDays(1));
         String go = grace.owner.getId();
-        assertNotBilling("payroll.getPayrollData × GRACE", () -> payrollQueryService.getPayrollData(go, grace.ws()));
-        assertNotBilling("payroll.getLockStatus × GRACE", () -> payrollBonusService.getLockStatus(go, grace.ws()));
+        assertNotBilling("payroll.getPeriodDetail × GRACE", () -> payrollQueryService.getPeriodDetail(go, grace.ws(), anyPeriod));
+        assertNotBilling("payroll.getDiscrepancies × GRACE", () -> payrollQueryService.getDiscrepancies(go, grace.ws(), anyPeriod));
+        assertNotBilling("payroll.getMyPendingPay × GRACE", () -> payrollQueryService.getMyPendingPay(go, grace.ws(), null));
+        assertNotBilling("payroll.listPeriods × GRACE", () -> payrollPeriodService.listPeriods(go, grace.ws()));
         assertNotBilling("payroll.getBonusConfig × GRACE", () -> bonusConfigService.getBonusConfig(go, grace.profile.getId()));
-        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.revertBonus × GRACE", () -> payrollBonusService.revert(go, grace.ws()));
-        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.confirmPayment × GRACE", () -> payrollPaymentService.confirm(go, grace.ws(), confirmPayment(go)));
-        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.revertPayment × GRACE", () -> payrollPaymentService.revert(go, grace.ws(), go));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.revertBonus × GRACE", () -> payrollBonusService.unlock(go, grace.ws(), UUID.randomUUID().toString()));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.recordPayment × GRACE", () -> payrollPaymentService.recordPayment(go, grace.ws(), anyPeriod, recordPayment(go)));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.revertPayment × GRACE", () -> payrollPaymentService.revertPayment(go, grace.ws(), anyPeriod, go, "reason"));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.createAdjustment × GRACE", () -> payrollAdjustmentService.createAdjustment(go, grace.ws(), anyPeriod, adjustment(go)));
+        assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.deleteAdjustment × GRACE", () -> payrollAdjustmentService.deleteAdjustment(go, grace.ws(), anyPeriod, anyPeriod));
         assertBilling(ErrorCode.BILLING_READ_ONLY, "payroll.updateBonusConfig × GRACE", () ->
                 bonusConfigService.updateBonusConfig(go, grace.profile.getId(), bonusConfig()));
     }
@@ -830,7 +844,7 @@ class BillingGateRuleByPathIntegrationTest {
         String fake = UUID.randomUUID().toString();
 
         // tenant
-        assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.rollover", () -> workspaceService.rollover(o, t.ws()));
+        // (tenant.rollover gone — Roll over was removed in payroll period round A, KE-HOACH-KY-LUONG §2.7 / Q7.)
         assertBilling(ErrorCode.BILLING_READ_ONLY, "tenant.restoreWorkspace", () -> workspaceService.restoreWorkspace(o, trashed.getId()));
         User invitee = newUser("rp_af_invitee");
         WorkspaceInvitation inv = newInvitation(t, invitee);
@@ -1186,13 +1200,18 @@ class BillingGateRuleByPathIntegrationTest {
                 .token(UUID.randomUUID().toString()).status(InvitationStatus.PENDING).expiresAt(LocalDateTime.now().plusDays(1)).build());
     }
 
-    private static ConfirmPaymentRequest confirmPayment(String userId) {
-        return ConfirmPaymentRequest.builder().userId(userId).baseSalary(BigDecimal.ONE).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.ONE).build();
+    private static RecordPayrollPaymentRequest recordPayment(String userId) {
+        return RecordPayrollPaymentRequest.builder().userId(userId).build();
+    }
+
+    private static CreatePayrollAdjustmentRequest adjustment(String userId) {
+        return CreatePayrollAdjustmentRequest.builder().userId(userId).amountVnd(BigDecimal.ONE).reason("r").build();
     }
 
     private static UpdateBonusConfigRequest bonusConfig() {
-        return UpdateBonusConfigRequest.builder().top1Enabled(true).top1Percent(BigDecimal.TEN)
-                .top2Enabled(false).top2Percent(BigDecimal.ZERO).top3Enabled(false).top3Percent(BigDecimal.ZERO).build();
+        // Payroll period round A: bonus tiers replace the three fixed cells.
+        return UpdateBonusConfigRequest.builder().tiers(java.util.List.of(UpdateBonusConfigRequest.Tier.builder()
+                .rank(1).enabled(true).percent(BigDecimal.TEN).build())).build();
     }
 
     private static BillingProfileRequest billingProfile() {

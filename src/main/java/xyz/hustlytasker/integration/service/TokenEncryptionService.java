@@ -39,8 +39,13 @@ import java.util.Base64;
  * app chết ngay kèm tên biến còn trống, chứ không chạy tiếp rồi hỏng ở chỗ người dùng nhìn thấy.
  * Profile {@code local} có khoá dev-only trong {@code application-local.yml} (cùng khuôn
  * {@code app.jwt.secret}), nên test và máy dev không cần cấu hình gì.
+ *
+ * <p>W5-C (2026-10-04): exposed as the NamedInterface {@code integration::crypto} — this one type only — so {@code crm}
+ * encrypts a client contact's Slack webhook and a personal invite token with the same key and cipher instead of a second
+ * copy of this class. {@code integration} depends on nothing in {@code crm}, so the edge is one-way.
  */
 @Service
+@org.springframework.modulith.NamedInterface("crypto")
 public class TokenEncryptionService {
 
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";

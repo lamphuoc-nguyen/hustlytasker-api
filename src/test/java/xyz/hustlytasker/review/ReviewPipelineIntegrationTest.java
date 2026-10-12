@@ -376,7 +376,12 @@ class ReviewPipelineIntegrationTest {
 
         // AC20 / spec v2 §11: the uploader is told to upload again — in-app, once.
         awaitUntil("người up được báo xử lý thất bại", () -> failedNoticesFor(editor).size() == 1);
-        assertEquals("Bản v1 xử lý thất bại, vui lòng tải lại", failedNoticesFor(editor).get(0).getTitle());
+        // 11-2 (W5-A): its own type (V71), English, with the task to open when the cut belongs to one.
+        Notification failed = failedNoticesFor(editor).get(0);
+        assertEquals("Version 1 failed to process — please upload it again", failed.getTitle());
+        assertEquals(NotificationType.VIDEO_VERSION_FAILED, failed.getType());
+        assertEquals(assetRepository.findById(version.getAssetId()).orElseThrow().getTaskId(), failed.getTaskId());
+        assertTrue(!failed.isArchived(), "VERSION_FAILED is a locked matrix row: always in the inbox");
 
         // R8: a redelivered errored webhook (a new event id from Mux) changes nothing and tells nobody again.
         String again = "evt_" + UUID.randomUUID();
@@ -390,7 +395,7 @@ class ReviewPipelineIntegrationTest {
     private List<Notification> failedNoticesFor(User user) {
         return notificationRepository.findAll().stream()
                 .filter(n -> user.getId().equals(n.getUserId()))
-                .filter(n -> n.getTitle() != null && n.getTitle().endsWith("xử lý thất bại, vui lòng tải lại"))
+                .filter(n -> n.getType() == NotificationType.VIDEO_VERSION_FAILED)
                 .toList();
     }
 

@@ -26,6 +26,7 @@ import xyz.hustlytasker.user.service.UserService;
 
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.Set;
@@ -59,6 +60,23 @@ public class AuthServiceImpl implements AuthService {
     // ĐÓNG DẤU thời điểm (lastLoginAt, revokedAt, usedAt, expiresAt lúc phát…) cố ý giữ LocalDateTime.now() — đúng tiền lệ
     // P6-9/P7-10 (vá đúng chỗ bị chỉ tên, không lan sang chỗ khác).
     private final java.time.Clock clock;
+
+    // QA VQ-09 (owner decision 2026-10-09) — a sign-in ends at most this many days after the real login, however often it is
+    // refreshed: app.jwt.absolute-session-days (env JWT_ABSOLUTE_SESSION_DAYS). The 7-day refresh window slides inside it.
+    // Setter-injected so the constructor (and the unit tests' @InjectMocks) keep their shape.
+    private long absoluteSessionDays = 30;
+
+    // VQ-09 — an impersonation session's own lifetime (7 days since P5). It is also its hard end: rotation never extends it.
+    private static final Duration IMPERSONATION_LIFETIME = Duration.ofDays(7);
+
+    @org.springframework.beans.factory.annotation.Value("${app.jwt.absolute-session-days:30}")
+    public void setAbsoluteSessionDays(long absoluteSessionDays) {
+        if (absoluteSessionDays < 1) {
+            throw new IllegalStateException("app.jwt.absolute-session-days (JWT_ABSOLUTE_SESSION_DAYS) phải >= 1, hiện là "
+                    + absoluteSessionDays);
+        }
+        this.absoluteSessionDays = absoluteSessionDays;
+    }
 
     // F01-11: bỏ danh sách trắng ký tự ở lớp cuối ([A-Za-z\d@$!%*?&]{8,}) — nó khoá charset
     // của CẢ password, không chỉ yêu cầu "có ít nhất 1 ký tự đặc biệt". Hệ quả: một passphrase
@@ -267,7 +285,19 @@ public class AuthServiceImpl implements AuthService {
         }
         Session session = activeSession.get();
 
-        if (!session.isValid(LocalDateTime.now(clock))) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (!session.isValid(now)) {
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+
+        // QA VQ-09 (ACC-13/ACC-19) — every rotation used to start a fresh 7-day window, so refreshing once a week kept a sign-in
+        // alive forever (impersonation included). The sign-in's real login time and hard end now ride along every rotation
+        // (V77); at the hard end the user signs in again. Not revoked here, same as the plain-expiry branch above: revoking would
+        // turn the client's next retry of this token into a "reuse" and log the user out of every device.
+        SignIn signIn = signInOf(session);
+        if (!now.isBefore(signIn.absoluteExpiresAt())) {
+            AUDIT_LOG.info("event=REFRESH_DENIED_ABSOLUTE_CAP userId={} sessionId={} ip={}",
+                    session.getUserId(), session.getId(), ipAddress);
             throw new AppException(ErrorCode.INVALID_TOKEN);
         }
 
@@ -310,36 +340,100 @@ public class AuthServiceImpl implements AuthService {
 
         // Issue new session and tokens. The impersonator carries over: before, the first refresh (every
         // 15 minutes) silently turned an impersonation into a plain session as the target — no claim
-        // in the token, revert refused, and the password-change block gone.
-        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent, impersonatorId);
+        // in the token, revert refused, and the password-change block gone. So does the sign-in (VQ-08/VQ-09).
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent, impersonatorId, signIn);
     }
 
     @Override
     @Transactional
-    public void logout(String rawRefreshToken, String userId) {
-        // Refresh token là thứ DUY NHẤT định danh được session của đúng thiết bị đang gọi.
-        // Trước đây còn một nhánh fallback theo userId dùng findByUserIdAndRevokedAtIsNull()
+    public void logout(String rawRefreshToken, String userId, String accessSessionId) {
+        // Refresh token (hoặc, từ QA VQ-08, claim `sid` của access token) là thứ DUY NHẤT định danh được session của đúng
+        // thiết bị đang gọi. Trước đây còn một nhánh fallback theo userId dùng findByUserIdAndRevokedAtIsNull()
         // .findFirst() — query không có ORDER BY nên nó revoke một session BẤT KỲ: logout ở
         // máy A đá session của máy B, còn session của A vẫn sống. Ai muốn dọn sạch mọi thiết
-        // bị thì đã có logoutAllDevices(); logout không kèm refresh token thì không có gì để
+        // bị thì đã có logoutAllDevices(); logout không định danh được thiết bị thì không có gì để
         // revoke, và im lặng revoke bừa tệ hơn hẳn không revoke.
-        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
-            AUDIT_LOG.info("event=SESSION_REVOKE_NOOP reason=no_refresh_token userId={}", userId);
-            return;
+        //
+        // QA VQ-08 (ACC-07): ends the whole SIGN-IN (Session.familyId, V77) — whichever of its rotated rows the cookie names —
+        // and the JWT filter then refuses every access token carrying that `sid`, copies included.
+        LocalDateTime now = LocalDateTime.now();
+        boolean revokedAny = false;
+        String endedFamily = null;
+
+        if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
+            Optional<Session> session = sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(jwtUtil.hashToken(rawRefreshToken));
+            if (session.isPresent()) {
+                endedFamily = endSignIn(session.get(), now);
+                revokedAny = true;
+                AUDIT_LOG.info("event=SESSION_REVOKE userId={} sessionId={}", session.get().getUserId(), session.get().getId());
+            }
         }
 
-        String hash = jwtUtil.hashToken(rawRefreshToken);
-        sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(hash)
-                .ifPresent(session -> {
-                    session.setRevokedAt(LocalDateTime.now());
-                    sessionRepository.save(session);
-                    AUDIT_LOG.info("event=SESSION_REVOKE userId={} sessionId={}", session.getUserId(), session.getId());
-                });
+        // The access token names this device's sign-in too: without a (live) refresh cookie — expired, or a client that kept
+        // only the access token — logout still ends it. Only ever one of the caller's own sign-ins.
+        // r3-final: run twice, for the reason given in endSignIn (a refresh of this sign-in committing meanwhile).
+        if (accessSessionId != null && userId != null && !accessSessionId.equals(endedFamily)) {
+            int ended = sessionRepository.revokeFamilyOfUser(accessSessionId, userId, now);
+            ended += sessionRepository.revokeFamilyOfUser(accessSessionId, userId, now);
+            if (ended > 0) {
+                revokedAny = true;
+                AUDIT_LOG.info("event=SESSION_REVOKE userId={} familyId={} via=access_token", userId, accessSessionId);
+            }
+        }
+
+        if (!revokedAny) {
+            AUDIT_LOG.info("event=SESSION_REVOKE_NOOP reason=no_live_session userId={}", userId);
+        }
+    }
+
+    /**
+     * QA VQ-08 — ends the sign-in {@code session} belongs to (every live row of its family; access tokens naming it are refused
+     * from now on) and returns the family id. A row written before V77 has no family: only that row is revoked ({@code null}).
+     */
+    private String endSignIn(Session session, LocalDateTime now) {
+        if (session.getFamilyId() != null) {
+            sessionRepository.revokeFamily(session.getFamilyId(), now);
+            // r3-final — the SAME statement a second time, on purpose. A refresh of this sign-in may be running: it holds the
+            // presented row (FOR UPDATE), revokes it and inserts the rotated row of the same family. The first UPDATE then
+            // waits for that lock, and under READ COMMITTED it re-checks only the rows of its own snapshot: it skips the
+            // presented row (revoked by now) and never sees the rotated one — the sign-in kept a live row, and the access token
+            // that refresh issued kept working after logout. The first statement returns only after that refresh committed,
+            // and the second one takes a new snapshot that includes the rotated row. (Two refreshes of one sign-in inside a
+            // single logout would need a client racing itself; the web app runs logout and refresh under one cross-tab lock.)
+            sessionRepository.revokeFamily(session.getFamilyId(), now);
+            return session.getFamilyId();
+        }
+        session.setRevokedAt(now);
+        sessionRepository.save(session);
+        return null;
+    }
+
+    /**
+     * r3-final — "every device": every session of {@code userId}, and every impersonation {@code userId} started as an admin
+     * (those rows carry the victim's userId, so the first statement never reaches them). Both statements run twice, for the
+     * reason given in {@link #endSignIn}: a refresh committing meanwhile leaves its rotated row outside the first snapshot, and
+     * that row — unlike the access token it issued, which carries the old {@code sessionVersion} — could still be refreshed
+     * into a working session after sign-out-everywhere or a password change/reset.
+     */
+    private void endEverySignInOf(String userId, LocalDateTime now) {
+        for (int pass = 0; pass < 2; pass++) {
+            sessionRepository.revokeAllByUserId(userId, now);
+            sessionRepository.revokeImpersonationsStartedBy(userId, now);
+        }
     }
 
     @Override
     @Transactional
-    public void logoutAllDevices(String userId) {
+    public void logoutAllDevices(String userId, String impersonatorId) {
+        // r3-final (H22, same as changePassword below): during an impersonation `userId` is the VICTIM — "sign out everywhere"
+        // would end every real device of theirs (all sessions revoked, sessionVersion bumped) for an action they never took.
+        // Refused before any write. `impersonatorId` is the JWT claim, passed by the controller.
+        if (impersonatorId != null) {
+            AUDIT_LOG.warn("event=IMPERSONATE_ACTION_BLOCKED action=logoutAllDevices impersonatorId={} targetUserId={}",
+                    impersonatorId, userId);
+            throw new AppException(ErrorCode.IMPERSONATE_ACTION_BLOCKED);
+        }
+
         User user = userService.findById(userId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
@@ -347,8 +441,8 @@ public class AuthServiceImpl implements AuthService {
         user.setSessionVersion(user.getSessionVersion() + 1);
         userService.save(user);
 
-        // Revoke all sessions in DB
-        sessionRepository.revokeAllByUserId(userId, LocalDateTime.now());
+        // Revoke all sessions in DB — and the impersonations this user (an admin) started, which carry the victim's userId.
+        endEverySignInOf(userId, LocalDateTime.now());
 
         AUDIT_LOG.info("event=LOGOUT_ALL_DEVICES userId={}", user.getId());
     }
@@ -367,6 +461,8 @@ public class AuthServiceImpl implements AuthService {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
+        // QA VQ-35: findByEmail ignores case now (a row stored with capitals by older code still counts), and createUser below
+        // turns the race this check cannot see — two signups for one address at once — into the same error, via the V78 index.
         if (userService.findByEmail(email).isPresent() || userService.findByUsername(username).isPresent()) {
             throw new AppException(ErrorCode.USER_ALREADY_EXISTS);
         }
@@ -385,7 +481,7 @@ public class AuthServiceImpl implements AuthService {
                 .failedLoginAttempts(0)
                 .build();
 
-        User savedUser = userService.save(user);
+        User savedUser = userService.createUser(user);
 
         // Generate email verification token
         String rawToken = UUID.randomUUID().toString();
@@ -570,7 +666,8 @@ public class AuthServiceImpl implements AuthService {
         user.setSessionVersion(user.getSessionVersion() + 1);
         userService.save(user);
 
-        sessionRepository.revokeAllByUserId(user.getId(), LocalDateTime.now());
+        // r3-final: an admin's reset also ends the impersonations they started (rows carrying the victim's userId).
+        endEverySignInOf(user.getId(), LocalDateTime.now());
 
         // Send alert notification
         emailService.sendPasswordChangedNotification(user.getEmail());
@@ -681,7 +778,8 @@ public class AuthServiceImpl implements AuthService {
 
         // C5 — va giet moi refresh token, neu khong thiet bi khac chi can /refresh la quay lai.
         // PHAI dung truoc createSessionAndGenerateTokens — xem javadoc tren.
-        sessionRepository.revokeAllByUserId(user.getId(), LocalDateTime.now());
+        // r3-final: and the impersonations this admin started (rows carrying the victim's userId) — same promise.
+        endEverySignInOf(user.getId(), LocalDateTime.now());
 
         recordPasswordChangedAudit(callerUserId);
         AUDIT_LOG.info("event=PASSWORD_CHANGED userId={} ip={}", callerUserId, ipAddress);
@@ -747,37 +845,24 @@ public class AuthServiceImpl implements AuthService {
                 user.setSessionVersion(user.getSessionVersion() + 1);
                 userService.save(user);
             });
-            sessionRepository.revokeAllByUserId(userId, LocalDateTime.now());
+            // r3-final: a stolen admin token chain also ends the impersonations that admin started.
+            endEverySignInOf(userId, LocalDateTime.now());
             authMetrics.recordRefreshTokenReuse();
             AUDIT_LOG.warn("event=REFRESH_TOKEN_REUSE userId={} ip={}", userId, ipAddress);
         });
     }
 
+    /** A real sign-in (password, Google, password change): a new session family. */
     private AuthResponse createSessionAndGenerateTokens(User user, ClientType clientType, String ipAddress, String userAgent) {
-        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent, null);
+        return createSessionAndGenerateTokens(user, clientType, ipAddress, userAgent, null, newSignIn(LocalDateTime.now(clock)));
     }
 
     /** {@code impersonatorId} is non-null only when rotating an impersonation session (see {@link #refresh}). */
     private AuthResponse createSessionAndGenerateTokens(User user, ClientType clientType, String ipAddress, String userAgent,
-                                                        String impersonatorId) {
-        String rawRefreshToken = jwtUtil.generateRandomRefreshToken();
-        String refreshTokenHash = jwtUtil.hashToken(rawRefreshToken);
-
-        Session session = Session.builder()
-                .userId(user.getId())
-                .clientType(clientType)
-                .refreshTokenHash(refreshTokenHash)
-                .ipAddress(ipAddress)
-                .userAgent(userAgent)
-                .expiresAt(LocalDateTime.now().plusNanos(jwtUtil.getRefreshTokenExpirationMs() * 1_000_000))
-                .impersonatorId(impersonatorId)
-                .build();
-
-        sessionRepository.save(session);
-
-        String accessToken = impersonatorId == null
-                ? jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion())
-                : jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion(), null, impersonatorId);
+                                                        String impersonatorId, SignIn signIn) {
+        IssuedSession issued = issueSession(user, clientType, ipAddress, userAgent, impersonatorId, signIn);
+        String accessToken = issued.accessToken();
+        String rawRefreshToken = issued.rawRefreshToken();
 
         UserResponse userDto = UserResponse.builder()
                 .id(user.getId())
@@ -795,6 +880,77 @@ public class AuthServiceImpl implements AuthService {
                 .expiresIn(jwtUtil.getAccessTokenExpirationMs() / 1000)
                 .user(userDto)
                 .build();
+    }
+
+    // ---- QA VQ-08 / VQ-09 — the sign-in behind a session row (V77) ---------------------------------------------------------
+
+    /**
+     * The sign-in a session row belongs to, copied unchanged onto every row rotation creates from it: {@code familyId} is the
+     * access token's {@code sid}, {@code authenticatedAt} the real login, {@code absoluteExpiresAt} the hard end.
+     */
+    private record SignIn(String familyId, LocalDateTime authenticatedAt, LocalDateTime absoluteExpiresAt) {
+    }
+
+    private record IssuedSession(String rawRefreshToken, String accessToken) {
+    }
+
+    private Duration absoluteSessionLifetime() {
+        return Duration.ofDays(absoluteSessionDays);
+    }
+
+    private SignIn newSignIn(LocalDateTime now) {
+        return new SignIn(UUID.randomUUID().toString(), now, now.plus(absoluteSessionLifetime()));
+    }
+
+    /**
+     * The sign-in of a stored row. A row written before V77 has none of the columns (owner decision 2026-10-09): its
+     * {@code createdAt} is the login time, so it ends at most {@code absolute-session-days} after it; its own id names the family
+     * from its first rotation on; and a pre-V77 impersonation row may not outlive the expiry it already has.
+     */
+    private SignIn signInOf(Session session) {
+        LocalDateTime authenticatedAt = session.rootAuthenticatedAt();
+        LocalDateTime hardEnd = session.getAbsoluteExpiresAt();
+        if (hardEnd == null) {
+            hardEnd = authenticatedAt.plus(absoluteSessionLifetime());
+            if (session.getImpersonatorId() != null && session.getExpiresAt() != null && session.getExpiresAt().isBefore(hardEnd)) {
+                hardEnd = session.getExpiresAt();
+            }
+        }
+        String familyId = session.getFamilyId() != null ? session.getFamilyId()
+                : session.getId() != null ? session.getId() : UUID.randomUUID().toString();
+        return new SignIn(familyId, authenticatedAt, hardEnd);
+    }
+
+    /**
+     * Stores one session row of {@code signIn} and signs its access token. The refresh window slides
+     * ({@code app.jwt.refresh-token-expiration-ms} from now) but never past the sign-in's hard end, and the access token carries
+     * the sign-in as {@code sid} and never outlives the row.
+     */
+    private IssuedSession issueSession(User user, ClientType clientType, String ipAddress, String userAgent,
+                                       String impersonatorId, SignIn signIn) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime slidingEnd = now.plus(Duration.ofMillis(jwtUtil.getRefreshTokenExpirationMs()));
+        LocalDateTime expiresAt = slidingEnd.isAfter(signIn.absoluteExpiresAt()) ? signIn.absoluteExpiresAt() : slidingEnd;
+
+        String rawRefreshToken = jwtUtil.generateRandomRefreshToken();
+        Session session = Session.builder()
+                .userId(user.getId())
+                .clientType(clientType)
+                .refreshTokenHash(jwtUtil.hashToken(rawRefreshToken))
+                .ipAddress(ipAddress)
+                .userAgent(userAgent)
+                .createdAt(now)
+                .expiresAt(expiresAt)
+                .impersonatorId(impersonatorId)
+                .familyId(signIn.familyId())
+                .authenticatedAt(signIn.authenticatedAt())
+                .absoluteExpiresAt(signIn.absoluteExpiresAt())
+                .build();
+        sessionRepository.save(session);
+
+        String accessToken = jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion(),
+                null, impersonatorId, signIn.familyId(), expiresAt.atZone(clock.getZone()).toInstant());
+        return new IssuedSession(rawRefreshToken, accessToken);
     }
 
     private void validatePasswordPolicy(String password) {
@@ -823,7 +979,7 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     @Transactional(noRollbackFor = AppException.class)
-    public AuthResponse impersonate(String targetUserId, String impersonatorId, String ipAddress) {
+    public AuthResponse impersonate(String targetUserId, String impersonatorId, String ipAddress, String impersonatorSessionId) {
         if (targetUserId == null || targetUserId.equals(impersonatorId)) {
             throw new AppException(ErrorCode.BAD_REQUEST);
         }
@@ -868,30 +1024,29 @@ public class AuthServiceImpl implements AuthService {
             throw new AppException(ErrorCode.IMPERSONATE_TARGET_ADMIN);
         }
 
-        // Generate tokens with impersonatorId claim
-        String accessToken = jwtUtil.generateAccessToken(
-                targetUser.getId(),
-                targetUser.getRole().name(),
-                targetUser.getSessionVersion(),
-                null,
-                impersonatorId
-        );
+        // A session of its own (so it can be refreshed and reverted), carrying the impersonator so refresh re-issues the claim.
+        // QA VQ-08/VQ-09: it is a sign-in of its own (own `sid`, ended by logout or revert), whose hard end is its original
+        // 7 days — clipped to the admin's own sign-in, whose real login time it inherits — so neither rotation nor
+        // impersonate + revert ever stretches a session.
+        LocalDateTime now = LocalDateTime.now(clock);
+        SignIn adminSignIn = adminSignIn(impersonatorId, impersonatorSessionId, now);
+        LocalDateTime ownEnd = now.plus(IMPERSONATION_LIFETIME);
+        LocalDateTime hardEnd = ownEnd.isBefore(adminSignIn.absoluteExpiresAt()) ? ownEnd : adminSignIn.absoluteExpiresAt();
+        if (!now.isBefore(hardEnd)) {
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+        IssuedSession issued = issueSession(targetUser, ClientType.WEB, ipAddress, "Impersonation", impersonatorId,
+                new SignIn(UUID.randomUUID().toString(), adminSignIn.authenticatedAt(), hardEnd));
+        String accessToken = issued.accessToken();
+        String refreshToken = issued.rawRefreshToken();
 
-        String refreshToken = jwtUtil.generateRandomRefreshToken();
-        // Here we could choose to save a session or just return tokens
-        // For simplicity and to avoid cluttering session history with impersonations, we might just return the token.
-        // But to allow refresh, we need a session. Let's create an ephemeral session or regular session.
-        Session session = Session.builder()
-                .userId(targetUser.getId())
-                .refreshTokenHash(jwtUtil.hashToken(refreshToken))
-                .ipAddress(ipAddress)
-                .userAgent("Impersonation")
-                .clientType(ClientType.WEB)
-                .expiresAt(LocalDateTime.now(clock).plusSeconds(604800))
-                // Kept on the session so refresh can re-issue the impersonator claim.
-                .impersonatorId(impersonatorId)
-                .build();
-        sessionRepository.save(session);
+        // r3-final — the response replaces this browser's cookies, so the admin's own sign-in the call came from (the access
+        // token's `sid`) ends here. Before, nothing ended it: revert starts a NEW admin sign-in and logout ends only that one,
+        // so the first one's refresh token stayed good up to the 30-day cap after the admin logged out. Revert rebuilds the
+        // admin's sign-in from the real login time the impersonation row carries, so the absolute cap is unchanged.
+        if (impersonatorSessionId != null) {
+            sessionRepository.revokeFamilyOfUser(impersonatorSessionId, impersonatorId, now);
+        }
 
         // ⚠️ THỨ TỰ THAM SỐ: (workspaceId, profileId, actorUserId, action, targetType, targetId).
         // Lượt P5 đầu tiên truyền `action` vào ô ĐẦU TIÊN, tức ghi `workspaceId = "IMPERSONATE_START"`
@@ -916,6 +1071,21 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /**
+     * The admin's own sign-in behind an impersonation: the live row of the family the admin's access token names. A token minted
+     * before QA VQ-08 names none — the admin's sign-in then counts from now (such tokens are gone 15 minutes after the deploy).
+     */
+    private SignIn adminSignIn(String impersonatorId, String impersonatorSessionId, LocalDateTime now) {
+        if (impersonatorSessionId != null) {
+            Optional<Session> live = sessionRepository.findFirstByFamilyIdAndRevokedAtIsNullOrderByCreatedAtDesc(impersonatorSessionId)
+                    .filter(s -> impersonatorId.equals(s.getUserId()));
+            if (live.isPresent()) {
+                return signInOf(live.get());
+            }
+        }
+        return newSignIn(now);
+    }
+
+    /**
      * P5 MỤC 5 (2026-09-08) — {@code rawImpersonationRefreshToken} là refresh token của CHÍNH phiên
      * đóng vai đang được thoát ra (đọc từ cookie của request gọi {@code /impersonate/revert}, controller
      * truyền xuống tường minh — cùng khuôn {@link #logout}, KHÔNG đọc {@code SecurityContextHolder} ở
@@ -927,48 +1097,60 @@ public class AuthServiceImpl implements AuthService {
      * refresh ra access token mới mang danh nạn nhân, vô thời hạn tới khi hết 7 ngày.
      */
     @Override
-    @Transactional
-    public AuthResponse revertImpersonation(String impersonatorId, String rawImpersonationRefreshToken, String ipAddress) {
+    // noRollbackFor: the admin's own sign-in may already be past its hard end (VQ-09) — the impersonation is still ended and
+    // stays ended, and the admin is told to sign in again.
+    @Transactional(noRollbackFor = AppException.class)
+    public AuthResponse revertImpersonation(String impersonatorId, String rawImpersonationRefreshToken, String ipAddress,
+                                            String impersonationSessionId) {
         User adminUser = userService.findById(impersonatorId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+        LocalDateTime now = LocalDateTime.now(clock);
 
         // Thu hồi phiên đóng vai — cùng khuôn `logout()`: refresh token là thứ DUY NHẤT định danh
         // được đúng session cần đóng (không đọc SecurityContext, không revoke "một session bất kỳ"
         // của nạn nhân — nạn nhân có thể có phiên ĐĂNG NHẬP THẬT khác đang sống song song, không được
         // đụng vào). Thiếu cookie thì không có gì để thu hồi — im lặng bỏ qua vế này, không chặn admin
         // thoát vai (cookie luôn có ở đường thật; chỉ trống khi gọi tay/test thiếu nó).
+        // QA VQ-08: the impersonation access token's own `sid` names the session too (only an impersonation by THIS admin), and
+        // the whole sign-in is ended, so a copied impersonation token stops working at the revert, not 15 minutes later.
+        Session byCookie = null;
         if (rawImpersonationRefreshToken != null && !rawImpersonationRefreshToken.isBlank()) {
-            String impersonationHash = jwtUtil.hashToken(rawImpersonationRefreshToken);
-            sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(impersonationHash)
-                    .ifPresent(impersonationSession -> {
-                        impersonationSession.setRevokedAt(LocalDateTime.now(clock));
-                        sessionRepository.save(impersonationSession);
-                        AUDIT_LOG.info("event=SESSION_REVOKE_IMPERSONATION userId={} sessionId={} impersonatorId={}",
-                                impersonationSession.getUserId(), impersonationSession.getId(), impersonatorId);
-                    });
-        } else {
-            AUDIT_LOG.info("event=SESSION_REVOKE_IMPERSONATION_NOOP reason=no_refresh_token impersonatorId={}", impersonatorId);
+            byCookie = sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull(jwtUtil.hashToken(rawImpersonationRefreshToken))
+                    .orElse(null);
+        }
+        Session bySid = null;
+        if (impersonationSessionId != null && (byCookie == null || !impersonationSessionId.equals(byCookie.getFamilyId()))) {
+            bySid = sessionRepository.findFirstByFamilyIdAndRevokedAtIsNullOrderByCreatedAtDesc(impersonationSessionId)
+                    .filter(s -> impersonatorId.equals(s.getImpersonatorId()))
+                    .orElse(null);
+        }
+        // VQ-09: the admin's real login time rode along on the impersonation session — the admin's new session keeps it.
+        LocalDateTime adminAuthenticatedAt = null;
+        for (Session impersonationSession : new Session[]{byCookie, bySid}) {
+            if (impersonationSession == null) {
+                continue;
+            }
+            if (adminAuthenticatedAt == null) {
+                adminAuthenticatedAt = impersonationSession.rootAuthenticatedAt();
+            }
+            endSignIn(impersonationSession, now);
+            AUDIT_LOG.info("event=SESSION_REVOKE_IMPERSONATION userId={} sessionId={} impersonatorId={}",
+                    impersonationSession.getUserId(), impersonationSession.getId(), impersonatorId);
+        }
+        if (byCookie == null && bySid == null) {
+            AUDIT_LOG.info("event=SESSION_REVOKE_IMPERSONATION_NOOP reason=no_live_session impersonatorId={}", impersonatorId);
+            adminAuthenticatedAt = now;
         }
 
-        String accessToken = jwtUtil.generateAccessToken(
-                adminUser.getId(),
-                adminUser.getRole().name(),
-                adminUser.getSessionVersion(),
-                null,
-                null
-        );
-
-        String refreshToken = jwtUtil.generateRandomRefreshToken();
-
-        Session session = Session.builder()
-                .userId(adminUser.getId())
-                .refreshTokenHash(jwtUtil.hashToken(refreshToken))
-                .ipAddress(ipAddress)
-                .userAgent("Revert Impersonation")
-                .clientType(ClientType.WEB)
-                .expiresAt(LocalDateTime.now(clock).plusSeconds(604800))
-                .build();
-        sessionRepository.save(session);
+        SignIn adminSignIn = new SignIn(UUID.randomUUID().toString(), adminAuthenticatedAt,
+                adminAuthenticatedAt.plus(absoluteSessionLifetime()));
+        if (!now.isBefore(adminSignIn.absoluteExpiresAt())) {
+            AUDIT_LOG.info("event=IMPERSONATE_REVERT_DENIED_ABSOLUTE_CAP impersonatorId={} ip={}", impersonatorId, ipAddress);
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+        IssuedSession issued = issueSession(adminUser, ClientType.WEB, ipAddress, "Revert Impersonation", null, adminSignIn);
+        String accessToken = issued.accessToken();
+        String refreshToken = issued.rawRefreshToken();
 
         // Cùng lỗi thứ tự như `IMPERSONATE_START` phía trên — xem giải thích ở đó.
         authAuditPort.record(

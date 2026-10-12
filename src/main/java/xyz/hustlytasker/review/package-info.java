@@ -32,6 +32,20 @@
                 "task::entity",
                 "task::repository",
                 "task::util",
+                // Status automation v2 W5-A (2026-10-04): review's Confirm fix done / T3 / confirm Hoàn tất publish the task-level
+                // events of those moments (TaskFixConfirmedEvent, TaskCompletedEvent) — the same ones the task module's own paths
+                // publish, so the client messages listen to one event per moment. review → task already exists: no cycle.
+                "task::event",
+                // Status automation v2 W7 (2026-10-08): the player's status history (GET /review/assets/{id}/status-history)
+                // returns the task's §14 rows for that cut through TaskStatusHistoryService, in the task endpoint's own
+                // TaskStatusHistoryResponse shape — one mapper, one guard, one naming rule. Read-only; review → task already
+                // exists and task depends on nothing in review: no cycle.
+                "task::service",
+                "task::dto-response",
+                // Status automation v2 W5-D (2026-10-07): the §11 client messages (ready for review, feedback received, approval
+                // recorded, revised, completed) go out through the client channels — ClientMessenger + the contact directory
+                // (declared in clientchannel, answered by crm). clientchannel depends on nothing in review: no cycle.
+                "clientchannel::api",
                 // Velox client review (2026-09-20): the /r/ header names the task's project (client/campaign). Read-only;
                 // `client` depends on nothing in `review`, so no cycle.
                 "client::entity",

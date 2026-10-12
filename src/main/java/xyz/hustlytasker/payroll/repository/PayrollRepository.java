@@ -13,30 +13,8 @@ import java.util.Optional;
 @Repository
 public interface PayrollRepository extends JpaRepository<Payroll, String> {
 
-    // Cluster 1 (msg#5/#6) — mọi payment đã ghi nhận của một cycle, để render cùng danh sách editor.
-    List<Payroll> findByWorkspaceIdAndMonthAndYear(String workspaceId, Integer month, Integer year);
-
-    // revertMonthlyBonus/calculateMonthlyBonus — cycle còn dòng payment nào thì không được mở khoá hay tính lại bonus.
-    boolean existsByWorkspaceIdAndMonthAndYear(String workspaceId, Integer month, Integer year);
-
-    // GET /api/v1/users/me/payroll — mọi dòng lương của MỘT người, mọi workspace, mới nhất trước.
-    @CrossWorkspaceQuery("Lịch sử lương của CHÍNH người gọi trên mọi workspace: PayrollQueryServiceImpl.getMyPayrollHistory truyền "
-            + "userId = id đã xác thực, không nhận id từ request — trục scope là chủ sở hữu dòng, không phải workspace.")
-    List<Payroll> findByUserIdOrderByYearDescMonthDesc(String userId);
-
-    // msg#38 (upsert) / msg#45 (revert) — 1 dòng theo unique key, service tự find-or-create rồi save.
-    Optional<Payroll> findByUserIdAndMonthAndYearAndWorkspaceId(String userId, Integer month, Integer year,
-                                                                 String workspaceId);
-
-    // AF F4 (AF-16) — PayrollCycleGateQueryAdapter: assignee đã được trả lương kỳ này chưa. Lọc status tường minh dù hàng vắng mặt mới
-    // là UNPAID (msg#46): đừng để một hàng UNPAID di sản khoá tiền task.
-    boolean existsByUserIdAndMonthAndYearAndWorkspaceIdAndStatus(String userId, Integer month, Integer year, String workspaceId,
-                                                                 String status);
-
-    // msg#46 — hard delete thật (KHÔNG set status='UNPAID'), absence-là-UNPAID theo state diagram §4.
-    @Modifying(clearAutomatically = true)
-    @Transactional
-    void deleteByUserIdAndMonthAndYearAndWorkspaceId(String userId, Integer month, Integer year, String workspaceId);
+    // Payroll period round A: the cycle-keyed reads/writes (month/year/workspace) are gone with the cycle services; a row is
+    // found by its period (below). Legacy rows keep month/year as data only.
 
     // WorkspaceHardDeletedEvent (F02 debt, §0/§5) — TOÀN BỘ cycle của workspace bị xoá cứng, không chỉ
     // một cycle. `workspaceId` FK là ON DELETE RESTRICT nên Workspace không xoá cứng được cho tới khi
@@ -44,4 +22,36 @@ public interface PayrollRepository extends JpaRepository<Payroll, String> {
     @Modifying(clearAutomatically = true)
     @Transactional
     void deleteByWorkspaceId(String workspaceId);
+
+    // ---- Payroll period round A (V81): rows keyed by payrollPeriodId; at most one PAID per (period, user), REVERTED rows
+    // stay beside it. ----
+
+    /** Every row of a period (PAID, REVERTED, legacy UNPAID), newest first per editor — Salary page + history. */
+    List<Payroll> findByWorkspaceIdAndPayrollPeriodIdOrderByUserIdAscCreatedAtDesc(String workspaceId, String payrollPeriodId);
+
+    /** Every row of one editor in a period, newest first (the PAID one and the REVERTED trail). */
+    List<Payroll> findByWorkspaceIdAndPayrollPeriodIdAndUserIdOrderByCreatedAtDesc(String workspaceId, String payrollPeriodId,
+                                                                                  String userId);
+
+    /** The editor's PAID row of the period, if any (V81 partial unique: at most one). */
+    Optional<Payroll> findFirstByPayrollPeriodIdAndUserIdAndStatus(String payrollPeriodId, String userId, String status);
+
+    /** Gate (1348) and payment checks: the editor has a row in that status in the period. */
+    boolean existsByPayrollPeriodIdAndUserIdAndStatus(String payrollPeriodId, String userId, String status);
+
+    /** Unlock (1357) / Delete period (1609): the period has a row in that status / any row at all. */
+    boolean existsByWorkspaceIdAndPayrollPeriodIdAndStatus(String workspaceId, String payrollPeriodId, String status);
+
+    boolean existsByWorkspaceIdAndPayrollPeriodId(String workspaceId, String payrollPeriodId);
+
+    /**
+     * Workspace hard delete (plan §4.4): the workspace keeps paid history — a PAID row (of a period, or a legacy row without
+     * one) refuses the hard delete ({@code PayrollWorkspaceEventListener}, port {@code WorkspaceHardDeleteGuard}).
+     */
+    boolean existsByWorkspaceIdAndStatus(String workspaceId, String status);
+
+    /** GET /users/me/payroll: the caller's rows on every workspace, newest first (rows of app-made periods have no month). */
+    @CrossWorkspaceQuery("Lịch sử lương của CHÍNH người gọi trên mọi workspace (round A, theo kỳ): caller truyền userId = id đã xác "
+            + "thực, không nhận id từ request — trục scope là chủ sở hữu dòng, không phải workspace.")
+    List<Payroll> findByUserIdOrderByCreatedAtDescIdDesc(String userId);
 }

@@ -227,6 +227,8 @@ class ClientRequestInboxIntegrationTest {
         assertNull(task.getAssigneeId());
         assertEquals("Đang đợi giao", task.getStatus());
         assertEquals(ws.getId(), task.getWorkspaceId());
+        // QA VQ-16, catalogue [ADD-11] a: the admin who accepted the request is the task's Manager.
+        assertEquals(admin.getId(), task.getManagerId());
 
         assertTrue(auditLines().contains("event=PORTAL_CLIENT_REQUEST_ACCEPTED"));
     }

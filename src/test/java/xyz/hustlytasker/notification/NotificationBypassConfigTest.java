@@ -29,10 +29,15 @@ class NotificationBypassConfigTest {
      * cả vòng đời thuê bao (D9 "im lặng, chỉ báo khi thu tiền hỏng và khi thử sắp hết"), và một cái bị gom vào
      * digest sáng hôm sau có thể tới sau khi khách đã bị khoá ghi. Giai đoạn D thêm vào bảng nhưng quên dòng này —
      * full suite Giai đoạn G bắt được, đúng việc test này sinh ra để làm.
+     *
+     * <p><b>Đổi lần 2 — status automation v2 W2 (2026-10-04):</b> nhắc 1 giờ trước hạn có loại riêng
+     * {@code TASK_DEADLINE_IMMINENT} (spec v2 §9.6, AC25) và đi cùng hai loại hạn chót: chủ dự án giữ email cho thông báo hạn
+     * chót, vượt digest và giờ im lặng như hôm nay.
      */
     private static final Set<NotificationType> EXPECTED_BYPASS = EnumSet.of(
             NotificationType.TASK_OVERDUE,
             NotificationType.TASK_DEADLINE_APPROACHING,
+            NotificationType.TASK_DEADLINE_IMMINENT,
             NotificationType.BILLING_TRIAL_ENDING,
             NotificationType.BILLING_PAYMENT_FAILED);
 

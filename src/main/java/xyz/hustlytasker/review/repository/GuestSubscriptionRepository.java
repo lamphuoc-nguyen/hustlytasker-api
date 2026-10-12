@@ -54,6 +54,28 @@ public interface GuestSubscriptionRepository extends JpaRepository<GuestSubscrip
 
     Optional<GuestSubscription> findByEmailAndAssetId(String email, String assetId);
 
+    /**
+     * W5 review fix — D3 for a whole task: closes every still-open subscription (pending or verified) of {@code email} on
+     * the cuts of {@code taskId}. A client message about the task reaches a person once for all its cuts, with ONE
+     * unsubscribe link; clicking it must stop the next message too, not just the cut whose token it carried. Never
+     * reopens anything: only rows with {@code unsubscribedAt} NULL are written (invariant 3).
+     *
+     * @return the rows closed
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+            UPDATE public."GuestSubscription"
+               SET "unsubscribedAt" = :now, "updatedAt" = :now
+             WHERE email = :email
+               AND "unsubscribedAt" IS NULL
+               AND "assetId" IN (SELECT a.id FROM public."ReviewAsset" a
+                                  WHERE a."taskId" = :taskId AND a."workspaceId" = :workspaceId)
+            """, nativeQuery = true)
+    int unsubscribeEveryCutOfTask(@Param("email") String email,
+                                  @Param("taskId") String taskId,
+                                  @Param("workspaceId") String workspaceId,
+                                  @Param("now") LocalDateTime now);
+
     Optional<GuestSubscription> findByUnsubscribeToken(String unsubscribeToken);
 
     /**

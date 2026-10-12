@@ -78,10 +78,10 @@ public class CreateTaskTool implements McpTool {
                 .exchangeRate(McpArgs.decimal(args, "exchangeRate"))
                 .notesVi(McpArgs.string(args, "notesVi"))
                 .notesEn(McpArgs.string(args, "notesEn"))
-                .fileLink(McpArgs.string(args, "fileLink"))
                 .collectFilesLink(McpArgs.string(args, "collectFilesLink"))
                 .references(McpArgs.string(args, "references"))
                 .resources(McpArgs.string(args, "resources"))
+                .payrollPeriodId(McpArgs.string(args, "payrollPeriodId"))
                 .build());
         String key = McpArgs.string(args, "idempotencyKey");
         if (key == null) {

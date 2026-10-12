@@ -20,7 +20,15 @@ public interface ProfileService {
 
     List<WorkspaceResponse> getProfileWorkspaces(String userId, String profileId);
 
-    SelectProfileResponse selectProfile(String userId, String role, Integer sessionVersion, String profileId);
+    /**
+     * Re-signs the caller's access token with {@code activeProfileId}. QA VQ-08: {@code sessionId} (the caller's {@code sid}) and
+     * {@code impersonatorId} are carried over, so the new token still belongs to the same sign-in — it dies when that sign-in
+     * is logged out — and an impersonation stays marked as one. A caller whose token has no {@code sid} (minted before VQ-08)
+     * gets {@code INVALID_TOKEN} (1005, 401) instead of a new token, after the access checks (r3-final): re-signing it would
+     * renew its 15-minute window forever.
+     */
+    SelectProfileResponse selectProfile(String userId, String role, Integer sessionVersion, String profileId,
+                                        String sessionId, String impersonatorId);
 
     WorkspaceResponse createWorkspace(String userId, String profileId, CreateWorkspaceRequest request);
 

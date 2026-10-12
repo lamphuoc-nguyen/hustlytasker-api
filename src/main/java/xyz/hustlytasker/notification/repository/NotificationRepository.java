@@ -40,6 +40,10 @@ public interface NotificationRepository extends JpaRepository<Notification, Stri
      * {@code IN_PROGRESS → OVERDUE} đúng một lần), nhưng {@code TASK_DEADLINE_APPROACHING} KHÔNG có
      * transition status nào để dựa vào — thiếu câu này, một task còn 2 tiếng nữa tới hạn sẽ sinh một thông
      * báo mới mỗi giờ, mỗi lượt quét.
+     *
+     * <p>Status automation v2 W2 (2026-10-04): the deadline cron no longer asks this — it claims each notice once per
+     * (task, kind, deadline[, person]) in {@code "TaskDeadlineMark"} (V68), since a Notification row can be hard-deleted
+     * by its owner and a new deadline must re-arm the reminders. Kept for tests and ad-hoc checks.
      */
     boolean existsByUserIdAndTaskIdAndType(String userId, String taskId, NotificationType type);
 

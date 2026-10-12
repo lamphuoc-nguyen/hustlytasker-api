@@ -217,7 +217,73 @@ class PortalDocumentIntegrationTest {
                 .build());
 
         assetRepository.setCurrentVersion(asset.getId(), version.getId());
+        // These fixtures are deliverables the client was sent (the task is at A5): the send's own per-cut row. W3 fix
+        // (R5): the Files tab offers only a version that went out with a send — see aCutNobodySentIsNeverOffered.
+        markSent(f, task, asset.getId());
         return assetRepository.findById(asset.getId()).orElseThrow();
+    }
+
+    /** The per-cut row every send writes ({@code TASK_SENT_TO_CLIENT}) — after every version ready so far. */
+    private void markSent(Fixture f, Task task, String assetId) {
+        jdbc.update("INSERT INTO \"ReviewActivity\" (id, type, \"workspaceId\", \"taskId\", \"assetId\", \"createdAt\") "
+                        + "VALUES (?, 'TASK_SENT_TO_CLIENT', ?, ?, ?, ?)",
+                UUID.randomUUID().toString(), f.workspace().getId(), task.getId(), assetId, LocalDateTime.now().plusSeconds(1));
+    }
+
+    /**
+     * Spec v2 R5 (W3 fix): the agency's policy alone (here ALWAYS) offered every READY version of every cut — a v2 back in
+     * internal review after V7 was in the client's Files tab, downloadable, though nobody sent it. Only versions that went
+     * out with a send are offered (v1 here, listed because the link shows every version); v2 is neither listed, nor
+     * presigned, nor zipped. A task closed as Hoàn tất offers what was ready when it closed, sent or not (the admin's
+     * approval of its work).
+     */
+    @Test
+    void aCutNobodySentIsNeverOffered() throws Exception {
+        Fixture f = newFixture();
+        Task task = newRequestedTask(f, f.client());
+        ReviewAsset asset = newReadyAsset(f, task, "v1.mp4", "sent".getBytes());
+        String v1 = asset.getCurrentVersionId();
+        ReviewVersion v2 = versionRepository.save(ReviewVersion.builder()
+                .assetId(asset.getId()).versionNumber(2).workspaceId(f.workspace().getId()).fileName("v2.mp4")
+                .mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4").sizeBytes(3L)
+                .pipelineStatus(ReviewPipelineStatus.READY).reviewState(ReviewState.AWAITING_REVIEW)
+                .r2Key("review/" + asset.getId() + "/v2").uploadedAt(LocalDateTime.now())
+                .readyAt(LocalDateTime.now().plusMinutes(5)).uploaderId(UUID.randomUUID().toString()).build());
+        fakeR2Storage.putForTest(v2.getR2Key(), "unsent".getBytes(), "video/mp4");
+        assetRepository.setCurrentVersion(asset.getId(), v2.getId());
+        jdbc.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.REVIEW_A2, task.getId());
+
+        mockMvc.perform(get(BASE + f.token() + "/documents").header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].versionId").value(v1));
+        mockMvc.perform(get(BASE + f.token() + "/documents/download-links")
+                        .param("versionIds", v1, v2.getId())
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].versionId").value(v1));
+        mockMvc.perform(get(BASE + f.token() + "/documents/zip")
+                        .param("assetIds", asset.getId())
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isNotFound());
+
+        // Closed as Hoàn tất after v2 was ready, without sending it again (the internal path): the admin approved it — v2
+        // is offered. (The send of v1 two days ago, v2 ready a day ago; completedAt is the V48 trigger's "now".)
+        jdbc.update("UPDATE \"ReviewActivity\" SET \"createdAt\" = ? WHERE \"assetId\" = ? AND type = 'TASK_SENT_TO_CLIENT'",
+                LocalDateTime.now().minusDays(2), asset.getId());
+        jdbc.update("UPDATE \"ReviewVersion\" SET \"readyAt\" = ? WHERE id = ?", LocalDateTime.now().minusDays(1), v2.getId());
+        mockMvc.perform(get(BASE + f.token() + "/documents/download-links")
+                        .param("versionIds", v2.getId())
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+        jdbc.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.COMPLETED, task.getId());
+        mockMvc.perform(get(BASE + f.token() + "/documents/download-links")
+                        .param("versionIds", v2.getId())
+                        .header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1));
     }
 
     /** AF A3 (N44 (4)): cổng khách không đi qua guard nhân viên — profile LOCKED (không gói, cưỡng chế bật) vẫn trả 200. */
@@ -427,6 +493,8 @@ class PortalDocumentIntegrationTest {
                 .build());
         fakeR2Storage.putForTest(v2.getR2Key(), "new content".getBytes(), "video/mp4");
         assetRepository.setCurrentVersion(asset.getId(), v2.getId());
+        // v2 was sent too (W3 fix, R5: only what was sent is offered).
+        markSent(f, taskRepository.findById(asset.getTaskId()).orElseThrow(), asset.getId());
 
         byte[] zipBytes = mockMvc.perform(get(BASE + f.token() + "/documents/zip")
                         .param("assetIds", asset.getId())

@@ -117,6 +117,8 @@ public class ClientServiceImpl implements ClientService {
     private final ProfileAccessService profileAccessService;
     // Editors (workspace MEMBER) read the tree too, limited to the projects they have tasks in.
     private final EditorClientScope editorClientScope;
+    // W5 review fix: a moved client's tasks may no longer admit the old brand's contacts — end what their links opened.
+    private final ClientInviteAccess clientInviteAccess;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
@@ -710,6 +712,9 @@ public class ClientServiceImpl implements ClientService {
         }
 
         clientAdminService.moveClient(clientId, newParentId);
+        // Its tasks now belong to another brand: open() and the client messages already stop admitting the old brand's
+        // contacts there (TaskBrandScope); the sessions and unlocks their personal links opened end as well.
+        clientInviteAccess.endWhereNoLongerEligibleOnTasksOf(profileId, clientId);
 
         try {
             auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_moved", "Client",

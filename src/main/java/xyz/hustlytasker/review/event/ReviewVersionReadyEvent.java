@@ -43,7 +43,12 @@ public record ReviewVersionReadyEvent(
         /** An admin restored the cut (or its asset) from the trash. */
         HEAD_RESTORED,
         /** An admin stacked another asset's versions onto this one. */
-        STACKED
+        STACKED,
+        /**
+         * W3 fix (R5): an admin binned or split off the head while the task was with the client — an older cut is the
+         * head now, maybe one never sent. V7 only, like a restore.
+         */
+        HEAD_REVERTED
     }
 
     /** Null (an event from before the field) is a processed cut, as every event then was. */

@@ -15,7 +15,10 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -79,9 +82,16 @@ class PayrollRankDGuardIntegrationTest {
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
+    @Autowired private PayrollPeriodRepository payrollPeriodRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    /** Payroll period round A: a rank row belongs to a period; latestRankFor reads the newest LOCKED/CLOSED one. */
+    private PayrollPeriod lockedPeriod(Workspace ws) {
+        return payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(ws.getId()).profileId(ws.getProfileId())
+                .name("July 2026").status(PayrollPeriodStatus.LOCKED).lockedAt(java.time.LocalDateTime.now()).build());
     }
 
     @Test
@@ -104,7 +114,7 @@ class PayrollRankDGuardIntegrationTest {
         // Written through the REAL payroll repository — same one PayrollBonusServiceImpl.calculate uses,
         // just skipping the calculate() call itself since D8 shadow mode never writes a real letter yet.
         monthlyRankRepository.save(MonthlyRank.builder()
-                .userId(editor.getId()).workspaceId(ws.getId()).month(7).year(2026)
+                .userId(editor.getId()).workspaceId(ws.getId()).payrollPeriodId(lockedPeriod(ws).getId())
                 .rank("D").totalTasks(5).totalPenalty(10).errorRate(25.0).build());
 
         Task task = taskRepository.save(Task.builder()
@@ -135,7 +145,7 @@ class PayrollRankDGuardIntegrationTest {
                 .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
 
         monthlyRankRepository.save(MonthlyRank.builder()
-                .userId(editor.getId()).workspaceId(ws.getId()).month(7).year(2026)
+                .userId(editor.getId()).workspaceId(ws.getId()).payrollPeriodId(lockedPeriod(ws).getId())
                 .rank("D").totalTasks(5).totalPenalty(10).errorRate(25.0).build());
 
         Task task = taskRepository.save(Task.builder()

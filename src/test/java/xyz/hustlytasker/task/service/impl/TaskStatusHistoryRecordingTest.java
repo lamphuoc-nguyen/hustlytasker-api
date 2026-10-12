@@ -79,9 +79,21 @@ class TaskStatusHistoryRecordingTest {
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     @Mock private xyz.hustlytasker.notification.service.AgencyNotificationDefaults agencyNotificationDefaults;
     @Mock private TaskStatusRecorder taskStatusRecorder;
+    // Spec v2 W4: updateTaskStatus reads T4 for an editor's move — an @InjectMocks field left null would NPE there.
+    @Mock private xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
+    // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
+    // W4 (§9.4/R5): an admin's manual move into A5–A7 asks the review module for a live client link — none by default.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
     @InjectMocks
     private TaskServiceImpl taskService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void deadlineFlagsPassThrough() {
+        org.mockito.Mockito.lenient().when(taskDeadlineFlags.apply(org.mockito.ArgumentMatchers.any(
+                xyz.hustlytasker.task.dto.response.TaskResponse.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
 
     @BeforeEach
     void setUp() {

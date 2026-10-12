@@ -33,5 +33,14 @@ public enum NotificationType {
     // Velox HQ (V37): "Notify team" on an HQ item's document. metadata = {profileId, hqBoardId, hqItemId}.
     HQ_ITEM_UPDATED,
     // Velox project discussion (V41): an @mention. metadata = {profileId, clientId, projectMessageId}.
-    DISCUSSION_MENTION
+    DISCUSSION_MENTION,
+    // Status automation v2 W2 (V68): the 1h-before-deadline reminder (spec 9.6) — the 24h one stays TASK_DEADLINE_APPROACHING.
+    // metadata = {deadlineRule, deadline}. Bypasses digest + quiet hours like the other two deadline types.
+    TASK_DEADLINE_IMMINENT,
+    // Status automation v2 W5-A (V71): a cut failed processing — the uploader must upload again (spec 11, AC20).
+    VIDEO_VERSION_FAILED,
+    // Status automation v2 W5-B (V72, after V71 — same order as the Postgres enum): switch T5, "a task has been sitting
+    // still for N days" (spec 7.3). metadata = {idleRule, days}. Follows each person's digest + quiet hours (not in
+    // NotificationBypassConfig).
+    TASK_IDLE_REMINDER
 }

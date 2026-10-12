@@ -24,7 +24,6 @@ import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskBulkService;
 import xyz.hustlytasker.task.service.TaskService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
-import xyz.hustlytasker.task.util.TaskResourceFormat;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskStatusOrigin;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -77,6 +76,8 @@ public class TaskBulkServiceImpl implements TaskBulkService {
             throw new AppException(ErrorCode.TASK_INVALID_STATUS);
         }
         // Spec v2 §14: each row's history is written by the single-task path; this only tells it the move was a bulk one.
+        // W4: the same declaration makes the guard treat each row as a BULK move — a closed task is not reopened in bulk
+        // (R1) and A5-A7 need a live client link — refused per row, so the rest of the batch still goes through.
         return TaskStatusOrigin.call(TaskStatusHistory.Trigger.BULK, TaskStatusHistory.ActorType.USER, () ->
                 run("STATUS", callerUserId, workspaceId, request.getItems(), item ->
                         taskService.updateTaskStatus(callerUserId, item.getTaskId(), UpdateTaskStatusRequest.builder()
@@ -110,6 +111,9 @@ public class TaskBulkServiceImpl implements TaskBulkService {
         if (!request.hasPlainField() && !touchesResources && !touchesReferences) {
             throw new AppException(ErrorCode.BAD_REQUEST);
         }
+        // QA R3 VQ-05: value and wageVND are one wage — a request where they disagree is wrong for every row, so ONE 1601 for
+        // the request (nothing written) instead of N failed rows. One of them alone sets both, row by row, in updateTask.
+        xyz.hustlytasker.task.util.TaskWageFigure.of(request.getValue(), request.getWageVND());
         return run("UPDATE", callerUserId, workspaceId, request.getItems(), item -> {
             UpdateTaskRequest.UpdateTaskRequestBuilder patch = UpdateTaskRequest.builder()
                     .deadline(request.getDeadline())
@@ -122,19 +126,20 @@ public class TaskBulkServiceImpl implements TaskBulkService {
                     .notesEn(request.getNotesEn())
                     .fileLink(request.getFileLink())
                     .collectFilesLink(request.getCollectFilesLink())
+                    // Payroll period round A: MCP bulk_update's period — updateTask's move (checked per row).
+                    .payrollPeriodId(request.getPayrollPeriodId())
                     .version(item.getVersion());
             if (touchesResources || touchesReferences) {
                 // Đọc NGAY trước đường lẻ, không dùng bản nạp ở đầu lô: gốc merge phải là đúng trạng thái ở version client gửi. Một lượt
                 // ghi chen sau lần đọc này đã tăng version ⇒ CAS của đường lẻ thua ⇒ dòng 1128, không ghi đè link của lượt kia.
                 Task current = taskRepository.findById(item.getTaskId())
                         .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+                // The same merge create uses for its `links` (QA VQ-16) — one owner of the packing.
                 if (touchesResources) {
-                    patch.resources(TaskResourceFormat.mergeResources(current.getResources(),
-                            links.getLinkRaw(), links.getLinkBroll(), links.getSubmissionFolder()));
+                    patch.resources(links.mergeIntoResources(current.getResources()));
                 }
                 if (touchesReferences) {
-                    patch.references(TaskResourceFormat.mergeReferences(current.getReferences(),
-                            links.getReferenceLink(), links.getScriptLink()));
+                    patch.references(links.mergeIntoReferences(current.getReferences()));
                 }
             }
             return taskService.updateTask(callerUserId, item.getTaskId(), patch.build());
@@ -147,6 +152,17 @@ public class TaskBulkServiceImpl implements TaskBulkService {
         String folderId = request.getProjectFolderId();
         return run("FOLDER", callerUserId, workspaceId, request.getItems(), item ->
                 taskService.setProjectFolder(callerUserId, item.getTaskId(), folderId, item.getVersion()));
+    }
+
+    @Override
+    public TaskBulkResultResponse setPeriod(String callerUserId, String workspaceId,
+                                            xyz.hustlytasker.task.dto.request.BulkTaskPeriodRequest request) {
+        preflight(callerUserId, workspaceId, request.getItems());
+        String periodId = request.getPayrollPeriodId().trim();
+        // Each row on the single path: the target is re-checked per row (OPEN, this workspace) under that row's period locks,
+        // so a period locked half-way through the batch refuses the rest of the rows (1604), never half-moves one.
+        return run("PERIOD", callerUserId, workspaceId, request.getItems(), item ->
+                taskService.setPayrollPeriod(callerUserId, item.getTaskId(), periodId, item.getVersion()));
     }
 
     private void preflight(String callerUserId, String workspaceId, List<BulkTaskItem> items) {

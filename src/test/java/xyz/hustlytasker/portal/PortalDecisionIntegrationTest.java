@@ -23,6 +23,7 @@ import xyz.hustlytasker.portal.util.PortalTokenHasher;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.AutomationSwitchesFixture;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -171,6 +172,8 @@ class PortalDecisionIntegrationTest {
         Workspace ws = workspaceRepository.save(Workspace.builder()
                 .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        // V5 (Request changes moves A5 to A6) runs under C2 — off by default since V70 (owner decision 2026-10-04).
+        AutomationSwitchesFixture.coreOn(workspaceSettingsRepository, ws.getId());
         Integer client = newClient(profile.getId());
         String token = newLink(client, profile.getId(), canApprove);
         User editor = newMember(ws, "portal_editor", WorkspaceRole.MEMBER);
@@ -236,7 +239,10 @@ class PortalDecisionIntegrationTest {
         // §9.5/§11: editor + manager, "open the task to confirm Hoàn tất".
         Map<String, String> notices = noticesAbout(task);
         assertEquals(Set.of(f.editor().getId(), f.manager().getId()), notices.keySet());
-        assertTrue(notices.get(f.manager().getId()).contains("Mở task để xác nhận Hoàn tất"), notices.toString());
+        // 11-9 (W5-A, English): the approval never completes the task — the manager is asked to.
+        assertTrue(notices.get(f.manager().getId()).endsWith("Open the task to mark it Completed."), notices.toString());
+        assertTrue(notices.get(f.manager().getId()).contains(" approved ") && notices.get(f.manager().getId()).contains("in the client portal"),
+                notices.toString());
     }
 
     /**
@@ -262,6 +268,44 @@ class PortalDecisionIntegrationTest {
         assertEquals(TaskStatusCatalog.COMPLETED, completed.getStatus());
         assertNull(completed.getDeadline(), "R3': Hoàn tất clears the deadline");
         assertEquals("APPROVED", completed.getClientReview());
+    }
+
+    /**
+     * VQ-26 (QA R1, 2026-10-03): the portal approval used to move A5 straight to Hoàn tất, which put the task in the
+     * editor's completed pay with no admin. Now the pay does not move on the client's click — no completion stamp, not in
+     * the completed sum payroll reads (SALARY_COMPLETED = Hoàn tất only, R10) — and moves only when an admin confirms.
+     */
+    @Test
+    void vq26_aPortalApprovalLeavesTheEditorsPayUntouchedUntilAnAdminConfirmsHoanTat() throws Exception {
+        Fixture f = newFixture();
+        Task task = sentTask(f, TaskStatusCatalog.REVIEW_A5, "AWAITING");
+        java.math.BigDecimal wage = new java.math.BigDecimal("500000");
+        jdbc.update("UPDATE \"Task\" SET value = ? WHERE id = ?", wage, task.getId());
+
+        approve(f, task).andExpect(status().isOk());
+
+        Task approved = taskRepository.findById(task.getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.REVIEW_A5, approved.getStatus());
+        assertEquals("APPROVED", approved.getClientReview());
+        assertNull(approved.getCompletedAt(), "no completion stamp from a client's click");
+        assertTrue(taskRepository.sumValueByAssigneeIdForStatuses(f.workspace().getId(), TaskStatusCatalog.SALARY_COMPLETED)
+                        .stream().noneMatch(r -> f.editor().getId().equals(r.getAssigneeId())),
+                "the editor's completed pay does not count a task only the client approved");
+
+        // The admin confirms Hoàn tất: only now does the task count as completed pay.
+        User admin = f.manager();
+        mockMvc.perform(post("/api/v1/review/tasks/" + task.getId() + "/confirm-complete")
+                        .with(csrf())
+                        .header("Authorization", "Bearer "
+                                + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.COMPLETED));
+        assertNotNull(taskRepository.findById(task.getId()).orElseThrow().getCompletedAt());
+        TaskRepository.AssigneeRevenueProjection pay = taskRepository
+                .sumValueByAssigneeIdForStatuses(f.workspace().getId(), TaskStatusCatalog.SALARY_COMPLETED).stream()
+                .filter(r -> f.editor().getId().equals(r.getAssigneeId())).findFirst().orElseThrow();
+        assertEquals(0, wage.compareTo(pay.getTotalValue()));
+        assertEquals(1L, pay.getTaskCount());
     }
 
     /** Without the client's approval (portal or link) the admin's Hoàn tất button still refuses (1289). */
@@ -387,6 +431,9 @@ class PortalDecisionIntegrationTest {
         assertEquals(clientName(f), row.get("actorName"));
 
         assertEquals(Set.of(f.editor().getId(), f.manager().getId()), noticesAbout(task).keySet());
+        // 11-8 (W5-A, English): where V5 took the task.
+        assertTrue(noticesAbout(task).get(f.manager().getId()).endsWith("The task moved to Client requested changes."),
+                noticesAbout(task).toString());
     }
 
     @Test
@@ -477,6 +524,27 @@ class PortalDecisionIntegrationTest {
         assertEquals("C2", row.get("switchCode"));
         assertEquals(TaskStatusCatalog.REVIEW_A6, row.get("toStatus"));
         assertEquals(Set.of(f.editor().getId(), f.manager().getId()), noticesAbout(task).keySet());
+    }
+
+    /** Owner decision 2026-10-04 (V70): no settings row = C2 off — the portal's Request changes moves nothing either. */
+    @Test
+    void v70_requestingChangesWithNoSettingsRowDoesNotMoveTheTask() throws Exception {
+        Fixture f = newFixture();
+        workspaceSettingsRepository.deleteById(f.workspace().getId());
+        Task task = sentTask(f, TaskStatusCatalog.REVIEW_A5, "AWAITING");
+
+        requestChanges(f, task, "cắt ngắn lại").andExpect(status().isOk());
+
+        Task reloaded = taskRepository.findById(task.getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.REVIEW_A5, reloaded.getStatus());
+        assertEquals("CHANGES", reloaded.getClientReview());
+        Map<String, Object> row = onlyHistoryRow(task);
+        assertEquals("SKIPPED", row.get("outcome"));
+        assertEquals("SWITCH_OFF", row.get("skipReason"));
+        assertEquals("C2", row.get("switchCode"));
+        assertEquals(TaskStatusCatalog.REVIEW_A6, row.get("toStatus"));
+        assertEquals(Set.of(f.editor().getId(), f.manager().getId()), noticesAbout(task).keySet());
+        assertTrue(workspaceSettingsRepository.findById(f.workspace().getId()).isEmpty());
     }
 
     /** R4 — a sent task an admin returned to the queue has nobody to revise it: the note is kept, the task stays queued. */

@@ -14,8 +14,10 @@ import xyz.hustlytasker.portal.service.PortalInvoiceService;
 import xyz.hustlytasker.portal.service.PortalSnapshotService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
 import xyz.hustlytasker.portal.util.PortalDerive;
+import xyz.hustlytasker.task.entity.ProductLinkSource;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.PortalAppearance;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -172,6 +174,22 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
         return PortalDerive.deriveClientStatus(t.getStatus(), t.getClientReview(), Boolean.TRUE.equals(t.getIsArchived()));
     }
 
+    /**
+     * Spec v2 R5 / §9.4: the delivery link is the client's only when it was delivered — never for work still in progress
+     * (the same gate as the media previews), and never the editor's own "submit by link" (V69: their internal submission,
+     * which the send replaces with the review link) unless an admin closed the task with it (Hoàn tất is the admin's
+     * approval). Before, the portal calendar opened an editor's raw link before anyone had approved or sent it.
+     */
+    private static String deliveryLinkForClient(Task t) {
+        if (clientStatus(t) == PortalTaskStatus.IN_PROGRESS) {
+            return null;
+        }
+        if (t.getProductLinkSource() == ProductLinkSource.EDITOR && !TaskStatusCatalog.COMPLETED.equals(t.getStatus())) {
+            return null;
+        }
+        return t.getProductLink();
+    }
+
     private PortalSnapshotResponse.PortalTask toPortalTask(Task t, ClientDeliverableQuery.DeliverablePreview preview) {
         boolean archived = Boolean.TRUE.equals(t.getIsArchived());
         return PortalSnapshotResponse.PortalTask.builder()
@@ -180,7 +198,7 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .status(clientStatus(t))
                 .needsYourAction(PortalDerive.needsClientAction(t.getStatus(), t.getClientReview(), archived))
                 .deadline(t.getDeadline())
-                .productLink(t.getProductLink())
+                .productLink(deliveryLinkForClient(t))
                 .clientFeedback(t.getClientFeedback())
                 .clientReviewedAt(t.getClientReviewedAt())
                 .workspaceId(t.getWorkspaceId())

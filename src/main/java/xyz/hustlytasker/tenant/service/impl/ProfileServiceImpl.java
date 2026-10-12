@@ -39,6 +39,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.service.ProfileService;
+import xyz.hustlytasker.tenant.service.WorkspaceCreatedHook;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
 import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
 import xyz.hustlytasker.user.entity.User;
@@ -68,6 +69,8 @@ public class ProfileServiceImpl implements ProfileService {
     private final MediaService mediaService;
     private final UserRepository userRepository;
     private final WorkspaceLimitGuard workspaceLimitGuard;
+    /** Payroll period round A (review fix ka-final): payroll's first-period opener (see {@link WorkspaceCreatedHook}). */
+    private final List<WorkspaceCreatedHook> workspaceCreatedHooks;
 
     /**
      * P6 C7 — cổng ghi AuditLog của {@code tenant}. Port, không phải {@code portal::audit} trực tiếp:
@@ -156,7 +159,8 @@ public class ProfileServiceImpl implements ProfileService {
     }
 
     @Override
-    public SelectProfileResponse selectProfile(String userId, String role, Integer sessionVersion, String profileId) {
+    public SelectProfileResponse selectProfile(String userId, String role, Integer sessionVersion, String profileId,
+                                               String sessionId, String impersonatorId) {
         // 403 generic — không phân biệt "profileId không tồn tại" và "không có ProfileAccess" (C2).
         boolean hasAccess = profileAccessRepository.existsByUserIdAndProfileId(userId, profileId);
         if (!hasAccess) {
@@ -167,9 +171,20 @@ public class ProfileServiceImpl implements ProfileService {
         // claim đó mà không tự kiểm sẽ làm việc trên một tenant đã bị xoá.
         ensureProfileActive(profileId);
 
+        // r3-final — a token without `sid` was minted before QA VQ-08: the JWT filter accepts it only for one access-token
+        // lifetime after its `iat`. Re-signing it (fresh `iat`, still no `sid`) moved that window, so a switch every 14 minutes
+        // kept it alive forever, out of logout's reach. No new token is minted from one: 1005 (401) — the web client and the
+        // mobile app refresh on 401, which mints a token naming its sign-in, and retry. Checked after the access checks above,
+        // so a caller without access still gets the same generic answer.
+        if (sessionId == null) {
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+
         // Chỉ re-sign access token ngắn hạn với claim activeProfileId mới — không đụng tới
         // session/refresh token hiện có (giữ nguyên thiết bị đang đăng nhập).
-        String newAccessToken = jwtUtil.generateAccessToken(userId, role, sessionVersion, profileId);
+        // QA VQ-08: carry the sign-in (`sid`) and the impersonator over. Without them the re-signed token was "legacy": not ended
+        // by logout, and re-signable from itself forever; and an impersonation lost its marker (and its blocks) on a switch.
+        String newAccessToken = jwtUtil.generateAccessToken(userId, role, sessionVersion, profileId, impersonatorId, sessionId, null);
 
         return SelectProfileResponse.builder()
                 .accessToken(newAccessToken)
@@ -221,6 +236,14 @@ public class ProfileServiceImpl implements ProfileService {
                 .workspaceId(workspace.getId())
                 .role(WorkspaceRole.OWNER)
                 .build());
+
+        // Payroll period round A (review fix ka-final): payroll opens the workspace's first period (WorkspaceCreatedHook —
+        // a port, tenant never depends on payroll), so the first task already gets the "newest open period" default.
+        if (workspaceCreatedHooks != null) {
+            for (WorkspaceCreatedHook hook : workspaceCreatedHooks) {
+                hook.workspaceCreated(workspace.getId(), profileId, userId);
+            }
+        }
 
         log.info("Workspace created: id={}, profileId={}, creatorId={}", workspace.getId(), profileId, userId);
         AUDIT_LOG.info("event=WORKSPACE_CREATE userId={} profileId={} workspaceId={}", userId, profileId, workspace.getId());

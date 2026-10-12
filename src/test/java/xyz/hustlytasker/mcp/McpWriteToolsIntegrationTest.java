@@ -102,8 +102,9 @@ class McpWriteToolsIntegrationTest {
     /** Số của {@code ErrorCode.MCP_WRITE_SCOPE_REQUIRED} / {@code MCP_BULK_LIMIT_EXCEEDED} — viết số để lượt đỏ biên dịch được trên main cũ. */
     static final int MCP_WRITE_SCOPE_REQUIRED = 1419;
     static final int MCP_BULK_LIMIT_EXCEEDED = 1420;
+    // No restore_task (W4 review, R1): restoring reopens a closed task — the admin's own action in the app, never an AI's.
     static final Set<String> WRITE_TOOLS = Set.of("create_task", "update_task", "update_task_status", "assign_task", "unassign_task",
-            "restore_task", "bulk_update_status", "bulk_assign", "bulk_update", "claim_task", "return_task", "set_marketplace_open",
+            "bulk_update_status", "bulk_assign", "bulk_update", "claim_task", "return_task", "set_marketplace_open",
             "add_comment");
     static final Set<String> DESTRUCTIVE = Set.of("update_task_status", "assign_task", "unassign_task", "bulk_update_status",
             "bulk_assign", "bulk_update", "set_marketplace_open");
@@ -136,14 +137,22 @@ class McpWriteToolsIntegrationTest {
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
     @Autowired xyz.hustlytasker.task.repository.TaskStatusHistoryRepository taskStatusHistoryRepository;
+    @Autowired xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository workspaceSettingsRepository;
     @Autowired TaskCommentRepository taskCommentRepository;
+    @Autowired xyz.hustlytasker.review.repository.ReviewFolderRepository reviewFolderRepository;
+    @Autowired xyz.hustlytasker.review.repository.ReviewAssetRepository reviewAssetRepository;
+    @Autowired xyz.hustlytasker.review.repository.ReviewVersionRepository reviewVersionRepository;
+    @Autowired xyz.hustlytasker.review.repository.ShareLinkRepository shareLinkRepository;
     @Autowired McpAccessTokenRepository tokenRepository;
     @Autowired McpToolInvoker invoker;
+    @Autowired xyz.hustlytasker.notification.repository.NotificationRepository notificationRepository;
     @Autowired AuditLogService auditLogService;
     @Autowired AuditLogRepository auditLogRepository;
     @Autowired BillingProperties billingProperties;
     @Autowired PlanSubscriptionRepository subscriptionRepository;
     @Autowired PlanSubscriptionMemberRepository subscriptionMemberRepository;
+    @Autowired xyz.hustlytasker.payroll.repository.PayrollPeriodRepository payrollPeriodRepository;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     Profile profile;
     Workspace ws;
@@ -267,12 +276,88 @@ class McpWriteToolsIntegrationTest {
                 "assigneeId", member.getId(), "jobPriceUSD", 150));
         assertEquals(member.getId(), created.get("assigneeId"));
         assertEquals(TaskStatusCatalog.ASSIGNED, created.get("status"));
+        // QA VQ-16, catalogue [ADD-11] a: MCP picks no Manager — the admin who created it is one.
+        assertEquals(admin.getId(), created.get("managerId"));
 
         assertNotNull(toolError(memberToken.value, "assign_task", Map.of("taskId", open.getId(), "assigneeId", member.getId(), "version", 0)).get("code"));
         Map<String, Object> assigned = ok(adminToken.value, "assign_task", Map.of("taskId", open.getId(), "assigneeId", member.getId(), "version", 0));
         assertEquals(member.getId(), assigned.get("assigneeId"));
         Map<String, Object> unassigned = ok(adminToken.value, "unassign_task", Map.of("taskId", open.getId(), "version", assigned.get("version")));
         assertNull(unassigned.get("assigneeId"));
+    }
+
+    // ---- payroll period round A (KE-HOACH-KY-LUONG §4.4) ------------------------------------------------------------
+
+    /**
+     * MCP follows the app: list_payroll_periods (any member, newest first, the default marked), create_task stamps the newest
+     * OPEN period or the OPEN one it names (1604 for another), update_task / bulk_update move a task between OPEN periods, and a
+     * task of a LOCKED period cannot leave Completed through update_task_status (1197).
+     */
+    @Test
+    void payrollPeriods_followTheAppRules() throws Exception {
+        xyz.hustlytasker.payroll.entity.PayrollPeriod september = period("September 2026",
+                xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.OPEN, 3);
+        xyz.hustlytasker.payroll.entity.PayrollPeriod october = period("October 2026",
+                xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.OPEN, 2);
+        xyz.hustlytasker.payroll.entity.PayrollPeriod locked = period("Locked month",
+                xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.LOCKED, 1);
+
+        Map<String, Object> listed = ok(memberToken.value, "list_payroll_periods", Map.of("workspaceId", ws.getId()));
+        assertEquals(october.getId(), listed.get("defaultPeriodId"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> periods = (List<Map<String, Object>>) listed.get("items");
+        assertEquals(List.of("Locked month", "October 2026", "September 2026"), periods.stream().map(p -> p.get("name")).toList());
+        assertEquals(List.of("LOCKED", "OPEN", "OPEN"), periods.stream().map(p -> p.get("status")).toList());
+        assertEquals(List.of(false, true, false), periods.stream().map(p -> p.get("isDefault")).toList());
+        // A member of another profile's workspace learns nothing.
+        assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED.getCode(), toolError(memberToken.value, "list_payroll_periods",
+                Map.of("workspaceId", UUID.randomUUID().toString())).get("code"));
+
+        Map<String, Object> byDefault = ok(adminToken.value, "create_task", Map.of("workspaceId", ws.getId(), "title", "P1 " + tag));
+        assertEquals(october.getId(), byDefault.get("payrollPeriodId"));
+        Map<String, Object> named = ok(adminToken.value, "create_task", Map.of("workspaceId", ws.getId(), "title", "P2 " + tag,
+                "payrollPeriodId", september.getId()));
+        assertEquals(september.getId(), named.get("payrollPeriodId"));
+        assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_OPEN.getCode(), toolError(adminToken.value, "create_task",
+                Map.of("workspaceId", ws.getId(), "title", "P3 " + tag, "payrollPeriodId", locked.getId())).get("code"));
+        assertEquals(0, count("P3 " + tag));
+
+        Map<String, Object> moved = ok(adminToken.value, "update_task", Map.of("taskId", byDefault.get("id"),
+                "payrollPeriodId", september.getId(), "version", byDefault.get("version")));
+        assertEquals(september.getId(), moved.get("payrollPeriodId"));
+        Map<String, Object> bulk = ok(adminToken.value, "bulk_update", Map.of("workspaceId", ws.getId(),
+                "payrollPeriodId", october.getId(), "items", List.of(Map.of("taskId", named.get("id"), "version", named.get("version")))));
+        assertEquals(1, ((Number) bulk.get("succeeded")).intValue());
+        assertEquals(october.getId(), taskRepository.findById((String) named.get("id")).orElseThrow().getPayrollPeriodId());
+
+        // update_task_status: completing a task of a LOCKED period is refused (1197). (An AI never reopens a closed task at
+        // all — 1545 comes first, whatever the period.)
+        Task running = taskRepository.save(Task.builder().title("Running " + tag).workspaceId(ws.getId())
+                .profileId(ws.getProfileId()).assigneeId(member.getId()).status(TaskStatusCatalog.IN_PROGRESS)
+                .value(BigDecimal.TEN).payrollPeriodId(locked.getId()).isArchived(false).isPenalized(false).version(0).build());
+        assertEquals(ErrorCode.PAYROLL_CYCLE_LOCKED.getCode(), toolError(adminToken.value, "update_task_status",
+                Map.of("taskId", running.getId(), "status", TaskStatusCatalog.COMPLETED, "version", 0)).get("code"));
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, taskRepository.findById(running.getId()).orElseThrow().getStatus());
+
+        // bulk_update_status: the same, refused on its row (1197), nothing written.
+        Map<String, Object> bulkStatus = ok(adminToken.value, "bulk_update_status", Map.of("workspaceId", ws.getId(),
+                "status", TaskStatusCatalog.COMPLETED, "items", List.of(Map.of("taskId", running.getId(), "version", 0))));
+        assertEquals(0, ((Number) bulkStatus.get("succeeded")).intValue());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) bulkStatus.get("results");
+        assertEquals(ErrorCode.PAYROLL_CYCLE_LOCKED.getCode(), ((Number) rows.get(0).get("code")).intValue());
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, taskRepository.findById(running.getId()).orElseThrow().getStatus());
+    }
+
+    private xyz.hustlytasker.payroll.entity.PayrollPeriod period(String name,
+                                                                xyz.hustlytasker.payroll.entity.PayrollPeriodStatus status,
+                                                                int daysAgo) {
+        LocalDateTime now = LocalDateTime.now();
+        xyz.hustlytasker.payroll.entity.PayrollPeriod period = payrollPeriodRepository.save(
+                xyz.hustlytasker.payroll.entity.PayrollPeriod.builder().workspaceId(ws.getId()).profileId(profile.getId())
+                        .name(name).status(status).lockedAt(status.isLockedOrClosed() ? now : null).build());
+        jdbcTemplate.update("UPDATE \"PayrollPeriod\" SET \"createdAt\" = ? WHERE id = ?", now.minusDays(daysAgo), period.getId());
+        return period;
     }
 
     @Test
@@ -344,6 +429,80 @@ class McpWriteToolsIntegrationTest {
                 Map.of("taskId", mine.getId(), "status", TaskStatusCatalog.REVISION, "version", 0, "productLink", "https://x.example/v")).get("code"));
     }
 
+    /**
+     * Spec v2 W4 (§10, R1, R6, T4; AC40, AC42): MCP goes through the same guard as the status menu — the editor rules, the
+     * T4 lock, an admin's client round only with a live link, and no reopening of closed work by an AI or in bulk.
+     */
+    @Test
+    void updateTaskStatusAndBulkFollowTheManualMoveRules_W4() throws Exception {
+        Task working = task(ws, member.getId(), TaskStatusCatalog.IN_PROGRESS, "W4 working " + tag, false);
+        Task done = task(ws, member.getId(), TaskStatusCatalog.COMPLETED, "W4 done " + tag, false);
+
+        // AC42 / R6: never the client round for an editor — A6 included.
+        assertEquals(ErrorCode.TASK_ADMIN_ONLY_STATUS.getCode(), toolError(memberToken.value, "update_task_status",
+                Map.of("taskId", working.getId(), "status", TaskStatusCatalog.REVIEW_A6, "version", 0)).get("code"));
+        // E1: from Nhận task into review only after Start.
+        assertEquals(ErrorCode.TASK_START_REQUIRED.getCode(), toolError(memberToken.value, "update_task_status",
+                Map.of("taskId", mine.getId(), "status", TaskStatusCatalog.REVIEW_A2, "version", 0)).get("code"));
+        // An admin: A5 is a send (W3-A, §9.4) — refused while the task has no finished cut to send …
+        assertEquals(ErrorCode.TASK_CLIENT_REVIEW_NOTHING_TO_SEND.getCode(), toolError(adminToken.value, "update_task_status",
+                Map.of("taskId", adminTask.getId(), "status", TaskStatusCatalog.REVIEW_A5, "version", 0)).get("code"));
+        // … and A6 still needs a live client link.
+        assertEquals(ErrorCode.TASK_CLIENT_REVIEW_SEND_REQUIRED.getCode(), toolError(adminToken.value, "update_task_status",
+                Map.of("taskId", adminTask.getId(), "status", TaskStatusCatalog.REVIEW_A6, "version", 0)).get("code"));
+        // … and R1: an AI never reopens closed work, not by update_task_status, not in bulk.
+        assertEquals(ErrorCode.TASK_REOPEN_EXPLICIT_ONLY.getCode(), toolError(adminToken.value, "update_task_status",
+                Map.of("taskId", done.getId(), "status", TaskStatusCatalog.IN_PROGRESS, "version", 0)).get("code"));
+        Map<String, Object> bulk = ok(adminToken.value, "bulk_update_status", Map.of("workspaceId", ws.getId(),
+                "status", TaskStatusCatalog.IN_PROGRESS, "items", List.of(Map.of("taskId", done.getId(), "version", 0))));
+        assertEquals(0, ((Number) bulk.get("succeeded")).intValue());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) bulk.get("results");
+        assertEquals(ErrorCode.TASK_REOPEN_EXPLICIT_ONLY.getCode(), ((Number) rows.get(0).get("code")).intValue());
+        assertEquals(TaskStatusCatalog.COMPLETED, taskRepository.findById(done.getId()).orElseThrow().getStatus());
+
+        // AC40 / T4: the workspace locks editors — the AI acting for an editor changes nothing, and is told so up front.
+        workspaceSettingsRepository.save(lockedForEditors(ws.getId()));
+        assertEquals(ErrorCode.TASK_STATUS_LOCKED_FOR_EDITORS.getCode(), toolError(memberToken.value, "update_task_status",
+                Map.of("taskId", working.getId(), "status", TaskStatusCatalog.REVIEW_A2, "version", 0)).get("code"));
+        Map<String, Object> listed = ok(memberToken.value, "list_task_statuses", Map.of("workspaceId", ws.getId()));
+        assertEquals(true, listed.get("statusLockedForYou"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> statuses = (List<Map<String, Object>>) listed.get("statuses");
+        assertTrue(statuses.stream().noneMatch(s -> Boolean.TRUE.equals(s.get("youCanSet"))), statuses.toString());
+        // Admins are never locked.
+        assertEquals(TaskStatusCatalog.REVIEW_A2, ok(adminToken.value, "update_task_status",
+                Map.of("taskId", adminTask.getId(), "status", TaskStatusCatalog.REVIEW_A2, "version", 0)).get("status"));
+    }
+
+    /**
+     * Spec v2 §11 row 11-11 (W5-A): an AI completing a task (update_task_status, admin token) is the status menu's
+     * completion — the editor gets "Task completed" with the wage, in-app + email, with the task to open.
+     */
+    @Test
+    void completingThroughMcpSendsTheEditorTheirWage_11_11() throws Exception {
+        Task review = taskRepository.save(Task.builder().title("Wage " + tag).workspaceId(ws.getId()).profileId(ws.getProfileId())
+                .assigneeId(member.getId()).status(TaskStatusCatalog.REVIEW_A2).value(BigDecimal.ZERO)
+                .wageVND(new BigDecimal("450000")).isArchived(false).isPenalized(false).version(0).build());
+
+        assertEquals(TaskStatusCatalog.COMPLETED, ok(adminToken.value, "update_task_status",
+                Map.of("taskId", review.getId(), "status", TaskStatusCatalog.COMPLETED, "version", 0)).get("status"));
+
+        List<xyz.hustlytasker.notification.entity.Notification> done = notificationRepository.findAll().stream()
+                .filter(n -> member.getId().equals(n.getUserId()) && review.getId().equals(n.getTaskId())
+                        && "Task completed".equals(n.getTitle()))
+                .toList();
+        assertEquals(1, done.size());
+        assertTrue(done.get(0).getBody().contains("Your wage for this task: 450,000 VND."), done.get(0).getBody());
+        assertNotNull(done.get(0).getEmailSentAt(), "11-11: the wage goes by email");
+    }
+
+    private static xyz.hustlytasker.tenant.entity.WorkspaceSettings lockedForEditors(String workspaceId) {
+        xyz.hustlytasker.tenant.entity.WorkspaceSettings settings = xyz.hustlytasker.tenant.entity.WorkspaceSettings.defaults(workspaceId);
+        settings.setLockStatusForEditors(true);
+        return settings;
+    }
+
     @Test
     void updateTaskValidatesTheRequestAndIsForAdminsOnly() throws Exception {
         Map<String, Object> updated = ok(adminToken.value, "update_task", Map.of("taskId", adminTask.getId(), "title", "Renamed " + tag, "version", 0));
@@ -356,11 +515,44 @@ class McpWriteToolsIntegrationTest {
         assertNotNull(toolError(memberToken.value, "update_task", Map.of("taskId", mine.getId(), "title", "Nope", "version", 0)).get("code"));
     }
 
+    /**
+     * R1 (W4 review): an AI never reopens a closed task. restore_task is gone from the catalogue, and the way around it —
+     * update_task_status from Đã huỷ, Đã huỷ → Hoàn tất included — is refused (1545). The cancelled task stays archived.
+     */
     @Test
-    void restoreTaskBringsACancelledTaskBack() throws Exception {
-        Map<String, Object> restored = ok(adminToken.value, "restore_task", Map.of("taskId", cancelled.getId(), "version", 0));
-        assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, restored.get("status"));
-        assertFalse(taskRepository.findById(cancelled.getId()).orElseThrow().getIsArchived());
+    void anAiCannotRestoreACancelledTask() throws Exception {
+        String list = rpc(adminToken.value, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
+        List<String> names = JsonPath.read(list, "$.result.tools[*].name");
+        assertFalse(names.contains("restore_task"), names.toString());
+        assertNotEquals(Boolean.FALSE, isError(call(adminToken.value, "restore_task",
+                Map.of("taskId", cancelled.getId(), "version", 0))));
+
+        assertEquals(ErrorCode.TASK_REOPEN_EXPLICIT_ONLY.getCode(), toolError(adminToken.value, "update_task_status",
+                Map.of("taskId", cancelled.getId(), "status", TaskStatusCatalog.COMPLETED, "version", 0)).get("code"));
+        Task after = taskRepository.findById(cancelled.getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.CANCELLED, after.getStatus());
+        assertTrue(after.getIsArchived());
+    }
+
+    /** R1/R6 (W4 review): assign_task / unassign_task / bulk_assign never reopen a Hoàn tất task nor strip its editor. */
+    @Test
+    void anAiCannotReassignOrUnassignACompletedTask() throws Exception {
+        Task done = task(ws, member.getId(), TaskStatusCatalog.COMPLETED, "Done " + tag, false);
+
+        assertEquals(ErrorCode.TASK_COMPLETED_REOPEN_FIRST.getCode(), toolError(adminToken.value, "assign_task",
+                Map.of("taskId", done.getId(), "assigneeId", admin.getId(), "version", 0)).get("code"));
+        assertEquals(ErrorCode.TASK_COMPLETED_REOPEN_FIRST.getCode(), toolError(adminToken.value, "unassign_task",
+                Map.of("taskId", done.getId(), "version", 0)).get("code"));
+        Map<String, Object> bulk = ok(adminToken.value, "bulk_assign", Map.of("workspaceId", ws.getId(),
+                "items", List.of(Map.of("taskId", done.getId(), "version", 0))));
+        assertEquals(0, ((Number) bulk.get("succeeded")).intValue());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) bulk.get("results");
+        assertEquals(ErrorCode.TASK_COMPLETED_REOPEN_FIRST.getCode(), ((Number) rows.get(0).get("code")).intValue());
+
+        Task after = taskRepository.findById(done.getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.COMPLETED, after.getStatus());
+        assertEquals(member.getId(), after.getAssigneeId());
     }
 
     @Test
@@ -392,6 +584,43 @@ class McpWriteToolsIntegrationTest {
                 "items", List.of(Map.of("taskId", adminTask.getId(), "version", 0))));
         assertEquals(1, ((Number) updated.get("succeeded")).intValue());
         assertEquals("Long form", taskRepository.findById(adminTask.getId()).orElseThrow().getType());
+    }
+
+    /**
+     * QA R3 VQ-05: an AI writes the same one wage figure as the app — update_task, bulk_update and create_task with only
+     * {@code value} or only {@code wageVND} set both (payroll reads value, profit reads wageVND); both sent and different is
+     * refused (1601) and nothing is written.
+     */
+    @Test
+    void mcpMoneyWritesKeepValueAndWageVndOneFigure_VQ05() throws Exception {
+        final int taskWageMismatch = 1601;
+        Map<String, Object> updated = ok(adminToken.value, "update_task",
+                Map.of("taskId", adminTask.getId(), "value", 250000, "version", 0));
+        Task single = taskRepository.findById(adminTask.getId()).orElseThrow();
+        assertEquals(0, new BigDecimal("250000").compareTo(single.getValue()));
+        assertEquals(0, new BigDecimal("250000").compareTo(single.getWageVND()), "wageVND follows value");
+        assertEquals(taskWageMismatch, toolError(adminToken.value, "update_task", Map.of("taskId", adminTask.getId(),
+                "value", 1, "wageVND", 2, "version", updated.get("version"))).get("code"));
+        assertEquals(single.getVersion(), taskRepository.findById(adminTask.getId()).orElseThrow().getVersion());
+
+        Map<String, Object> bulk = ok(adminToken.value, "bulk_update", Map.of("workspaceId", ws.getId(), "wageVND", 90000,
+                "items", List.of(Map.of("taskId", open.getId(), "version", 0))));
+        assertEquals(1, ((Number) bulk.get("succeeded")).intValue());
+        Task inBulk = taskRepository.findById(open.getId()).orElseThrow();
+        assertEquals(0, new BigDecimal("90000").compareTo(inBulk.getValue()), "value follows wageVND");
+        assertEquals(0, new BigDecimal("90000").compareTo(inBulk.getWageVND()));
+        assertEquals(taskWageMismatch, toolError(adminToken.value, "bulk_update", Map.of("workspaceId", ws.getId(),
+                "value", 1, "wageVND", 2, "items", List.of(Map.of("taskId", open.getId(), "version", 1)))).get("code"));
+
+        String title = "Wage " + tag;
+        ok(adminToken.value, "create_task", Map.of("workspaceId", ws.getId(), "title", title, "value", 60000));
+        Task created = taskRepository.findByWorkspaceId(ws.getId()).stream()
+                .filter(t -> title.equals(t.getTitle())).findFirst().orElseThrow();
+        assertEquals(0, new BigDecimal("60000").compareTo(created.getValue()));
+        assertEquals(0, new BigDecimal("60000").compareTo(created.getWageVND()), "wageVND follows value on create");
+        assertEquals(taskWageMismatch, toolError(adminToken.value, "create_task", Map.of("workspaceId", ws.getId(),
+                "title", "Wage mismatch " + tag, "value", 1, "wageVND", 2)).get("code"));
+        assertEquals(0, count("Wage mismatch " + tag));
     }
 
     @Test
@@ -511,16 +740,16 @@ class McpWriteToolsIntegrationTest {
     // ---- mô tả tool (BG7 F3) --------------------------------------------------------------------------------------
 
     /** Tool trả chữ do người/khách viết (title, notes, tên, bình luận) — mô tả phải bảo AI coi đó là dữ liệu không đáng tin (D-BG7-11 (6)). */
-    static final Set<String> RETURNS_PEOPLES_TEXT = Set.of("whoami", "list_my_workspaces", "list_members", "list_tasks", "search_tasks",
+    static final Set<String> RETURNS_PEOPLES_TEXT = Set.of("whoami", "list_my_workspaces", "list_payroll_periods", "list_members", "list_tasks", "search_tasks",
             "list_marketplace_tasks", "get_task", "get_task_activity", "get_leaderboard", "get_production_analytics", "create_task",
-            "update_task", "update_task_status", "assign_task", "unassign_task", "restore_task", "claim_task", "return_task");
+            "update_task", "update_task_status", "assign_task", "unassign_task", "claim_task", "return_task");
     static final int MAX_DESCRIPTION = 450;
 
     @Test
     void toolDescriptionsStayShortWarnAboutUntrustedTextAndListOnlyLiveStatuses() throws Exception {
         String body = rpc(adminToken.value, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
         List<String> names = JsonPath.read(body, "$.result.tools[*].name");
-        assertEquals(25, names.size(), names.toString());
+        assertEquals(25, names.size(), names.toString()); // + list_payroll_periods (payroll period round A)
         for (String tool : names) {
             String description = JsonPath.<List<String>>read(body, "$.result.tools[?(@.name == '" + tool + "')].description").get(0);
             assertTrue(description.length() <= MAX_DESCRIPTION, tool + " dài " + description.length() + ": " + description);
@@ -560,6 +789,59 @@ class McpWriteToolsIntegrationTest {
 
     private void join(User user, Workspace w, WorkspaceRole role) {
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(w.getId()).role(role).build());
+    }
+
+    /**
+     * W3-A (spec §9.4, item 4): an admin's A5 through MCP — update_task_status and bulk_update_status — is the same send
+     * as "Approve &amp; send": the task's finished cut goes on its client link, the "awaiting client" mark is set, and the
+     * history row is the AI's under the token owner. Editors never (R6, above).
+     */
+    @Test
+    void anAdminsA5ThroughMcpSendsTheTaskToTheClient_W3A() throws Exception {
+        Task single = task(ws, member.getId(), TaskStatusCatalog.REVIEW_A4, "W3 single " + tag, false);
+        Task inBulk = task(ws, member.getId(), TaskStatusCatalog.REVIEW_A2, "W3 bulk " + tag, false);
+        Task empty = task(ws, member.getId(), TaskStatusCatalog.REVIEW_A2, "W3 empty " + tag, false);
+        readyCut(single);
+        readyCut(inBulk);
+
+        Map<String, Object> sent = ok(adminToken.value, "update_task_status",
+                Map.of("taskId", single.getId(), "status", TaskStatusCatalog.REVIEW_A5, "version", 0));
+        assertEquals(TaskStatusCatalog.REVIEW_A5, sent.get("status"));
+        Task after = taskRepository.findById(single.getId()).orElseThrow();
+        assertEquals("AWAITING", after.getClientReview());
+        assertTrue(after.getProductLink() != null && after.getProductLink().contains("/r/"), after.getProductLink());
+        assertTrue(shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(single.getId(), "CLIENT_BOARD").isPresent());
+        java.util.List<xyz.hustlytasker.task.entity.TaskStatusHistory> rows =
+                taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(single.getId());
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.AI, rows.get(rows.size() - 1).getTrigger());
+        assertEquals(admin.getId(), rows.get(rows.size() - 1).getChangedByUserId());
+
+        Map<String, Object> bulk = ok(adminToken.value, "bulk_update_status", Map.of("workspaceId", ws.getId(),
+                "status", TaskStatusCatalog.REVIEW_A5, "items", List.of(Map.of("taskId", inBulk.getId(), "version", 0),
+                        Map.of("taskId", empty.getId(), "version", 0))));
+        assertEquals(1, ((Number) bulk.get("succeeded")).intValue());
+        assertEquals(TaskStatusCatalog.REVIEW_A5, taskRepository.findById(inBulk.getId()).orElseThrow().getStatus());
+        assertEquals("AWAITING", taskRepository.findById(inBulk.getId()).orElseThrow().getClientReview());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, taskRepository.findById(empty.getId()).orElseThrow().getStatus());
+    }
+
+    /** A review cut of the task with a READY head version — what an admin's A5 sends. */
+    private void readyCut(Task task) {
+        xyz.hustlytasker.review.entity.ReviewFolder folder = reviewFolderRepository.save(
+                xyz.hustlytasker.review.entity.ReviewFolder.builder().workspaceId(ws.getId()).name("root").path("/").depth(0)
+                        .systemKey("root:" + UUID.randomUUID()).taskId(task.getId()).build());
+        xyz.hustlytasker.review.entity.ReviewAsset asset = reviewAssetRepository.save(
+                xyz.hustlytasker.review.entity.ReviewAsset.builder().folderId(folder.getId()).workspaceId(ws.getId())
+                        .taskId(task.getId()).name("cut_" + UUID.randomUUID())
+                        .mediaKind(xyz.hustlytasker.review.entity.ReviewMediaKind.VIDEO).createdById(member.getId()).build());
+        xyz.hustlytasker.review.entity.ReviewVersion head = reviewVersionRepository.save(
+                xyz.hustlytasker.review.entity.ReviewVersion.builder().assetId(asset.getId()).versionNumber(1)
+                        .workspaceId(ws.getId()).fileName("v1.mp4").mediaKind(xyz.hustlytasker.review.entity.ReviewMediaKind.VIDEO)
+                        .mimeType("video/mp4").sizeBytes(1024L)
+                        .pipelineStatus(xyz.hustlytasker.review.entity.ReviewPipelineStatus.READY)
+                        .reviewState(xyz.hustlytasker.review.entity.ReviewState.AWAITING_REVIEW).uploaderId(member.getId()).build());
+        asset.setCurrentVersionId(head.getId());
+        reviewAssetRepository.save(asset);
     }
 
     private Task task(Workspace w, String assigneeId, String status, String title, boolean archived) {

@@ -93,7 +93,9 @@ class ClientServiceImplTest {
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                 // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
                 org.mockito.Mockito.mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class),
-                new EditorClientScope(workspaceAccessService, workspaceMemberRepository, taskRepository, clientRepository));
+                new EditorClientScope(workspaceAccessService, workspaceMemberRepository, taskRepository, clientRepository),
+                // W5 review fix: a moved client's personal-link access — pinned by ClientInviteIntegrationTest.
+                org.mockito.Mockito.mock(ClientInviteAccess.class));
         // Default caller: a workspace admin — no editor scope applies.
         when(workspaceMemberRepository.findByUserIdAndWorkspaceId(ADMIN_ID, WORKSPACE_ID)).thenReturn(Optional.of(
                 xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(ADMIN_ID).workspaceId(WORKSPACE_ID)

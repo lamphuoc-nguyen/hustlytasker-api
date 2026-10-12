@@ -120,8 +120,9 @@ class TaskMarketplaceServiceImplTest {
         assertNull(response.getAssignedById(), "A3: tự claim không có assignedById — không phải tự giao cho mình");
         assertEquals(ClaimSource.MARKET, response.getClaimSource());
 
-        // A3: assignedById null ⇒ báo cho mọi ADMIN/OWNER thay vì im lặng bỏ qua (đúng lỗ hổng F04-7).
-        verify(taskAdminNotifier).notifyAdmins(eq(WORKSPACE_ID), eq(NotificationType.TASK_CLAIMED), anyString(), anyString(), eq(EDITOR_ID));
+        // A3: assignedById null ⇒ báo cho mọi ADMIN/OWNER thay vì im lặng bỏ qua (đúng lỗ hổng F04-7). QA VQ-16: through the
+        // manager rule, with the task as it is after the claim (a picked Manager would come first; none here ⇒ the admins).
+        verify(taskAdminNotifier).notifyManagers(eq(claimed), eq(NotificationType.TASK_CLAIMED), anyString(), anyString(), eq(EDITOR_ID));
 
         // Spec v2 §14: Đang đợi giao -> Nhận task, one MARKETPLACE row by the editor who claimed it.
         ArgumentCaptor<xyz.hustlytasker.task.util.TaskStatusChange> row =
@@ -296,7 +297,7 @@ class TaskMarketplaceServiceImplTest {
 
         assertNull(response.getAssigneeId());
         assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, response.getStatus());
-        verify(taskAdminNotifier).notifyAdmins(eq(WORKSPACE_ID), eq(NotificationType.TASK_RETURNED), anyString(), anyString(), eq(EDITOR_ID));
+        verify(taskAdminNotifier).notifyManagers(eq(returned), eq(NotificationType.TASK_RETURNED), anyString(), anyString(), eq(EDITOR_ID));
 
         // Spec v2 §14: Nhận task -> Đang đợi giao is a status move too — one MARKETPLACE row, the editor as actor.
         ArgumentCaptor<xyz.hustlytasker.task.util.TaskStatusChange> row =

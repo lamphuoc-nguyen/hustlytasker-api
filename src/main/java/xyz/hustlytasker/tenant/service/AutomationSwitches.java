@@ -13,13 +13,15 @@ import java.util.OptionalInt;
  * depend on, so no module rule changes to use it.
  *
  * <p>Contract, same as {@link WorkspaceSettingsService#reviewPolicy}: no access check (callers have done theirs), a
- * workspace with no settings row gets the defaults (C1-C3 on, T1-T5 off), and every call reads the database, so a
- * saved switch takes effect from the next event (section 7.1). Callers that loop over many tasks should read once per
- * workspace ({@link #of(Collection)}) rather than once per task.
+ * workspace with no settings row gets the defaults — EVERY switch off, C1-C3 and T1-T5 alike (owner decision 2026-10-04,
+ * V70; spec 17/18 item 5 had C1-C3 on) — and every call reads the database, so a saved switch takes effect from the next
+ * event (section 7.1). Callers that loop over many tasks should read once per workspace ({@link #of(Collection)}) rather
+ * than once per task. What no switch governs stays unconditional for every workspace: V7 (a new cut in the client group
+ * revokes the client link and tells the manager), R1, the status-history rows (SWITCH_OFF skips included), dedupe/CAS.
  *
- * <p>SQL readers that join {@code "WorkspaceSettings"} directly must treat a missing row as these defaults
- * ({@code LEFT JOIN} + {@code COALESCE(s."moveOnClientChanges", true)}), or a workspace that never saved its settings
- * silently loses the switches that are on by default.
+ * <p>SQL readers that join {@code "WorkspaceSettings"} directly must treat a missing row as these defaults: either an
+ * inner {@code JOIN} (no row = off) or {@code LEFT JOIN} + {@code COALESCE(s."markOverdueAndRemind", false)} when the
+ * query also needs the switched-off workspaces (the deadline sweep writes their SWITCH_OFF rows).
  */
 public interface AutomationSwitches {
 
@@ -102,7 +104,10 @@ public interface AutomationSwitches {
                             new IdleRule(s.isIdleClientEnabled(), s.getIdleClientDays())));
         }
 
-        /** What a workspace that never saved its settings runs on — also handy for stubbing this interface in tests. */
+        /**
+         * What a workspace that never saved its settings runs on: every switch off (V70), the T5 sub-items at 1 / 1 / 3
+         * days behind the off master switch. Also handy for stubbing this interface in tests.
+         */
         public static Switches defaults(String workspaceId) {
             return from(WorkspaceSettings.defaults(workspaceId));
         }

@@ -119,4 +119,75 @@ class TaskStatusHistoryServiceImplTest {
         assertEquals(ErrorCode.TASK_NOT_FOUND, e.getErrorCode());
         verify(historyRepository, never()).findByTaskIdOrderByCreatedAtAsc(any());
     }
+
+    // ================================================================================ W7: the review player's read of one cut
+
+    @Test
+    void theReviewPlayerReadsTheRowsOfOneCutMappedLikeTheTaskEndpoint() {
+        caller(true);
+        when(historyRepository.findForAsset(TASK_ID, "asset-1")).thenReturn(List.of(
+                TaskStatusHistory.builder().id("h-2").taskId(TASK_ID).fromStatus("A5").toStatus("A6")
+                        .source(Source.GUEST).trigger(Trigger.CLIENT_REQUEST_CHANGES).switchCode(SwitchCode.C2)
+                        .actorType(ActorType.CLIENT).actorName("Client Co").actorEmail("client@example.com")
+                        .assetId("asset-1").createdAt(LocalDateTime.of(2026, 10, 1, 10, 0)).build(),
+                TaskStatusHistory.builder().id("h-4").taskId(TASK_ID).fromStatus("A6").toStatus("A7")
+                        .changedByUserId("admin-1").source(Source.INTERNAL).trigger(Trigger.DRAG)
+                        .actorType(ActorType.USER).createdAt(LocalDateTime.of(2026, 10, 1, 12, 0)).build()));
+
+        List<TaskStatusHistoryResponse> rows = service.getStatusHistoryForAsset("caller", TASK_ID, "asset-1");
+
+        assertEquals(2, rows.size());
+        assertEquals("client@example.com", rows.get(0).actorEmail(), "managers see the client's email here too");
+        assertEquals("C2", rows.get(0).switchCode());
+        assertEquals("An", rows.get(1).actorName(), "staff named as on the task endpoint");
+        assertEquals("DRAG", rows.get(1).trigger());
+        verify(historyRepository, never()).findByTaskIdOrderByCreatedAtAsc(any());
+    }
+
+    @Test
+    void theReviewPlayerHidesTheClientsEmailFromAnEditor() {
+        caller(false);
+        when(historyRepository.findForAsset(TASK_ID, "asset-1")).thenReturn(List.of(
+                TaskStatusHistory.builder().id("h-2").taskId(TASK_ID).fromStatus("A5").toStatus("A6")
+                        .source(Source.GUEST).actorType(ActorType.CLIENT).actorName("Client Co")
+                        .actorEmail("client@example.com").createdAt(LocalDateTime.of(2026, 10, 1, 10, 0)).build()));
+
+        List<TaskStatusHistoryResponse> rows = service.getStatusHistoryForAsset("caller", TASK_ID, "asset-1");
+
+        assertEquals("Client Co", rows.get(0).actorName());
+        assertNull(rows.get(0).actorEmail());
+    }
+
+    @Test
+    void aCallerWhoMayNotReadTheTaskGetsNoTaskRowsRatherThanAnError() {
+        when(taskAccessGuard.loadTaskForCaller("folder-editor", TASK_ID, WorkspaceRole.MEMBER))
+                .thenThrow(new AppException(ErrorCode.TASK_NOT_FOUND));
+
+        assertEquals(List.of(), service.getStatusHistoryForAsset("folder-editor", TASK_ID, "asset-1"));
+        verify(historyRepository, never()).findForAsset(any(), any());
+    }
+
+    @Test
+    void anyOtherRefusalStillRefuses() {
+        when(taskAccessGuard.loadTaskForCaller("caller", TASK_ID, WorkspaceRole.MEMBER))
+                .thenThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+
+        AppException e = assertThrows(AppException.class,
+                () -> service.getStatusHistoryForAsset("caller", TASK_ID, "asset-1"));
+        assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, e.getErrorCode());
+    }
+
+    @Test
+    void staffNamesUseTheNicknameElseTheUsernameAndSkipUnknownIds() {
+        User plain = User.builder().id("u-2").username("binh.tran").nickname(" ").build();
+        User admin = User.builder().id("admin-1").username("an.nguyen").nickname("An").build();
+        when(userRepository.findAllById(any())).thenReturn(List.of(admin, plain));
+
+        java.util.Map<String, String> names = service.staffNames(java.util.Arrays.asList("admin-1", "u-2", "gone", null));
+
+        assertEquals("An", names.get("admin-1"));
+        assertEquals("binh.tran", names.get("u-2"));
+        assertNull(names.get("gone"));
+        assertEquals(java.util.Map.of(), service.staffNames(List.of()));
+    }
 }

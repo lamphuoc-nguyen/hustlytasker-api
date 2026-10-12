@@ -43,6 +43,13 @@ import java.time.LocalDateTime;
 public class TaskStatusHistory {
 
     /**
+     * {@code reason} of a rollover copy's first row ({@link Trigger#ROLLOVER}), followed by the id of the task it carries
+     * on. Read back in SQL by the deadline sweep, which no longer sweeps that source (TaskDeadlineSweepRepository) — an
+     * index of V68 serves exactly that lookup.
+     */
+    public static final String REASON_ROLLED_OVER_FROM = "rolledOverFrom:";
+
+    /**
      * Ai/cái gì gây ra chuyển trạng thái — mã ASCII máy đọc, KHÔNG dịch sang tiếng Việt (xem migration).
      * Cột cũ (V7), vẫn được ghi trên mọi dòng mới vì {@code source} còn có người đọc; {@link ActorType} +
      * {@link Trigger} là bản chi tiết của nó.

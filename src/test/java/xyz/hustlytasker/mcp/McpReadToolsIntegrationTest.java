@@ -69,7 +69,7 @@ class McpReadToolsIntegrationTest {
 
     static final List<String> READ_TOOLS = List.of("whoami", "list_my_workspaces", "list_tasks", "search_tasks", "get_task",
             "get_task_activity", "list_members", "list_marketplace_tasks", "list_task_statuses", "get_my_performance",
-            "get_leaderboard", "get_production_analytics");
+            "get_leaderboard", "get_production_analytics", "list_payroll_periods");
 
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -298,9 +298,22 @@ class McpReadToolsIntegrationTest {
         assertEquals(false, canSet.get(TaskStatusCatalog.COMPLETED), "terminal");
         assertEquals(false, canSet.get(TaskStatusCatalog.CANCELLED), "terminal");
         assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A5), "khách thấy");
+        // Spec v2 W4 (R6, V2): the whole client round and closing a feedback round are the admin's — never shown as settable.
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A6), "R6");
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A7), "R6");
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A3), "V2");
+        // A4 is Confirm fix done's, from A3 — never a free target for an editor, not even by a detour (W4 review).
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A4), "V3");
+        assertEquals(true, canSet.get(TaskStatusCatalog.REVIEW_A2));
+        assertEquals(false, asMember.get("statusLockedForYou"), "T4 off by default");
+        Map<String, Object> a2 = statuses.stream().filter(s -> TaskStatusCatalog.REVIEW_A2.equals(s.get("status"))).findFirst().orElseThrow();
+        assertTrue(String.valueOf(a2.get("onlyWhen")).contains(TaskStatusCatalog.ASSIGNED), "A2 waits for Start: " + a2);
 
         List<Map<String, Object>> asAdmin = castList(ok(adminToken, "list_task_statuses", Map.of("workspaceId", wsA.getId())).get("statuses"));
         assertTrue(asAdmin.stream().allMatch(s -> Boolean.TRUE.equals(s.get("youCanSet"))));
+        // An admin's client round is conditional on a live client link — said, not hidden.
+        assertTrue(asAdmin.stream().filter(s -> TaskStatusCatalog.CLIENT_REVIEW_GROUP.contains((String) s.get("status")))
+                .allMatch(s -> s.get("onlyWhen") != null), asAdmin.toString());
     }
 
     @Test

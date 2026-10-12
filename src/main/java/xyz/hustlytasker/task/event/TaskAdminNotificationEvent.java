@@ -1,7 +1,6 @@
 package xyz.hustlytasker.task.event;
 
 import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 import xyz.hustlytasker.notification.entity.NotificationType;
 
 /**
@@ -16,9 +15,15 @@ import xyz.hustlytasker.notification.entity.NotificationType;
  * <p>Event này để {@code @TransactionalEventListener(AFTER_COMMIT)} xử lý: thông báo chỉ gửi khi việc
  * chính đã commit thật (không có thông báo "đã nhận task" cho một claim bị rollback), và lỗi gửi
  * thông báo nằm ở transaction khác nên không còn đường nào chạm tới việc chính nữa.
+ *
+ * <p>W5-A: {@code taskId} (last, nullable — an event stored before it reads null): the task the notice opens.
+ *
+ * <p>QA VQ-16: {@code toManagers} — the notice is about one task and goes to "the manager" of that task
+ * ({@code TaskManagerResolver}: the picked {@code managerId}, then {@code assignedById}, while still an active member, else
+ * every active OWNER/ADMIN), resolved after commit like the admins. False (an event stored before it reads false): every
+ * OWNER/ADMIN, as before.
  */
 @Getter
-@RequiredArgsConstructor
 public class TaskAdminNotificationEvent {
     private final String workspaceId;
     private final NotificationType type;
@@ -26,4 +31,33 @@ public class TaskAdminNotificationEvent {
     private final String body;
     /** Người gây ra thay đổi — cũng là người DUY NHẤT bị loại khỏi danh sách nhận. */
     private final String actorId;
+    private final String taskId;
+    private final boolean toManagers;
+    private final String managerId;
+    private final String assignedById;
+
+    public TaskAdminNotificationEvent(String workspaceId, NotificationType type, String title, String body,
+                                      String actorId, String taskId, boolean toManagers, String managerId,
+                                      String assignedById) {
+        this.workspaceId = workspaceId;
+        this.type = type;
+        this.title = title;
+        this.body = body;
+        this.actorId = actorId;
+        this.taskId = taskId;
+        this.toManagers = toManagers;
+        this.managerId = managerId;
+        this.assignedById = assignedById;
+    }
+
+    /** Every OWNER/ADMIN of the workspace, with the task to open. */
+    public TaskAdminNotificationEvent(String workspaceId, NotificationType type, String title, String body,
+                                      String actorId, String taskId) {
+        this(workspaceId, type, title, body, actorId, taskId, false, null, null);
+    }
+
+    public TaskAdminNotificationEvent(String workspaceId, NotificationType type, String title, String body,
+                                      String actorId) {
+        this(workspaceId, type, title, body, actorId, null);
+    }
 }

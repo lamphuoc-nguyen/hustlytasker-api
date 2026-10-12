@@ -23,7 +23,8 @@ public interface WorkspaceSettingsRepository extends JpaRepository<WorkspaceSett
 
     /**
      * A workspace's first save: its row, on the defaults, so there is a row to lock. The column defaults (V33, V46, V52,
-     * V66) are {@link WorkspaceSettings#defaults}. A concurrent first save that inserted it first is absorbed.
+     * V66, and V70 — every automation switch off) are {@link WorkspaceSettings#defaults}. A concurrent first save that
+     * inserted it first is absorbed.
      */
     @Modifying
     @Query(value = "INSERT INTO \"WorkspaceSettings\" (\"workspaceId\") VALUES (:workspaceId) "

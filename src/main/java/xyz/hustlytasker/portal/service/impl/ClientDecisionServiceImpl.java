@@ -8,6 +8,7 @@ import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.portal.event.PortalDecisionNotificationEvent;
 import xyz.hustlytasker.portal.service.ClientDecisionService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
 import xyz.hustlytasker.portal.util.PortalDecisionNotifier;
@@ -20,6 +21,7 @@ import xyz.hustlytasker.task.entity.TaskStatusHistory.SkipReason;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskStatusChange;
+import xyz.hustlytasker.task.util.TaskStatusNotices;
 import xyz.hustlytasker.task.util.TaskStatusRecorder;
 import xyz.hustlytasker.tenant.service.AutomationSwitches;
 
@@ -55,6 +57,8 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
     // Spec v2 §7.4 C2 — read per decision, so a saved switch acts from the next click (§7.1).
     private final AutomationSwitches automationSwitches;
     private final PortalDecisionNotifier decisionNotifier;
+    // W5-A: who the client was, for the client messages — the link's verified notify email.
+    private final xyz.hustlytasker.portal.repository.ClientShareLinkRepository clientShareLinkRepository;
     private final Clock clock;
 
     @Override
@@ -78,11 +82,14 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
         // approved and the task waits at A5 for an admin, so nobody reads the missing move as a lost one.
         taskStatusRecorder.skipped(clientChange(scope, task)
                 .to(TaskStatusCatalog.REVIEW_A5)
-                .reason("Client approved on the portal — stays at A5 until an admin confirms Hoàn tất (V8)")
+                // Shown to managers as written (§14): English, statuses by their UI labels (W7).
+                .reason("Client approved on the portal. Stays at " + TaskStatusNotices.staffLabel(TaskStatusCatalog.REVIEW_A5)
+                        + " until an admin marks it " + TaskStatusNotices.staffLabel(TaskStatusCatalog.COMPLETED) + ".")
                 .build(), SkipReason.ALREADY_IN_STATE);
 
-        decisionNotifier.notifyStaff(task, "Khách đã duyệt \"" + task.getTitle() + "\"",
-                "Khách hàng đã duyệt \"" + task.getTitle() + "\" qua portal. Mở task để xác nhận Hoàn tất.");
+        // 11-9 (W5-A): ONE event — staff told after commit ("open the task to mark it Completed"), the client message later.
+        decisionNotifier.decided(task, decision(scope, PortalDecisionNotificationEvent.Decision.APPROVED,
+                task.getStatus(), task.getStatus(), false, false));
         AUDIT_LOG.info("event=PORTAL_TASK_CLIENT_APPROVED taskId={} shareLinkId={} clientId={}",
                 task.getId(), scope.shareLinkId(), scope.rootClientId());
     }
@@ -137,7 +144,9 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
             taskStatusRecorder.skipped(change, skip);
         }
 
-        notifyChangesRequested(task, moves ? target : null, closed);
+        // 11-8 (W5-A): ONE event after the state change — staff told after commit, the client's confirmation later (W5-D).
+        decisionNotifier.decided(task, decision(scope, PortalDecisionNotificationEvent.Decision.CHANGES_REQUESTED, from,
+                moves ? target : from, moves, closed || Boolean.TRUE.equals(task.getIsArchived())));
         AUDIT_LOG.info("event=PORTAL_TASK_CLIENT_CHANGES_REQUESTED taskId={} shareLinkId={} clientId={} from={} to={}",
                 task.getId(), scope.shareLinkId(), scope.rootClientId(), from, moves ? target : from);
     }
@@ -170,13 +179,21 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
         return task.getAssigneeId() != null && !TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(status);
     }
 
-    private void notifyChangesRequested(Task task, String movedTo, boolean closed) {
-        String title = "Khách yêu cầu chỉnh sửa qua portal";
-        String body = "Khách hàng yêu cầu chỉnh sửa \"" + task.getTitle() + "\"."
-                + (movedTo != null ? " Task chuyển sang " + movedTo + "."
-                : closed ? " Task đã đóng — trạng thái và lương không đổi."
-                : " Trạng thái task không đổi.");
-        decisionNotifier.notifyStaff(task, title, body);
+    /**
+     * W5-A — the decision's facts for {@link PortalDecisionNotifier}: who the client was (the link, its client, the link's
+     * notify email when VERIFIED — an unverified address is nobody's consent to be written to) and where the task went.
+     */
+    private PortalDecisionNotifier.Decision decision(ShareLinkScope scope, PortalDecisionNotificationEvent.Decision decision,
+                                                     String fromStatus, String toStatus, boolean moved, boolean closed) {
+        String clientName = scope.rootClientId() == null ? null
+                : clientRepository.findByIdAndProfileId(scope.rootClientId(), scope.profileId()).map(Client::getName).orElse(null);
+        String notifyEmail = scope.shareLinkId() == null ? null
+                : clientShareLinkRepository.findById(scope.shareLinkId())
+                        .filter(link -> link.getNotifyEmailVerifiedAt() != null)
+                        .map(xyz.hustlytasker.portal.entity.ClientShareLink::getNotifyEmail)
+                        .orElse(null);
+        return new PortalDecisionNotifier.Decision(decision, scope.shareLinkId(), scope.rootClientId(), clientName,
+                notifyEmail, fromStatus, toStatus, moved, closed);
     }
 
     /**

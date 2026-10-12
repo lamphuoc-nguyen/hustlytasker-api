@@ -15,7 +15,6 @@ import xyz.hustlytasker.tenant.dto.request.ToggleMarketplaceRequest;
 import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
-import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
@@ -84,17 +83,7 @@ public class WorkspaceController {
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 
-    @PostMapping("/{workspaceId}/rollover")
-    @Operation(summary = "Tạo Workspace tháng kế tiếp từ Workspace nguồn (tên dạng 'Tháng M/YYYY'), yêu cầu tối thiểu ADMIN. " +
-            "Workspace mới nhận mọi OWNER của nguồn, người gọi giữ đúng role nguồn (AF B3/N46). " +
-            "Copy Task chưa hoàn tất phụ thuộc F04, hiện tasksCopied luôn = 0.")
-    public ResponseEntity<ApiResponse<RolloverResponse>> rollover(
-            @PathVariable String workspaceId,
-            @AuthenticationPrincipal(expression = "id") String userId
-    ) {
-        RolloverResponse response = workspaceService.rollover(userId, workspaceId);
-        return ResponseEntity.ok(ApiResponse.success(response));
-    }
+    // (POST /{workspaceId}/rollover removed — payroll period round A, KE-HOACH-KY-LUONG §2.7 / Q7.)
 
     @PostMapping("/{workspaceId}/invitations")
     @Operation(summary = "B2: Mời user (theo email/username) vào Workspace — yêu cầu ADMIN+, direct-add nếu cùng Profile, ngược lại tạo lời mời PENDING")
@@ -134,14 +123,25 @@ public class WorkspaceController {
     }
 
     @DeleteMapping("/{workspaceId}/members/{userId}")
-    @Operation(summary = "D2: Xoá thẳng 1 thành viên khỏi Workspace (ADMIN+), chặn nếu target là OWNER duy nhất còn lại")
-    public ResponseEntity<ApiResponse<Void>> removeMember(
+    @Operation(summary = "D2: Xoá thẳng 1 thành viên khỏi Workspace (ADMIN+), chặn nếu target là OWNER duy nhất còn lại. "
+            + "Payroll period: data.unpaidPay = phần lương thành viên đó chưa được trả (cảnh báo, không chặn)")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.tenant.dto.response.RemoveMemberResponse>> removeMember(
             @PathVariable String workspaceId,
             @PathVariable String userId,
             @AuthenticationPrincipal(expression = "id") String callerId
     ) {
-        workspaceService.removeMember(callerId, workspaceId, userId);
-        return ResponseEntity.ok(ApiResponse.success(null));
+        return ResponseEntity.ok(ApiResponse.success(workspaceService.removeMember(callerId, workspaceId, userId)));
+    }
+
+    @GetMapping("/{workspaceId}/members/{userId}/unpaid-pay")
+    @Operation(summary = "Payroll period (plan §5, H2): before Remove member — the member's work not paid yet (Completed tasks of "
+            + "OPEN periods, unpaid snapshots of LOCKED/CLOSED periods, Completed tasks without a period). ADMIN+; 1117 if not a member")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse>> memberUnpaidPay(
+            @PathVariable String workspaceId,
+            @PathVariable String userId,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(workspaceService.memberUnpaidPay(callerId, workspaceId, userId)));
     }
 
     @PostMapping("/{workspaceId}/leave")

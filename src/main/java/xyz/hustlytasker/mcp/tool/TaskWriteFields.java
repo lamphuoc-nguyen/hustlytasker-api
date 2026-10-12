@@ -8,20 +8,32 @@ final class TaskWriteFields {
     private TaskWriteFields() {
     }
 
-    /** Trường mà cả ba tool đều có. */
+    /**
+     * Trường mà cả ba tool đều có. {@code fileLink} (thư mục Delivery — nơi editor giao thành phẩm) chỉ có ở update_task và
+     * bulk_update ({@link #delivery}): lúc tạo task Delivery luôn rỗng (QA VQ-16, catalogue [ADD-02] b), nên create_task không
+     * nhận nó — một agent đính "link file nguồn" vào đó là để nhầm vào thư mục giao hàng.
+     */
     static Object[] common() {
         return new Object[]{
                 "deadline", McpArgs.dateTime("Deadline."),
                 "type", McpArgs.str("Task type label, e.g. 'Short form'.", 1, 100),
-                "value", McpArgs.number("Task value as in the app's Value field."),
+                "value", McpArgs.number("Editor's pay in VND (what payroll counts). Same figure as wageVND: send one, or both equal."),
                 "jobPriceUSD", McpArgs.number("Price charged to the client, in USD (admins only see and set money)."),
-                "wageVND", McpArgs.number("Wage paid to the assignee, in VND."),
+                "wageVND", McpArgs.number("Editor's pay in VND. Same figure as value: send one, or both equal."),
                 "exchangeRate", McpArgs.number("USD to VND rate used for profit."),
                 "notesVi", McpArgs.str("Notes in Vietnamese.", 0, 50_000),
                 "notesEn", McpArgs.str("Notes in English.", 0, 50_000),
-                "fileLink", McpArgs.str("Link to the files.", 0, 2_000),
-                "collectFilesLink", McpArgs.str("Link where the assignee collects files.", 0, 2_000)
+                "collectFilesLink", McpArgs.str("Link where the assignee collects files.", 0, 2_000),
+                // Payroll period round A (§4.4): which pay period the task counts in — an OPEN one (list_payroll_periods).
+                "payrollPeriodId", McpArgs.id("Payroll period id (an OPEN one from list_payroll_periods). Omit to keep it; a "
+                        + "new task without it goes to the newest open period.")
         };
+    }
+
+    /** {@code fields} + the Delivery folder — for update_task and bulk_update only (see {@link #common}). */
+    static Object[] delivery(Object[] fields) {
+        return McpArgs.concat(fields,
+                "fileLink", McpArgs.str("Delivery folder: where the finished work is delivered (not the source files).", 0, 2_000));
     }
 
     /** {@link #common} + title, references, resources (create_task / update_task). */

@@ -1,5 +1,6 @@
 package xyz.hustlytasker.task.dto.request;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -29,6 +30,15 @@ public class CreateTaskRequest {
 
     private String assigneeId;
 
+    // QA VQ-16 ([ADD-11]): the Manager picked in the wizard — an active OWNER/ADMIN of the workspace, else 1595
+    // TASK_MANAGER_INVALID. Absent or blank = the creator ([ADD-11] a; none only if the creator can't be one).
+    private String managerId;
+
+    // Payroll period round A (KE-HOACH-KY-LUONG §4.4): the task's payroll period — an OPEN period of this workspace, else 1603
+    // (unknown / another workspace's) or 1604 (not OPEN). Absent or blank = the workspace's newest OPEN period (none open =
+    // the task is created without a period and shows under "Tasks without a period").
+    private String payrollPeriodId;
+
     private LocalDateTime deadline;
 
     private String type;
@@ -44,6 +54,7 @@ public class CreateTaskRequest {
     @DecimalMin(value = "0", message = "jobPriceUSD không được âm")
     private BigDecimal jobPriceUSD;
 
+    // QA R3 VQ-05: wageVND and value are ONE wage (TaskWageFigure) — send one (it sets both) or both equal, else 1601.
     @DecimalMin(value = "0", message = "wageVND không được âm")
     private BigDecimal wageVND;
 
@@ -60,7 +71,17 @@ public class CreateTaskRequest {
     @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
     private String notesEn;
 
+    // The Delivery folder (shown as "Delivery folder" on the review page; legacy rollover resets it with productLink as a
+    // delivery output). Catalogue [ADD-02] (b): it is EMPTY at creation, so this field is IGNORED — never stored. It stays
+    // only so a body from an older client still binds; set the Delivery later with PATCH /tasks/{id}. The wizard's
+    // "Submission" is the SUBMISSION subfield of `resources`: links.submissionFolder.
     private String fileLink;
 
     private String collectFilesLink;
+
+    // QA VQ-16: the resource links, by the bulk links API's own names (linkRaw, linkBroll, submissionFolder, referenceLink,
+    // scriptLink), packed into `resources`/`references` inside the create transaction by the same merge as
+    // POST /tasks/bulk/update (BulkTaskLinks.mergeInto*). Merged OVER `resources`/`references` above when both are sent.
+    @Valid
+    private BulkTaskLinks links;
 }

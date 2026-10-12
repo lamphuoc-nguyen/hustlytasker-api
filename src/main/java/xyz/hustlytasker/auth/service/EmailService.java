@@ -27,14 +27,6 @@ public interface EmailService {
      */
     void sendGuestSubscriptionPin(String toEmail, String pin, String shareName, MailBrand brand);
 
-    /**
-     * F08 D4 — báo cho khách ĐÃ XÁC MINH rằng có bản mới để xem. Đây là email duy nhất của hệ thống
-     * gửi tới một người KHÔNG có tài khoản, nên nó là email duy nhất bắt buộc phải mang link huỷ
-     * đăng ký.
-     */
-    void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl,
-                                  MailBrand brand);
-
     /** F09 D3 — mã xác minh email đăng ký nhận thông báo trên client portal. Cùng khuôn PIN với
      * {@link #sendGuestSubscriptionPin}, nhưng KHÔNG log mã (cùng lý do D8 của F08). */
     void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName, MailBrand brand);
@@ -69,8 +61,8 @@ public interface EmailService {
      * F14 msg#29 — báo khách có hoá đơn mới, fire-and-forget ngay sau khi {@code createInvoiceRecord}
      * commit. <b>KHÔNG đi qua {@code NotificationEmailGate}</b> — gate đó scope theo {@code Notification.userId}
      * + {@code NotificationPreference}, còn đây là thư gửi thẳng cho khách (không có {@code User.id} nào
-     * trong hệ thống), cùng hình dạng ba thư {@link #sendGuestSubscriptionPin}/{@link #sendGuestAssetReadyEmail}/
-     * {@link #sendPortalNotifyPin} vốn đã bypass gate đó một cách CẤU TRÚC, không phải một ngoại lệ.
+     * trong hệ thống), cùng hình dạng hai thư {@link #sendGuestSubscriptionPin}/{@link #sendPortalNotifyPin} (và
+     * {@link #sendClientMessageEmail}) vốn đã bypass gate đó một cách CẤU TRÚC, không phải một ngoại lệ.
      *
      * @param totalDue tổng tiền đã chốt lúc phát hành ({@code Invoice.totalDue}), KHÔNG tính lại.
      * @param currency lấy từ {@code billingSnapshot.currency} — có thể null (xem cách xử lý null ở
@@ -90,4 +82,22 @@ public interface EmailService {
      */
     void sendProjectGuestInvitationEmail(String toEmail, String projectName, String roleLabel,
                                          String portalUrl, java.time.LocalDateTime expiresAt, MailBrand brand);
+
+    /**
+     * Status automation v2 W5-C — one client message (invite, ready for review, feedback received, ...) to a person with
+     * no account. The English copy is rendered by {@code clientchannel} ({@code ClientMessageTexts}); this method only
+     * escapes it into HTML, adds the button and the unsubscribe footer, and sends it from the agency's sender
+     * ({@link MailBrand}, white-label aware).
+     *
+     * <p><b>NOT {@code @Async}, unlike every other method here — on purpose.</b> The client channel layer records each
+     * delivery as SENT or FAILED, so it must see the outcome: a refusal throws {@link EmailDeliveryException} to the
+     * caller. That caller already runs after the business transaction committed, so nothing user-facing waits on it.
+     *
+     * @param paragraphs     plain text, one paragraph each — escaped here
+     * @param actionUrl      the button's link (may carry a personal token — never logged by the real sender); optional
+     * @param footnote       small print under the button; optional
+     * @param unsubscribeUrl required: every client email carries one
+     */
+    void sendClientMessageEmail(String toEmail, String subject, java.util.List<String> paragraphs, String actionLabel,
+                                String actionUrl, String footnote, String unsubscribeUrl, MailBrand brand);
 }

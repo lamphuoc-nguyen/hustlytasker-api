@@ -801,15 +801,30 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         boolean wasHead = version.getId().equals(source.getCurrentVersionId());
         boolean ready = version.getPipelineStatus() == ReviewPipelineStatus.READY;
         versionRepository.moveToAsset(version.getId(), detached.getId(), version.getVersionNumber());
+        ReviewVersionReadyEvent reverted = null;
         if (wasHead) {
             // TRƯỚC khi trỏ head asset mới: currentVersionId là UNIQUE (quan hệ 1-1 của schema) — nguồn còn giữ id này thì
-            // setCurrentVersion bên dưới vỡ ràng buộc. Head nguồn LÙI về bản đã từng hiện ra ⇒ không bridge (quy ước 2 của H).
-            headPointer.repoint(workspaceId, source.getId());
+            // setCurrentVersion bên dưới vỡ ràng buộc. Head nguồn LÙI về bản đã từng hiện ra ⇒ không bridge (quy ước 2 của H)
+            // — except while the task is with the client (R5, W3 fix): the cut they were sent left this asset, and an older
+            // one, maybe never sent, would be on their link. V7: links revoked here, the listener takes the task back.
+            ReviewAssetHeadPointer.HeadChange change = headPointer.repoint(workspaceId, source.getId());
+            if (change.changed()) {
+                xyz.hustlytasker.review.util.ClientLinkRevoker.MovedBack movedBack =
+                        clientLinkRevoker.revokeForMovedBackHead(workspaceId, source.getId());
+                if (movedBack.taskWithTheClient()) {
+                    reverted = new ReviewVersionReadyEvent(workspaceId, source.getId(), change.toVersionId(), callerUserId,
+                            ReviewVersionReadyEvent.Cause.HEAD_REVERTED, movedBack.linksRevoked());
+                }
+            }
         }
         if (ready) {
             assetRepository.setCurrentVersion(detached.getId(), version.getId());
         }
         folderRepository.addToCounters(source.getFolderId(), 1, 0);
+        if (reverted != null) {
+            // After every @Modifying (F17-1).
+            eventPublisher.publishEvent(reverted);
+        }
 
         AUDIT_LOG.info("event=REVIEW_VERSION_DETACHED userId={} workspaceId={} versionId={} fromAssetId={} toAssetId={}",
                 callerUserId, workspaceId, versionId, source.getId(), detached.getId());

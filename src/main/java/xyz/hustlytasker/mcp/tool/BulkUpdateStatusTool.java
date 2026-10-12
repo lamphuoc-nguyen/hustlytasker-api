@@ -9,7 +9,6 @@ import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.mcp.server.McpValidation;
 import xyz.hustlytasker.task.dto.request.BulkTaskStatusRequest;
 import xyz.hustlytasker.task.service.TaskBulkService;
-import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
@@ -29,9 +28,10 @@ public class BulkUpdateStatusTool implements McpTool {
 
     @Override
     public String description() {
-        return BulkItems.description("Moves tasks to one status") + " Statuses are listed by list_task_statuses. '"
-                + TaskStatusCatalog.CANCELLED + "' archives. '" + TaskStatusCatalog.IN_PROGRESS + "' to '"
-                + TaskStatusCatalog.REVISION + "' fails unless the task already has a productLink (use update_task_status).";
+        // Spec v2 W4: each row runs the single-task rules (TaskTransitionGuard) — the two an admin meets are named here.
+        return BulkItems.description("Moves tasks to one status") + " Statuses: see list_task_statuses. Closed tasks are not "
+                + "reopened in bulk. Client review sends each task's finished cuts (none: the row fails); later client "
+                + "statuses need a live link.";
     }
 
     @Override

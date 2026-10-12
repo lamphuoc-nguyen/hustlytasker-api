@@ -28,6 +28,7 @@ import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.service.ReviewTrashService;
+import xyz.hustlytasker.review.util.ClientLinkRevoker;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.util.ReviewAssetHeadPointer;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
@@ -187,8 +188,22 @@ public class ReviewTrashServiceImpl implements ReviewTrashService {
         decrementFolderCounters(assetIds, assetsInFolders, counterAssets, versions);
         pick.bytesByFolder().forEach((folderId, bytes) -> folderRepository.addToCounters(folderId, 0, -bytes));
         // Head nằm trong số version vừa xoá ⇒ trỏ lại TRƯỚC commit: trang khách đọc head, không được có khoảnh khắc asset
-        // trống. Head chỉ LÙI về bản đã từng hiện ra ⇒ không bridge (quy ước 2 của H).
-        pick.headAssetIds().forEach(assetId -> headPointer.repoint(workspaceId, assetId));
+        // trống. Head chỉ LÙI về bản đã từng hiện ra ⇒ không bridge (quy ước 2 của H) — EXCEPT while the task is with the
+        // client (R5, W3 fix): the head the client was sent is gone and an older cut, maybe never sent, would now be on
+        // their link, approvable (V8). That is V7: the links go in this transaction, the listener takes the task back.
+        List<ReviewVersionReadyEvent> reverted = new ArrayList<>();
+        for (String assetId : pick.headAssetIds()) {
+            ReviewAssetHeadPointer.HeadChange change = headPointer.repoint(workspaceId, assetId);
+            if (change.changed()) {
+                ClientLinkRevoker.MovedBack movedBack = clientLinkRevoker.revokeForMovedBackHead(workspaceId, assetId);
+                if (movedBack.taskWithTheClient()) {
+                    reverted.add(new ReviewVersionReadyEvent(workspaceId, assetId, change.toVersionId(), userId,
+                            ReviewVersionReadyEvent.Cause.HEAD_REVERTED, movedBack.linksRevoked()));
+                }
+            }
+        }
+        // After every @Modifying above (F17-1: a later clearAutomatically would drop the unflushed event_publication row).
+        reverted.forEach(eventPublisher::publishEvent);
 
         log.info("review.trash.deleted workspaceId={} batchId={} folders={} assets={} versions={} looseVersions={} by={}",
                 workspaceId, batchId, folderCount, assetCount, versionCount, looseVersionCount, userId);

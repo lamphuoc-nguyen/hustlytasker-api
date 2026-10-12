@@ -3,388 +3,537 @@ package xyz.hustlytasker.payroll.service.impl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.dao.DataIntegrityViolationException;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.common.fx.BillingCurrency;
 import xyz.hustlytasker.common.fx.FxRateService;
 import xyz.hustlytasker.common.fx.FxRates;
-import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
+import xyz.hustlytasker.payroll.dto.request.RecordPayrollPaymentRequest;
 import xyz.hustlytasker.payroll.dto.response.PayoutCurrencyResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.PayoutCurrency;
 import xyz.hustlytasker.payroll.entity.Payroll;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
-import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
+import xyz.hustlytasker.payroll.util.PayrollAccessGuard;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.tenant.entity.Workspace;
-import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
-import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
-import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
- * F13 Giai đoạn D — pure Mockito. Covers cluster 3/4 branches owned by {@link PayrollPaymentServiceImpl}:
- * msg#33 (ADMIN guard), "lock the cycle, then pay" (confirm requires a LOCKED cycle and the calculated bonus;
- * revert works locked or not — replaced msg#36/#44 on 2026-09-14), msg#37 (D4 cross-field money check),
- * msg#45 (revert not-found), and msg#43 ("Trust msg#43" — the cycle for revert is resolved from the WORKSPACE,
- * a client-supplied month/year is never accepted since {@link ConfirmPaymentRequest}/revert's signature carries
- * none).
+ * Payroll period round A — pure Mockito, {@link PayrollPaymentServiceImpl}: Record payment on a period (Q1=B computed base,
+ * override + reason 1607, Q4=B conversion and rounding, VQ-04 retry/1594, re-pay after a revert, H2 recipient), Revert
+ * payment keeping the row (Q5=A), and the V65 payout-currency choice.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class PayrollPaymentServiceImplTest {
 
-    @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
-
     private static final String WORKSPACE_ID = "ws-1";
+    private static final String PERIOD_ID = "period-1";
     private static final String ADMIN_ID = "admin-1";
     private static final String EDITOR_ID = "editor-1";
 
-    @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private PayrollCycleResolver payrollCycleResolver;
+    @Mock private PayrollAccessGuard accessGuard;
     @Mock private PayrollRepository payrollRepository;
-    @Mock private PayrollLockRepository payrollLockRepository;
-    @Mock private AuditLogService auditLogService;
-    @Mock private xyz.hustlytasker.tenant.service.ProfileAccessService profileAccessService; // AF B2 (N46)
-    @Mock private xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository; // AF B2 (N46 (3))
+    @Mock private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Mock private MonthlyBonusRepository monthlyBonusRepository;
-    @Mock private PayoutCurrencyRepository payoutCurrencyRepository; // V65
+    @Mock private PayoutCurrencyRepository payoutCurrencyRepository;
+    @Mock private WorkspaceMemberRepository workspaceMemberRepository;
     @Mock private FxRateService fxRateService;
+    @Mock private AuditLogService auditLogService;
 
     private PayrollPaymentServiceImpl service;
-    private Workspace workspace;
+    private PayrollPeriod period;
+    private final List<PayrollPeriodItem> items = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
-        Clock clock = Clock.fixed(Instant.parse("2026-08-30T10:00:00Z"), ZoneId.systemDefault());
-        service = new PayrollPaymentServiceImpl(workspaceAccessService, payrollCycleResolver, payrollRepository,
-                payrollLockRepository, auditLogService, clock, entitlementsService, profileAccessService,
-                workspaceMemberRepository, monthlyBonusRepository, payoutCurrencyRepository, fxRateService);
+        Clock clock = Clock.fixed(Instant.parse("2026-10-12T10:00:00Z"), ZoneId.of("UTC"));
+        service = new PayrollPaymentServiceImpl(accessGuard, payrollRepository, payrollPeriodItemRepository,
+                monthlyBonusRepository, payoutCurrencyRepository, workspaceMemberRepository, fxRateService, auditLogService,
+                clock);
+        Workspace workspace = Workspace.builder().id(WORKSPACE_ID).name("Agency").profileId("profile-1")
+                .status(WorkspaceStatus.ACTIVE).build();
+        when(accessGuard.requireWriter(ADMIN_ID, WORKSPACE_ID)).thenReturn(workspace);
+        period = PayrollPeriod.builder().id(PERIOD_ID).workspaceId(WORKSPACE_ID).name("October 2026")
+                .status(PayrollPeriodStatus.LOCKED).build();
+        when(accessGuard.loadPeriod(WORKSPACE_ID, PERIOD_ID)).thenAnswer(inv -> period);
         when(fxRateService.current()).thenReturn(new FxRates(
                 Map.of(BillingCurrency.USD, new BigDecimal("26000"), BillingCurrency.AUD, new BigDecimal("17000")),
-                Instant.parse("2026-08-30T09:00:00Z"), true));
-        // AF B2 (N46 (3)): confirm đòi người nhận là thành viên workspace — mọi fixture ở đây trả lương cho một thành viên thật.
-        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(anyString(), eq(WORKSPACE_ID))).thenReturn(true);
-
-        workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
-                .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();
-        when(payrollCycleResolver.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(workspace);
-        when(payrollCycleResolver.resolveCycle(workspace)).thenReturn(new PayrollCycleResolver.Cycle(8, 2026));
-        // Default: bonuses calculated, cycle locked — the only state confirm accepts. Tests override for "open".
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.of(PayrollLock.builder().id("lock-1").isLocked(true).build()));
-        // Default: nobody placed in the top-N, so the only valid bonus is 0.
-        when(monthlyBonusRepository.findByUserIdAndWorkspaceIdAndMonthAndYear(anyString(), eq(WORKSPACE_ID), eq(8), eq(2026)))
+                Instant.parse("2026-10-12T09:00:00Z"), true));
+        when(payrollPeriodItemRepository.findByWorkspaceIdAndPayrollPeriodIdAndAssigneeIdOrderByCreatedAtAscIdAsc(
+                WORKSPACE_ID, PERIOD_ID, EDITOR_ID)).thenReturn(items);
+        when(monthlyBonusRepository.findByPayrollPeriodIdAndUserId(PERIOD_ID, EDITOR_ID)).thenReturn(Optional.empty());
+        when(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(PERIOD_ID, EDITOR_ID, Payroll.STATUS_PAID))
                 .thenReturn(Optional.empty());
-    }
-
-    private ConfirmPaymentRequest request(BigDecimal base, BigDecimal bonus, BigDecimal total) {
-        return ConfirmPaymentRequest.builder().userId(EDITOR_ID).baseSalary(base).bonus(bonus).totalAmount(total).build();
-    }
-
-    private void givenCalculatedBonus(String amount) {
-        when(monthlyBonusRepository.findByUserIdAndWorkspaceIdAndMonthAndYear(EDITOR_ID, WORKSPACE_ID, 8, 2026))
-                .thenReturn(Optional.of(MonthlyBonus.builder().id("bonus-1").userId(EDITOR_ID).workspaceId(WORKSPACE_ID)
-                        .month(8).year(2026).rank(1).bonusAmount(new BigDecimal(amount)).build()));
-    }
-
-    private void givenSaveAssignsId() {
-        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-        when(payrollRepository.save(any(Payroll.class))).thenAnswer(inv -> {
+        when(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdAndUserIdOrderByCreatedAtDesc(WORKSPACE_ID, PERIOD_ID,
+                EDITOR_ID)).thenReturn(List.of());
+        when(payrollRepository.saveAndFlush(any(Payroll.class))).thenAnswer(inv -> {
             Payroll p = inv.getArgument(0);
-            if (p.getId() == null) p.setId("payroll-1");
+            if (p.getId() == null) {
+                p.setId("payroll-new");
+            }
             return p;
         });
+        when(payoutCurrencyRepository.findByWorkspaceIdAndUserId(WORKSPACE_ID, EDITOR_ID)).thenReturn(Optional.empty());
     }
 
-    // msg#33 — not workspace ADMIN.
-    @Test
-    void confirm_notAdmin_throwsAndNeverTouchesPayroll() {
-        doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
-                .when(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
+    private void givenItem(PayrollPeriodItemKind kind, String value) {
+        items.add(PayrollPeriodItem.builder().id("item-" + items.size()).payrollPeriodId(PERIOD_ID).workspaceId(WORKSPACE_ID)
+                .kind(kind).taskId(kind == PayrollPeriodItemKind.TASK ? "task-" + items.size() : null)
+                .assigneeId(EDITOR_ID).valueVnd(new BigDecimal(value)).build());
+    }
 
-        assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN)));
+    private void givenBonus(String amount) {
+        when(monthlyBonusRepository.findByPayrollPeriodIdAndUserId(PERIOD_ID, EDITOR_ID)).thenReturn(Optional.of(
+                MonthlyBonus.builder().id("bonus-1").userId(EDITOR_ID).workspaceId(WORKSPACE_ID).payrollPeriodId(PERIOD_ID)
+                        .rank(1).revenue(BigDecimal.TEN).bonusAmount(new BigDecimal(amount)).build()));
+    }
+
+    private void givenPayoutCurrency(String code) {
+        when(payoutCurrencyRepository.findByWorkspaceIdAndUserId(WORKSPACE_ID, EDITOR_ID)).thenReturn(Optional.of(
+                PayoutCurrency.builder().id("pc-1").workspaceId(WORKSPACE_ID).userId(EDITOR_ID).currency(code).build()));
+    }
+
+    private static RecordPayrollPaymentRequest pay(String override, String reason) {
+        return RecordPayrollPaymentRequest.builder().userId(EDITOR_ID)
+                .baseOverride(override != null ? new BigDecimal(override) : null).overrideReason(reason).build();
+    }
+
+    private Payroll paidRow(String base, String bonus, String total, String currency) {
+        return Payroll.builder().id("payroll-paid").userId(EDITOR_ID).workspaceId(WORKSPACE_ID).payrollPeriodId(PERIOD_ID)
+                .baseSalary(new BigDecimal(base)).bonus(new BigDecimal(bonus)).totalAmount(new BigDecimal(total))
+                .computedBase(new BigDecimal(base)).payoutCurrency(currency).payoutAmount(new BigDecimal(total))
+                .payoutRate(BigDecimal.ONE).status(Payroll.STATUS_PAID).paidAt(LocalDateTime.of(2026, 10, 1, 8, 0)).build();
+    }
+
+    // ---------------------------------------------------------------------------------------- computed figures (pure)
+
+    @Test
+    void computeFigures_withoutOverride_recordsTheComputedBase_andDropsAnyReason() {
+        PayrollPaymentServiceImpl.PaymentFigures f = PayrollPaymentServiceImpl.computeFigures(new BigDecimal("1500000"), null,
+                "ignored", new BigDecimal("150000"), BillingCurrency.VND, BigDecimal.ONE);
+
+        assertEquals(0, new BigDecimal("1500000").compareTo(f.base()));
+        assertEquals(0, new BigDecimal("1650000").compareTo(f.total()));
+        assertNull(f.overrideReason(), "no override, no reason stored");
+        assertEquals(0, new BigDecimal("1650000").compareTo(f.payoutAmount()));
+        assertEquals(0, BigDecimal.ONE.compareTo(f.payoutRate()));
+    }
+
+    @Test
+    void computeFigures_overrideEqualToComputed_needsNoReason() {
+        PayrollPaymentServiceImpl.PaymentFigures f = PayrollPaymentServiceImpl.computeFigures(new BigDecimal("100.00"),
+                new BigDecimal("100"), null, BigDecimal.ZERO, BillingCurrency.VND, BigDecimal.ONE);
+        assertNull(f.overrideReason());
+        assertEquals(0, new BigDecimal("100").compareTo(f.base()));
+    }
+
+    @Test
+    void computeFigures_overrideDifferentWithoutReason_is1607_blankReasonToo() {
+        AppException none = assertThrows(AppException.class, () -> PayrollPaymentServiceImpl.computeFigures(
+                new BigDecimal("100"), new BigDecimal("90"), null, BigDecimal.ZERO, BillingCurrency.VND, BigDecimal.ONE));
+        assertEquals(ErrorCode.PAYROLL_BASE_OVERRIDE_NEEDS_REASON, none.getErrorCode());
+        AppException blank = assertThrows(AppException.class, () -> PayrollPaymentServiceImpl.computeFigures(
+                new BigDecimal("100"), new BigDecimal("90"), "   ", BigDecimal.ZERO, BillingCurrency.VND, BigDecimal.ONE));
+        assertEquals(ErrorCode.PAYROLL_BASE_OVERRIDE_NEEDS_REASON, blank.getErrorCode());
+    }
+
+    @Test
+    void computeFigures_overrideWithReason_keepsBothFiguresAndTheTrimmedReason() {
+        PayrollPaymentServiceImpl.PaymentFigures f = PayrollPaymentServiceImpl.computeFigures(new BigDecimal("100"),
+                new BigDecimal("120"), "  agreed by phone ", new BigDecimal("5"), BillingCurrency.VND, BigDecimal.ONE);
+        assertEquals(0, new BigDecimal("100").compareTo(f.computedBase()));
+        assertEquals(0, new BigDecimal("120").compareTo(f.base()));
+        assertEquals("agreed by phone", f.overrideReason());
+        assertEquals(0, new BigDecimal("125").compareTo(f.total()));
+    }
+
+    @Test
+    void computeFigures_negativeComputedBaseWithoutOverride_is1200() {
+        AppException ex = assertThrows(AppException.class, () -> PayrollPaymentServiceImpl.computeFigures(
+                new BigDecimal("-50"), null, null, BigDecimal.ZERO, BillingCurrency.VND, BigDecimal.ONE));
+        assertEquals(ErrorCode.PAYROLL_AMOUNT_INVALID, ex.getErrorCode());
+    }
+
+    /** Q4=B: a foreign-currency editor is paid the dong total divided by the payment day's rate, to the cent (HALF_UP). */
+    @Test
+    void computeFigures_q4ForeignCurrency_isTheDongTotalAtTheRate_roundedToCents() {
+        PayrollPaymentServiceImpl.PaymentFigures exact = PayrollPaymentServiceImpl.computeFigures(new BigDecimal("2600000"),
+                null, null, BigDecimal.ZERO, BillingCurrency.USD, new BigDecimal("26000"));
+        assertEquals(0, new BigDecimal("100.00").compareTo(exact.payoutAmount()));
+        assertEquals(0, new BigDecimal("26000").compareTo(exact.payoutRate()));
+
+        // 1,000,000 / 26,300 = 38.0228… -> 38.02 ; 1,000,000 / 26,315 = 38.0011… -> 38.00
+        assertEquals(new BigDecimal("38.02"), PayrollPaymentServiceImpl.computeFigures(new BigDecimal("1000000"), null, null,
+                BigDecimal.ZERO, BillingCurrency.USD, new BigDecimal("26300")).payoutAmount());
+        assertEquals(new BigDecimal("38.00"), PayrollPaymentServiceImpl.computeFigures(new BigDecimal("1000000"), null, null,
+                BigDecimal.ZERO, BillingCurrency.USD, new BigDecimal("26315")).payoutAmount());
+        // Half-up at the cent: 130 / 26,000 = 0.005 exactly -> 0.01
+        assertEquals(new BigDecimal("0.01"), PayrollPaymentServiceImpl.computeFigures(new BigDecimal("130"), null, null,
+                BigDecimal.ZERO, BillingCurrency.USD, new BigDecimal("26000")).payoutAmount());
+    }
+
+    @Test
+    void computeFigures_dongHasNoCents_theDongPayoutIsRoundedHalfUpToWholeDong() {
+        PayrollPaymentServiceImpl.PaymentFigures f = PayrollPaymentServiceImpl.computeFigures(new BigDecimal("1234567"), null,
+                null, new BigDecimal("61728.5"), BillingCurrency.VND, new BigDecimal("999"));
+        assertEquals(0, new BigDecimal("1296295.5").compareTo(f.total()), "the dong total keeps its fraction");
+        assertEquals(new BigDecimal("1296296"), f.payoutAmount());
+        assertEquals(0, BigDecimal.ONE.compareTo(f.payoutRate()), "dong is always at 1, whatever rate is passed");
+    }
+
+    // --------------------------------------------------------------------------------------------------- record payment
+
+    @Test
+    void record_notAWriter_throwsBeforeTouchingThePeriod() {
+        doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED)).when(accessGuard).requireWriter(ADMIN_ID, WORKSPACE_ID);
+
+        assertThrows(AppException.class, () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null)));
+        verify(accessGuard, never()).lockPeriod(anyString());
         verifyNoInteractions(payrollRepository, auditLogService);
     }
 
-    // No PayrollLock row = bonuses never calculated — nothing to pay against yet.
     @Test
-    void confirm_cycleNeverLocked_throwsPayrollCycleNotLocked() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID)).thenReturn(Optional.empty());
+    void record_openPeriod_is1355_nothingWritten() {
+        period.setStatus(PayrollPeriodStatus.OPEN);
+        givenItem(PayrollPeriodItemKind.ADJUSTMENT, "100");
 
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN)));
+        AppException ex = assertThrows(AppException.class,
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null)));
         assertEquals(ErrorCode.PAYROLL_CYCLE_NOT_LOCKED, ex.getErrorCode());
-        verifyNoInteractions(payrollRepository);
+        verify(payrollRepository, never()).saveAndFlush(any());
     }
 
-    // A lock row with isLocked=false counts as open, same as no row.
+    /** The advisory lock comes before the period read: the status checked is the committed one. */
     @Test
-    void confirm_lockRowNotLocked_throwsPayrollCycleNotLocked() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.of(PayrollLock.builder().id("lock-1").isLocked(false).build()));
+    void record_takesThePeriodLockBeforeReadingThePeriod() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
 
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN)));
-        assertEquals(ErrorCode.PAYROLL_CYCLE_NOT_LOCKED, ex.getErrorCode());
-        verifyNoInteractions(payrollRepository);
+        service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
+
+        InOrder order = inOrder(accessGuard, payrollRepository);
+        order.verify(accessGuard).requireWriter(ADMIN_ID, WORKSPACE_ID);
+        order.verify(accessGuard).lockPeriod(PERIOD_ID);
+        order.verify(accessGuard).loadPeriod(WORKSPACE_ID, PERIOD_ID);
+        order.verify(payrollRepository).saveAndFlush(any(Payroll.class));
     }
 
-    // msg#37 (D4) — total != base + bonus.
+    /** Q1=B: computedBase = Σ TASK + ADJUSTMENT items; bonus from MonthlyBonus; one audit row. */
     @Test
-    void confirm_totalMismatchesBasePlusBonus_throwsPayrollAmountInvalid() {
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.valueOf(100), BigDecimal.valueOf(20), BigDecimal.valueOf(999))));
+    void record_lockedPeriod_computesBaseFromTheItems_addsTheBonus_andAudits() {
+        givenItem(PayrollPeriodItemKind.TASK, "1000000");
+        givenItem(PayrollPeriodItemKind.TASK, "500000");
+        givenItem(PayrollPeriodItemKind.ADJUSTMENT, "-200000");
+        givenBonus("130000");
+
+        PayrollResponse response = service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
+
+        ArgumentCaptor<Payroll> saved = ArgumentCaptor.forClass(Payroll.class);
+        verify(payrollRepository).saveAndFlush(saved.capture());
+        Payroll row = saved.getValue();
+        assertEquals(PERIOD_ID, row.getPayrollPeriodId());
+        assertEquals(WORKSPACE_ID, row.getWorkspaceId());
+        assertEquals("profile-1", row.getProfileId());
+        assertEquals(0, new BigDecimal("1300000").compareTo(row.getComputedBase()));
+        assertEquals(0, new BigDecimal("1300000").compareTo(row.getBaseSalary()));
+        assertEquals(0, new BigDecimal("130000").compareTo(row.getBonus()));
+        assertEquals(0, new BigDecimal("1430000").compareTo(row.getTotalAmount()));
+        assertEquals("VND", row.getPayoutCurrency());
+        assertEquals(0, new BigDecimal("1430000").compareTo(row.getPayoutAmount()));
+        assertEquals(Payroll.STATUS_PAID, row.getStatus());
+        assertEquals(LocalDateTime.of(2026, 10, 12, 10, 0), row.getPaidAt());
+        assertNull(row.getBaseOverrideReason());
+        assertEquals("October 2026", response.getPeriodName());
+        assertEquals(new BigDecimal("1430000"), response.getTotalAmount(), "responses carry no 30-place zeros");
+        verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.payment_confirmed", "Payroll",
+                "payroll-new");
+    }
+
+    @Test
+    void record_closedPeriod_isPayable() {
+        period.setStatus(PayrollPeriodStatus.CLOSED);
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+
+        PayrollResponse response = service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
+
+        assertEquals(Payroll.STATUS_PAID, response.getStatus());
+    }
+
+    /** H2: the recipient comes from the snapshot — membership is never asked. */
+    @Test
+    void record_aRemovedEditorInTheSnapshotIsPaid_membershipIsNotChecked() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+
+        service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
+
+        verifyNoInteractions(workspaceMemberRepository);
+        verify(payrollRepository).saveAndFlush(any(Payroll.class));
+    }
+
+    @Test
+    void record_someoneNotInTheSnapshot_is1199() {
+        AppException ex = assertThrows(AppException.class,
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay("100", "made up")));
+        assertEquals(ErrorCode.PAYROLL_NO_COMPLETED_TASKS, ex.getErrorCode());
+        verify(payrollRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void record_overrideWithoutReason_is1607_nothingWritten() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay("90", null)));
+        assertEquals(ErrorCode.PAYROLL_BASE_OVERRIDE_NEEDS_REASON, ex.getErrorCode());
+        verify(payrollRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void record_overrideWithReason_storesTheComputedAndTheRecordedBase() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+
+        service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay("90", "one cut was redone for free"));
+
+        verify(payrollRepository).saveAndFlush(argThat(p -> p.getComputedBase().compareTo(new BigDecimal("100")) == 0
+                && p.getBaseSalary().compareTo(new BigDecimal("90")) == 0
+                && "one cut was redone for free".equals(p.getBaseOverrideReason())
+                && p.getTotalAmount().compareTo(new BigDecimal("90")) == 0));
+    }
+
+    @Test
+    void record_negativeOverride_is1200() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        AppException ex = assertThrows(AppException.class,
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay("-1", "x")));
         assertEquals(ErrorCode.PAYROLL_AMOUNT_INVALID, ex.getErrorCode());
-        verifyNoInteractions(payrollRepository);
     }
 
-    // The bonus must be the calculated one — a bigger (internally consistent) request is still refused.
+    /** Q4=B through the service: the member's currency, today's rate stored, the payout converted from the dong total. */
     @Test
-    void confirm_bonusDiffersFromCalculatedBonus_throwsPayrollBonusMismatch() {
-        givenCalculatedBonus("20");
+    void record_foreignCurrencyEditor_isPaidTheDongTotalAtTodaysRate_andTheRateIsStored() {
+        givenItem(PayrollPeriodItemKind.TASK, "2600000");
+        givenPayoutCurrency("USD");
 
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.valueOf(100), BigDecimal.valueOf(25), BigDecimal.valueOf(125))));
-        assertEquals(ErrorCode.PAYROLL_BONUS_MISMATCH, ex.getErrorCode());
-        verify(payrollRepository, never()).save(any());
-    }
-
-    // An editor outside the top-N has no MonthlyBonus row — any non-zero bonus is refused.
-    @Test
-    void confirm_nonZeroBonusForEditorWithoutCalculatedBonus_throwsPayrollBonusMismatch() {
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.valueOf(100), BigDecimal.valueOf(5), BigDecimal.valueOf(105))));
-        assertEquals(ErrorCode.PAYROLL_BONUS_MISMATCH, ex.getErrorCode());
-        verify(payrollRepository, never()).save(any());
-    }
-
-    // Boundary — total == base + bonus exactly, and the bonus matches the calculated one across scales
-    // (BigDecimal("20.00").compareTo(BigDecimal("20")) == 0 even though .equals() would say false).
-    @Test
-    void confirm_lockedCycleWithCalculatedBonus_succeeds() {
-        givenCalculatedBonus("20.00");
-        givenSaveAssignsId();
-
-        PayrollResponse response = service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.valueOf(100), BigDecimal.valueOf(20), new BigDecimal("120.00")));
-
-        assertEquals(Payroll.STATUS_PAID, response.getStatus());
-        verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.payment_confirmed", "Payroll", "payroll-1");
-    }
-
-    // The lock state is read under the per-cycle advisory lock, so a concurrent bonus revert can't unlock the
-    // cycle between the check and the write.
-    @Test
-    void confirm_takesCycleAdvisoryLockBeforeCheckingLockState() {
-        givenSaveAssignsId();
-
-        service.confirm(ADMIN_ID, WORKSPACE_ID, request(BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN));
-
-        InOrder inOrder = inOrder(payrollLockRepository, payrollRepository);
-        inOrder.verify(payrollLockRepository).acquireAdvisoryLock("payroll:cycle:" + WORKSPACE_ID + ":2026:8");
-        inOrder.verify(payrollLockRepository).findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
-        inOrder.verify(payrollRepository).save(any(Payroll.class));
-    }
-
-    // P7 F1 — payment_confirmed is recoverable (revert() undoes it), so its audit write is best-effort:
-    // a failure here must not roll back the Payroll row that already saved.
-    @Test
-    void confirm_auditWriteThrows_stillSaves() {
-        givenCalculatedBonus("20");
-        givenSaveAssignsId();
-        doThrow(new RuntimeException("audit down")).when(auditLogService)
-                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
-
-        PayrollResponse response = assertDoesNotThrow(() -> service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(BigDecimal.valueOf(100), BigDecimal.valueOf(20), new BigDecimal("120.00"))));
-
-        assertEquals(Payroll.STATUS_PAID, response.getStatus());
-    }
-
-    // Revert no longer depends on the lock: an open cycle can still hold payments recorded before payments
-    // required a lock, and those must stay correctable.
-    @Test
-    void revert_cycleOpen_stillHardDeletes() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID)).thenReturn(Optional.empty());
-        Payroll payroll = Payroll.builder().id("payroll-1").userId(EDITOR_ID).workspaceId(WORKSPACE_ID)
-                .month(8).year(2026).baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
-                .status(Payroll.STATUS_PAID).build();
-        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.of(payroll));
-
-        service.revert(ADMIN_ID, WORKSPACE_ID, EDITOR_ID);
-
-        verify(payrollRepository).delete(payroll);
-    }
-
-    // msg#45 — no Payroll row to revert.
-    @Test
-    void revert_noPayrollRow_throwsPayrollPaymentNotFound() {
-        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-
-        AppException ex = assertThrows(AppException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID, EDITOR_ID));
-        assertEquals(ErrorCode.PAYROLL_PAYMENT_NOT_FOUND, ex.getErrorCode());
-    }
-
-    // msg#46 — hard delete, then audit renamed away from the diagram's "payroll.unlocked". Runs on the default
-    // LOCKED cycle: correcting a payment is allowed while locked (msg#44 used to refuse it).
-    @Test
-    void revert_existingRow_hardDeletesAndAudits() {
-        Payroll payroll = Payroll.builder().id("payroll-1").userId(EDITOR_ID).workspaceId(WORKSPACE_ID)
-                .month(8).year(2026).baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
-                .status(Payroll.STATUS_PAID).build();
-        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.of(payroll));
-
-        service.revert(ADMIN_ID, WORKSPACE_ID, EDITOR_ID);
-
-        verify(payrollRepository).delete(payroll);
-        verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.payment_reverted", "Payroll", "payroll-1");
-    }
-
-    // P7 F1 — revert() ném khi audit hỏng, và confirm() ngay dưới thì KHÔNG. Hai test này phải đọc
-    // cùng nhau: chúng ghim rằng ranh giới đi qua GIỮA hai method của cùng một service, không phải giữa
-    // hai module. Luật ở javadoc AuditLogService: revert xoá cứng hàng Payroll (vắng mặt = UNPAID, mất
-    // vết) và nằm trong @Transactional ⇒ cả hai vế đúng ⇒ để ném. Đổi từ best-effort ngày 2026-09-03.
-    @Test
-    void revert_auditWriteThrows_propagatesSoTheDeleteRollsBack() {
-        Payroll payroll = Payroll.builder().id("payroll-1").userId(EDITOR_ID).workspaceId(WORKSPACE_ID)
-                .month(8).year(2026).baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
-                .status(Payroll.STATUS_PAID).build();
-        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.of(payroll));
-        doThrow(new RuntimeException("audit down")).when(auditLogService)
-                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
-
-        assertThrows(RuntimeException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID, EDITOR_ID));
-
-        // Lệnh delete VẪN chạy — nó bị rollback bởi transaction, không bởi luồng điều khiển. Đó chính là
-        // lý do vế (b) của luật đòi @Transactional: không có nó, dòng verify này là toàn bộ sự thật và
-        // hàng đã biến mất vĩnh viễn.
-        verify(payrollRepository).delete(payroll);
-    }
-
-    // msg#43 "Trust msg#43" — revert's signature takes no month/year; the cycle always comes from the
-    // workspace via payrollCycleResolver, never from caller input (there is no such input to take).
-    @Test
-    void revert_alwaysResolvesCycleFromWorkspaceNotFromCaller() {
-        when(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(EDITOR_ID, 8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-
-        assertThrows(AppException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID, EDITOR_ID));
-
-        verify(payrollCycleResolver).resolveCycle(workspace);
-    }
-
-    // ---- V65: payout currencies ----
-
-    // A member who never chose a currency is paid in dong: the payout is the dong total at rate 1, as before V65.
-    @Test
-    void confirm_noPayoutCurrencyChosen_paysTheDongTotal() {
-        givenSaveAssignsId();
-
-        PayrollResponse response = service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(new BigDecimal("1500000"), BigDecimal.ZERO, new BigDecimal("1500000")));
-
-        assertEquals("VND", response.getPayoutCurrency());
-        assertEquals(0, new BigDecimal("1500000").compareTo(response.getPayoutAmount()));
-        assertEquals(0, BigDecimal.ONE.compareTo(response.getPayoutRate()));
-    }
-
-    // The member's chosen currency is used, and without an amount the dong total is converted at today's rate.
-    @Test
-    void confirm_chosenCurrencyWithoutAmount_convertsTheTotalAtTodaysRate() {
-        givenSaveAssignsId();
-        when(payoutCurrencyRepository.findByWorkspaceIdAndUserId(WORKSPACE_ID, EDITOR_ID)).thenReturn(Optional.of(
-                PayoutCurrency.builder().id("pc-1").workspaceId(WORKSPACE_ID).userId(EDITOR_ID).currency("USD").build()));
-
-        PayrollResponse response = service.confirm(ADMIN_ID, WORKSPACE_ID,
-                request(new BigDecimal("2600000"), BigDecimal.ZERO, new BigDecimal("2600000")));
+        PayrollResponse response = service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
 
         assertEquals("USD", response.getPayoutCurrency());
         assertEquals(0, new BigDecimal("100.00").compareTo(response.getPayoutAmount()));
         assertEquals(0, new BigDecimal("26000").compareTo(response.getPayoutRate()));
+        assertEquals(0, new BigDecimal("2600000").compareTo(response.getTotalAmount()));
     }
 
-    // An amount sent with its currency is recorded as sent — tasks agreed in that currency add up as agreed, so it
-    // needn't equal the dong total converted back.
+    /** VQ-04: the same figures again is a retry — the stored row back, nothing written, no second audit row. */
     @Test
-    void confirm_requestedCurrencyAndAmount_recordedAsSent() {
-        givenSaveAssignsId();
+    void record_sameFiguresWhilePaid_returnsTheStoredRow_noWriteNoAudit() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        Payroll stored = paidRow("100.000000", "0", "100", "VND");
+        when(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(PERIOD_ID, EDITOR_ID, Payroll.STATUS_PAID))
+                .thenReturn(Optional.of(stored));
 
-        ConfirmPaymentRequest req = request(new BigDecimal("2000000"), BigDecimal.ZERO, new BigDecimal("2000000"));
-        req.setPayoutCurrency("aud");
-        req.setPayoutAmount(new BigDecimal("120.50"));
-        PayrollResponse response = service.confirm(ADMIN_ID, WORKSPACE_ID, req);
+        PayrollResponse response = service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
 
-        assertEquals("AUD", response.getPayoutCurrency());
-        assertEquals(0, new BigDecimal("120.50").compareTo(response.getPayoutAmount()));
-        assertEquals(0, new BigDecimal("17000").compareTo(response.getPayoutRate()));
-    }
-
-    // Paid in dong, the payout is the dong total itself — anything else is the D4 money check failing.
-    @Test
-    void confirm_dongPayoutDifferentFromTotal_throwsAmountInvalid() {
-        ConfirmPaymentRequest req = request(BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN);
-        req.setPayoutCurrency("VND");
-        req.setPayoutAmount(new BigDecimal("11"));
-
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID, req));
-        assertEquals(ErrorCode.PAYROLL_AMOUNT_INVALID, ex.getErrorCode());
-        verify(payrollRepository, never()).save(any());
-    }
-
-    // Cents beyond two places can't be paid.
-    @Test
-    void confirm_payoutWithThreeDecimals_throwsAmountInvalid() {
-        ConfirmPaymentRequest req = request(BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN);
-        req.setPayoutCurrency("USD");
-        req.setPayoutAmount(new BigDecimal("0.125"));
-
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID, req));
-        assertEquals(ErrorCode.PAYROLL_AMOUNT_INVALID, ex.getErrorCode());
+        assertEquals("payroll-paid", response.getId());
+        verify(payrollRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(auditLogService);
     }
 
     @Test
-    void confirm_unsupportedCurrency_throwsCurrencyUnsupported() {
-        ConfirmPaymentRequest req = request(BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN);
-        req.setPayoutCurrency("JPY");
+    void record_differentFiguresWhilePaid_is1594() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        when(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(PERIOD_ID, EDITOR_ID, Payroll.STATUS_PAID))
+                .thenReturn(Optional.of(paidRow("100", "0", "100", "VND")));
 
-        AppException ex = assertThrows(AppException.class, () -> service.confirm(ADMIN_ID, WORKSPACE_ID, req));
-        assertEquals(ErrorCode.PAYROLL_CURRENCY_UNSUPPORTED, ex.getErrorCode());
+        AppException ex = assertThrows(AppException.class,
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay("80", "less")));
+        assertEquals(ErrorCode.PAYROLL_ALREADY_PAID, ex.getErrorCode());
+        verify(payrollRepository, never()).saveAndFlush(any());
     }
 
-    // First choice creates the member's row; the code is stored upper-case.
+    @Test
+    void record_paidInAnotherCurrency_counts_asDifferentFigures_1594() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        givenPayoutCurrency("USD");
+        when(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(PERIOD_ID, EDITOR_ID, Payroll.STATUS_PAID))
+                .thenReturn(Optional.of(paidRow("100", "0", "100", "VND")));
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null)));
+        assertEquals(ErrorCode.PAYROLL_ALREADY_PAID, ex.getErrorCode());
+    }
+
+    /** Q5=A: after a revert, a new PAID row is written beside the REVERTED one (which is never reused). */
+    @Test
+    void record_afterARevert_writesANewPaidRow() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        Payroll reverted = paidRow("100", "0", "100", "VND");
+        reverted.setStatus(Payroll.STATUS_REVERTED);
+        reverted.setRevertedAt(LocalDateTime.of(2026, 10, 2, 8, 0));
+        when(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdAndUserIdOrderByCreatedAtDesc(WORKSPACE_ID, PERIOD_ID,
+                EDITOR_ID)).thenReturn(List.of(reverted));
+
+        PayrollResponse response = service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
+
+        assertEquals("payroll-new", response.getId());
+        assertEquals(Payroll.STATUS_REVERTED, reverted.getStatus(), "the reverted row is left as it was");
+    }
+
+    @Test
+    void record_aLegacyUnpaidRowIsUpgradedInPlace() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        Payroll legacy = Payroll.builder().id("legacy-unpaid").userId(EDITOR_ID).workspaceId(WORKSPACE_ID)
+                .payrollPeriodId(PERIOD_ID).totalAmount(BigDecimal.ZERO).status(Payroll.STATUS_UNPAID).build();
+        when(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdAndUserIdOrderByCreatedAtDesc(WORKSPACE_ID, PERIOD_ID,
+                EDITOR_ID)).thenReturn(List.of(legacy));
+
+        PayrollResponse response = service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null));
+
+        assertEquals("legacy-unpaid", response.getId());
+        assertEquals(Payroll.STATUS_PAID, legacy.getStatus());
+    }
+
+    @Test
+    void record_auditFailure_doesNotUndoThePayment() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        PayrollResponse response = assertDoesNotThrow(
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null)));
+        assertEquals(Payroll.STATUS_PAID, response.getStatus());
+    }
+
+    @Test
+    void record_uniqueViolationBackstop_is1594() {
+        givenItem(PayrollPeriodItemKind.TASK, "100");
+        when(payrollRepository.saveAndFlush(any(Payroll.class))).thenThrow(new DataIntegrityViolationException("dup"));
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.recordPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, pay(null, null)));
+        assertEquals(ErrorCode.PAYROLL_ALREADY_PAID, ex.getErrorCode());
+    }
+
+    // --------------------------------------------------------------------------------------------------- revert payment
+
+    /** Q5=A: the row stays, REVERTED with who, when and why; nothing is deleted. */
+    @Test
+    void revert_marksThePaidRowReverted_keepsIt_andAudits() {
+        Payroll stored = paidRow("100", "0", "100", "VND");
+        when(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(PERIOD_ID, EDITOR_ID, Payroll.STATUS_PAID))
+                .thenReturn(Optional.of(stored));
+
+        PayrollResponse response = service.revertPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, EDITOR_ID, "  wrong base ");
+
+        assertSame(stored, captureSaved());
+        assertEquals(Payroll.STATUS_REVERTED, stored.getStatus());
+        assertEquals(LocalDateTime.of(2026, 10, 12, 10, 0), stored.getRevertedAt());
+        assertEquals(ADMIN_ID, stored.getRevertedById());
+        assertEquals("wrong base", stored.getRevertReason());
+        assertNotNull(stored.getPaidAt(), "the payment stamp stays");
+        assertEquals(Payroll.STATUS_REVERTED, response.getStatus());
+        verify(payrollRepository, never()).delete(any());
+        verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.payment_reverted", "Payroll",
+                "payroll-paid");
+        InOrder order = inOrder(accessGuard);
+        order.verify(accessGuard).lockPeriod(PERIOD_ID);
+        order.verify(accessGuard).loadPeriod(WORKSPACE_ID, PERIOD_ID);
+    }
+
+    @Test
+    void revert_inAClosedPeriod_isAllowed() {
+        period.setStatus(PayrollPeriodStatus.CLOSED);
+        when(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(PERIOD_ID, EDITOR_ID, Payroll.STATUS_PAID))
+                .thenReturn(Optional.of(paidRow("100", "0", "100", "VND")));
+
+        assertEquals(Payroll.STATUS_REVERTED,
+                service.revertPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, EDITOR_ID, "late payment was wrong").getStatus());
+    }
+
+    @Test
+    void revert_noPaidRow_is1201() {
+        AppException ex = assertThrows(AppException.class,
+                () -> service.revertPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, EDITOR_ID, "why"));
+        assertEquals(ErrorCode.PAYROLL_PAYMENT_NOT_FOUND, ex.getErrorCode());
+    }
+
+    @Test
+    void revert_blankReason_isRefusedBeforeTheLock() {
+        AppException ex = assertThrows(AppException.class,
+                () -> service.revertPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, EDITOR_ID, "  "));
+        assertEquals(ErrorCode.BAD_REQUEST, ex.getErrorCode());
+        verify(accessGuard, never()).lockPeriod(anyString());
+    }
+
+    /** P7 F1 (a): the REVERTED row is its own trace now, so a failing audit no longer undoes the revert. */
+    @Test
+    void revert_auditFailure_isBestEffort() {
+        when(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(PERIOD_ID, EDITOR_ID, Payroll.STATUS_PAID))
+                .thenReturn(Optional.of(paidRow("100", "0", "100", "VND")));
+        doThrow(new RuntimeException("audit down")).when(auditLogService)
+                .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+
+        assertDoesNotThrow(() -> service.revertPayment(ADMIN_ID, WORKSPACE_ID, PERIOD_ID, EDITOR_ID, "why"));
+    }
+
+    private Payroll captureSaved() {
+        ArgumentCaptor<Payroll> saved = ArgumentCaptor.forClass(Payroll.class);
+        verify(payrollRepository).saveAndFlush(saved.capture());
+        return saved.getValue();
+    }
+
+    // ------------------------------------------------------------------------------------------- V65 payout currency
+
     @Test
     void setPayoutCurrency_createsTheMembersChoice() {
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(EDITOR_ID, WORKSPACE_ID)).thenReturn(true);
         when(payoutCurrencyRepository.save(any(PayoutCurrency.class))).thenAnswer(inv -> {
             PayoutCurrency pc = inv.getArgument(0);
-            if (pc.getId() == null) pc.setId("pc-1");
+            if (pc.getId() == null) {
+                pc.setId("pc-1");
+            }
             return pc;
         });
 
@@ -395,9 +544,8 @@ class PayrollPaymentServiceImplTest {
                 WORKSPACE_ID.equals(pc.getWorkspaceId()) && EDITOR_ID.equals(pc.getUserId()) && "EUR".equals(pc.getCurrency())));
     }
 
-    // Same guard as confirm: only a member of this workspace has a payout currency here.
     @Test
-    void setPayoutCurrency_notAMember_throwsAndSavesNothing() {
+    void setPayoutCurrency_notAMember_is1117() {
         when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(EDITOR_ID, WORKSPACE_ID)).thenReturn(false);
 
         AppException ex = assertThrows(AppException.class,
@@ -407,11 +555,11 @@ class PayrollPaymentServiceImplTest {
     }
 
     @Test
-    void setPayoutCurrency_notAdmin_throwsAndSavesNothing() {
-        doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
-                .when(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
-
-        assertThrows(AppException.class, () -> service.setPayoutCurrency(ADMIN_ID, WORKSPACE_ID, EDITOR_ID, "USD"));
-        verifyNoInteractions(payoutCurrencyRepository);
+    void setPayoutCurrency_unsupported_is1512() {
+        AppException ex = assertThrows(AppException.class,
+                () -> service.setPayoutCurrency(ADMIN_ID, WORKSPACE_ID, EDITOR_ID, "JPY"));
+        assertEquals(ErrorCode.PAYROLL_CURRENCY_UNSUPPORTED, ex.getErrorCode());
+        verify(payoutCurrencyRepository, never()).save(any());
+        verify(workspaceMemberRepository, never()).existsByUserIdAndWorkspaceId(eq(EDITOR_ID), anyString());
     }
 }

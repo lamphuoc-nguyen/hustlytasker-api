@@ -37,15 +37,16 @@ class AutomationSwitchesImplTest {
 
     @InjectMocks private AutomationSwitchesImpl switches;
 
+    // Owner decision 2026-10-04 (V70): a workspace with no settings row runs with EVERY switch off, C1-C3 included.
     @Test
-    void aWorkspaceThatNeverSavedRunsCoreOnOptionalOff() {
+    void aWorkspaceThatNeverSavedRunsWithEverySwitchOff() {
         when(settingsRepository.findById("ws")).thenReturn(Optional.empty());
 
         Switches s = switches.of("ws");
 
-        assertTrue(s.c1());
-        assertTrue(s.c2());
-        assertTrue(s.c3());
+        assertFalse(s.c1());
+        assertFalse(s.c2());
+        assertFalse(s.c3());
         assertFalse(s.t1());
         assertFalse(s.t2Effective());
         assertNull(s.t2Since());
@@ -53,7 +54,25 @@ class AutomationSwitchesImplTest {
         assertFalse(s.t4());
         assertFalse(s.t5().enabled());
         assertEquals(OptionalInt.empty(), s.t5().managerReviewDays());
+        assertEquals(OptionalInt.empty(), s.t5().editorFixDays());
+        assertEquals(OptionalInt.empty(), s.t5().clientDays());
         assertEquals(Switches.defaults("ws"), s);
+    }
+
+    // The shortcuts other modules call agree with the record: no row = off for every one of them.
+    @Test
+    void theShortcutsReadEverySwitchOffForAWorkspaceWithoutARow() {
+        when(settingsRepository.findById("ws")).thenReturn(Optional.empty());
+
+        assertFalse(switches.c1("ws"));
+        assertFalse(switches.c2("ws"));
+        assertFalse(switches.c3("ws"));
+        assertFalse(switches.t1("ws"));
+        assertFalse(switches.t2Effective("ws"));
+        assertNull(switches.t2Since("ws"));
+        assertFalse(switches.t3("ws"));
+        assertFalse(switches.t4("ws"));
+        assertFalse(switches.t5("ws").enabled());
     }
 
     @Test
@@ -107,14 +126,14 @@ class AutomationSwitchesImplTest {
     @Test
     void oneReadForManyWorkspacesFillsDefaultsForThoseWithoutARow() {
         when(settingsRepository.findAllById(List.of("ws_a", "ws_b"))).thenReturn(List.of(
-                WorkspaceSettings.builder().workspaceId("ws_b").markOverdueAndRemind(false).build()));
+                WorkspaceSettings.builder().workspaceId("ws_b").markOverdueAndRemind(true).build()));
 
         Map<String, Switches> all = switches.of(List.of("ws_a", "ws_b"));
 
         assertEquals(List.of("ws_a", "ws_b"), List.copyOf(all.keySet()));
-        assertTrue(all.get("ws_a").c3());
-        assertEquals("ws_a", all.get("ws_a").workspaceId());
-        assertFalse(all.get("ws_b").c3());
+        assertFalse(all.get("ws_a").c3());
+        assertEquals(Switches.defaults("ws_a"), all.get("ws_a"));
+        assertTrue(all.get("ws_b").c3());
     }
 
     // A task orphaned by a workspace hard delete has workspaceId = null: the overdue sweep still finds it. It reads the
@@ -124,23 +143,23 @@ class AutomationSwitchesImplTest {
         Switches s = switches.of((String) null);
 
         assertEquals(Switches.defaults(null), s);
-        assertTrue(switches.c3(null));
+        assertFalse(switches.c3(null));
         verifyNoInteractions(settingsRepository);
     }
 
     @Test
     void aBatchWithNullIdsLooksUpOnlyTheRealOnes() {
         when(settingsRepository.findAllById(List.of("ws_a"))).thenReturn(List.of(
-                WorkspaceSettings.builder().workspaceId("ws_a").markOverdueAndRemind(false).build()));
+                WorkspaceSettings.builder().workspaceId("ws_a").markOverdueAndRemind(true).build()));
 
         Map<String, Switches> all = switches.of(Arrays.asList("ws_a", null));
 
-        assertFalse(all.get("ws_a").c3());
+        assertTrue(all.get("ws_a").c3());
         assertTrue(all.containsKey(null));
-        assertTrue(all.get(null).c3());
+        assertEquals(Switches.defaults(null), all.get(null));
         verify(settingsRepository).findAllById(List.of("ws_a"));
 
-        assertTrue(switches.of(Arrays.asList((String) null)).get(null).c1());
+        assertFalse(switches.of(Arrays.asList((String) null)).get(null).c1());
         verify(settingsRepository, times(1)).findAllById(any());
     }
 }

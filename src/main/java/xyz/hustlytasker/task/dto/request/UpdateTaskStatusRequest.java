@@ -14,6 +14,14 @@ import lombok.*;
 @Builder
 public class UpdateTaskStatusRequest {
 
+    /** Spec v2 §14 "Nguồn kích hoạt": which control the person used. Same rules either way — only the history row differs. */
+    public enum Via {
+        /** Dropped on another column of the board. */
+        DRAG,
+        /** Picked in a status menu (the default when omitted). */
+        MENU
+    }
+
     @NotBlank(message = "status không được để trống")
     private String status;
 
@@ -26,4 +34,7 @@ public class UpdateTaskStatusRequest {
 
     @NotNull(message = "version không được để trống")
     private Integer version;
+
+    /** Optional; null = MENU. Recorded as trigger DRAG or MANUAL — bulk and AI moves name their own trigger. */
+    private Via via;
 }

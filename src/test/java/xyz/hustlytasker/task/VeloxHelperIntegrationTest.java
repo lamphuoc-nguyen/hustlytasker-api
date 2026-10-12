@@ -103,6 +103,7 @@ class VeloxHelperIntegrationTest {
     @Autowired TaskRepository taskRepository;
     @Autowired ClientRepository clientRepository;
     @Autowired MonthlyRankRepository monthlyRankRepository;
+    @Autowired xyz.hustlytasker.payroll.repository.PayrollPeriodRepository payrollPeriodRepository;
     @Autowired ScheduleExceptionRepository scheduleExceptionRepository;
     @Autowired BillingProperties billingProperties;
     @Autowired PlanRepository planRepository;
@@ -196,7 +197,12 @@ class VeloxHelperIntegrationTest {
         User locked = newUser("suggest_locked", UserRole.LOCKED);
         join(locked, ws, WorkspaceRole.MEMBER);
         User rankD = memberWithOpenTasks(ws, "suggest_rankd", 0);
-        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).month(8).year(2026)
+        // Payroll period round A: the rank of the workspace's newest LOCKED/CLOSED period is the one the guard reads.
+        xyz.hustlytasker.payroll.entity.PayrollPeriod graded = payrollPeriodRepository.save(
+                xyz.hustlytasker.payroll.entity.PayrollPeriod.builder().workspaceId(ws.getId()).profileId(profile.getId())
+                        .name("August 2026").status(xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.LOCKED)
+                        .lockedAt(java.time.LocalDateTime.now()).build());
+        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).payrollPeriodId(graded.getId())
                 .workspaceId(ws.getId()).profileId(profile.getId())
                 .totalTasks(1).totalPenalty(3).errorRate(1d).rank("D").build());
         User busyAtDeadline = memberWithOpenTasks(ws, "suggest_busy", 0);

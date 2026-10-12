@@ -83,6 +83,8 @@ public class UserAdminServiceImpl implements UserAdminService {
         // sessionVersion đã bump trong cùng lệnh (giết mọi access token); refresh token thì phải thu hồi riêng — cùng lý do
         // changePassword ghi ở javadoc của nó.
         sessionRepository.revokeAllByUserId(targetUserId, now);
+        // r3-final: and any impersonation the locked account started (a former admin's rows carry the victim's userId).
+        sessionRepository.revokeImpersonationsStartedBy(targetUserId, now);
         AUDIT_LOG.warn("event=USER_LOCKED_BY_ADMIN adminUserId={} targetUserId={} previousRole={}",
                 adminUserId, targetUserId, user.getRoleBeforeLock());
         recordAudit(adminUserId, "user.deactivated", targetUserId);

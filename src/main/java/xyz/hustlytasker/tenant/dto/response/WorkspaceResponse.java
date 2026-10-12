@@ -18,9 +18,9 @@ public class WorkspaceResponse {
     private WorkspaceStatus status;
     private LocalDateTime createdAt;
     /**
-     * The payroll cycle this workspace IS: a workspace is one month's books (rollover creates the next one), and
-     * payroll always reads the cycle of the workspace you are in. Null on a workspace created outside the
-     * "Tháng M/YYYY" convention, which simply has no period to show.
+     * Legacy (HustlyTasker): the month this workspace stood for when a workspace was one month's books. Kept as data only —
+     * payroll period round A (KE-HOACH-KY-LUONG §2.7): pay is split by PayrollPeriod inside the workspace, Roll over is gone,
+     * and nothing reads these to decide a period any more (V80 named the legacy periods after them).
      */
     private Integer cycleMonth;
     private Integer cycleYear;

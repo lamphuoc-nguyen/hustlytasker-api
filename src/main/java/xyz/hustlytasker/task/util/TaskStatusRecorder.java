@@ -88,22 +88,7 @@ public class TaskStatusRecorder {
         return historyRepository.saveAndFlush(toRow(change, Outcome.CHANGED, null, null));
     }
 
-    /**
-     * {@link #changed} for many moves at once, with ONE flush — for a loop that creates rows in bulk (the monthly rollover
-     * copies every live task). A flush per row there re-checks the whole persistence context each time: quadratic in
-     * the number of tasks, inside a transaction with a timeout. Every change is checked before anything is written.
-     */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public List<TaskStatusHistory> changedAll(List<TaskStatusChange> changes) {
-        if (changes == null || changes.isEmpty()) {
-            return List.of();
-        }
-        changes.forEach(TaskStatusRecorder::check);
-        List<TaskStatusHistory> rows = historyRepository.saveAll(
-                changes.stream().map(c -> toRow(c, Outcome.CHANGED, null, null)).toList());
-        historyRepository.flush();
-        return rows;
-    }
+    // (changedAll — the bulk variant the monthly rollover's task copy used — went with Roll over: payroll period round A.)
 
     /**
      * One row for an automation that did not move the task — {@code change.to()} is where it meant to go.

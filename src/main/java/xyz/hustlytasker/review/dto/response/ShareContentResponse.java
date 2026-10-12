@@ -11,6 +11,7 @@ import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewState;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -56,6 +57,14 @@ public class ShareContentResponse {
     private List<Asset> assets;
 
     /**
+     * Spec v2 §7.2 T2 step 4 / §12 — when the client's notes on this board will reach the team by themselves (UTC): the
+     * earliest {@link Asset#getReopensAt} of the board. Null when T2 is not in effect for the agency or nothing the
+     * client wrote is waiting (no comment on the cut sent to them since it was sent, or they already decided). The page
+     * reads it as "Your notes will be sent to the team at 14:35. Press Request changes to send now."
+     */
+    private Instant reopensAt;
+
+    /**
      * OC F1 (BG6, Q-OC-20 = a) — agency sở hữu link: đúng các giá trị cổng khách đã trả ({@code PortalAppearanceView})
      * cộng {@code hideProductMark}. Chỉ có ở đây, sau cổng; {@link ShareGateResponse} không mang gì của agency (D-OC-5).
      */
@@ -89,6 +98,8 @@ public class ShareContentResponse {
          */
         private String taskTitle;
         private String projectName;
+        /** T2 — when this cut's task reopens after the client's comments (UTC), or null; see {@link ShareContentResponse#reopensAt}. */
+        private Instant reopensAt;
 
         public static Asset fromEntity(ReviewAsset asset, List<Version> versions, String taskTitle, String projectName) {
             return Asset.builder()

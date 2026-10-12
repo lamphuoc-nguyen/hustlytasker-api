@@ -30,9 +30,9 @@ public class AssignTaskTool implements McpTool {
     @Override
     public String description() {
         return "Assigns or reassigns a task to a workspace member (workspace admins only; user ids from list_members). The "
-                + "status is always reset to '" + TaskStatusCatalog.ASSIGNED + "', even if work had started or the task was "
-                + "done. Fails for a member ranked D or unavailable on the deadline. Needs the task's current version. "
-                + McpArgs.RETURNS_TASK;
+                + "status is always reset to '" + TaskStatusCatalog.ASSIGNED + "', even if work had started. Refused on a '"
+                + TaskStatusCatalog.COMPLETED + "' or cancelled task, for a member ranked D or unavailable on the deadline. "
+                + "Needs the task's current version. " + McpArgs.RETURNS_TASK;
     }
 
     @Override

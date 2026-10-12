@@ -1,18 +1,34 @@
 package xyz.hustlytasker.payroll.service;
 
-import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
+import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollDiscrepanciesResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollPeriodDetailResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 
 import java.util.List;
 
+/** Payroll period round A (KE-HOACH-KY-LUONG §4.5) — the reads of the Salary page and of "My pay". */
 public interface PayrollQueryService {
 
-    /** Cluster 1 (msg#1-7) — cổng vào duy nhất, guard bằng profile-admin (D9), không phải workspace-admin. */
-    PayrollDataResponse getPayrollData(String callerUserId, String workspaceId);
+    /**
+     * The Salary page of one period — Profile ADMIN (failures normalised to 1103), {@code PAYROLL_FULL}; 1603 for an unknown
+     * or foreign period. OPEN: live figures from the period's tasks. LOCKED/CLOSED: the snapshot; recipients from it, not
+     * from the current membership.
+     */
+    PayrollPeriodDetailResponse getPeriodDetail(String callerUserId, String workspaceId, String periodId);
+
+    /** "Changes after lock": snapshotted tasks whose live task changed. Same guard as {@link #getPeriodDetail}. */
+    PayrollDiscrepanciesResponse getDiscrepancies(String callerUserId, String workspaceId, String periodId);
 
     /**
-     * Các khoản lương đã xác nhận chi cho CHÍNH người gọi, mọi workspace, mới nhất trước. Không cần quyền admin:
-     * {@code callerUserId} lấy từ security context, nên người gọi chỉ đọc được dòng của chính mình.
+     * The caller's own payments on every workspace (PAID and REVERTED), newest first. No admin right needed: the id comes from
+     * the security context, so a caller only ever reads their own rows.
      */
     List<PayrollResponse> getMyPayrollHistory(String callerUserId);
+
+    /**
+     * The caller's own pay in one period of {@code workspaceId} (default: the newest OPEN period). Any member; a stranger and a
+     * random id get the same 1103; another workspace's period id -> 1603.
+     */
+    MyPendingPayResponse getMyPendingPay(String callerUserId, String workspaceId, String periodId);
 }

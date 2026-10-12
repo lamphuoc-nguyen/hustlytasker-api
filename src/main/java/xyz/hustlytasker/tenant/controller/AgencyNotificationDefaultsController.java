@@ -45,9 +45,12 @@ public class AgencyNotificationDefaultsController {
         return ResponseEntity.ok(ApiResponse.success(defaults.matrix(profileId)));
     }
 
-    /** Body: {@code {"TASK_ASSIGNED": {"EMAIL": false}}}. A cell with no send behind it can't be switched — 400. */
+    /**
+     * Body: {@code {"TASK_ASSIGNED": {"EMAIL": false}}}. A cell with no send behind it, or on a locked (always-on) row,
+     * can't be switched — 400.
+     */
     @PutMapping("/api/v1/profiles/{profileId}/notification-defaults")
-    @Operation(summary = "Switch cells on/off (agency ADMIN+; cells without a send are refused)")
+    @Operation(summary = "Switch cells on/off (agency ADMIN+; cells without a send, and locked rows, are refused)")
     public ResponseEntity<ApiResponse<List<AgencyNotificationDefaults.Cell>>> put(
             @PathVariable String profileId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -60,8 +63,9 @@ public class AgencyNotificationDefaultsController {
                 Map<AgencyNotificationChannel, Boolean> cells = new EnumMap<>(AgencyNotificationChannel.class);
                 byChannel.forEach((channelName, enabled) -> {
                     AgencyNotificationChannel channel = AgencyNotificationChannel.valueOf(channelName);
-                    if (!event.supports(channel) || enabled == null) {
-                        throw new IllegalArgumentException("no send for " + event + " on " + channel);
+                    // W5-A: a locked row (V7 revoke, E1/E1b, overdue, reminders) always sends — not switchable either.
+                    if (!event.switchable(channel) || enabled == null) {
+                        throw new IllegalArgumentException("no switchable send for " + event + " on " + channel);
                     }
                     cells.put(channel, enabled);
                 });

@@ -20,6 +20,18 @@ public interface TaskStatusHistoryRepository extends JpaRepository<TaskStatusHis
     List<TaskStatusHistory> findByTaskIdOrderByCreatedAtAsc(String taskId);
 
     /**
+     * The review player's view of ONE cut of a task (§14 "đọc được ngay trong trình phát"): the task's rows tied to that
+     * cut, plus the task-level rows tied to no cut (manual moves, deadlines, assignment). Rows of the task's OTHER outputs
+     * are left out. Oldest first, skipped rows included — like {@link #findByTaskIdOrderByCreatedAtAsc}.
+     */
+    @Query("""
+            SELECT h FROM TaskStatusHistory h
+             WHERE h.taskId = :taskId AND (h.assetId = :assetId OR h.assetId IS NULL)
+             ORDER BY h.createdAt ASC
+            """)
+    List<TaskStatusHistory> findForAsset(@Param("taskId") String taskId, @Param("assetId") String assetId);
+
+    /**
      * Velox review policy — has this task ever REALLY been moved to {@code toStatus} (e.g. sent to the client)? A skipped
      * automation aimed at that status does not count (V67).
      */

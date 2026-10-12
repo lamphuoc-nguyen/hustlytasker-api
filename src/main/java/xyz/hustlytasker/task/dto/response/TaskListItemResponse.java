@@ -4,6 +4,7 @@ import lombok.Builder;
 import lombok.Data;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskResourceFormat;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
@@ -23,12 +24,22 @@ public class TaskListItemResponse {
     private String statusGroup;
     /** Spec v2 §4/Q4 — counts toward pending pay; same as {@link TaskResponse#getPendingPay()}. */
     private Boolean pendingPay;
+    /** Spec v2 §9.6/§13 — late (Quá hạn, or past due while C3 is on); same as {@link TaskResponse#isOverdue()}. */
+    private boolean overdue;
+    /** Spec v2 AC26 — the due instant has passed; same as {@link TaskResponse#isDeadlinePassed()}. */
+    private boolean deadlinePassed;
     private String type;
     private TaskKind kind;
     private LocalDateTime deadline;
     private String assigneeId;
+    /** V76 (QA VQ-16) — the Manager picked for the task; same as {@link TaskResponse#getManagerId()}. */
+    private String managerId;
     private Integer clientId;
     private String projectFolderId;
+    /** Payroll period round A (§4.4) — same as {@link TaskResponse#getPayrollPeriodId()}; null = no period. Never masked. */
+    private String payrollPeriodId;
+    /** The period's name (a label the owner may rename), filled for the workspace's task lists; null when no period. */
+    private String payrollPeriodName;
     private String workspaceId;
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
@@ -44,6 +55,13 @@ public class TaskListItemResponse {
     /** V64: the editor's pay as agreed — its currency and amount (masked like wageVND). */
     private String editorCurrency;
     private BigDecimal editorAmount;
+    /**
+     * W7 — the client's request for changes is still open ({@code clientReview} = CHANGES: the fix is a new cut first, whose
+     * arrival clears the mark). The board and the list hold the guided "Submit for review" back by it, the same rule as
+     * the task view. Only this derived flag: the raw {@code clientReview} never leaves a list response (A11, F05-F9 — the
+     * marketplace list is read by every member).
+     */
+    private boolean clientChangesOpen;
     private Boolean isArchived;
     private Boolean isPenalized;
     private Integer version;
@@ -52,19 +70,28 @@ public class TaskListItemResponse {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    /** The flags as of now with C3 assumed off (the default) — see {@link TaskResponse#fromEntity(Task)}. */
     public static TaskListItemResponse fromEntity(Task task) {
+        return fromEntity(task, TaskDeadlines.now(java.time.Clock.systemUTC()), false);
+    }
+
+    public static TaskListItemResponse fromEntity(Task task, LocalDateTime now, boolean c3) {
         return TaskListItemResponse.builder()
                 .id(task.getId())
                 .title(task.getTitle())
                 .status(task.getStatus())
                 .statusGroup(TaskResponse.statusGroupOf(task.getStatus()))
                 .pendingPay(TaskStatusCatalog.pendingPay(task.getStatus()))
+                .overdue(TaskDeadlines.isOverdue(task.getStatus(), task.getDeadline(), now, c3))
+                .deadlinePassed(TaskDeadlines.deadlinePassed(task.getDeadline(), now))
                 .type(task.getType())
                 .kind(task.getKind())
                 .deadline(task.getDeadline())
                 .assigneeId(task.getAssigneeId())
+                .managerId(task.getManagerId())
                 .clientId(task.getClientId())
                 .projectFolderId(task.getProjectFolderId())
+                .payrollPeriodId(task.getPayrollPeriodId())
                 .workspaceId(task.getWorkspaceId())
                 .jobPriceUSD(task.getJobPriceUSD())
                 .profitVND(task.getProfitVND())
@@ -75,6 +102,7 @@ public class TaskListItemResponse {
                 .editorCurrency(task.getEditorCurrency())
                 .editorAmount(task.getEditorAmount() != null ? task.getEditorAmount()
                         : (task.getWageVND() != null ? task.getWageVND() : task.getValue()))
+                .clientChangesOpen("CHANGES".equals(task.getClientReview()))
                 .isArchived(task.getIsArchived())
                 .isPenalized(task.getIsPenalized())
                 .version(task.getVersion())

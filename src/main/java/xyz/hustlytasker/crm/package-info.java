@@ -21,6 +21,16 @@
 //
 // Không entity nào của `crm` giữ `@ManyToOne` sang module khác — khoá thô Integer/String, đúng tiền lệ
 // `Task.workspaceId` của F05 R1.
+//
+// W5-C (status automation v2, owner decision 2026-10-04) — the client CONTACT DIRECTORY and PERSONAL INVITE LINKS live
+// here: contacts are brand data on the profile axis, exactly like ClientLink/ClientPage. Three new tables (V73):
+// ClientContact, ClientInvite, ClientInviteSession. Four new edges, all one-way:
+// - `review::contact` — opening a personal link creates a guest session on the task's client link; `review` owns
+//   GuestSession/ShareLinkUnlock, so it does the write behind that port (crm already reached review via portal).
+// - `clientchannel::api` — sends the INVITE message, and implements ClientRecipientDirectory (declared there so that
+//   `review` can ask for a task's contacts without a review -> crm edge, which would close review -> crm -> portal -> review).
+// - `integration::crypto` — TokenEncryptionService (one type) encrypts the Slack webhook and the invite token at rest.
+// - `task::util` — TaskAccessGuard for the task-scoped invite routes (the 404/403 IDOR pair every /tasks/{id} route uses).
 @org.springframework.modulith.ApplicationModule(
         allowedDependencies = {
                 // VX-E01: a brand's image goes through the shared image pipeline.
@@ -34,6 +44,11 @@
                 "task::repository",
                 // VX-E03: the example project's tasks and folders are written by task's own SampleTaskService.
                 "task::service",
+                // W5-C — see the note above.
+                "task::util",
+                "review::contact",
+                "clientchannel::api",
+                "integration::crypto",
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",

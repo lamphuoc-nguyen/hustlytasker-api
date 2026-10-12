@@ -1,5 +1,6 @@
 package xyz.hustlytasker.review.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -7,6 +8,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import xyz.hustlytasker.review.entity.ReviewComment;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -40,6 +42,13 @@ public class CommentResponse {
     private List<CommentReactionResponse> reactions = List.of();
     /** RV E1 — comment do chính người đang xem tạo (nhân viên: {@code authorId}; khách: phiên của token gửi kèm). */
     private boolean mine;
+    /**
+     * Spec v2 §7.2 T2 step 4 — only on the response to a CLIENT's new comment on {@code /r/}: when their notes will reach
+     * the team by themselves (UTC), restarted by this comment. Absent when T2 is not in effect or nothing is waiting;
+     * never sent to staff.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant reopensAt;
 
     public static CommentResponse fromEntity(ReviewComment c) {
         return fromEntity(c, List.of(), List.of());

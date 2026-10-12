@@ -1,6 +1,7 @@
 package xyz.hustlytasker.user.repository;
 
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -11,6 +12,7 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -18,16 +20,45 @@ public interface UserRepository extends JpaRepository<User, String> {
 
     Optional<User> findByUsername(String username);
 
-    Optional<User> findByEmail(String email);
-
     Optional<User> findByGoogleId(String googleId);
 
     boolean existsByUsername(String username);
 
-    boolean existsByEmail(String email);
+    // ---- QA VQ-35 — e-mail look-ups ------------------------------------------------------------------------------------
+    // One account per address, case-insensitively (V78 unique index on lower(email)). Look-ups ignore case and surrounding
+    // spaces, and stay DETERMINISTIC where a database already holds duplicates (V78 then skips the index): the row stored exactly
+    // as the normalised address first, then the oldest account. Before, `Optional findByEmail` threw
+    // IncorrectResultSizeDataAccessException on two matches — a 500 on every login, reset and Google sign-in of that address.
 
-    @Query("SELECT u FROM User u WHERE u.email = :identifier OR u.username = :identifier")
-    Optional<User> findByEmailOrUsername(@Param("identifier") String identifier);
+    @Query("SELECT u FROM User u WHERE lower(u.email) = :email "
+            + "ORDER BY CASE WHEN u.email = :email THEN 0 ELSE 1 END, u.createdAt ASC, u.id ASC")
+    List<User> findByNormalizedEmailOrdered(@Param("email") String normalizedEmail, Pageable pageable);
+
+    default Optional<User> findByEmail(String email) {
+        String normalized = User.normalizeEmail(email);
+        if (normalized == null) {
+            return Optional.empty();
+        }
+        return findByNormalizedEmailOrdered(normalized, PageRequest.of(0, 1)).stream().findFirst();
+    }
+
+    default boolean existsByEmail(String email) {
+        return findByEmail(email).isPresent();
+    }
+
+    /** Workspace invitations ("email or username"): an e-mail match wins over a username match, then the same order as above. */
+    @Query("SELECT u FROM User u WHERE lower(u.email) = :identifier OR u.username = :identifier "
+            + "ORDER BY CASE WHEN lower(u.email) = :identifier THEN 0 ELSE 1 END, "
+            + "CASE WHEN u.email = :identifier THEN 0 ELSE 1 END, u.createdAt ASC, u.id ASC")
+    List<User> findByEmailOrUsernameOrdered(@Param("identifier") String identifier, Pageable pageable);
+
+    default Optional<User> findByEmailOrUsername(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            return Optional.empty();
+        }
+        return findByEmailOrUsernameOrdered(identifier.trim().toLowerCase(java.util.Locale.ROOT), PageRequest.of(0, 1))
+                .stream().findFirst();
+    }
 
     // ---- AF Giai đoạn E — quản trị user của ADMIN hệ thống -------------------------------------------------------------
 

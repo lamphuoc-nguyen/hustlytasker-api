@@ -41,6 +41,13 @@ public interface InvoiceRepository extends JpaRepository<Invoice, String> {
     // tồn tại" và "tồn tại nhưng khác workspace". Dùng ở CẢ fast pre-check lẫn re-read trong lock (§4).
     Optional<Invoice> findByIdAndWorkspaceId(String id, String workspaceId);
 
+    /**
+     * QA R3 VQ-07 — the admin PDF route ({@code InvoicePdfServiceImpl}) is sent an invoice NUMBER; when it names a stored
+     * invoice of the caller's workspace, the PDF is rendered from that row (status, frozen issuer and bank fields), not
+     * from the payload. {@code invoiceNumber} is globally unique ({@code Invoice_invoiceNumber_key}).
+     */
+    Optional<Invoice> findByWorkspaceIdAndInvoiceNumber(String workspaceId, String invoiceNumber);
+
     // getClientInvoices (D8, không sequence coverage) — cùng khuôn findPortalInvoicesByWorkspaceIdIn nhưng
     // cho một client/workspace cụ thể thay vì tập hợp nhiều.
     List<Invoice> findByWorkspaceIdAndClientIdOrderByIssueDateDesc(String workspaceId, Integer clientId);
@@ -50,10 +57,23 @@ public interface InvoiceRepository extends JpaRepository<Invoice, String> {
      * tại commit/rollback. Tiền tố key {@code "finance:invoice:"} riêng của module này, theo đúng cảnh báo
      * của {@code PayrollLockRepository} (F13): {@code hashtext} là MỘT namespace 32-bit dùng chung cho MỌI
      * advisory lock của cả dự án — thiếu tiền tố là một collision âm thầm với khoá không liên quan. Key
-     * thật: {@code "finance:invoice:" + invoiceId} (service ghép).
+     * thật: {@code "finance:invoice:" + invoiceId} (service ghép). QA R1 VQ-02: {@code PaymentServiceImpl.recordPayment}/
+     * {@code deletePayment} lấy CÙNG khoá này trước khi đọc và tính lại trạng thái hoá đơn.
      */
     @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
     void acquireAdvisoryLock(@Param("key") String key);
+
+    /**
+     * QA R1 review (2026-10-09) — {@code true} khi các task của hoá đơn này ĐÃ được nhả bởi một lượt void trước đó: hoá đơn
+     * có dòng gắn task ({@code InvoiceItem.taskId} còn, FK {@code ON DELETE SET NULL} nên task bị xoá cứng không lọt vào
+     * đây) nhưng không còn {@code Task} nào trỏ {@code invoiceId} về nó. Chỉ {@code voidInvoice} (cả app cũ lẫn bản này)
+     * xoá {@code Task.invoiceId}, nên trạng thái này nghĩa là "đã void" dù cột {@code status} nói khác — đúng các hàng mà lỗi
+     * VQ-02 cũ để lại (void → ghi thu → bị lật thành PAID). Caller dùng nó để không nhận thu, không tính lại trạng thái
+     * và không hoàn cọc lần hai cho những hàng này. Hoá đơn chỉ có dòng tự do (không task) ⇒ {@code false}.
+     */
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM \"InvoiceItem\" it WHERE it.\"invoiceId\" = :invoiceId AND it.\"taskId\" IS NOT NULL) "
+            + "AND NOT EXISTS (SELECT 1 FROM \"Task\" t WHERE t.\"invoiceId\" = :invoiceId)", nativeQuery = true)
+    boolean tasksReleasedByEarlierVoid(@Param("invoiceId") String invoiceId);
 
     // FinanceWorkspaceEventListener (WorkspaceHardDeletedEvent) — Invoice_workspaceId_fkey là SET NULL,
     // không RESTRICT, nên không dọn thì hàng mồ côi sống mãi, không workspaceId-finder nào với tới (§5).

@@ -373,10 +373,14 @@ class TaskMarketplaceIntegrationTest {
         // bảng này, xem MonthlyRank.java) nhưng cột DB là NOT NULL không default ⇒ repository.save()
         // 500 ở đây (chỉ ở test, production không có path nào ghi bảng này). Insert thẳng qua JDBC để
         // né đúng phần entity cố ý không map, không sửa entity chỉ vì 1 test.
+        // Payroll period round A: the rank row belongs to a period; the guard reads the workspace's newest LOCKED/CLOSED one.
+        String periodId = UUID.randomUUID().toString();
+        jdbcTemplate.update("INSERT INTO \"PayrollPeriod\" (id, \"workspaceId\", name, status, \"lockedAt\") "
+                + "VALUES (?, ?, 'August 2026', 'LOCKED', now())", periodId, ws.getId());
         jdbcTemplate.update(
-                "INSERT INTO \"MonthlyRank\" (id, \"userId\", month, year, \"workspaceId\", rank, \"updatedAt\") " +
-                        "VALUES (?, ?, ?, ?, ?, ?, now())",
-                UUID.randomUUID().toString(), editor.getId(), 8, 2026, ws.getId(), "D");
+                "INSERT INTO \"MonthlyRank\" (id, \"userId\", month, year, \"workspaceId\", rank, \"updatedAt\", \"payrollPeriodId\") " +
+                        "VALUES (?, ?, ?, ?, ?, ?, now(), ?)",
+                UUID.randomUUID().toString(), editor.getId(), 8, 2026, ws.getId(), "D", periodId);
 
         String body = objectMapper.writeValueAsString(Map.of("version", 0));
         mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")

@@ -79,6 +79,7 @@ class PayrollIdorIntegrationTest {
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private xyz.hustlytasker.payroll.repository.PayrollPeriodRepository payrollPeriodRepository;
     @Autowired private ObjectMapper objectMapper;
 
     private String bearerFor(User user) {
@@ -105,54 +106,70 @@ class PayrollIdorIntegrationTest {
 
         String foreignWorkspaceId = victimWs.getId();
         String randomWorkspaceId = UUID.randomUUID().toString();
+        // Payroll period round A: the money routes name a period of the workspace. A real one of the victim's.
+        String periodId = payrollPeriodRepository.save(xyz.hustlytasker.payroll.entity.PayrollPeriod.builder()
+                .workspaceId(victimWs.getId()).profileId(victimProfile.getId()).name("October 2026").build()).getId();
+        String foreignPeriod = "/api/v1/workspaces/" + foreignWorkspaceId + "/payroll/periods/" + periodId;
+        String randomPeriod = "/api/v1/workspaces/" + randomWorkspaceId + "/payroll/periods/" + periodId;
 
-        // A. GET /api/v1/workspaces/{workspaceId}/payroll — cluster 1, profile-ADMIN guard (D9's
-        // two-step resolve+verify, normalized by the fix made alongside this test).
+        // A. GET …/payroll/periods/{periodId} — the Salary page, profile-ADMIN guard (D9's two-step resolve+verify,
+        // normalized by the fix made alongside this test).
         verifyIdorProtection(
-                get("/api/v1/workspaces/" + foreignWorkspaceId + "/payroll").header("Authorization", token),
-                get("/api/v1/workspaces/" + randomWorkspaceId + "/payroll").header("Authorization", token),
+                get(foreignPeriod).header("Authorization", token),
+                get(randomPeriod).header("Authorization", token),
                 403, 1103
         );
 
-        // B. GET /api/v1/workspaces/{workspaceId}/payroll/lock
+        // B. GET …/payroll/periods/{periodId}/discrepancies — same guard.
         verifyIdorProtection(
-                get("/api/v1/workspaces/" + foreignWorkspaceId + "/payroll/lock").header("Authorization", token),
-                get("/api/v1/workspaces/" + randomWorkspaceId + "/payroll/lock").header("Authorization", token),
+                get(foreignPeriod + "/discrepancies").header("Authorization", token),
+                get(randomPeriod + "/discrepancies").header("Authorization", token),
                 403, 1103
         );
 
-        // C. POST /api/v1/workspaces/{workspaceId}/payroll/bonus
+        // C. POST …/payroll/periods/{periodId}/payments — body must pass @Valid so the request actually reaches the
+        // service's guard, not bean validation.
+        String paymentBody = objectMapper.writeValueAsString(Map.of("userId", victimAdmin.getId()));
         verifyIdorProtection(
-                post("/api/v1/workspaces/" + foreignWorkspaceId + "/payroll/bonus").with(csrf()).header("Authorization", token),
-                post("/api/v1/workspaces/" + randomWorkspaceId + "/payroll/bonus").with(csrf()).header("Authorization", token),
-                403, 1103
-        );
-
-        // D. DELETE /api/v1/workspaces/{workspaceId}/payroll/bonus
-        verifyIdorProtection(
-                delete("/api/v1/workspaces/" + foreignWorkspaceId + "/payroll/bonus").with(csrf()).header("Authorization", token),
-                delete("/api/v1/workspaces/" + randomWorkspaceId + "/payroll/bonus").with(csrf()).header("Authorization", token),
-                403, 1103
-        );
-
-        // E. POST /api/v1/workspaces/{workspaceId}/payroll/payments — body must pass @Valid so the
-        // request actually reaches the service's guard, not bean validation.
-        String paymentBody = objectMapper.writeValueAsString(Map.of(
-                "userId", victimAdmin.getId(), "baseSalary", 100, "bonus", 0, "totalAmount", 100));
-        verifyIdorProtection(
-                post("/api/v1/workspaces/" + foreignWorkspaceId + "/payroll/payments")
+                post(foreignPeriod + "/payments")
                         .with(csrf()).header("Authorization", token).contentType("application/json").content(paymentBody),
-                post("/api/v1/workspaces/" + randomWorkspaceId + "/payroll/payments")
+                post(randomPeriod + "/payments")
                         .with(csrf()).header("Authorization", token).contentType("application/json").content(paymentBody),
                 403, 1103
         );
 
-        // F. DELETE /api/v1/workspaces/{workspaceId}/payroll/payments/{targetUserId}
+        // D. DELETE …/payroll/periods/{periodId}/payments/{targetUserId}
+        String revertBody = objectMapper.writeValueAsString(Map.of("reason", "probe"));
         verifyIdorProtection(
-                delete("/api/v1/workspaces/" + foreignWorkspaceId + "/payroll/payments/" + victimAdmin.getId())
-                        .with(csrf()).header("Authorization", token),
-                delete("/api/v1/workspaces/" + randomWorkspaceId + "/payroll/payments/" + victimAdmin.getId())
-                        .with(csrf()).header("Authorization", token),
+                delete(foreignPeriod + "/payments/" + victimAdmin.getId())
+                        .with(csrf()).header("Authorization", token).contentType("application/json").content(revertBody),
+                delete(randomPeriod + "/payments/" + victimAdmin.getId())
+                        .with(csrf()).header("Authorization", token).contentType("application/json").content(revertBody),
+                403, 1103
+        );
+
+        // E. POST …/payroll/periods/{periodId}/adjustments
+        String adjustmentBody = objectMapper.writeValueAsString(Map.of(
+                "userId", victimAdmin.getId(), "amountVnd", 100, "reason", "probe"));
+        verifyIdorProtection(
+                post(foreignPeriod + "/adjustments")
+                        .with(csrf()).header("Authorization", token).contentType("application/json").content(adjustmentBody),
+                post(randomPeriod + "/adjustments")
+                        .with(csrf()).header("Authorization", token).contentType("application/json").content(adjustmentBody),
+                403, 1103
+        );
+
+        // F. DELETE …/payroll/periods/{periodId}/adjustments/{itemId}
+        verifyIdorProtection(
+                delete(foreignPeriod + "/adjustments/" + UUID.randomUUID()).with(csrf()).header("Authorization", token),
+                delete(randomPeriod + "/adjustments/" + UUID.randomUUID()).with(csrf()).header("Authorization", token),
+                403, 1103
+        );
+
+        // G. GET …/payroll/me/pending — membership guard.
+        verifyIdorProtection(
+                get("/api/v1/workspaces/" + foreignWorkspaceId + "/payroll/me/pending").header("Authorization", token),
+                get("/api/v1/workspaces/" + randomWorkspaceId + "/payroll/me/pending").header("Authorization", token),
                 403, 1103
         );
     }
@@ -174,10 +191,9 @@ class PayrollIdorIntegrationTest {
         );
 
         // B. PATCH /api/v1/profiles/{profileId}/bonus-config
+        // Payroll period round A: the body is the tier list.
         String updateBody = objectMapper.writeValueAsString(Map.of(
-                "top1Enabled", true, "top1Percent", 10,
-                "top2Enabled", false, "top2Percent", 0,
-                "top3Enabled", false, "top3Percent", 0));
+                "tiers", java.util.List.of(Map.of("rank", 1, "enabled", true, "percent", 10))));
         verifyIdorProtection(
                 patch("/api/v1/profiles/" + foreignProfileId + "/bonus-config")
                         .with(csrf()).header("Authorization", token).contentType("application/json").content(updateBody),

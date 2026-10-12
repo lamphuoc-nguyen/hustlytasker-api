@@ -16,8 +16,16 @@ import java.util.stream.Collectors;
 
 /**
  * Spec v2 §3 — "quản lý (manager)" của một task, MỘT định nghĩa cho mọi thông báo/automation (E1/E1b, cron
- * quá hạn, T5…): {@code Task.assignedById} nếu người đó VẪN là thành viên ĐANG HOẠT ĐỘNG của workspace của task (role
- * nào cũng được), ngược lại MỌI OWNER/ADMIN đang hoạt động của workspace.
+ * quá hạn, T5, thông báo nhận/trả task ở chợ, quyết định của khách…). Thứ tự (QA VQ-16, catalogue [ADD-11]):
+ * <ol>
+ *   <li>{@code Task.managerId} — Manager của task (V76: người tạo chọn, mặc định chính người tạo) — chỉ khi người đó VẪN
+ *       chọn được làm Manager ({@link #canBeManager}: OWNER/ADMIN đang hoạt động của workspace của task);</li>
+ *   <li>không thì {@code Task.assignedById} (người giao) nếu còn là thành viên đang hoạt động (role nào cũng được — đúng
+ *       §3, kể cả khi người giao cũng chính là Manager vừa bị hạ quyền);</li>
+ *   <li>không thì MỌI OWNER/ADMIN đang hoạt động của workspace.</li>
+ * </ol>
+ * Một Manager đã rời workspace, bị khoá hay bị hạ xuống MEMBER rơi xuống bước sau, không làm câm task: một MEMBER không
+ * mở được task không giao cho mình ({@code TaskAccessGuard}), nên để họ là người nhận duy nhất là không ai nhận.
  *
  * <p>Vì sao kiểm tra membership: người giao đã rời workspace mà vẫn nhận báo là lộ tin task của workspace
  * cũ, đồng thời không ai đang ở đó được báo — đúng kiểu im lặng F05 A3 từng gặp với {@code assignedById = null}
@@ -43,17 +51,24 @@ public class TaskManagerResolver {
         if (task == null) {
             return List.of();
         }
-        return managersOf(task.getWorkspaceId(), task.getAssignedById());
+        return managersOf(task.getWorkspaceId(), task.getManagerId(), task.getAssignedById());
     }
 
-    /** Biến thể theo id cho caller chỉ cầm event (taskId/workspaceId/assignedById), không cần nạp lại Task. */
-    public List<String> managersOf(String workspaceId, String assignedById) {
+    /**
+     * Biến thể theo id cho caller chỉ cầm event/hàng đọc (taskId/workspaceId/managerId/assignedById), không cần nạp lại
+     * Task. Cả hai id đều có thể null.
+     */
+    public List<String> managersOf(String workspaceId, String managerId, String assignedById) {
         if (workspaceId == null) {
             return List.of();
         }
+        // The Manager counts while they could still be picked (an active OWNER/ADMIN here) — the role is read now, so a
+        // demotion takes effect from the next notice on.
+        if (canBeManager(managerId, workspaceId)) {
+            return List.of(managerId);
+        }
         // Membership = còn hàng WorkspaceMember (rời/bị gỡ là xoá hàng, không có cờ inactive) — và tài khoản chưa bị khoá.
-        if (assignedById != null && workspaceMemberRepository.existsByUserIdAndWorkspaceId(assignedById, workspaceId)
-                && userRepository.findById(assignedById).filter(TaskManagerResolver::isActive).isPresent()) {
+        if (isActiveMember(assignedById, workspaceId)) {
             return List.of(assignedById);
         }
         // Lọc role ngay trong query — cùng lý lẽ TaskAdminNotifier, không kéo cả roster về Java.
@@ -69,6 +84,25 @@ public class TaskManagerResolver {
                 .map(User::getId)
                 .collect(Collectors.toSet());
         return admins.stream().filter(active::contains).toList();
+    }
+
+    /**
+     * QA VQ-16 — who may be PICKED as a task's Manager (create, batch rows, admin update): an OWNER or ADMIN of the
+     * workspace whose account is active (same "active" as above). A blank id is not a pick — callers treat it as none.
+     */
+    public boolean canBeManager(String userId, String workspaceId) {
+        if (userId == null || userId.isBlank() || workspaceId == null) {
+            return false;
+        }
+        return workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId)
+                .filter(m -> ADMIN_ROLES.contains(m.getRole()))
+                .isPresent()
+                && userRepository.findById(userId).filter(TaskManagerResolver::isActive).isPresent();
+    }
+
+    private boolean isActiveMember(String userId, String workspaceId) {
+        return userId != null && workspaceMemberRepository.existsByUserIdAndWorkspaceId(userId, workspaceId)
+                && userRepository.findById(userId).filter(TaskManagerResolver::isActive).isPresent();
     }
 
     /** Không bị khoá hẳn (xem javadoc class) — cùng tập role mà {@link User#isLockedAt} chặn ở mọi cửa đăng nhập. */

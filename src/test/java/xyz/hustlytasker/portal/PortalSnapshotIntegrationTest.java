@@ -148,8 +148,18 @@ class PortalSnapshotIntegrationTest {
                 .andExpect(jsonPath("$.data.tasks[0].needsYourAction").value(true));
     }
 
-    /** A READY video output of {@code task}, current at {@code versionNumber}. */
-    private void newReadyOutput(Workspace ws, Task task, int versionNumber) {
+    /**
+     * The send of {@code assetId} to the client — the per-cut row every send writes ({@code TASK_SENT_TO_CLIENT}). W3 fix
+     * (R5): an open task's card shows only a cut that went out like this, after its head was ready.
+     */
+    private void markSent(Workspace ws, Task task, String assetId) {
+        jdbc.update("INSERT INTO \"ReviewActivity\" (id, type, \"workspaceId\", \"taskId\", \"assetId\", \"createdAt\") "
+                        + "VALUES (?, 'TASK_SENT_TO_CLIENT', ?, ?, ?, ?)",
+                UUID.randomUUID().toString(), ws.getId(), task.getId(), assetId, LocalDateTime.now().plusSeconds(1));
+    }
+
+    /** A READY video output of {@code task}, current at {@code versionNumber}; returns the asset id. */
+    private String newReadyOutput(Workspace ws, Task task, int versionNumber) {
         var uploader = userRepository.save(xyz.hustlytasker.user.entity.User.builder()
                 .username("up_" + UUID.randomUUID()).email(UUID.randomUUID() + "@example.com")
                 .role(xyz.hustlytasker.user.entity.UserRole.USER).sessionVersion(0).build());
@@ -164,6 +174,7 @@ class PortalSnapshotIntegrationTest {
                 .muxPlaybackId("pb-" + UUID.randomUUID()).durationMs(42_000)
                 .reviewState(xyz.hustlytasker.review.entity.ReviewState.AWAITING_REVIEW).uploaderId(uploader.getId()).build());
         assetRepository.setCurrentVersion(asset.getId(), version.getId());
+        return asset.getId();
     }
 
     @Test
@@ -174,7 +185,7 @@ class PortalSnapshotIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
         Integer client = newClient(profile.getId());
         Task sent = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A5, null, false);
-        newReadyOutput(ws, sent, 2);
+        markSent(ws, sent, newReadyOutput(ws, sent, 2));
         // An internal cut: the client sees the task as in progress, never its media.
         Task internal = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A3, null, false);
         newReadyOutput(ws, internal, 1);
@@ -237,13 +248,71 @@ class PortalSnapshotIntegrationTest {
         jdbc.update("UPDATE \"ReviewAsset\" SET \"createdAt\" = ? WHERE id = ?", LocalDateTime.now().plusMinutes(1), later);
         // An open task keeps showing its head: V7 already takes a task with a new cut off the client's side.
         Task open = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A5, "AWAITING", false);
-        newOutputReadyAt(ws, open, closedAt.minusDays(1), closedAt.plusHours(2));
+        markSent(ws, open, newOutputReadyAt(ws, open, closedAt.minusDays(1), closedAt.plusHours(2)));
 
         mockMvc.perform(get(BASE + newLink(client, profile.getId())).header("X-Forwarded-For", isolatedIp()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.tasks[?(@.id == '" + done.getId() + "')].deliverable.versionNumber").value(1))
                 .andExpect(jsonPath("$.data.tasks[?(@.id == '" + done.getId() + "')].deliverable.sizeBytes").value(1_000_000))
                 .andExpect(jsonPath("$.data.tasks[?(@.id == '" + open.getId() + "')].deliverable.versionNumber").value(2));
+    }
+
+    /**
+     * Spec v2 R5 (W3 fix): an open task's card shows a cut the client was SENT — not simply the newest output. A parent sent
+     * with only one output (T1 off), whose second, newer output was never sent, shows the sent one.
+     */
+    @Test
+    void anOpenTasksCardShowsTheCutThatWasSentNotTheNewestOutput() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        Integer client = newClient(profile.getId());
+        Task parent = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A5, "AWAITING", false);
+        markSent(ws, parent, newReadyOutput(ws, parent, 2));
+        String unsent = newReadyOutput(ws, parent, 7);
+        jdbc.update("UPDATE \"ReviewAsset\" SET \"createdAt\" = ? WHERE id = ?", LocalDateTime.now().plusMinutes(1), unsent);
+        // Nothing of this one was ever sent: no media at all, even at A5.
+        Task neverSent = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A5, "AWAITING", false);
+        newReadyOutput(ws, neverSent, 1);
+
+        mockMvc.perform(get(BASE + newLink(client, profile.getId())).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + parent.getId() + "')].deliverable.versionNumber").value(2))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + neverSent.getId() + "')].deliverable").value(
+                        org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
+    }
+
+    /**
+     * Spec v2 R5 / §9.4 (W3 fix): the delivery link is the client's only once delivered — never for work in progress (the
+     * same gate as the media), never the editor's own "submit by link" (V69) on an open task; the send's review link and
+     * a manager's typed link are; Hoàn tất is the admin's approval, so a completed task's link stays.
+     */
+    @Test
+    void theDeliveryLinkReachesTheClientOnlyOnceDelivered() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder()
+                .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        Integer client = newClient(profile.getId());
+        Task inProgress = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A2, null, false);
+        Task editorsLinkAfterChanges = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A2, "CHANGES", false);
+        jdbc.update("UPDATE \"Task\" SET \"productLinkSource\" = 'EDITOR' WHERE id = ?", editorsLinkAfterChanges.getId());
+        Task sent = newTask(ws.getId(), client, TaskStatusCatalog.REVIEW_A5, "AWAITING", false);
+        jdbc.update("UPDATE \"Task\" SET \"productLinkSource\" = 'REVIEW_LINK' WHERE id = ?", sent.getId());
+        Task done = newTask(ws.getId(), client, TaskStatusCatalog.COMPLETED, null, false);
+        jdbc.update("UPDATE \"Task\" SET \"productLinkSource\" = 'EDITOR' WHERE id = ?", done.getId());
+
+        mockMvc.perform(get(BASE + newLink(client, profile.getId())).header("X-Forwarded-For", isolatedIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + inProgress.getId() + "')].productLink").value(
+                        org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + editorsLinkAfterChanges.getId() + "')].productLink").value(
+                        org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + sent.getId() + "')].productLink").value(
+                        org.hamcrest.Matchers.contains(sent.getProductLink())))
+                .andExpect(jsonPath("$.data.tasks[?(@.id == '" + done.getId() + "')].productLink").value(
+                        org.hamcrest.Matchers.contains(done.getProductLink())));
     }
 
     @Test

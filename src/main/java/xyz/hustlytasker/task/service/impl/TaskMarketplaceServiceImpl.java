@@ -149,9 +149,12 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         // AFTER_COMMIT trong transaction riêng (xem TaskAdminNotifier). Bọc try/catch quanh lời gọi
         // ghi thẳng như bản cũ là bọc hờ — save() ném ra thì transaction claim đã rollback-only, nuốt
         // exception xong vẫn chết lúc commit.
-        taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_CLAIMED,
-                "Task được nhận từ phiên chợ",
-                "Task: " + claimed.getTitle() + " đã được nhận từ phiên chợ trong workspace " + workspace.getName(),
+        // English like every other status notice in the bell (spec v2 §11, owner rule 2026-10-04 — W7).
+        // QA VQ-16: to the task's manager (TaskManagerResolver) — the Manager picked at creation when there is one; a task
+        // without one has no assigner after the claim either, so that is still every active OWNER/ADMIN (A3).
+        taskAdminNotifier.notifyManagers(claimed, NotificationType.TASK_CLAIMED,
+                "Task claimed from the marketplace",
+                "\"" + claimed.getTitle() + "\" was claimed from the marketplace in " + workspace.getName() + ".",
                 callerUserId);
 
         // D2: claim thành công ⇒ caller LÀ assignee ngay trong transaction này ⇒ isOwner=true ⇒
@@ -225,10 +228,10 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
                 callerUserId, taskId, returned.getWorkspaceId());
 
         // E2: task claim từ chợ không có assignedById (A3) ⇒ báo cho MỌI ADMIN/OWNER, cùng helper D1.
-        // Cùng lý do nhánh claim: publish event, ghi thật ở AFTER_COMMIT.
-        taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_RETURNED,
-                "Task được trả về phiên chợ",
-                "Task: " + returned.getTitle() + " đã được trả về phiên chợ trong workspace " + workspace.getName(),
+        // Cùng lý do nhánh claim: publish event, ghi thật ở AFTER_COMMIT. QA VQ-16: the task's manager, as for the claim.
+        taskAdminNotifier.notifyManagers(returned, NotificationType.TASK_RETURNED,
+                "Task returned to the marketplace",
+                "\"" + returned.getTitle() + "\" was returned to the marketplace in " + workspace.getName() + ".",
                 callerUserId);
 
         // Caller vừa trả task ⇒ không còn là assignee ⇒ isOwner=false.

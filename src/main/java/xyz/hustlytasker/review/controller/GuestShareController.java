@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -46,6 +47,7 @@ import xyz.hustlytasker.review.dto.response.ShareGateResponse;
 import xyz.hustlytasker.review.dto.response.UnlockShareResponse;
 import xyz.hustlytasker.review.dto.response.UnsubscribePreviewResponse;
 import xyz.hustlytasker.review.entity.ShareLink;
+import xyz.hustlytasker.review.service.ClientFeedbackReopenService;
 import xyz.hustlytasker.review.service.GuestDecisionService;
 import xyz.hustlytasker.review.service.GuestShareGateService;
 import xyz.hustlytasker.review.service.GuestSessionService;
@@ -77,12 +79,14 @@ import xyz.hustlytasker.review.service.ReviewPlaybackService;
  * (unlocked the password gate, AND has an identity) and {@code Authorization} can only carry one:
  * {@code X-Guest-Token} for the identity session, {@code X-Share-Unlock-Token} for the password gate.
  */
+@Slf4j
 @RestController
 @RequiredArgsConstructor
 @Tag(name = "Guest Share API", description = "F08: cổng /r/[slug] cho khách xem/duyệt task")
 public class GuestShareController {
 
     private final GuestShareGateService guestShareGateService;
+    private final ClientFeedbackReopenService clientFeedbackReopenService;
     private final GuestSessionService guestSessionService;
     private final ReviewCommentService reviewCommentService;
     private final GuestDecisionService guestDecisionService;
@@ -175,6 +179,14 @@ public class GuestShareController {
         }
         CommentResponse response = reviewCommentService.createGuestComment(
                 slug, unlockToken, guestToken, request, httpRequest.getHeader("User-Agent"));
+        // Spec v2 §7.2 T2 step 4: the page shows at once when these notes reach the team — read after the comment
+        // committed, from the same window the reopen job uses — only on the task's client link (a staff-made link's guest
+        // is not the client, §7.2 T2 step 6). A failed read must not turn a saved comment into an error.
+        try {
+            response.setReopensAt(clientFeedbackReopenService.reopensAtForGuestComment(slug, response.getVersionId()));
+        } catch (RuntimeException e) {
+            log.warn("T2: reopensAt unavailable for versionId={}", response.getVersionId(), e);
+        }
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(response));
     }
 

@@ -43,13 +43,19 @@ public class MonthlyBonus implements WorkspaceScopedEntity {
     @Column(name = "\"userId\"", nullable = false, columnDefinition = "text")
     private String userId;
 
-    @Column(name = "month", nullable = false)
+    /** Payroll period round A (V81) — unique (payrollPeriodId, userId); null only on rows of pre-period code paths. */
+    @Column(name = "\"payrollPeriodId\"", columnDefinition = "text")
+    private String payrollPeriodId;
+
+    /** Legacy cycle month (V81: null on rows of app-made periods). */
+    @Column(name = "month")
     private Integer month;
 
-    @Column(name = "year", nullable = false)
+    /** Legacy cycle year (V81: null on rows of app-made periods). */
+    @Column(name = "year")
     private Integer year;
 
-    // Vị trí top-N (1/2/3) — KHÔNG PHẢI chữ cái, xem javadoc lớp.
+    // Vị trí top-N (1/2/3; round A: 1..10 from BonusTier) — KHÔNG PHẢI chữ cái, xem javadoc lớp.
     @Column(name = "rank", nullable = false)
     private Integer rank;
 

@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.constant.AppConstants;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.common.audit.AuditPort;
@@ -22,6 +23,7 @@ import xyz.hustlytasker.tenant.service.WorkspaceSettingsService;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +41,12 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     /** Spec 7.1: one admin-log row per changed setting, "from -> to". The agency audit-log page reads these rows. */
     static final String AUDIT_ACTION = "workspace.setting_changed";
     static final String AUDIT_TARGET_TYPE = "WorkspaceSettings";
+
+    /**
+     * The frame deadlines are stored in (Vietnam wall time, TaskDeadlines.ZONE — tenant cannot see the task module): C3's
+     * "on since" stamp is compared with deadlines.
+     */
+    static final ZoneId DEADLINE_ZONE = ZoneId.of(AppConstants.TIME_ZONE_DEFAULT);
 
     static final int MIN_IDLE_DAYS = 1;
     static final int MAX_IDLE_DAYS = 30;
@@ -100,7 +108,7 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     private final WorkspaceSettingsRepository settingsRepository;
     private final ProfileQuotaPort profileQuotaPort;
     private final AuditPort tenantAuditPort;
-    /** Stamps when T2 starts counting client comments; injectable so the boundary is testable (F05 A9). */
+    /** Stamps when T2 / T5 / C3 start counting; injectable so the boundary is testable (F05 A9). */
     private final Clock clock;
 
     @Override
@@ -141,12 +149,16 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
         }
         boolean t2WasOn = settings.isReopenAfterClientFeedback();
         boolean t2WasEffective = t2WasOn && settings.isMoveOnClientChanges();
+        boolean t5WasOn = settings.isRemindWhenIdle();
+        boolean c3WasOn = settings.isMarkOverdueAndRemind();
 
         List<Change> changes = diff(settings, request);
         if (changes.isEmpty()) {
             return WorkspaceSettingsResponse.from(settings);
         }
         stampReopenAfterClientFeedbackSince(settings, t2WasOn, t2WasEffective);
+        stampRemindWhenIdleSince(settings, t5WasOn);
+        stampMarkOverdueAndRemindSince(settings, c3WasOn);
         settings.setUpdatedById(callerUserId);
         WorkspaceSettings saved = settingsRepository.saveAndFlush(settings);
 
@@ -228,6 +240,33 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
         boolean t2Effective = settings.isMoveOnClientChanges();
         if (!t2WasOn || (!t2WasEffective && t2Effective)) {
             settings.setReopenAfterClientFeedbackSince(LocalDateTime.now(clock));
+        }
+    }
+
+    /**
+     * T5 (owner decision 2026-10-08, V75): switching T5 on never reminds about waits that started before — the reminder job
+     * counts each wait from the later of the status entry and this stamp. Stamped when T5 goes off -> on (again on every
+     * switch-on), kept while it stays on, cleared when it goes off. In the frame of {@code Task.statusChangedAt}: the
+     * JVM's local time (TaskIdleReminderScheduler.now).
+     */
+    private void stampRemindWhenIdleSince(WorkspaceSettings settings, boolean t5WasOn) {
+        if (!settings.isRemindWhenIdle()) {
+            settings.setRemindWhenIdleSince(null);
+        } else if (!t5WasOn) {
+            settings.setRemindWhenIdleSince(LocalDateTime.now(clock.withZone(ZoneId.systemDefault())));
+        }
+    }
+
+    /**
+     * C3 (spec 7.1, no retroactive effect, V75): a deadline that fell due before C3 was switched on passed while it was
+     * off — the sweep records the skip and never flips nor announces it, even before its hourly off-pass ran. Stamped
+     * when C3 goes off -> on, kept while it stays on, cleared when it goes off. In the deadlines' frame (Vietnam wall time).
+     */
+    private void stampMarkOverdueAndRemindSince(WorkspaceSettings settings, boolean c3WasOn) {
+        if (!settings.isMarkOverdueAndRemind()) {
+            settings.setMarkOverdueAndRemindSince(null);
+        } else if (!c3WasOn) {
+            settings.setMarkOverdueAndRemindSince(LocalDateTime.now(clock.withZone(DEADLINE_ZONE)));
         }
     }
 

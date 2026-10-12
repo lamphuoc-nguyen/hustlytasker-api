@@ -6,97 +6,61 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
 import xyz.hustlytasker.payroll.dto.request.UpdatePayoutCurrencyRequest;
-import xyz.hustlytasker.payroll.dto.response.MonthlyBonusResponse;
+import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
 import xyz.hustlytasker.payroll.dto.response.PayoutCurrencyResponse;
-import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
-import xyz.hustlytasker.payroll.dto.response.PayrollLockStatusResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
-import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
 import xyz.hustlytasker.payroll.service.PayrollQueryService;
 
 import java.util.List;
 
+/**
+ * Payroll routes that are not about one period's Salary page: the caller's own pay ("My pay") and a member's payout currency.
+ *
+ * <p>Payroll period round A (KE-HOACH-KY-LUONG §4.5): the cycle routes {@code GET /workspaces/{ws}/payroll},
+ * {@code GET …/payroll/lock}, {@code POST/DELETE …/payroll/bonus}, {@code POST …/payroll/payments} and
+ * {@code DELETE …/payroll/payments/{userId}} are gone (404). Their replacements live under
+ * {@code /workspaces/{ws}/payroll/periods[/{id}…]} — {@code PayrollPeriodController} (periods, Lock/Unlock, Close) and
+ * {@code PayrollPeriodPayController} (Salary page, payments, discrepancies, adjustments).
+ */
 @RestController
 @RequiredArgsConstructor
-@Tag(name = "Payroll API", description = "F13: chốt lương — tính thưởng, khoá sổ, xác nhận/hoàn tác chi trả")
+@Tag(name = "Payroll API", description = "My pay (own figures) and payout currencies")
 public class PayrollController {
 
     private final PayrollQueryService payrollQueryService;
-    private final PayrollBonusService payrollBonusService;
     private final PayrollPaymentService payrollPaymentService;
     private final RateLimitService rateLimitService;
 
-    @GetMapping("/api/v1/workspaces/{workspaceId}/payroll")
-    @Operation(summary = "Cluster 1 msg#1-7: đọc gộp payroll của cycle hiện tại của workspace " +
-            "(editor + doanh thu + rank + bonus + payment), guard profile-ADMIN (D9)")
-    public ResponseEntity<ApiResponse<PayrollDataResponse>> getPayrollData(
-            @PathVariable String workspaceId,
-            @AuthenticationPrincipal(expression = "id") String userId
-    ) {
-        return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getPayrollData(userId, workspaceId)));
-    }
-
     @GetMapping("/api/v1/users/me/payroll")
-    @Operation(summary = "Các khoản lương đã xác nhận chi cho CHÍNH người gọi, mọi workspace, mới nhất trước")
+    @Operation(summary = "The caller's own recorded payments on every workspace (PAID and REVERTED), newest first, with the "
+            + "period they pay")
     public ResponseEntity<ApiResponse<List<PayrollResponse>>> getMyPayrollHistory(
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getMyPayrollHistory(userId)));
     }
 
-    @GetMapping("/api/v1/workspaces/{workspaceId}/payroll/lock")
-    @Operation(summary = "BonusActions.getPayrollLockStatus — trạng thái khoá sổ của cycle hiện tại")
-    public ResponseEntity<ApiResponse<PayrollLockStatusResponse>> getPayrollLockStatus(
+    @GetMapping("/api/v1/workspaces/{workspaceId}/payroll/me/pending")
+    @Operation(summary = "My pay: the caller's OWN In progress and Approved-not-paid pay in one payroll period (default: the "
+            + "newest OPEN period), Quá hạn tasks counted apart. Any member.")
+    public ResponseEntity<ApiResponse<MyPendingPayResponse>> getMyPendingPay(
             @PathVariable String workspaceId,
+            @RequestParam(name = "periodId", required = false) String periodId,
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
-        return ResponseEntity.ok(ApiResponse.success(payrollBonusService.getLockStatus(userId, workspaceId)));
-    }
-
-    @PostMapping("/api/v1/workspaces/{workspaceId}/payroll/bonus")
-    @Operation(summary = "Cluster 2 msg#8-29: tính thưởng top-N + khoá sổ cycle hiện tại (yêu cầu workspace ADMIN + Profile ADMIN — AF B2/N46)")
-    public ResponseEntity<ApiResponse<List<MonthlyBonusResponse>>> calculateMonthlyBonus(
-            @PathVariable String workspaceId,
-            @AuthenticationPrincipal(expression = "id") String userId
-    ) {
-        if (!rateLimitService.isPayrollBonusCalculateAllowed(userId)) {
-            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
-        }
-        return ResponseEntity.ok(ApiResponse.success(payrollBonusService.calculate(userId, workspaceId)));
-    }
-
-    @DeleteMapping("/api/v1/workspaces/{workspaceId}/payroll/bonus")
-    @Operation(summary = "Cluster 5 msg#48-54: hoàn tác bonus, đồng thời MỞ khoá sổ (xoá PayrollLock) — bị chặn khi cycle còn payment")
-    public ResponseEntity<ApiResponse<Void>> revertMonthlyBonus(
-            @PathVariable String workspaceId,
-            @AuthenticationPrincipal(expression = "id") String userId
-    ) {
-        if (!rateLimitService.isPayrollBonusRevertAllowed(userId)) {
-            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
-        }
-        payrollBonusService.revert(userId, workspaceId);
-        return ResponseEntity.ok(ApiResponse.success(null));
-    }
-
-    @PostMapping("/api/v1/workspaces/{workspaceId}/payroll/payments")
-    @Operation(summary = "Cluster 3 msg#30-40: xác nhận đã chi cho một editor trong cycle hiện tại — chỉ khi cycle đã khoá, bonus phải khớp số đã tính")
-    public ResponseEntity<ApiResponse<PayrollResponse>> confirmPayment(
-            @PathVariable String workspaceId,
-            @AuthenticationPrincipal(expression = "id") String userId,
-            @Valid @RequestBody ConfirmPaymentRequest request
-    ) {
-        if (!rateLimitService.isPayrollPaymentActionAllowed(userId)) {
-            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
-        }
-        return ResponseEntity.ok(ApiResponse.success(payrollPaymentService.confirm(userId, workspaceId, request)));
+        return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getMyPendingPay(userId, workspaceId, periodId)));
     }
 
     @PutMapping("/api/v1/workspaces/{workspaceId}/payroll/members/{targetUserId}/payout-currency")
@@ -112,19 +76,5 @@ public class PayrollController {
         }
         return ResponseEntity.ok(ApiResponse.success(
                 payrollPaymentService.setPayoutCurrency(userId, workspaceId, targetUserId, request.getCurrency())));
-    }
-
-    @DeleteMapping("/api/v1/workspaces/{workspaceId}/payroll/payments/{targetUserId}")
-    @Operation(summary = "Cluster 4 msg#41-47: hoàn tác một payment đã xác nhận (hard delete) — khoá hay chưa đều được")
-    public ResponseEntity<ApiResponse<Void>> revertPayment(
-            @PathVariable String workspaceId,
-            @PathVariable String targetUserId,
-            @AuthenticationPrincipal(expression = "id") String userId
-    ) {
-        if (!rateLimitService.isPayrollPaymentActionAllowed(userId)) {
-            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
-        }
-        payrollPaymentService.revert(userId, workspaceId, targetUserId);
-        return ResponseEntity.ok(ApiResponse.success(null));
     }
 }

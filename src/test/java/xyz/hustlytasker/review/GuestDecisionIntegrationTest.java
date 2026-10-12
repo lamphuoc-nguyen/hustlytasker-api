@@ -43,6 +43,7 @@ import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.AutomationSwitchesFixture;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -139,11 +140,14 @@ class GuestDecisionIntegrationTest {
         return "203.0.113." + (Math.abs(UUID.randomUUID().hashCode()) % 250 + 1);
     }
 
+    /** C1-C3 on: V5 (Request changes moves A5 to A6) runs under C2, off by default since V70 (owner decision 2026-10-04). */
     private Workspace newWorkspace() {
         Profile profile = profileRepository.save(Profile.builder().name("Profile_" + UUID.randomUUID()).build());
-        return workspaceRepository.save(Workspace.builder()
+        Workspace workspace = workspaceRepository.save(Workspace.builder()
                 .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        AutomationSwitchesFixture.coreOn(workspaceSettingsRepository, workspace.getId());
+        return workspace;
     }
 
     private User newUser() {
@@ -687,9 +691,31 @@ class GuestDecisionIntegrationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A6, reload(scene.task()).getStatus());
         awaitUntil("manager được báo", () -> noticesFor(manager, NotificationType.VIDEO_CHANGES_REQUESTED).size() == 1);
         Notification toManager = noticesFor(manager, NotificationType.VIDEO_CHANGES_REQUESTED).get(0);
-        assertEquals("Khách yêu cầu sửa bản v1", toManager.getTitle());
+        assertEquals("The client requested changes to v1", toManager.getTitle());
         assertEquals(scene.task().getId(), toManager.getTaskId());
+        // 11-8 (W5-A): English, says where V5 took the task; the actor is the client (no user) — nobody is excluded.
+        assertTrue(toManager.getBody().endsWith("The task moved to Client requested changes."), toManager.getBody());
+        assertNull(toManager.getActorId());
         assertEquals(1, noticesFor(scene.staff(), NotificationType.VIDEO_CHANGES_REQUESTED).size(), "the editor");
+    }
+
+    /**
+     * 11-G2: an editor who is also an ADMIN of the workspace (so one of "the managers" when nobody assigned the task)
+     * gets ONE notice for the client's decision, not one as editor and one as manager.
+     */
+    @Test
+    void g2_anEditorWhoIsAlsoAManagerGetsOneNoticePerDecision() throws Exception {
+        Scene scene = newScene(TaskStatusCatalog.REVIEW_A5, false, true);
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(scene.staff().getId()).workspaceId(scene.workspace().getId()).role(WorkspaceRole.ADMIN).build());
+        User manager = addManager(scene);
+
+        mockMvc.perform(decision(scene, guestIp(), GuestDecision.APPROVE, scene.head().getId(), null))
+                .andExpect(status().isOk());
+
+        awaitUntil("manager được báo", () -> noticesFor(manager, NotificationType.VIDEO_REVIEW_APPROVED).size() == 1);
+        assertEquals(1, noticesFor(scene.staff(), NotificationType.VIDEO_REVIEW_APPROVED).size(),
+                "editor + manager in one person: one row");
     }
 
     /** AC11: a second "Request changes" on A6 (the cut already CHANGES_REQUESTED) — A6 stays, the note is kept, staff told. */
@@ -712,7 +738,7 @@ class GuestDecisionIntegrationTest {
                 .findByVersionIdAndInternalFalseAndDeletedAtIsNullOrderByCreatedAtAsc(scene.head().getId()).size());
         awaitUntil("manager được báo lần hai", () -> noticesFor(manager, NotificationType.VIDEO_CHANGES_REQUESTED).size() == 2);
         assertTrue(noticesFor(manager, NotificationType.VIDEO_CHANGES_REQUESTED).stream()
-                .anyMatch(n -> "Khách bổ sung góp ý cho bản v1".equals(n.getTitle())));
+                .anyMatch(n -> "The client added notes to v1".equals(n.getTitle())));
     }
 
     /**
@@ -813,6 +839,32 @@ class GuestDecisionIntegrationTest {
         awaitUntil("manager vẫn được báo", () -> noticesFor(manager, NotificationType.VIDEO_CHANGES_REQUESTED).size() == 1);
     }
 
+    /**
+     * Owner decision 2026-10-04 (V70): a workspace that never saved its settings runs with C2 off — the client's Request
+     * changes keeps the note and tells staff, but the task stays at A5 with one SWITCH_OFF row naming C2.
+     */
+    @Test
+    void v70_withNoSettingsRowRequestChangesMovesNothing() throws Exception {
+        Scene scene = newScene(TaskStatusCatalog.REVIEW_A5, false, true);
+        User manager = addManager(scene);
+        workspaceSettingsRepository.deleteById(scene.workspace().getId());
+
+        mockMvc.perform(decision(scene, guestIp(), GuestDecision.REQUEST_CHANGES, scene.head().getId(), "đổi nhạc"))
+                .andExpect(status().isOk());
+
+        Task task = reload(scene.task());
+        assertEquals(TaskStatusCatalog.REVIEW_A5, task.getStatus());
+        assertEquals("CHANGES", task.getClientReview());
+        List<TaskStatusHistory> history = taskStatusHistoryRepository.findByTaskIdOrderByCreatedAtAsc(task.getId());
+        assertEquals(1, history.size());
+        assertEquals(TaskStatusHistory.Outcome.SKIPPED, history.get(0).getOutcome());
+        assertEquals(TaskStatusHistory.SkipReason.SWITCH_OFF, history.get(0).getSkipReason());
+        assertEquals(TaskStatusHistory.SwitchCode.C2, history.get(0).getSwitchCode());
+        assertEquals(TaskStatusCatalog.REVIEW_A6, history.get(0).getToStatus());
+        awaitUntil("manager vẫn được báo", () -> noticesFor(manager, NotificationType.VIDEO_CHANGES_REQUESTED).size() == 1);
+        assertTrue(workspaceSettingsRepository.findById(scene.workspace().getId()).isEmpty());
+    }
+
     /** AC14 / V8: approve keeps A5, marks the cut and the task; editor + manager are told to confirm Hoàn tất. */
     @Test
     void ac14_approveKeepsA5AndAsksTheManagerToConfirmCompletion() throws Exception {
@@ -826,8 +878,9 @@ class GuestDecisionIntegrationTest {
         assertEquals("APPROVED", reload(scene.task()).getClientReview());
         awaitUntil("manager được báo", () -> noticesFor(manager, NotificationType.VIDEO_REVIEW_APPROVED).size() == 1);
         Notification notice = noticesFor(manager, NotificationType.VIDEO_REVIEW_APPROVED).get(0);
-        assertEquals("Khách đã duyệt bản v1", notice.getTitle());
-        assertTrue(notice.getBody().endsWith("Mở task để xác nhận Hoàn tất."), notice.getBody());
+        assertEquals("The client approved v1", notice.getTitle());
+        // 11-9: the approval never completes the task — the manager is asked to.
+        assertTrue(notice.getBody().endsWith("Open the task to mark it Completed."), notice.getBody());
         assertEquals(1, noticesFor(scene.staff(), NotificationType.VIDEO_REVIEW_APPROVED).size(), "the editor");
     }
 

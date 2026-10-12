@@ -93,8 +93,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Testcontainers
 class ReviewTaskActionsIntegrationTest {
 
-    private static final String COMPLETED_TITLE = "Task đã hoàn tất";
-    private static final String FIX_CONFIRMED_TITLE = "Editor đã xác nhận sửa xong feedback";
+    // §11 titles (W5-A: English, owner 2026-10-04).
+    private static final String COMPLETED_TITLE = "Task completed";
+    private static final String CLIENT_FIX_CONFIRMED_TITLE = "Client feedback fixed";
+    private static final String SENT_TITLE = "Task sent to the client";
+    private static final String FEEDBACK_CLOSED_TITLE = "Internal feedback is ready to fix";
     private static final String CLIENT_BOARD = "CLIENT_BOARD";
 
     @Container
@@ -227,16 +230,20 @@ class ReviewTaskActionsIntegrationTest {
                         .contentType("application/json").content(staffBody))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(1103));
+        // W3-A (R5): even the admin gets no link for a task that was never sent — Approve & send first (1561).
         mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.admin())))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.url").isNotEmpty());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1561));
 
-        // Extended editor permissions: the editor may send this round, so the link is theirs too.
+        // Extended editor permissions: the editor may send this round — so they too are told to send first.
         mockMvc.perform(patch(settings).with(csrf()).header("Authorization", bearerFor(s.admin()))
                         .contentType("application/json").content("{\"extendedEditorPermissions\":true}"))
                 .andExpect(status().isOk());
         mockMvc.perform(post(clientLink).with(csrf()).header("Authorization", bearerFor(s.editor())))
-                .andExpect(status().isOk());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1561));
+        assertTrue(shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(s.task().getId(), CLIENT_BOARD).isEmpty(),
+                "no client link is minted by copying");
         // ...but never a staff share link: that stays an admin's, whatever the send policy.
         mockMvc.perform(post(staffLinks).with(csrf()).header("Authorization", bearerFor(s.editor()))
                         .contentType("application/json").content(staffBody))
@@ -273,6 +280,13 @@ class ReviewTaskActionsIntegrationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A2, last.getFromStatus());
         assertEquals(s.admin().getId(), last.getChangedByUserId());
         assertEquals(TaskStatusHistory.Source.INTERNAL, last.getSource());
+        // AC6 / 11-4 (W5-A): the editor is told — in-app with the task to open, and by email (the gate claimed it).
+        List<Notification> told = notificationsTitled(s.editor(), FEEDBACK_CLOSED_TITLE);
+        assertEquals(1, told.size());
+        assertEquals(task.getId(), told.get(0).getTaskId());
+        assertEquals(s.admin().getId(), told.get(0).getActorId());
+        assertNotNull(told.get(0).getEmailSentAt(), "AC6: the editor receives an email");
+        assertTrue(notificationsTitled(s.admin(), FEEDBACK_CLOSED_TITLE).isEmpty(), "never the actor (11-G1)");
     }
 
     @Test
@@ -314,6 +328,7 @@ class ReviewTaskActionsIntegrationTest {
         Task t = reload(s.task());
         t.setClientReview("AWAITING");
         t.setDeadline(LocalDateTime.now().plusDays(2).withNano(0));
+        t.setWageVND(new BigDecimal("750000"));
         taskRepository.save(t);
         approve(s.asset());
 
@@ -331,6 +346,12 @@ class ReviewTaskActionsIntegrationTest {
         assertEquals(1, completed.size());
         assertEquals(TaskStatusCatalog.REVIEW_A5, meta(completed.get(0)).get("fromStatus"));
         assertEquals(1, notificationsTitled(s.editor(), COMPLETED_TITLE).size(), "assignee nhận đúng một thông báo hoàn tất");
+        // 11-11 on the review page's path (W5-A): the wage, by email too, with the task to open; the admin is not told.
+        Notification done = notificationsTitled(s.editor(), COMPLETED_TITLE).get(0);
+        assertTrue(done.getBody().contains("Your wage for this task: 750,000 VND."), done.getBody());
+        assertNotNull(done.getEmailSentAt(), "11-11: the wage goes by email");
+        assertEquals(task.getId(), done.getTaskId());
+        assertTrue(notificationsTitled(s.admin(), COMPLETED_TITLE).isEmpty());
     }
 
     @Test
@@ -445,20 +466,29 @@ class ReviewTaskActionsIntegrationTest {
         Scene s = scene(TaskStatusCatalog.REVIEW_A2);
         int before = assetRepository.findById(s.asset().getId()).orElseThrow().getRowVersion();
 
-        putStatus(s.asset(), s.editor(), TaskStatusCatalog.COMPLETED, null)
+        putStatus(s.asset(), s.editor(), TaskStatusCatalog.REVIEW_A3, null)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.statusId").value(TaskStatusCatalog.COMPLETED))
+                .andExpect(jsonPath("$.data.statusId").value(TaskStatusCatalog.REVIEW_A3))
                 .andExpect(jsonPath("$.data.rowVersion").value(before + 1));
 
         // Không đổi gì ⇒ không bump, không activity.
-        putStatus(s.asset(), s.editor(), TaskStatusCatalog.COMPLETED, null)
+        putStatus(s.asset(), s.editor(), TaskStatusCatalog.REVIEW_A3, null)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.rowVersion").value(before + 1));
 
+        // W3 fix (R5/R6): "Hoàn tất" on an output is the team's approval — the task's own editor may not give it (1566).
+        putStatus(s.asset(), s.editor(), TaskStatusCatalog.COMPLETED, null)
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1566));
+        putStatus(s.asset(), s.admin(), TaskStatusCatalog.COMPLETED, null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.statusId").value(TaskStatusCatalog.COMPLETED));
+
         List<ReviewActivity> changes = activitiesOfAsset(s, ReviewActivityTypes.ASSET_STATUS_CHANGED);
-        assertEquals(1, changes.size());
+        assertEquals(2, changes.size());
         assertNull(meta(changes.get(0)).get("fromStatus"));
-        assertEquals(TaskStatusCatalog.COMPLETED, meta(changes.get(0)).get("toStatus"));
+        assertEquals(TaskStatusCatalog.REVIEW_A3, meta(changes.get(0)).get("toStatus"));
+        assertEquals(TaskStatusCatalog.COMPLETED, meta(changes.get(1)).get("toStatus"));
         assertEquals(TaskStatusCatalog.REVIEW_A2, reload(s.task()).getStatus(), "status asset KHÔNG đụng Task");
     }
 
@@ -525,10 +555,21 @@ class ReviewTaskActionsIntegrationTest {
 
     // ================================================================================ C5 Copy link khách
 
+    /**
+     * W3-A (R5, item 5): before the send, copying refuses (1561 — "Approve & send first") and mints nothing; once the task
+     * is with the client, copying returns the very link approve-send sent, every time.
+     */
     @Test
     void copyClientLinkReturnsTheTasksClientBoardAndReusesIt() throws Exception {
         Scene s = scene(TaskStatusCatalog.REVIEW_A2);
         String url = "/api/v1/review/assets/" + s.asset().getId() + "/share";
+        mockMvc.perform(post(url).with(csrf()).header("Authorization", bearerFor(s.admin())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1561));
+        assertTrue(shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(s.task().getId(), CLIENT_BOARD).isEmpty());
+        mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/approve-send")
+                        .with(csrf()).header("Authorization", bearerFor(s.admin())))
+                .andExpect(status().isOk());
 
         MvcResult first = mockMvc.perform(post(url).with(csrf()).header("Authorization", bearerFor(s.admin())))
                 .andExpect(status().isOk())
@@ -604,12 +645,18 @@ class ReviewTaskActionsIntegrationTest {
                 "comment của vòng trước (trên v1) phải được đóng dù head đã là v2");
     }
 
-    /** RV-20 — và hành vi Java của bridge: productLink trỏ vào link CLIENT_BOARD, kể cả khi nhân viên đã nhập link khác. */
+    /**
+     * RV-20 (the activity row survives) and spec v2 §9.4 (W3-A): a delivery link the staff typed is NEVER overwritten by the
+     * review link — before W3-A the bridge pointed productLink at the CLIENT_BOARD whatever was there. §11: the editor is
+     * told the work went to the client (in-app).
+     */
     @Test
-    void approveSendRecordsItsActivityAndPointsTheProductLinkAtTheClientBoard() throws Exception {
+    void approveSendRecordsItsActivityKeepsATypedDeliveryLinkAndTellsTheEditor() throws Exception {
         Scene s = scene(TaskStatusCatalog.REVIEW_A2);
         Task t = reload(s.task());
         t.setProductLink("https://drive.google.com/file/d/abc123/view");
+        // V69 (W3 fix): a link a MANAGER typed — the editor's own submitted link is replaced by the review link instead.
+        t.setProductLinkSource(xyz.hustlytasker.task.entity.ProductLinkSource.MANAGER);
         taskRepository.save(t);
 
         mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/approve-send")
@@ -617,13 +664,19 @@ class ReviewTaskActionsIntegrationTest {
                 .andExpect(status().isOk());
 
         Task after = reload(s.task());
-        ShareLink board = shareLinkRepository
-                .findByTaskIdAndNameAndRevokedAtIsNull(s.task().getId(), CLIENT_BOARD).orElseThrow();
-        assertTrue(after.getProductLink().endsWith("/r/" + board.getSlug()), after.getProductLink());
+        assertTrue(shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(s.task().getId(), CLIENT_BOARD).isPresent());
+        assertEquals("https://drive.google.com/file/d/abc123/view", after.getProductLink(), "§9.4: a typed link stays");
         assertEquals("AWAITING", after.getClientReview());
         assertEquals(1, activitiesOfTask(after, ReviewActivityTypes.TASK_SENT_TO_CLIENT).size(),
                 "RV-20: dòng activity không được bị clear() nuốt");
-        assertTrue(statusChangedFor(s.editor()).isEmpty(), "approve-send của Java không báo assignee");
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (notificationsTitled(s.editor(), SENT_TITLE).isEmpty()
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        assertEquals(1, notificationsTitled(s.editor(), SENT_TITLE).size(), "§11: the editor, once");
+        assertEquals(s.task().getId(), notificationsTitled(s.editor(), SENT_TITLE).get(0).getTaskId());
+        assertTrue(notificationsTitled(s.admin(), SENT_TITLE).isEmpty(), "never the sender");
     }
 
     @Test
@@ -637,8 +690,10 @@ class ReviewTaskActionsIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A7));
 
-        assertEquals(1, notificationsTitled(otherAdmin, FIX_CONFIRMED_TITLE).size());
-        assertTrue(notificationsTitled(s.admin(), FIX_CONFIRMED_TITLE).isEmpty(), "actor không tự báo mình");
+        // 11-10 (W5-A): the client round's fix — its own title, App + email.
+        assertEquals(1, notificationsTitled(otherAdmin, CLIENT_FIX_CONFIRMED_TITLE).size());
+        assertNotNull(notificationsTitled(otherAdmin, CLIENT_FIX_CONFIRMED_TITLE).get(0).getEmailSentAt(), "11-10: App + email");
+        assertTrue(notificationsTitled(s.admin(), CLIENT_FIX_CONFIRMED_TITLE).isEmpty(), "actor không tự báo mình");
         assertTrue(statusChangedFor(s.editor()).isEmpty(), "MEMBER không phải admin; Java không báo assignee");
     }
 
@@ -647,7 +702,8 @@ class ReviewTaskActionsIntegrationTest {
     @Test
     void statusHistoryListsAssetStatusChangesAndCompletionOldestFirst() throws Exception {
         Scene s = scene(TaskStatusCatalog.REVIEW_A5);
-        putStatus(s.asset(), s.editor(), TaskStatusCatalog.COMPLETED, null).andExpect(status().isOk());
+        // W3 fix: the approval is the admin's — the task's own editor may not mark their output Hoàn tất (1566).
+        putStatus(s.asset(), s.admin(), TaskStatusCatalog.COMPLETED, null).andExpect(status().isOk());
         mockMvc.perform(post("/api/v1/review/tasks/" + s.task().getId() + "/confirm-complete")
                         .with(csrf()).header("Authorization", bearerFor(s.admin())))
                 .andExpect(status().isOk());
@@ -657,12 +713,31 @@ class ReviewTaskActionsIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn();
         JsonNode entries = dataOf(result);
-        assertEquals(2, entries.size());
-        assertEquals(ReviewActivityTypes.ASSET_STATUS_CHANGED, entries.get(0).path("type").asString());
-        assertEquals(s.editor().getId(), entries.get(0).path("actorUserId").asString());
-        assertEquals(TaskStatusCatalog.COMPLETED, entries.get(0).path("meta").path("toStatus").asString());
-        assertEquals(ReviewActivityTypes.TASK_COMPLETED_FROM_ASSET, entries.get(1).path("type").asString());
-        assertEquals(s.admin().getId(), entries.get(1).path("actorUserId").asString());
+        // The cut's own activity, oldest first — unchanged by W7 apart from the v2 actor/version fields.
+        List<JsonNode> activity = linesOf(entries, false);
+        assertEquals(2, activity.size(), entries::toString);
+        assertEquals(ReviewActivityTypes.ASSET_STATUS_CHANGED, activity.get(0).path("type").asString());
+        assertEquals(s.admin().getId(), activity.get(0).path("actorUserId").asString());
+        assertEquals(TaskStatusCatalog.COMPLETED, activity.get(0).path("meta").path("toStatus").asString());
+        assertEquals(TaskStatusCatalog.COMPLETED, activity.get(0).path("toStatus").asString());
+        assertEquals("USER", activity.get(0).path("actorType").asString());
+        assertEquals(s.admin().getUsername(), activity.get(0).path("actorName").asString());
+        assertTrue(activity.get(0).path("outcome").isNull(), "an activity line is not a task status move");
+        assertEquals(ReviewActivityTypes.TASK_COMPLETED_FROM_ASSET, activity.get(1).path("type").asString());
+        assertEquals(s.admin().getId(), activity.get(1).path("actorUserId").asString());
+
+        // W7 (spec v2 §14 "trong trình phát"): the task's own row of the completion, in the task endpoint's v2 shape.
+        List<JsonNode> taskRows = linesOf(entries, true);
+        assertEquals(1, taskRows.size(), entries::toString);
+        JsonNode done = taskRows.get(0);
+        assertEquals(s.task().getId(), done.path("taskId").asString());
+        assertEquals(TaskStatusCatalog.REVIEW_A5, done.path("fromStatus").asString());
+        assertEquals(TaskStatusCatalog.COMPLETED, done.path("toStatus").asString());
+        assertEquals("CHANGED", done.path("outcome").asString());
+        assertEquals("GUIDED_BUTTON", done.path("trigger").asString());
+        assertEquals("USER", done.path("actorType").asString());
+        assertEquals(s.admin().getUsername(), done.path("actorName").asString());
+        assertEquals(s.asset().getId(), done.path("assetId").asString());
     }
 
     /**
@@ -681,9 +756,88 @@ class ReviewTaskActionsIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn();
         JsonNode entries = dataOf(result);
-        assertEquals(1, entries.size());
-        assertEquals(ReviewActivityTypes.TASK_SENT_TO_CLIENT, entries.get(0).path("type").asString());
-        assertEquals(s.admin().getId(), entries.get(0).path("actorUserId").asString());
+        List<JsonNode> activity = linesOf(entries, false);
+        assertEquals(1, activity.size(), entries::toString);
+        assertEquals(ReviewActivityTypes.TASK_SENT_TO_CLIENT, activity.get(0).path("type").asString());
+        assertEquals(s.admin().getId(), activity.get(0).path("actorUserId").asString());
+
+        List<JsonNode> taskRows = linesOf(entries, true);
+        assertEquals(1, taskRows.size(), entries::toString);
+        assertEquals(TaskStatusCatalog.REVIEW_A2, taskRows.get(0).path("fromStatus").asString());
+        assertEquals(TaskStatusCatalog.REVIEW_A5, taskRows.get(0).path("toStatus").asString());
+        assertEquals("CHANGED", taskRows.get(0).path("outcome").asString());
+        assertEquals("GUIDED_BUTTON", taskRows.get(0).path("trigger").asString());
+    }
+
+    /**
+     * W7 — the player's history of ONE output: the task's rows tied to that cut and the task-level ones (tied to no cut),
+     * never another output's; each with every v2 field (a skipped automation keeps its skip reason, trigger and switch).
+     */
+    @Test
+    void statusHistoryCarriesTheTaskRowsOfThisCutOnlyWithEveryV2Field() throws Exception {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A2);
+        ReviewAsset otherOutput = newAsset(s.workspace(), s.folder(), s.task().getId(), s.editor());
+        LocalDateTime t0 = LocalDateTime.now().minusMinutes(30).withNano(0);
+        taskStatusHistoryRepository.save(TaskStatusHistory.builder().taskId(s.task().getId())
+                .fromStatus(TaskStatusCatalog.IN_PROGRESS).toStatus(TaskStatusCatalog.REVIEW_A2)
+                .changedByUserId(s.admin().getId()).source(TaskStatusHistory.Source.INTERNAL)
+                .trigger(TaskStatusHistory.Trigger.DRAG).actorType(TaskStatusHistory.ActorType.USER)
+                .createdAt(t0).build());
+        taskStatusHistoryRepository.save(TaskStatusHistory.builder().taskId(s.task().getId())
+                .fromStatus(TaskStatusCatalog.REVIEW_A2).toStatus(TaskStatusCatalog.REVIEW_A3)
+                .outcome(TaskStatusHistory.Outcome.SKIPPED).skipReason(TaskStatusHistory.SkipReason.SWITCH_OFF)
+                .source(TaskStatusHistory.Source.SYSTEM).trigger(TaskStatusHistory.Trigger.VIDEO_READY)
+                .switchCode(TaskStatusHistory.SwitchCode.C1).actorType(TaskStatusHistory.ActorType.SYSTEM)
+                .changedByUserId(s.editor().getId()).assetId(s.asset().getId()).versionId(s.version().getId())
+                .versionNumber(1).reason("switch off").createdAt(t0.plusMinutes(1)).build());
+        taskStatusHistoryRepository.save(TaskStatusHistory.builder().taskId(s.task().getId())
+                .fromStatus(TaskStatusCatalog.REVIEW_A2).toStatus(TaskStatusCatalog.REVIEW_A3)
+                .outcome(TaskStatusHistory.Outcome.SKIPPED).skipReason(TaskStatusHistory.SkipReason.SWITCH_OFF)
+                .source(TaskStatusHistory.Source.SYSTEM).trigger(TaskStatusHistory.Trigger.VIDEO_READY)
+                .switchCode(TaskStatusHistory.SwitchCode.C1).actorType(TaskStatusHistory.ActorType.SYSTEM)
+                .assetId(otherOutput.getId()).createdAt(t0.plusMinutes(2)).build());
+
+        JsonNode entries = dataOf(mockMvc.perform(get("/api/v1/review/assets/" + s.asset().getId() + "/status-history")
+                        .header("Authorization", bearerFor(s.editor())))
+                .andExpect(status().isOk())
+                .andReturn());
+
+        List<JsonNode> taskRows = linesOf(entries, true);
+        assertEquals(2, taskRows.size(), entries::toString);
+        JsonNode manual = taskRows.get(0);
+        assertEquals("DRAG", manual.path("trigger").asString());
+        assertTrue(manual.path("assetId").isNull(), "a task-level row belongs to every cut of the task");
+        assertEquals(s.admin().getUsername(), manual.path("actorName").asString());
+        JsonNode skip = taskRows.get(1);
+        assertEquals("SKIPPED", skip.path("outcome").asString());
+        assertEquals("SWITCH_OFF", skip.path("skipReason").asString());
+        assertEquals("VIDEO_READY", skip.path("trigger").asString());
+        assertEquals("C1", skip.path("switchCode").asString());
+        assertEquals("SYSTEM", skip.path("actorType").asString());
+        assertEquals(s.version().getId(), skip.path("versionId").asString());
+        assertEquals(1, skip.path("versionNumber").asInt());
+        assertEquals("switch off", skip.path("reason").asString());
+        assertTrue(skip.has("actorEmail"), "the field is there, like on the task endpoint");
+
+        // The other output's player shows its own row and the task-level one, not this cut's.
+        JsonNode other = dataOf(mockMvc.perform(get("/api/v1/review/assets/" + otherOutput.getId() + "/status-history")
+                        .header("Authorization", bearerFor(s.admin())))
+                .andExpect(status().isOk())
+                .andReturn());
+        List<JsonNode> otherRows = linesOf(other, true);
+        assertEquals(2, otherRows.size(), other::toString);
+        assertEquals(otherOutput.getId(), otherRows.get(1).path("assetId").asString());
+    }
+
+    /** The lines of one kind: the task's status rows ({@code TASK_STATUS}) or the cut's own activity. */
+    private static List<JsonNode> linesOf(JsonNode entries, boolean taskRows) {
+        List<JsonNode> out = new java.util.ArrayList<>();
+        for (JsonNode entry : entries) {
+            if ("TASK_STATUS".equals(entry.path("type").asString()) == taskRows) {
+                out.add(entry);
+            }
+        }
+        return out;
     }
 
     // ================================================================================ fixtures

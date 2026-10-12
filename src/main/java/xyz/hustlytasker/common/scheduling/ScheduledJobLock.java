@@ -55,10 +55,12 @@ import java.sql.SQLException;
  * <h2>Job nào được khoá</h2>
  * Chốt Q-OC-17: purge thùng rác review, {@code AuditLogRetentionJanitor}, {@code BillingJanitor}, {@code CommentAttachmentJanitor},
  * năm cron của {@code ReviewUploadJanitor}, {@code WorkspaceHardDeleteScheduler}, {@code NotificationDigestScheduler} — phá huỷ,
- * gọi mạng, hoặc gửi thư. Cố ý KHÔNG khoá: {@code AuthCleanupScheduler}, {@code NotificationCleanupScheduler},
- * {@code PortalShareJanitor}, {@code GuestShareJanitor} (một câu {@code DELETE} theo tuổi — chạy hai lần thì lần sau xoá 0 hàng),
- * {@code ClientFeedbackReopenJob}, {@code TaskDeadlineScheduler}, {@code ReviewPreviewJanitor} (mỗi phần tử đi qua CAS). Tên khoá
- * là hằng {@code LOCK_*} trên chính lớp scheduler.
+ * gọi mạng, hoặc gửi thư. Thêm (status automation v2 W2, 2026-10-04): hai lượt của {@code TaskDeadlineScheduler} (quá hạn
+ * hằng giờ, nhắc hạn 5 phút) — chúng gửi thư; mỗi thông báo vẫn được claim một lần trong DB, khoá chỉ bớt việc thừa. Thêm (W3):
+ * {@code ClientFeedbackReopenJob} (T2) — hai instance cùng bắn sẽ để lại một hàng skip "đã huỷ" gây hiểu lầm. Cố ý KHÔNG
+ * khoá: {@code AuthCleanupScheduler}, {@code NotificationCleanupScheduler}, {@code PortalShareJanitor}, {@code GuestShareJanitor}
+ * (một câu {@code DELETE} theo tuổi — chạy hai lần thì lần sau xoá 0 hàng),
+ * {@code ReviewPreviewJanitor} (mỗi phần tử đi qua CAS). Tên khoá là hằng {@code LOCK_*} trên chính lớp scheduler.
  */
 @Slf4j
 @Component

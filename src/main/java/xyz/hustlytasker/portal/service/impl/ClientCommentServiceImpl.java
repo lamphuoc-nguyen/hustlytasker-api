@@ -13,6 +13,7 @@ import xyz.hustlytasker.portal.repository.TaskCommentReactionRepository;
 import xyz.hustlytasker.portal.repository.TaskCommentRepository;
 import xyz.hustlytasker.portal.service.ClientCommentService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
+import xyz.hustlytasker.portal.util.PortalCommentNotifier;
 import xyz.hustlytasker.portal.util.PortalScopedTaskResolver;
 import xyz.hustlytasker.portal.util.PortalTextSanitizer;
 import xyz.hustlytasker.task.entity.Task;
@@ -36,6 +37,8 @@ public class ClientCommentServiceImpl implements ClientCommentService {
     private final TaskCommentRepository commentRepository;
     private final TaskCommentReactionRepository reactionRepository;
     private final Clock clock;
+    // Catalogue [ADD-11] b: a client's comment reaches the task's editor and managers (after commit).
+    private final PortalCommentNotifier commentNotifier;
 
     @Override
     @Transactional(readOnly = true)
@@ -82,6 +85,9 @@ public class ClientCommentServiceImpl implements ClientCommentService {
 
         AUDIT_LOG.info("event=PORTAL_TASK_COMMENT_POSTED taskId={} shareLinkId={} commentId={}",
                 task.getId(), scope.shareLinkId(), comment.getId());
+
+        // Last step: the staff notices are worked out and written once this comment committed — never undoing it.
+        commentNotifier.posted(task, comment.getId(), scope.rootClientId(), scope.profileId(), body, parentId != null);
 
         return toResponse(comment, Map.of());
     }

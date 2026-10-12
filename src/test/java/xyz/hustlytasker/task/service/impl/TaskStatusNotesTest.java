@@ -76,9 +76,25 @@ class TaskStatusNotesTest {
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
+    // Spec v2 W4: updateTaskStatus reads T4 for an editor's move — an @InjectMocks field left null would NPE there.
+    @Mock private xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
+    // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
+    // W4 (§9.4/R5): an admin's manual move into A5–A7 asks the review module for a live client link — none by default.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
     @InjectMocks
     private TaskServiceImpl taskService;
+
+    // W5-A: the editor's notice goes through the ONE staff-notice path (after commit) — read through the real path.
+    private final xyz.hustlytasker.notification.StaffNoticeCapture notices = new xyz.hustlytasker.notification.StaffNoticeCapture();
+    @Mock private xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void deadlineFlagsPassThrough() {
+        org.mockito.Mockito.lenient().when(taskDeadlineFlags.apply(org.mockito.ArgumentMatchers.any(
+                xyz.hustlytasker.task.dto.response.TaskResponse.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
 
     @BeforeEach
     void setUp() {
@@ -88,6 +104,10 @@ class TaskStatusNotesTest {
                 WorkspaceMember.builder().userId(ADMIN_ID).workspaceId(WORKSPACE_ID).role(WorkspaceRole.ADMIN).build()));
         when(taskTransitionGuard.canTransition(any(), any())).thenReturn(true);
         when(taskRepository.casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt())).thenReturn(1);
+        org.springframework.test.util.ReflectionTestUtils.setField(taskService, "taskStatusNotices", notices.taskStatusNotices(
+                taskManagerResolver, org.mockito.Mockito.mock(xyz.hustlytasker.task.repository.TaskStatusHistoryRepository.class),
+                userRepository, org.mockito.Mockito.mock(org.springframework.context.ApplicationEventPublisher.class),
+                java.time.Clock.systemUTC()));
     }
 
     /** edge17: Revision -> Đang thực hiện do admin trả task kèm feedback. */
@@ -101,10 +121,12 @@ class TaskStatusNotesTest {
         when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(before), Optional.of(after));
     }
 
-    private Notification savedNotification() {
-        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
-        return captor.getValue();
+    /** The one notice the editor gets for the admin's move (W5-A: English, after commit, with the task to open). */
+    private xyz.hustlytasker.notification.service.StaffNotice savedNotification() {
+        java.util.List<xyz.hustlytasker.notification.service.StaffNotice> sent = notices.to(EDITOR_ID);
+        org.junit.jupiter.api.Assertions.assertEquals(1, sent.size(), notices.delivered().toString());
+        org.junit.jupiter.api.Assertions.assertEquals(TASK_ID, sent.get(0).taskId());
+        return sent.get(0);
     }
 
     @Test
@@ -117,7 +139,7 @@ class TaskStatusNotesTest {
                 .version(2)
                 .build());
 
-        assertTrue(savedNotification().getBody().contains("Sửa lại đoạn intro, âm thanh bị rè"),
+        assertTrue(savedNotification().body().endsWith(" Note: Sửa lại đoạn intro, âm thanh bị rè"),
                 "notes của admin phải xuất hiện trong notification, không được lặng lẽ bỏ qua (F04-12)");
     }
 
@@ -131,8 +153,8 @@ class TaskStatusNotesTest {
                 .version(2)
                 .build());
 
-        assertFalse(savedNotification().getBody().contains("Ghi chú:"),
-                "notes rỗng/toàn khoảng trắng không được in ra \"Ghi chú:\" suông");
+        assertFalse(savedNotification().body().contains("Note:"),
+                "notes rỗng/toàn khoảng trắng không được in ra \"Note:\" suông");
     }
 
     @Test
@@ -144,6 +166,6 @@ class TaskStatusNotesTest {
                 .version(2)
                 .build());
 
-        assertFalse(savedNotification().getBody().contains("Ghi chú:"));
+        assertFalse(savedNotification().body().contains("Note:"));
     }
 }

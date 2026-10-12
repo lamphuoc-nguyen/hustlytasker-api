@@ -239,6 +239,69 @@ class ReviewAssetVersionIntegrationTest {
         assertEquals(1, readyPublicationsFor(v2.getId()), "head tiến lên bản khách chưa thấy ⇒ bridge Q-RV-20");
     }
 
+    /**
+     * Spec v2 R5 / V7 (W3 fix): binning the head the client was sent while the task is with them is V7 like any new head
+     * — the older cut now head may never have been sent (a v2 rejected internally before v3 went out), and the client
+     * could approve it (V8). Their link dies in the same transaction; the bridge (V7 only) takes the task back to internal
+     * review and clears the "awaiting client" mark. Before, "head only moves back" bridged nothing.
+     */
+    @Test
+    void trashingTheHeadTheClientWasSentRevokesTheirLinkAndTakesTheTaskBack() throws Exception {
+        Scene s = scene();
+        Task task = sentTask(s);
+        ReviewAsset a = taskAsset(s, task, "cut.mp4");
+        ReviewVersion v1 = version(s, a, 1, ReviewPipelineStatus.READY, null);
+        ReviewVersion v2 = version(s, a, 2, ReviewPipelineStatus.READY, null);
+        assetRepository.setCurrentVersion(a.getId(), v2.getId());
+        ShareLink clientLink = clientLink(s, task, a);
+
+        trashItems(s.staff(), s, "VERSION", v2.getId()).andExpect(status().isOk());
+
+        assertEquals(v1.getId(), assetRepository.findById(a.getId()).orElseThrow().getCurrentVersionId());
+        assertTrue(shareLinkRepository.findById(clientLink.getId()).orElseThrow().getRevokedAt() != null,
+                "R5: the client's link never shows a cut nobody re-sent");
+        assertEquals(1, readyPublicationsFor(v1.getId()), "the V7 bridge");
+        awaitUntil("V7 takes the task back to internal review",
+                () -> TaskStatusCatalog.REVIEW_A2.equals(taskRepository.findById(task.getId()).orElseThrow().getStatus()));
+        assertNull(taskRepository.findById(task.getId()).orElseThrow().getClientReview(), "the awaiting mark is cleared");
+    }
+
+    /** Convention H-2 still holds where the client is not involved: a task in internal review keeps its links. */
+    @Test
+    void detachingTheHeadOfATaskInInternalReviewRevokesNothing() throws Exception {
+        Scene s = scene();
+        Task task = newTask(s);
+        jdbcTemplate.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.REVIEW_A2, task.getId());
+        ReviewAsset a = taskAsset(s, task, "cut.mp4");
+        version(s, a, 1, ReviewPipelineStatus.READY, null);
+        ReviewVersion v2 = version(s, a, 2, ReviewPipelineStatus.READY, null);
+        assetRepository.setCurrentVersion(a.getId(), v2.getId());
+        ShareLink staffLink = shareLink(s);
+        shareLinkItemRepository.insertIfAbsentForAsset(UUID.randomUUID().toString(), staffLink.getId(), a.getId());
+
+        perform(post("/api/v1/review/versions/" + v2.getId() + "/detach"), s.staff()).andExpect(status().isCreated());
+
+        assertNull(shareLinkRepository.findById(staffLink.getId()).orElseThrow().getRevokedAt());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, taskRepository.findById(task.getId()).orElseThrow().getStatus());
+    }
+
+    /** ...and detaching the head the client was sent is V7 too (R5, W3 fix). */
+    @Test
+    void detachingTheHeadTheClientWasSentRevokesTheirLink() throws Exception {
+        Scene s = scene();
+        Task task = sentTask(s);
+        ReviewAsset a = taskAsset(s, task, "cut.mp4");
+        ReviewVersion v1 = version(s, a, 1, ReviewPipelineStatus.READY, null);
+        ReviewVersion v2 = version(s, a, 2, ReviewPipelineStatus.READY, null);
+        assetRepository.setCurrentVersion(a.getId(), v2.getId());
+        ShareLink clientLink = clientLink(s, task, a);
+
+        perform(post("/api/v1/review/versions/" + v2.getId() + "/detach"), s.staff()).andExpect(status().isCreated());
+
+        assertTrue(shareLinkRepository.findById(clientLink.getId()).orElseThrow().getRevokedAt() != null);
+        assertEquals(1, readyPublicationsFor(v1.getId()), "the V7 bridge");
+    }
+
     @Test
     void aRunningVersionCannotBeTrashedAndAForeignVersionLooksLikeAFakeId() throws Exception {
         Scene s = scene();
@@ -619,6 +682,39 @@ class ReviewAssetVersionIntegrationTest {
 
     private ReviewFolder rootOf(Scene s) {
         return folderRepository.findById(s.root().getId()).orElseThrow();
+    }
+
+    /** A task with the client: A5, "awaiting client", the editor on it. */
+    private Task sentTask(Scene s) {
+        Task task = newTask(s);
+        jdbcTemplate.update("UPDATE \"Task\" SET status = ?, \"clientReview\" = 'AWAITING', \"assigneeId\" = ? WHERE id = ?",
+                TaskStatusCatalog.REVIEW_A5, s.editor().getId(), task.getId());
+        return taskRepository.findById(task.getId()).orElseThrow();
+    }
+
+    private ReviewAsset taskAsset(Scene s, Task task, String name) {
+        return assetRepository.saveAndFlush(ReviewAsset.builder()
+                .folderId(s.root().getId()).workspaceId(s.workspace().getId()).taskId(task.getId())
+                .name(name).mediaKind(ReviewMediaKind.VIDEO).createdById(s.staff().getId()).build());
+    }
+
+    /** The task's live client link (what Approve &amp; send creates) holding {@code asset}. */
+    private ShareLink clientLink(Scene s, Task task, ReviewAsset asset) {
+        ShareLink link = shareLinkRepository.saveAndFlush(ShareLink.builder()
+                .slug("client-" + UUID.randomUUID()).workspaceId(s.workspace().getId()).taskId(task.getId())
+                .name("CLIENT_BOARD").createdById(s.staff().getId()).build());
+        shareLinkItemRepository.insertIfAbsentForAsset(UUID.randomUUID().toString(), link.getId(), asset.getId());
+        return link;
+    }
+
+    private void awaitUntil(String what, java.util.function.BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 15_000;
+        while (!condition.getAsBoolean()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("Not within 15s: " + what);
+            }
+            Thread.sleep(50);
+        }
     }
 
     /** Bản ghi event_publication của ReviewVersionReadyEvent cho version này (listener chạy hay chưa không quan trọng). */

@@ -108,12 +108,26 @@ class TaskStatusCatalogTest {
     }
 
     @Test
-    void overdueEligibleExcludesReviewStatuses() {
-        // E5: whitelist là hàng rào an toàn — cron của module task không được đè status do Review
-        // module (F06/F07/F08) sở hữu.
-        assertEquals(java.util.Set.of(TaskStatusCatalog.IN_PROGRESS), TaskStatusCatalog.OVERDUE_ELIGIBLE);
-        assertFalse(TaskStatusCatalog.OVERDUE_ELIGIBLE.contains(TaskStatusCatalog.REVIEW_A2));
-        assertFalse(TaskStatusCatalog.OVERDUE_ELIGIBLE.contains(TaskStatusCatalog.REVISION));
+    void overdueEligibleIsTheProductionGroupWithAnEditorAndNeverAReviewStatus() {
+        // Spec v2 §9.6 D1 + §9.2 E2 (W2): Nhận task / Đã nhận task (hết hạn mà chưa Bắt đầu) join Đang thực hiện. Was
+        // Set.of(IN_PROGRESS) — changed on purpose. Still a fence: the cron never overwrites a review-group status (D2 is a
+        // flag), nor the queue (no editor), nor Quá hạn itself.
+        assertEquals(java.util.Set.of(TaskStatusCatalog.ASSIGNED, TaskStatusCatalog.ASSIGNED_LEGACY,
+                TaskStatusCatalog.IN_PROGRESS), TaskStatusCatalog.OVERDUE_ELIGIBLE);
+        assertTrue(TaskStatusCatalog.PRODUCTION_GROUP.containsAll(TaskStatusCatalog.OVERDUE_ELIGIBLE));
+        for (String review : TaskStatusCatalog.REVIEW_GROUP) {
+            assertFalse(TaskStatusCatalog.OVERDUE_ELIGIBLE.contains(review), review);
+        }
+        assertFalse(TaskStatusCatalog.OVERDUE_ELIGIBLE.contains(TaskStatusCatalog.WAITING_FOR_ASSIGN));
+        assertFalse(TaskStatusCatalog.OVERDUE_ELIGIBLE.contains(TaskStatusCatalog.OVERDUE));
+    }
+
+    @Test
+    void reviewOverdueTellsTheEditorOnlyWhileTheTaskWaitsOnThem_AC24() {
+        // §9.6 D2: A3, A6 and Revision wait on the editor; A2/A4/A5/A7 wait on the manager or the client.
+        assertEquals(java.util.Set.of(TaskStatusCatalog.REVISION, TaskStatusCatalog.REVIEW_A3, TaskStatusCatalog.REVIEW_A6),
+                TaskStatusCatalog.WAITING_ON_EDITOR);
+        assertTrue(TaskStatusCatalog.REVIEW_GROUP.containsAll(TaskStatusCatalog.WAITING_ON_EDITOR));
     }
 
     @Test
@@ -166,6 +180,27 @@ class TaskStatusCatalogTest {
         for (String status : TaskStatusCatalog.REVIEW_GROUP) {
             assertFalse(TaskStatusCatalog.requiresNullDeadline(status), status);
         }
+    }
+
+    @Test
+    void returnsToQueueIsAMoveIntoTheQueueOutOfWork_G4_VQ31() {
+        // Out of production or review into "Đang đợi giao": the return (editor, assigner, deadline go — casUnassign).
+        for (String from : java.util.List.of(TaskStatusCatalog.ASSIGNED, TaskStatusCatalog.ASSIGNED_LEGACY,
+                TaskStatusCatalog.IN_PROGRESS, TaskStatusCatalog.OVERDUE)) {
+            assertTrue(TaskStatusCatalog.returnsToQueue(from, TaskStatusCatalog.WAITING_FOR_ASSIGN), from);
+        }
+        for (String from : TaskStatusCatalog.REVIEW_GROUP) {
+            assertTrue(TaskStatusCatalog.returnsToQueue(from, TaskStatusCatalog.WAITING_FOR_ASSIGN), from);
+        }
+        // Staying in the queue, or reopening a closed task, is not a return; nor is any other target.
+        assertFalse(TaskStatusCatalog.returnsToQueue(TaskStatusCatalog.WAITING_FOR_ASSIGN, TaskStatusCatalog.WAITING_FOR_ASSIGN));
+        for (String from : java.util.List.of(TaskStatusCatalog.COMPLETED, TaskStatusCatalog.CANCELLED,
+                TaskStatusCatalog.CANCELLED_LEGACY)) {
+            assertFalse(TaskStatusCatalog.returnsToQueue(from, TaskStatusCatalog.WAITING_FOR_ASSIGN), from);
+        }
+        assertFalse(TaskStatusCatalog.returnsToQueue(TaskStatusCatalog.IN_PROGRESS, TaskStatusCatalog.ASSIGNED));
+        assertFalse(TaskStatusCatalog.returnsToQueue(null, TaskStatusCatalog.WAITING_FOR_ASSIGN));
+        assertFalse(TaskStatusCatalog.returnsToQueue("HIDDEN", TaskStatusCatalog.WAITING_FOR_ASSIGN));
     }
 
     // ============================================================ Spec v2 §4 — nhóm, nhãn khách, lương chờ (W0)

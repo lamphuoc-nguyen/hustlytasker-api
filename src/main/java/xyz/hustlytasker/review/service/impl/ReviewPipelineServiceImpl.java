@@ -10,6 +10,8 @@ import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.NotificationType;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
+import xyz.hustlytasker.notification.service.StaffNoticeText;
 import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewState;
@@ -322,25 +324,34 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
     }
 
     /**
-     * AC20 — "Bản vN xử lý thất bại, vui lòng tải lại", in-app, to the uploader, after commit (§15: a notice that cannot
-     * be written never undoes FAILED). A cut binned meanwhile tells nobody, like its READY (§9.1 step 3). The type is the
-     * cut's own family ({@code VIDEO_VERSION_UPLOADED}): the DB enum has no "failed" value, and adding one is a migration.
+     * AC20 / §11 row 11-2 — "Version N failed to process — please upload it again", in-app, to the uploader, with the task
+     * to open, after commit (§15: a notice that cannot be written never undoes FAILED). A cut binned meanwhile tells
+     * nobody, like its READY (§9.1 step 3). Its own type since W5-A ({@code VIDEO_VERSION_FAILED}, V71).
      */
     private void notifyUploaderFailed(ReviewVersion version) {
         var asset = assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).orElse(null);
         if (version.getDeletedAt() != null || asset == null) {
             return;
         }
-        String cut = version.getVersionNumber() == null ? "Bản mới" : "Bản v" + version.getVersionNumber();
         staffNotifier.send(List.of(ReviewStaffNotifier.Notice.builder()
                 .userId(version.getUploaderId())
-                .type(NotificationType.VIDEO_VERSION_UPLOADED)
-                .title(cut + " xử lý thất bại, vui lòng tải lại")
-                .body("File " + version.getFileName() + " (bản " + version.getVersionNumber()
-                        + ") không xử lý được. Vui lòng tải lại file.")
+                .type(NotificationType.VIDEO_VERSION_FAILED)
+                .title(StaffNoticeText.versionTitle(version.getVersionNumber()) + " failed to process — please upload it again")
+                .body("The file " + StaffNoticeText.quoted(version.getFileName()) + " ("
+                        + StaffNoticeText.version(version.getVersionNumber())
+                        + ") could not be processed. Please upload the file again.")
                 .taskId(asset.getTaskId())
                 .actorId(null)
+                // Locked row (AC20): listed in the agency matrix, never switched off.
+                .matrixEvent(AgencyNotificationEvent.VERSION_FAILED)
+                .profileId(profileIdOf(version.getWorkspaceId()))
                 .build()));
+    }
+
+    /** The agency whose notification matrix applies (VX-E18); null when the workspace is gone (then it always sends). */
+    private String profileIdOf(String workspaceId) {
+        return workspaceId == null ? null
+                : workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).orElse(null);
     }
 
     // ================================================================================ F3
@@ -393,15 +404,19 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
      * công. Đổi lại: một thông báo có thể mất (đã log) — không còn version nào kẹt vì nó.
      */
     private void notifyUploader(ReviewVersion version, String taskId) {
-        String cut = version.getVersionNumber() == null ? "Bản mới" : "Bản v" + version.getVersionNumber();
+        // §11 row 11-1 (English, owner 2026-10-04): "Version N is ready", with the task to open.
         staffNotifier.send(List.of(ReviewStaffNotifier.Notice.builder()
                 .userId(version.getUploaderId())
                 .type(NotificationType.VIDEO_VERSION_UPLOADED)
-                .title(cut + " đã sẵn sàng để review")
-                .body("File " + version.getFileName() + " (bản " + version.getVersionNumber()
-                        + ") đã xử lý xong và sẵn sàng để review.")
+                .title(StaffNoticeText.versionTitle(version.getVersionNumber()) + " is ready for review")
+                .body("The file " + StaffNoticeText.quoted(version.getFileName()) + " ("
+                        + StaffNoticeText.version(version.getVersionNumber())
+                        + ") finished processing and is ready for review.")
                 .taskId(taskId)
                 .actorId(null)
+                // VX-E18: the agency's "Version ready" row decides (W5-A).
+                .matrixEvent(AgencyNotificationEvent.VERSION_READY)
+                .profileId(profileIdOf(version.getWorkspaceId()))
                 .build()));
     }
 

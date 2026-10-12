@@ -101,7 +101,7 @@ class AuthServiceTest {
         when(passwordEncoder.matches("Password123!", "encoded_password")).thenReturn(true);
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("raw_refresh_token");
         when(jwtUtil.hashToken("raw_refresh_token")).thenReturn("hashed_refresh_token");
-        when(jwtUtil.generateAccessToken(any(), any(), any())).thenReturn("access_jwt_token");
+        when(jwtUtil.generateAccessToken(any(), any(), any(), any(), any(), any(), any())).thenReturn("access_jwt_token");
         when(jwtUtil.getAccessTokenExpirationMs()).thenReturn(900000L);
         when(jwtUtil.getRefreshTokenExpirationMs()).thenReturn(604800000L);
 
@@ -236,7 +236,7 @@ class AuthServiceTest {
         assertNotNull(session.getRevokedAt());
         // Và tuyệt đối không phát token mới — đây chính là đường vòng qua khoá tài khoản.
         verify(jwtUtil, never()).generateRandomRefreshToken();
-        verify(jwtUtil, never()).generateAccessToken(any(), any(), any());
+        verify(jwtUtil, never()).generateAccessToken(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -249,7 +249,7 @@ class AuthServiceTest {
         when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("raw_refresh_B");
         when(jwtUtil.hashToken("raw_refresh_B")).thenReturn("hash_B");
-        when(jwtUtil.generateAccessToken(any(), any(), any())).thenReturn("access_jwt_token");
+        when(jwtUtil.generateAccessToken(any(), any(), any(), any(), any(), any(), any())).thenReturn("access_jwt_token");
         when(jwtUtil.getAccessTokenExpirationMs()).thenReturn(900000L);
         when(jwtUtil.getRefreshTokenExpirationMs()).thenReturn(604800000L);
 
@@ -289,10 +289,10 @@ class AuthServiceTest {
         // hiệu lực ngay thay vì đợi hết hạn 15 phút.
         assertEquals(4, testUser.getSessionVersion());
         verify(userService, times(1)).save(testUser);
-        verify(sessionRepository, times(1)).revokeAllByUserId(eq(testUser.getId()), any());
+        verify(sessionRepository, times(2)).revokeAllByUserId(eq(testUser.getId()), any());  // r3-final: twice — a refresh committing meanwhile (see AuthServiceImpl.endEverySignInOf)
         verify(authMetrics, times(1)).recordRefreshTokenReuse();
         verify(jwtUtil, never()).generateRandomRefreshToken();
-        verify(jwtUtil, never()).generateAccessToken(any(), any(), any());
+        verify(jwtUtil, never()).generateAccessToken(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -388,7 +388,7 @@ class AuthServiceTest {
         assertNull(testUser.getLockedUntil());
         assertEquals(0, testUser.getFailedLoginAttempts());
         verify(userService, times(1)).save(testUser);
-        verify(sessionRepository, times(1)).revokeAllByUserId(eq(testUser.getId()), any());
+        verify(sessionRepository, times(2)).revokeAllByUserId(eq(testUser.getId()), any());  // r3-final: twice — a refresh committing meanwhile (see AuthServiceImpl.endEverySignInOf)
     }
 
     // ---------------------------------------------------------------------------------
@@ -433,12 +433,13 @@ class AuthServiceTest {
         when(userService.findByEmail("new@example.com")).thenReturn(Optional.empty());
         when(userService.findByUsername("newuser")).thenReturn(Optional.empty());
         when(passwordEncoder.encode(passphrase)).thenReturn("encoded");
-        when(userService.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(userService.createUser(any())).thenAnswer(inv -> inv.getArgument(0));
         when(jwtUtil.hashToken(any())).thenReturn("verify_hash");
 
         assertDoesNotThrow(() -> authService.signup(request, "127.0.0.1", "http://localhost:8080"));
 
-        verify(userService, times(1)).save(any());
+        // QA VQ-35: a new account goes through createUser (normalised e-mail, duplicate -> 1002, race caught at flush).
+        verify(userService, times(1)).createUser(any());
     }
 
     @Test
@@ -462,6 +463,7 @@ class AuthServiceTest {
 
         assertEquals(ErrorCode.PASSWORD_POLICY_VIOLATION, exception.getErrorCode());
         verify(userService, never()).save(any());
+        verify(userService, never()).createUser(any());
     }
 
     // ---------------------------------------------------------------------------------
@@ -574,7 +576,7 @@ class AuthServiceTest {
     void impersonate_ShouldGenerateTokensWithImpersonatorId() {
         when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
         when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
-        when(jwtUtil.generateAccessToken(eq(testUser.getId()), eq(testUser.getRole().name()), any(), isNull(), eq(ADMIN_ID)))
+        when(jwtUtil.generateAccessToken(eq(testUser.getId()), eq(testUser.getRole().name()), any(), isNull(), eq(ADMIN_ID), any(), any()))
                 .thenReturn("imp-access-token");
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
         when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
@@ -662,7 +664,7 @@ class AuthServiceTest {
         testUser.setLockedUntil(LocalDateTime.now().minusMinutes(1));
         when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
         when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
-        when(jwtUtil.generateAccessToken(any(), any(), any(), isNull(), eq(ADMIN_ID))).thenReturn("imp-access-token");
+        when(jwtUtil.generateAccessToken(any(), any(), any(), isNull(), eq(ADMIN_ID), any(), any())).thenReturn("imp-access-token");
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
         when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
 
@@ -689,7 +691,7 @@ class AuthServiceTest {
     void impersonate_recordsTheImpersonatorOnTheSession_soRefreshCanKeepIt() {
         when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
         when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
-        when(jwtUtil.generateAccessToken(any(), any(), any(), isNull(), eq(ADMIN_ID))).thenReturn("imp-access-token");
+        when(jwtUtil.generateAccessToken(any(), any(), any(), isNull(), eq(ADMIN_ID), any(), any())).thenReturn("imp-access-token");
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
         when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
 
@@ -717,7 +719,7 @@ class AuthServiceTest {
         when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("raw_refresh_B");
         when(jwtUtil.hashToken("raw_refresh_B")).thenReturn("hash_B");
-        when(jwtUtil.generateAccessToken(eq(testUser.getId()), any(), any(), isNull(), eq(ADMIN_ID)))
+        when(jwtUtil.generateAccessToken(eq(testUser.getId()), any(), any(), isNull(), eq(ADMIN_ID), any(), any()))
                 .thenReturn("imp_access_B");
         when(jwtUtil.getAccessTokenExpirationMs()).thenReturn(900000L);
         when(jwtUtil.getRefreshTokenExpirationMs()).thenReturn(604800000L);
@@ -731,7 +733,8 @@ class AuthServiceTest {
         Session rotated = saved.getAllValues().get(1);
         assertEquals("hash_B", rotated.getRefreshTokenHash());
         assertEquals(ADMIN_ID, rotated.getImpersonatorId());
-        verify(jwtUtil, never()).generateAccessToken(any(), any(), any());
+        // Never a token WITHOUT the impersonator claim.
+        verify(jwtUtil, never()).generateAccessToken(any(), any(), any(), any(), isNull(), any(), any());
     }
 
     @Test
@@ -774,7 +777,7 @@ class AuthServiceTest {
         when(jwtUtil.hashToken("imp-raw-refresh")).thenReturn("imp-hash");
         when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull("imp-hash"))
                 .thenReturn(Optional.of(impersonationSession));
-        when(jwtUtil.generateAccessToken(eq(ADMIN_ID), any(), any(), isNull(), isNull()))
+        when(jwtUtil.generateAccessToken(eq(ADMIN_ID), any(), any(), isNull(), isNull(), any(), any()))
                 .thenReturn("admin-access-token");
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("admin-refresh-token");
         when(jwtUtil.hashToken("admin-refresh-token")).thenReturn("admin-refresh-hash");
@@ -793,7 +796,7 @@ class AuthServiceTest {
     @Test
     void revertImpersonation_withoutARefreshTokenCookie_skipsRevocationButStillIssuesAdminTokens() {
         when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
-        when(jwtUtil.generateAccessToken(eq(ADMIN_ID), any(), any(), isNull(), isNull()))
+        when(jwtUtil.generateAccessToken(eq(ADMIN_ID), any(), any(), isNull(), isNull(), any(), any()))
                 .thenReturn("admin-access-token");
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("admin-refresh-token");
         when(jwtUtil.hashToken("admin-refresh-token")).thenReturn("admin-refresh-hash");
@@ -832,7 +835,7 @@ class AuthServiceTest {
         String adminId = ADMIN_ID;
         User adminUser = adminCaller();
         when(userService.findById(adminId)).thenReturn(Optional.of(adminUser));
-        when(jwtUtil.generateAccessToken(eq(adminId), eq("ADMIN"), eq(1), isNull(), isNull()))
+        when(jwtUtil.generateAccessToken(eq(adminId), eq("ADMIN"), eq(1), isNull(), isNull(), any(), any()))
                 .thenReturn("admin-access-token");
         when(jwtUtil.generateRandomRefreshToken()).thenReturn("admin-refresh-token");
         when(jwtUtil.hashToken("admin-refresh-token")).thenReturn("admin-refresh-hash");
@@ -844,5 +847,163 @@ class AuthServiceTest {
         assertEquals("admin-refresh-token", response.getRefreshToken());
         verify(sessionRepository).save(any(Session.class));
         verify(authAuditPort).record(null, null, adminId, "IMPERSONATE_END", "USER", adminId);
+    }
+    // ---------------------------------------------------------------------------------
+    // QA VQ-08 / VQ-09 (2026-10-09) — sign-in family + absolute cap (end-to-end in SessionRevocationIntegrationTest and
+    // SessionAbsoluteCapIntegrationTest; these pin the service rules without a database)
+    // ---------------------------------------------------------------------------------
+
+    @Test
+    void vq09_refreshIsRefusedAtTheAbsoluteCap_withoutRevokingTheSession() {
+        // A row from before V77: no sign-in columns, created 30 days ago, refresh window still open.
+        Session session = activeSession("session-old", "hash_A");
+        session.setCreatedAt(LocalDateTime.now().minusDays(30).minusMinutes(1));
+        session.setExpiresAt(LocalDateTime.now().plusDays(1));
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A")).thenReturn(Optional.of(session));
+
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla"));
+
+        assertEquals(ErrorCode.INVALID_TOKEN, exception.getErrorCode());
+        // Not revoked: a retry of this token must not look like refresh-token theft (which logs out every device).
+        assertNull(session.getRevokedAt());
+        verify(sessionRepository, never()).save(any());
+        verify(jwtUtil, never()).generateRandomRefreshToken();
+    }
+
+    @Test
+    void vq09_rotationCarriesTheSignInAndClipsTheWindowToItsHardEnd() {
+        LocalDateTime loggedIn = LocalDateTime.now().minusDays(28);
+        Session session = activeSession("session-A", "hash_A");
+        session.setFamilyId("family-1");
+        session.setAuthenticatedAt(loggedIn);
+        session.setAbsoluteExpiresAt(loggedIn.plusDays(30));
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_A")).thenReturn(Optional.of(session));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("raw_refresh_B");
+        when(jwtUtil.hashToken("raw_refresh_B")).thenReturn("hash_B");
+        when(jwtUtil.generateAccessToken(any(), any(), any(), any(), any(), eq("family-1"), any())).thenReturn("access_B");
+        when(jwtUtil.getAccessTokenExpirationMs()).thenReturn(900000L);
+        when(jwtUtil.getRefreshTokenExpirationMs()).thenReturn(604800000L);
+
+        AuthResponse response = authService.refresh("raw_refresh_A", ClientType.WEB, "127.0.0.1", "Mozilla");
+
+        assertEquals("access_B", response.getAccessToken());
+        ArgumentCaptor<Session> saved = ArgumentCaptor.forClass(Session.class);
+        verify(sessionRepository, times(2)).save(saved.capture());
+        Session rotated = saved.getAllValues().get(1);
+        assertEquals("family-1", rotated.getFamilyId());
+        assertEquals(loggedIn, rotated.getAuthenticatedAt());
+        assertEquals(loggedIn.plusDays(30), rotated.getAbsoluteExpiresAt());
+        assertEquals(loggedIn.plusDays(30), rotated.getExpiresAt(), "the 7-day window is clipped to the sign-in's hard end");
+    }
+
+    @Test
+    void vq09_theAbsoluteCapMustBeAtLeastOneDay() {
+        assertThrows(IllegalStateException.class, () -> authService.setAbsoluteSessionDays(0));
+    }
+
+    @Test
+    void vq08_logoutWithTheRefreshTokenEndsTheWholeSignIn() {
+        Session callerSession = activeSession("session-A", "hash_A");
+        callerSession.setFamilyId("family-1");
+
+        when(jwtUtil.hashToken("raw_refresh_A")).thenReturn("hash_A");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNull("hash_A")).thenReturn(Optional.of(callerSession));
+
+        authService.logout("raw_refresh_A", testUser.getId(), "family-1");
+
+        // r3-final: twice on purpose — the second statement's fresh snapshot catches a row a concurrent refresh rotated in.
+        verify(sessionRepository, times(2)).revokeFamily(eq("family-1"), any());
+        // Same family as the access token's sid: nothing else to end.
+        verify(sessionRepository, never()).revokeFamilyOfUser(any(), any(), any());
+    }
+
+    @Test
+    void vq08_logoutWithoutARefreshCookieStillEndsTheAccessTokensOwnSignIn() {
+        when(sessionRepository.revokeFamilyOfUser(eq("family-9"), eq(testUser.getId()), any())).thenReturn(1, 0);
+
+        authService.logout(null, testUser.getId(), "family-9");
+
+        verify(sessionRepository, times(2)).revokeFamilyOfUser(eq("family-9"), eq(testUser.getId()), any());
+        verify(sessionRepository, never()).revokeAllByUserId(any(), any());
+    }
+
+    // ---- r3-final (review of VQ-08/VQ-09) ----------------------------------------------------------------------------
+
+    /** The first UPDATE skipped the row a racing refresh held; only the second one (new snapshot) ends the rotated row. */
+    @Test
+    void r3_logoutByAccessTokenStillEndsTheSignInWhenOnlyTheSecondStatementFindsTheRotatedRow() {
+        when(sessionRepository.revokeFamilyOfUser(eq("family-9"), eq(testUser.getId()), any())).thenReturn(0, 1);
+
+        authService.logout(null, testUser.getId(), "family-9");
+
+        verify(sessionRepository, times(2)).revokeFamilyOfUser(eq("family-9"), eq(testUser.getId()), any());
+    }
+
+    @Test
+    void r3_logoutAllDevicesAlsoEndsTheImpersonationsTheCallerStarted() {
+        User admin = adminCaller();
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(admin));
+
+        authService.logoutAllDevices(ADMIN_ID, null);
+
+        assertEquals(2, admin.getSessionVersion());
+        verify(sessionRepository, times(2)).revokeAllByUserId(eq(ADMIN_ID), any());
+        verify(sessionRepository, times(2)).revokeImpersonationsStartedBy(eq(ADMIN_ID), any());
+    }
+
+    @Test
+    void r3_logoutAllDevicesIsBlockedDuringAnImpersonationSession() {
+        AppException exception = assertThrows(AppException.class, () ->
+                authService.logoutAllDevices(testUser.getId(), ADMIN_ID));
+
+        assertEquals(ErrorCode.IMPERSONATE_ACTION_BLOCKED, exception.getErrorCode());
+        verifyNoInteractions(sessionRepository);
+        verify(userService, never()).save(any());
+    }
+
+    @Test
+    void r3_impersonateEndsTheAdminsOwnSignInWhoseCookiesItReplaces() {
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
+        when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
+
+        authService.impersonate(testUser.getId(), ADMIN_ID, "127.0.0.1", "admin-family");
+
+        verify(sessionRepository).revokeFamilyOfUser(eq("admin-family"), eq(ADMIN_ID), any());
+    }
+
+    @Test
+    void r3_impersonateWithoutTheAdminsSidEndsNothingElse() {
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+        when(userService.findById(testUser.getId())).thenReturn(Optional.of(testUser));
+        when(jwtUtil.generateRandomRefreshToken()).thenReturn("imp-refresh-token");
+        when(jwtUtil.hashToken("imp-refresh-token")).thenReturn("imp-refresh-hash");
+
+        authService.impersonate(testUser.getId(), ADMIN_ID, "127.0.0.1");
+
+        verify(sessionRepository, never()).revokeFamilyOfUser(any(), any(), any());
+    }
+
+    @Test
+    void r3_refreshReuseAlsoEndsTheImpersonationsTheUserStarted() {
+        Session rotatedAway = activeSession("session-old", "hash_old");
+        rotatedAway.setUserId(ADMIN_ID);
+        rotatedAway.setRevokedAt(LocalDateTime.now().minusMinutes(1));
+        when(jwtUtil.hashToken("raw_old")).thenReturn("hash_old");
+        when(sessionRepository.findByRefreshTokenHashAndRevokedAtIsNullForUpdate("hash_old")).thenReturn(Optional.empty());
+        when(sessionRepository.findByRefreshTokenHash("hash_old")).thenReturn(Optional.of(rotatedAway));
+        when(userService.findById(ADMIN_ID)).thenReturn(Optional.of(adminCaller()));
+
+        assertThrows(AppException.class, () -> authService.refresh("raw_old", ClientType.WEB, "127.0.0.1", "ua"));
+
+        verify(sessionRepository, times(2)).revokeAllByUserId(eq(ADMIN_ID), any());
+        verify(sessionRepository, times(2)).revokeImpersonationsStartedBy(eq(ADMIN_ID), any());
     }
 }

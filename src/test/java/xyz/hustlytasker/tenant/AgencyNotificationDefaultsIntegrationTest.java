@@ -18,6 +18,7 @@ import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -115,14 +116,35 @@ class AgencyNotificationDefaultsIntegrationTest {
         User editor = user(profile, ws, ProfileRole.USER, WorkspaceRole.MEMBER);
         String url = "/api/v1/profiles/" + profile.getId() + "/notification-defaults";
 
-        // 6 events × 4 channels; only real sends are available; everything starts on.
+        // W5-A (§11): every event that sends × 4 channels; only real sends are available; everything starts on. Staff
+        // never get Slack/WhatsApp. Locked rows (a failed cut, V7 revoke, E1/E1b, overdue, reminders, T5) are shown on.
         mockMvc.perform(get(url).header("Authorization", auth(editor)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(24))
+                .andExpect(jsonPath("$.data.length()").value(AgencyNotificationEvent.values().length * 4))
                 .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'EMAIL')].available").value(true))
                 .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'EMAIL')].enabled").value(true))
-                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_CHANGES_REQUESTED' && @.channel == 'IN_APP')].available").value(false))
-                .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'SLACK')].available").value(false));
+                .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'EMAIL')].locked").value(false))
+                // AC6 (11-4) and 11-1 now send: their cells are real.
+                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_CHANGES_REQUESTED' && @.channel == 'IN_APP')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_CHANGES_REQUESTED' && @.channel == 'EMAIL')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_REVIEW_REQUESTED' && @.channel == 'EMAIL')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'VERSION_READY' && @.channel == 'IN_APP')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_LINK_REVOKED' && @.channel == 'EMAIL')].locked").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_LINK_REVOKED' && @.channel == 'EMAIL')].enabled").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'SUBMITTED_WITHOUT_START' && @.channel == 'IN_APP')].locked").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'TASK_OVERDUE' && @.channel == 'IN_APP')].locked").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'SLACK')].available").value(false))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_FEEDBACK_RECEIVED' && @.channel == 'WHATSAPP')].available").value(false));
+
+        // §7.5: a mandatory notice can never be switched off — the request is refused and the row stays on.
+        mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"CLIENT_LINK_REVOKED\":{\"IN_APP\":false}}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"SUBMITTED_WITHOUT_START\":{\"EMAIL\":false}}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get(url).header("Authorization", auth(editor)))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_LINK_REVOKED' && @.channel == 'IN_APP')].enabled").value(true));
 
         // Only agency admins change it; a cell with no send can't be switched.
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(editor)).contentType(MediaType.APPLICATION_JSON)

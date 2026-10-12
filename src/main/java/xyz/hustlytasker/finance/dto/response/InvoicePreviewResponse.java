@@ -11,9 +11,13 @@ import java.util.List;
 
 /**
  * F14 D8 — {@code calculateInvoicePreview}, không có sequence coverage. Hình dạng cố ý PHẲNG, đúng những
- * con số {@code createInvoiceRecord} sẽ commit (D8's yêu cầu), nhưng KHÔNG mang {@code actualDepositDeduction}
- * — preview không chạm {@code ClientBillingService} (không khoá row, không ghi gì), nên không biết số
- * THỰC sẽ bị clamp thành bao nhiêu tại thời điểm tạo thật; chỉ hiện số dư hiện tại để admin tự ước lượng.
+ * con số {@code createInvoiceRecord} sẽ commit (D8's yêu cầu). Preview không chạm {@code ClientBillingService}
+ * (không khoá row, không ghi gì).
+ *
+ * <p>QA R1 VQ-01 (2026-10-09): {@link #expectedDepositDeduction} và {@link #totalDue} dùng CÙNG công thức create lưu
+ * ({@code max(0, min(requested, currentDepositBalance, subtotal))}, {@code totalDue = subtotal − số đó}) với số dư
+ * HIỆN TẠI — form hiển thị dòng cọc bằng {@code expectedDepositDeduction}, KHÔNG bằng {@code requestedDepositDeduction}.
+ * Nếu số dư đổi trước khi submit, create clamp lại dưới khoá hàng và có thể trừ ít hơn.
  */
 @Getter
 @Setter
@@ -27,6 +31,9 @@ public class InvoicePreviewResponse {
     private BigDecimal requestedDepositDeduction;
     /** Số dư cọc hiện có TẠI THỜI ĐIỂM preview — không phải cam kết, có thể đổi trước khi submit thật. */
     private BigDecimal currentDepositBalance;
+    /** Số cọc create sẽ trừ nếu số dư không đổi — {@code max(0, min(requested, currentDepositBalance, subtotal))}. */
+    private BigDecimal expectedDepositDeduction;
+    /** {@code subtotalAmount − expectedDepositDeduction}, không âm — cùng số create lưu vào {@code Invoice.totalDue}. */
     private BigDecimal totalDue;
 
     @Getter

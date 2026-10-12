@@ -26,10 +26,12 @@ import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceSettings;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -79,6 +81,7 @@ class ProductionAnalyticsIntegrationTest {
     @Autowired private TaskRepository taskRepository;
     @Autowired private TaskStatusHistoryRepository historyRepository;
     @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+    @Autowired private WorkspaceSettingsRepository workspaceSettingsRepository;
 
     private User member(Workspace ws, WorkspaceRole role, String name) {
         User user = userRepository.save(User.builder().username("pa_" + UUID.randomUUID()).displayName(name)
@@ -128,6 +131,8 @@ class ProductionAnalyticsIntegrationTest {
         User admin = member(ws, WorkspaceRole.ADMIN, "Admin");
         User an = member(ws, WorkspaceRole.MEMBER, "An Nguyen");
         User minh = member(ws, WorkspaceRole.MEMBER, "Minh Le");
+        // C3 on: Minh's open task past its due date is counted overdue only under C3 (off by default since V70).
+        workspaceSettingsRepository.save(WorkspaceSettings.builder().workspaceId(ws.getId()).markOverdueAndRemind(true).build());
         Client brand = client(profile, "Northstar", null);
         Client campaign = client(profile, "September campaign", brand.getId());
         Client other = client(profile, "Other brand", null);
@@ -193,5 +198,46 @@ class ProductionAnalyticsIntegrationTest {
         // Workspace managers only.
         String memberAuth = "Bearer " + jwtUtil.generateAccessToken(an.getId(), an.getRole().name(), an.getSessionVersion());
         mockMvc.perform(get(base).header("Authorization", memberAuth)).andExpect(status().is4xxClientError());
+    }
+
+    /**
+     * Spec v2 §9.6/§13 (W2): "overdue" here is the same rule as a task's own flag (TaskDeadlines) — Quá hạn always; a
+     * review-group task past its due instant while C3 is on (D2, AC23: counted in the overdue statistics, status unchanged);
+     * a date-only due date is late only after that day ends. C3 off (AC27) leaves only the status Quá hạn — and C3 is off
+     * for a workspace that never saved its settings (V70, owner decision 2026-10-04).
+     */
+    @Test
+    void overdueCountsTheD2FlagAndFollowsSwitchC3() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("PA_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("PA_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        User admin = member(ws, WorkspaceRole.ADMIN, "Admin");
+        User editor = member(ws, WorkspaceRole.MEMBER, "Editor");
+        LocalDateTime past = LocalDateTime.now().minusDays(2).withHour(10);
+        task(ws, TaskStatusCatalog.REVIEW_A2, editor, null, past); // D2: flagged, counted
+        task(ws, TaskStatusCatalog.OVERDUE, editor, null, past); // the status: always counted
+        // Due "today" (date-only, 00:00:00): due at 23:59:59 tonight, so not late yet although its raw value has passed.
+        task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, java.time.LocalDate.now().atStartOfDay());
+        task(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null, null, past); // the queue is never late
+
+        String base = "/api/v1/workspaces/" + ws.getId() + "/production-analytics";
+        String auth = "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion());
+        // No settings row: C3 off by default (V70) — only the status Quá hạn counts.
+        mockMvc.perform(get(base).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.overdue").value(1))
+                .andExpect(jsonPath("$.data.team[0].overdue").value(1));
+
+        workspaceSettingsRepository.save(WorkspaceSettings.builder().workspaceId(ws.getId()).markOverdueAndRemind(true).build());
+        mockMvc.perform(get(base).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.overdue").value(2))
+                .andExpect(jsonPath("$.data.team[0].overdue").value(2));
+
+        workspaceSettingsRepository.save(WorkspaceSettings.builder().workspaceId(ws.getId()).markOverdueAndRemind(false).build());
+        mockMvc.perform(get(base).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.overdue").value(1))
+                .andExpect(jsonPath("$.data.team[0].overdue").value(1));
     }
 }

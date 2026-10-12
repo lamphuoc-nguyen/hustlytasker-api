@@ -10,8 +10,17 @@ import xyz.hustlytasker.review.dto.response.TaskStatusFlipResponse;
  */
 public interface TaskSyncService {
 
-    /** C2, sequence #14-33. */
-    TaskStatusFlipResponse approveAndSendToClient(String callerUserId, String assetId);
+    /** C2, sequence #14-33 — without the reviewed head (older clients): the head at the moment of the send goes. */
+    default TaskStatusFlipResponse approveAndSendToClient(String callerUserId, String assetId) {
+        return approveAndSendToClient(callerUserId, assetId, null);
+    }
+
+    /**
+     * C2 / spec v2 §9.4 — Approve &amp; send. {@code expectedVersionId}: the version the reviewer had on screen; when a
+     * newer cut became the head meanwhile the send is refused ({@code REVIEW_SEND_HEAD_CHANGED}) instead of putting a cut
+     * nobody reviewed in front of the client (R5). Null skips that check.
+     */
+    TaskStatusFlipResponse approveAndSendToClient(String callerUserId, String assetId, String expectedVersionId);
 
     /** C3, sequence #34-43. */
     TaskStatusFlipResponse confirmFixDone(String callerUserId, String assetId);
@@ -109,20 +118,23 @@ public interface TaskSyncService {
         /** Every output is approved, but the person who approved the last one may not send to the client. */
         NEEDS_SENDER,
         /** Sent to the client: task at A5, every output on the task's client link, output decisions cleared for the client round. */
-        SENT
+        SENT,
+        /**
+         * Spec v2 R7 / §15 (W3-A): T1 would have sent, but lost the race to another change of the task, or failed — the
+         * approval stands, nothing was sent, and the task's history has the skip row (LOST_OPTIMISTIC_LOCK / OTHER).
+         */
+        SKIPPED
     }
 
     /**
-     * VX-E06 "advance parent after all outputs approved" — called in the same transaction right after an output's
-     * decision was set to approved. Required outputs = every live output of the task. Never throws for a rule that
-     * doesn't apply: the output's own decision stands either way.
+     * VX-E06 / spec v2 T1 (§7.2, V4a) "advance parent after all outputs approved" — called right AFTER an output's
+     * approval committed, and runs in a transaction of its own (W3-A): an automation never undoes the reviewer's approval
+     * (principle 6, R7). Required outputs = every live output of the task. Switch T1 ({@code AutomationSwitches.t1}).
+     * <b>Never throws</b>: a rule that doesn't apply answers NOT_APPLICABLE / OUTPUTS_PENDING / NEEDS_SENDER, a lost CAS or
+     * any failure SKIPPED (with its history row).
      */
     ParentAdvance advanceParentIfAllOutputsApproved(String callerUserId, String assetId);
 
-    /**
-     * VX-E06 "reopen after client feedback" — the scheduler found a task at A5 whose client commented and then went
-     * quiet: A5 -> A6 with {@code clientReview=CHANGES}, as if they had pressed request-changes. False when the task has
-     * moved on meanwhile (nothing to do).
-     */
-    boolean reopenAfterClientFeedback(String taskId, String workspaceId);
+    // T2 "reopen after client feedback" moved to ClientFeedbackReopenService (spec v2 W3): its window is shared with the
+    // client's review page (reopensAt), which this service has no part in.
 }

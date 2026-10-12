@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -31,21 +32,46 @@ public class FinancePaymentController {
     private final RateLimitService rateLimitService;
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/finance/payments")
-    @Operation(summary = "msg#41-55: ghi nhận thanh toán, best-effort flip Invoice.status = PAID nếu có link")
+    @Operation(summary = "msg#41-55: ghi nhận thanh toán; hoá đơn liên kết thành PAID khi tổng khoản thu ≥ số còn nợ "
+            + "(totalDue), hoá đơn VOID bị từ chối (1593). QA R3 VQ-03: header Idempotency-Key (khuyến nghị, một UUID mới "
+            + "cho mỗi lần bấm Record payment, giữ nguyên khi gửi lại) — cùng key + cùng nội dung trả lại đúng khoản thu đã "
+            + "ghi, không ghi thêm; cùng key + nội dung khác bị từ chối (1600). Không gửi key = mỗi lần gọi là một khoản thu.")
     public ResponseEntity<ApiResponse<PaymentResponse>> recordPayment(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody RecordPaymentRequest request
     ) {
         if (!rateLimitService.isFinancePaymentRecordAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
-        return ResponseEntity.ok(ApiResponse.success(
-                paymentService.recordPayment(userId, workspaceId, request)));
+        PaymentResponse recorded;
+        try {
+            recorded = paymentService.recordPayment(userId, workspaceId, request, idempotencyKey);
+        } catch (DataIntegrityViolationException e) {
+            // QA R3 VQ-03: a twin submission with the same key won the insert (V79's unique index refused this one and its
+            // transaction rolled back whole). Asking again answers with the committed winner — or 1600 if the payloads differ.
+            if (idempotencyKey == null || idempotencyKey.isBlank() || !violates(e, PaymentService.IDEMPOTENCY_INDEX)) {
+                throw e;
+            }
+            recorded = paymentService.recordPayment(userId, workspaceId, request, idempotencyKey);
+        }
+        return ResponseEntity.ok(ApiResponse.success(recorded));
+    }
+
+    /** True when {@code e} was raised by the named unique index (the message chain carries the constraint name). */
+    private static boolean violates(Throwable e, String indexName) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t.getMessage() != null && t.getMessage().contains(indexName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @DeleteMapping("/api/v1/workspaces/{workspaceId}/finance/payments/{paymentId}")
-    @Operation(summary = "D8 deletePayment: hard delete, không đảo ngược PAID nếu payment từng gây ra")
+    @Operation(summary = "D8 deletePayment: hard delete, tính lại trạng thái hoá đơn liên kết "
+            + "(PAID → SENT khi tổng khoản thu tụt dưới số còn nợ)")
     public ResponseEntity<ApiResponse<Void>> deletePayment(
             @PathVariable String workspaceId,
             @PathVariable String paymentId,

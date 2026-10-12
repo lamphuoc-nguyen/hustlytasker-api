@@ -28,7 +28,14 @@ import xyz.hustlytasker.finance.dto.request.BillingProfileRequest;
 import xyz.hustlytasker.finance.entity.BillingProfile;
 import xyz.hustlytasker.finance.repository.BillingProfileRepository;
 import xyz.hustlytasker.finance.service.BillingProfileService;
-import xyz.hustlytasker.payroll.dto.request.ConfirmPaymentRequest;
+import xyz.hustlytasker.payroll.dto.request.RecordPayrollPaymentRequest;
+import xyz.hustlytasker.payroll.entity.Payroll;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.entity.PayrollLock;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
@@ -99,6 +106,8 @@ class ProfileLevelWriteRoleIntegrationTest {
     @Autowired private ClientService clientService;
     @Autowired private ClientRepository clientRepository;
     @Autowired private PayrollPaymentService payrollPaymentService;
+    @Autowired private PayrollPeriodRepository payrollPeriodRepository;
+    @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private PayrollBonusService payrollBonusService;
     @Autowired private PayrollRepository payrollRepository;
     @Autowired private PayrollLockRepository payrollLockRepository;
@@ -117,7 +126,9 @@ class ProfileLevelWriteRoleIntegrationTest {
         Integer other = clientService.createClient(o, ws, clientRequest("Other", null)).getId();
         Integer trashed = clientService.createClient(o, ws, clientRequest("Trashed", null)).getId();
         clientService.deleteClient(o, ws, trashed);
-        payrollPaymentService.confirm(o, ws, payment(o));
+        // Payroll period round A: payments are recorded against a LOCKED period's snapshot.
+        String period = lockedPeriodPaying(f, f.owner(), f.workspaceAdmin()).getId();
+        payrollPaymentService.recordPayment(o, ws, period, payment(o));
 
         List<String> leaks = new ArrayList<>();
         denied(leaks, "finance.createBillingProfile", () -> billingProfileService.createBillingProfile(a, ws, billingRequest("Admin account")));
@@ -143,10 +154,10 @@ class ProfileLevelWriteRoleIntegrationTest {
         denied(leaks, "crm.deleteClient", () -> clientService.deleteClient(a, ws, other));
         denied(leaks, "crm.restoreClient", () -> clientService.restoreClient(a, ws, trashed));
         denied(leaks, "crm.permanentlyDeleteClient", () -> clientService.permanentlyDeleteClient(a, ws, trashed));
-        denied(leaks, "payroll.confirmPayment", () -> payrollPaymentService.confirm(a, ws, payment(a)));
-        denied(leaks, "payroll.revertPayment", () -> payrollPaymentService.revert(a, ws, o));
-        denied(leaks, "payroll.calculateBonus", () -> payrollBonusService.calculate(a, ws));
-        denied(leaks, "payroll.revertBonus", () -> payrollBonusService.revert(a, ws));
+        denied(leaks, "payroll.recordPayment", () -> payrollPaymentService.recordPayment(a, ws, period, payment(a)));
+        denied(leaks, "payroll.revertPayment", () -> payrollPaymentService.revertPayment(a, ws, period, o, "not mine to undo"));
+        denied(leaks, "payroll.calculateBonus", () -> payrollBonusService.lock(a, ws, period));
+        denied(leaks, "payroll.revertBonus", () -> payrollBonusService.unlock(a, ws, period));
         assertTrue(leaks.isEmpty(), "Workspace ADMIN ghi được dữ liệu cấp profile ở: " + leaks);
 
         List<BillingProfile> billingProfiles = billingProfileRepository.findByProfileId(f.profile().getId());
@@ -160,9 +171,9 @@ class ProfileLevelWriteRoleIntegrationTest {
         assertEquals("SOFT_DELETED", clientRepository.findById(trashed).orElseThrow().getStatus());
         assertTrue(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(f.profile().getId(), "ACTIVE").stream()
                 .noneMatch(c -> "Admin client".equals(c.getName())));
-        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(o, 8, 2026, ws).isPresent(),
-                "dòng lương chủ profile đã xác nhận phải còn nguyên");
-        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(a, 8, 2026, ws).isEmpty(),
+        assertTrue(payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(period, o, Payroll.STATUS_PAID).isPresent(),
+                "dòng lương chủ profile đã xác nhận phải còn nguyên (không bị Workspace ADMIN hoàn tác)");
+        assertTrue(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdAndUserIdOrderByCreatedAtDesc(ws, period, a).isEmpty(),
                 "Workspace ADMIN không được tự đánh dấu lương của mình PAID");
 
         // Đọc không đổi: người lập hoá đơn vẫn chọn được hồ sơ thanh toán và client.
@@ -183,22 +194,43 @@ class ProfileLevelWriteRoleIntegrationTest {
 
         assertDoesNotThrow(() -> billingProfileService.createBillingProfile(p, ws, billingRequest("Admin account")));
         assertDoesNotThrow(() -> clientService.createClient(p, ws, clientRequest("Admin client", null)));
-        assertDoesNotThrow(() -> payrollPaymentService.confirm(p, ws, payment(p)));
-        assertDoesNotThrow(() -> payrollPaymentService.revert(p, ws, p));
-        assertDoesNotThrow(() -> payrollBonusService.revert(p, ws));
+        String period = lockedPeriodPaying(f, profileAdmin).getId();
+        assertDoesNotThrow(() -> payrollPaymentService.recordPayment(p, ws, period, payment(p)));
+        assertDoesNotThrow(() -> payrollPaymentService.revertPayment(p, ws, period, p, "recorded twice"));
+        assertDoesNotThrow(() -> payrollBonusService.unlock(p, ws, period));
     }
 
+    /**
+     * AF B2 (N46 (3)) carried over to payroll periods: "any userId" still cannot be marked PAID. Since round A the rule is the
+     * period's snapshot, not the current membership (plan §5 H2 — a removed editor stays payable): someone the snapshot does
+     * not pay is refused with PAYROLL_NO_COMPLETED_TASKS and nothing is written.
+     */
     @Test
-    void confirmingAPaymentForSomeoneWhoIsNotAMemberOfTheWorkspaceIsRejected() {
+    void confirmingAPaymentForSomeoneOutsideThePeriodSnapshotIsRejected() {
         Fixture f = fixture("n46m");
         String ws = f.workspace().getId();
         User outsider = newUser("n46m_outsider");
+        String period = lockedPeriodPaying(f, f.owner()).getId();
 
         AppException ex = assertThrows(AppException.class,
-                () -> payrollPaymentService.confirm(f.owner().getId(), ws, payment(outsider.getId())));
+                () -> payrollPaymentService.recordPayment(f.owner().getId(), ws, period, payment(outsider.getId())));
 
-        assertEquals(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND, ex.getErrorCode());
-        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(outsider.getId(), 8, 2026, ws).isEmpty());
+        assertEquals(ErrorCode.PAYROLL_NO_COMPLETED_TASKS, ex.getErrorCode());
+        assertTrue(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdAndUserIdOrderByCreatedAtDesc(ws, period,
+                outsider.getId()).isEmpty());
+    }
+
+    /** A LOCKED period whose snapshot owes each of {@code payees} 100 (one TASK row each). */
+    private PayrollPeriod lockedPeriodPaying(Fixture f, User... payees) {
+        PayrollPeriod period = payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(f.workspace().getId())
+                .profileId(f.profile().getId()).name("Locked " + UUID.randomUUID()).status(PayrollPeriodStatus.LOCKED)
+                .lockedAt(LocalDateTime.now()).lockedById(f.owner().getId()).build());
+        for (User payee : payees) {
+            payrollPeriodItemRepository.save(PayrollPeriodItem.builder().payrollPeriodId(period.getId())
+                    .workspaceId(f.workspace().getId()).kind(PayrollPeriodItemKind.TASK).taskId(UUID.randomUUID().toString())
+                    .assigneeId(payee.getId()).valueVnd(BigDecimal.valueOf(100)).build());
+        }
+        return period;
     }
 
     // =====================================================================================================
@@ -239,9 +271,8 @@ class ProfileLevelWriteRoleIntegrationTest {
         return CreateClientRequest.builder().name(name).parentId(parentId).build();
     }
 
-    private static ConfirmPaymentRequest payment(String userId) {
-        return ConfirmPaymentRequest.builder().userId(userId).baseSalary(BigDecimal.valueOf(100)).bonus(BigDecimal.ZERO)
-                .totalAmount(BigDecimal.valueOf(100)).build();
+    private static RecordPayrollPaymentRequest payment(String userId) {
+        return RecordPayrollPaymentRequest.builder().userId(userId).build();
     }
 
     /** Ô đạt khi và chỉ khi ném {@code PROFILE_ACCESS_DENIED}; mọi kết cục khác được gom lại để lượt đỏ liệt kê đủ các ô hở. */

@@ -51,3 +51,10 @@ app:
       # MuxSignatureVerifier từ chối MỌI webhook (cấu hình thiếu không được biến thành cửa mở), và
       # test webhook sẽ không chạy được. Cùng lý lẽ với JWT dev key ở trên.
       webhook-secret: ${MUX_WEBHOOK_SECRET:dev-only-mux-webhook-secret}
+  # W5-C: tin nhắn WhatsApp / Slack gửi KHÁCH luôn là bản giả ở local và test — HẰNG `true`, cố ý KHÔNG có biến môi trường
+  # (khác EMAIL_MOCK): không một lượt chạy local hay test nào được gọi graph.facebook.com hay hooks.slack.com.
+  client-channels:
+    whatsapp:
+      mock: true
+    slack:
+      mock: true

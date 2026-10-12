@@ -93,9 +93,25 @@ class TaskAuditLogTest {
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
+    // Spec v2 W4: updateTaskStatus reads T4 for an editor's move — an @InjectMocks field left null would NPE there.
+    @Mock private xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
+    // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
+    // W4 (§9.4/R5): an admin's manual move into A5–A7 asks the review module for a live client link — none by default.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
+    // QA VQ-16 ([ADD-11] a): every create asks whether the creator can be the task's Manager — a null field would NPE.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
+    // Payroll period round A: every create asks for the workspace's default period — a null field would NPE.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
 
     @InjectMocks
     private TaskServiceImpl taskService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void deadlineFlagsPassThrough() {
+        org.mockito.Mockito.lenient().when(taskDeadlineFlags.apply(org.mockito.ArgumentMatchers.any(
+                xyz.hustlytasker.task.dto.response.TaskResponse.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
 
     private ch.qos.logback.classic.Logger auditLogger;
     private ListAppender<ILoggingEvent> auditAppender;

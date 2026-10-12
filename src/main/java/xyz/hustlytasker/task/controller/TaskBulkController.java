@@ -68,4 +68,15 @@ public class TaskBulkController {
     ) {
         return ResponseEntity.ok(ApiResponse.success(taskBulkService.setFolder(userId, workspaceId, request)));
     }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/tasks/bulk/period")
+    @Operation(summary = "Payroll period: move tasks to one OPEN payroll period (≤200 tasks, OWNER/ADMIN). Per row: 1603 period not "
+            + "found in the workspace, 1604 the target or the task's current period is not OPEN, 1128 version moved")
+    public ResponseEntity<ApiResponse<TaskBulkResultResponse>> setPeriod(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody xyz.hustlytasker.task.dto.request.BulkTaskPeriodRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskBulkService.setPeriod(userId, workspaceId, request)));
+    }
 }

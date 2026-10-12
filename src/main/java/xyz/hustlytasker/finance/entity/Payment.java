@@ -73,4 +73,12 @@ public class Payment extends BaseEntity implements WorkspaceScopedEntity {
     /** Ai bấm nút ghi nhận — {@code User.id}, khoá thô String, không {@code @ManyToOne}. */
     @Column(name = "\"recordedById\"", columnDefinition = "text")
     private String recordedById;
+
+    /**
+     * QA R3 VQ-03 (V79) — the operation key the client sent with this Record payment submission (header
+     * {@code Idempotency-Key}), or null (old clients, rows before V79). {@code UNIQUE ("workspaceId", "idempotencyKey")}
+     * where not null: one key names one payment in a workspace. Never changes after insert.
+     */
+    @Column(name = "\"idempotencyKey\"", columnDefinition = "text", updatable = false)
+    private String idempotencyKey;
 }

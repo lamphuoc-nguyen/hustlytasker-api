@@ -17,9 +17,12 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.entity.PayrollLock;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
+import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -50,9 +53,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * AF Giai đoạn F (AF-16, Q-AF-8 = (a)) — sửa tiền task khi kỳ lương của workspace đã đóng bị chặn ở CẢ đường lẻ {@code PATCH /tasks/{id}}
- * lẫn đường lô {@code bulk/update}. Kỳ = {@code Workspace.cycleMonth/cycleYear}; đóng = {@code PayrollLock.isLocked} (⇒ 1197, cả kỳ)
- * hoặc assignee của task đã có {@code Payroll} PAID trong kỳ (⇒ 1348, chỉ task của người đó). Chỉ chặn khi một trường tiền THẬT SỰ đổi.
+ * AF Giai đoạn F (AF-16, Q-AF-8 = (a)) — sửa tiền task khi kỳ lương của task đã đóng bị chặn ở CẢ đường lẻ {@code PATCH /tasks/{id}}
+ * lẫn đường lô {@code bulk/update}. Chỉ chặn khi một trường tiền THẬT SỰ đổi.
+ *
+ * <p>Payroll period round A (KE-HOACH-KY-LUONG §4.3): kỳ = {@code Task.payrollPeriodId}; đóng = kỳ LOCKED hoặc CLOSED (⇒ 1197, cả
+ * kỳ) hoặc assignee của task đã có {@code Payroll} PAID trong kỳ đó (⇒ 1348, chỉ task của người đó). Task không có kỳ, kỳ OPEN, dòng
+ * REVERTED ⇒ không chặn. {@code PayrollLock} và {@code Workspace.cycleMonth/cycleYear} không còn được đọc.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
@@ -85,18 +91,15 @@ class TaskMoneyEditPayrollGateIntegrationTest {
     @Autowired WorkspaceRepository workspaceRepository;
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
+    @Autowired PayrollPeriodRepository payrollPeriodRepository;
     @Autowired PayrollLockRepository payrollLockRepository;
     @Autowired PayrollRepository payrollRepository;
 
-    private static final int MONTH = 9;
-    private static final int YEAR = 2026;
-
     @Test
-    void aLockedCycleRefusesAMoneyEditOnTheSingleAndTheBulkPath() throws Exception {
-        Fixture f = fixture("gate_locked", true);
-        lock(f, true);
-        Task assigned = newTask(f, f.editor().getId());
-        Task unassigned = newTask(f, null);
+    void aLockedPeriodRefusesAMoneyEditOnTheSingleAndTheBulkPath() throws Exception {
+        Fixture f = fixture("gate_locked", PayrollPeriodStatus.LOCKED);
+        Task assigned = newTask(f, f.editor().getId(), f.period().getId());
+        Task unassigned = newTask(f, null, f.period().getId());
 
         editOne(f.admin(), assigned, Map.of("value", 200, "version", 0))
                 .andExpect(status().isBadRequest())
@@ -123,20 +126,32 @@ class TaskMoneyEditPayrollGateIntegrationTest {
     }
 
     @Test
-    void aPaidAssigneeFreezesTheMoneyOfTheirOwnTasksOnly() throws Exception {
-        Fixture f = fixture("gate_paid", true);
-        payrollRepository.save(Payroll.builder().userId(f.editor().getId()).month(MONTH).year(YEAR)
-                .workspaceId(f.ws().getId()).profileId(f.profile().getId())
-                .baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
-                .status(Payroll.STATUS_PAID).paidAt(LocalDateTime.now()).build());
-        Task paidEditors = newTask(f, f.editor().getId());
-        Task othersTask = newTask(f, f.other().getId());
-        Task unassigned = newTask(f, null);
+    void aClosedPeriodFreezesTheMoneyToo() throws Exception {
+        Fixture f = fixture("gate_closed", PayrollPeriodStatus.CLOSED);
+        Task assigned = newTask(f, f.editor().getId(), f.period().getId());
+
+        editOne(f.admin(), assigned, Map.of("value", 200, "version", 0))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PAYROLL_CYCLE_LOCKED.getCode()));
+        assertEquals(0, new BigDecimal("100").compareTo(reload(assigned).getValue()));
+    }
+
+    @Test
+    void aPaidAssigneeFreezesTheMoneyOfTheirOwnTasksOfThatPeriodOnly() throws Exception {
+        Fixture f = fixture("gate_paid", PayrollPeriodStatus.OPEN);
+        payrollRepository.save(paid(f, f.editor(), f.period(), Payroll.STATUS_PAID));
+        Task paidEditors = newTask(f, f.editor().getId(), f.period().getId());
+        Task othersTask = newTask(f, f.other().getId(), f.period().getId());
+        Task unassigned = newTask(f, null, f.period().getId());
+        // The same editor's task in ANOTHER (open) period of the workspace is not frozen by a payment of this one.
+        PayrollPeriod next = period(f.ws(), "gate_paid_next", PayrollPeriodStatus.OPEN);
+        Task nextPeriodTask = newTask(f, f.editor().getId(), next.getId());
 
         editOne(f.admin(), paidEditors, Map.of("wageVND", 1, "version", 0))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(ErrorCode.TASK_ASSIGNEE_ALREADY_PAID.getCode()));
         editOne(f.admin(), othersTask, Map.of("wageVND", 1, "version", 0)).andExpect(status().isOk());
+        editOne(f.admin(), nextPeriodTask, Map.of("wageVND", 1, "version", 0)).andExpect(status().isOk());
 
         editBulk(f, Map.of("items", List.of(item(paidEditors, 0), item(unassigned, 0)), "value", 5))
                 .andExpect(status().isOk())
@@ -146,32 +161,53 @@ class TaskMoneyEditPayrollGateIntegrationTest {
     }
 
     @Test
-    void noCycleOrAnUnsetLockMeansNothingIsFrozen() throws Exception {
-        Fixture noCycle = fixture("gate_nocycle", false);
-        lock(noCycle, true);
-        Task a = newTask(noCycle, noCycle.editor().getId());
-        editOne(noCycle.admin(), a, Map.of("value", 300, "version", 0)).andExpect(status().isOk());
+    void noPeriodAnOpenPeriodOrARevertedPaymentFreezeNothing() throws Exception {
+        // A task without a period: nothing to close — even with a locked legacy PayrollLock row on the workspace's cycle,
+        // which the gate no longer reads.
+        Fixture noPeriod = fixture("gate_noperiod", PayrollPeriodStatus.OPEN);
+        payrollLockRepository.save(PayrollLock.builder().month(9).year(2026).workspaceId(noPeriod.ws().getId())
+                .profileId(noPeriod.profile().getId()).isLocked(true).lockedBy(noPeriod.admin().getId())
+                .lockedAt(LocalDateTime.now()).build());
+        Task a = newTask(noPeriod, noPeriod.editor().getId(), null);
+        editOne(noPeriod.admin(), a, Map.of("value", 300, "version", 0)).andExpect(status().isOk());
 
-        Fixture unlocked = fixture("gate_unlocked", true);
-        lock(unlocked, false);
-        Task b = newTask(unlocked, unlocked.editor().getId());
-        editOne(unlocked.admin(), b, Map.of("value", 300, "version", 0)).andExpect(status().isOk());
+        Fixture open = fixture("gate_open", PayrollPeriodStatus.OPEN);
+        Task b = newTask(open, open.editor().getId(), open.period().getId());
+        editOne(open.admin(), b, Map.of("value", 300, "version", 0)).andExpect(status().isOk());
+
+        Fixture reverted = fixture("gate_reverted", PayrollPeriodStatus.OPEN);
+        Payroll undone = paid(reverted, reverted.editor(), reverted.period(), Payroll.STATUS_REVERTED);
+        undone.setRevertedAt(LocalDateTime.now());
+        undone.setRevertedById(reverted.admin().getId());
+        undone.setRevertReason("wrong amount");
+        payrollRepository.save(undone);
+        Task c = newTask(reverted, reverted.editor().getId(), reverted.period().getId());
+        editOne(reverted.admin(), c, Map.of("value", 300, "version", 0)).andExpect(status().isOk());
     }
 
     // ---------------------------------------------------------------------------------------------------------------
 
-    record Fixture(Profile profile, Workspace ws, User admin, User editor, User other) {
+    record Fixture(Profile profile, Workspace ws, PayrollPeriod period, User admin, User editor, User other) {
     }
 
-    private Fixture fixture(String tag, boolean withCycle) {
+    private Fixture fixture(String tag, PayrollPeriodStatus periodStatus) {
         Profile profile = profileRepository.save(Profile.builder().name(tag + "_p_" + UUID.randomUUID()).build());
         Workspace ws = workspaceRepository.save(Workspace.builder().name(tag + "_ws_" + UUID.randomUUID())
-                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE)
-                .cycleMonth(withCycle ? MONTH : null).cycleYear(withCycle ? YEAR : null).build());
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).cycleMonth(9).cycleYear(2026).build());
+        PayrollPeriod period = period(ws, tag, periodStatus);
         User admin = member(ws, tag + "_admin", WorkspaceRole.ADMIN);
         User editor = member(ws, tag + "_editor", WorkspaceRole.MEMBER);
         User other = member(ws, tag + "_other", WorkspaceRole.MEMBER);
-        return new Fixture(profile, ws, admin, editor, other);
+        return new Fixture(profile, ws, period, admin, editor, other);
+    }
+
+    private PayrollPeriod period(Workspace ws, String tag, PayrollPeriodStatus status) {
+        LocalDateTime now = LocalDateTime.now();
+        return payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(ws.getId()).profileId(ws.getProfileId())
+                .name(tag + " period").status(status)
+                .lockedAt(status.isLockedOrClosed() ? now : null)
+                .closedAt(status == PayrollPeriodStatus.CLOSED ? now : null)
+                .build());
     }
 
     private User member(Workspace ws, String tag, WorkspaceRole role) {
@@ -182,14 +218,16 @@ class TaskMoneyEditPayrollGateIntegrationTest {
         return user;
     }
 
-    private void lock(Fixture f, boolean isLocked) {
-        payrollLockRepository.save(PayrollLock.builder().month(MONTH).year(YEAR).workspaceId(f.ws().getId())
-                .profileId(f.profile().getId()).isLocked(isLocked).lockedBy(f.admin().getId()).lockedAt(LocalDateTime.now()).build());
+    private static Payroll paid(Fixture f, User editor, PayrollPeriod period, String status) {
+        return Payroll.builder().userId(editor.getId()).payrollPeriodId(period.getId())
+                .workspaceId(f.ws().getId()).profileId(f.profile().getId())
+                .baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
+                .status(status).paidAt(LocalDateTime.now()).build();
     }
 
-    private Task newTask(Fixture f, String assigneeId) {
+    private Task newTask(Fixture f, String assigneeId, String payrollPeriodId) {
         return taskRepository.save(Task.builder().title("T_" + UUID.randomUUID()).workspaceId(f.ws().getId())
-                .profileId(f.profile().getId()).assigneeId(assigneeId)
+                .profileId(f.profile().getId()).assigneeId(assigneeId).payrollPeriodId(payrollPeriodId)
                 .status(assigneeId == null ? TaskStatusCatalog.WAITING_FOR_ASSIGN : TaskStatusCatalog.IN_PROGRESS)
                 .value(new BigDecimal("100")).jobPriceUSD(new BigDecimal("10")).wageVND(new BigDecimal("100"))
                 .exchangeRate(new BigDecimal("25300")).isArchived(false).isPenalized(false).version(0).build());

@@ -108,7 +108,16 @@ public OAuth2User loadUser(OAuth2UserRequest userRequest) throws OAuth2Authentic
                 .sessionVersion(0)
                 .failedLoginAttempts(0)
                 .build();
-        user = userService.save(user);
+        // QA VQ-35: createUser refuses an address another account already holds in any case — the look-up above ignores case
+        // too, so this only fires when a second sign-in for the same new address won the race (V78 unique index). The flow then
+        // ends on the login page's ?error=oauth2; signing in again links to the account the other request created.
+        try {
+            user = userService.createUser(user);
+        } catch (xyz.hustlytasker.common.exception.AppException duplicate) {
+            AUDIT_LOG.warn("event=OAUTH_SIGNUP_DUPLICATE_ACCOUNT email={}", normalizedEmail);
+            throw new OAuth2AuthenticationException(new org.springframework.security.oauth2.core.OAuth2Error("account_exists"),
+                    "An account with this email already exists", duplicate);
+        }
     }
 
     // Trước đây return thẳng oAuth2User gốc -> success handler không biết userId nội bộ.

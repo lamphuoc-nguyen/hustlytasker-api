@@ -38,6 +38,7 @@ public class UpdateTaskRequest {
     @DecimalMin(value = "0", message = "jobPriceUSD không được âm")
     private BigDecimal jobPriceUSD;
 
+    // QA R3 VQ-05: wageVND and value are ONE wage (TaskWageFigure) — send one (it sets both) or both equal, else 1601.
     @DecimalMin(value = "0", message = "wageVND không được âm")
     private BigDecimal wageVND;
 
@@ -58,6 +59,27 @@ public class UpdateTaskRequest {
 
     private String collectFilesLink;
 
+    // QA VQ-16: the task's Manager. null/absent = keep, "" (or blank) = clear, an id = set — an active OWNER/ADMIN of the
+    // task's workspace, else 1595 TASK_MANAGER_INVALID (only checked when it changes: a form sent back with the current
+    // Manager still saves after that person's role changed).
+    private String managerId;
+
+    // Payroll period round A (KE-HOACH-KY-LUONG §4.4) — null/absent = keep; an id = move the task to that period
+    // (TaskService.setPayrollPeriod's rules: workspace OWNER/ADMIN, the target an OPEN period of the task's workspace — 1603 /
+    // 1604 — and the task's current period OPEN or none — 1604). The same id as now = nothing to do, whatever its state (a form
+    // sent back unchanged still saves). "" (blank) never clears a period a task has (400); on a task without one it is a no-op.
+    private String payrollPeriodId;
+
     @NotNull(message = "version không được để trống")
     private Integer version;
+
+    /**
+     * Whether the request names anything besides {@code payrollPeriodId} (and the version): a PATCH carrying only the period
+     * moves the task without a details write (one version step, not two). Keep in sync with the fields above.
+     */
+    public boolean touchesDetails() {
+        return title != null || deadline != null || clearDeadline != null || type != null || value != null
+                || jobPriceUSD != null || wageVND != null || exchangeRate != null || references != null || resources != null
+                || notesVi != null || notesEn != null || fileLink != null || collectFilesLink != null || managerId != null;
+    }
 }

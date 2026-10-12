@@ -75,6 +75,9 @@ public class WorkspaceContextIntegrationTest {
     @Autowired
     private WorkspaceMemberRepository workspaceMemberRepository;
 
+    @Autowired
+    private xyz.hustlytasker.auth.repository.SessionRepository sessionRepository;
+
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
     }
@@ -126,7 +129,7 @@ public class WorkspaceContextIntegrationTest {
 
         var result = mockMvc.perform(post("/api/v1/profiles/select")
                         .with(csrf())
-                        .header("Authorization", bearerFor(user))
+                        .header("Authorization", signedInBearerFor(user))
                         .contentType("application/json")
                         .content("{\"profileId\":\"" + profile.getId() + "\"}"))
                 .andExpect(status().isOk())
@@ -136,6 +139,27 @@ public class WorkspaceContextIntegrationTest {
         String body = result.getResponse().getContentAsString();
         String token = body.split("\"accessToken\":\"")[1].split("\"")[0];
         org.junit.jupiter.api.Assertions.assertEquals(profile.getId(), jwtUtil.extractActiveProfileId(token));
+    }
+
+    /**
+     * r3-final: a profile switch re-signs only a token that names its sign-in ({@code sid}); a token minted before QA VQ-08
+     * (no {@code sid}, like {@link #bearerFor}) is refused there with 1005 — see SessionRevocationIntegrationTest. So this
+     * success case signs in for real: a live session row, and a token naming it.
+     */
+    private String signedInBearerFor(User user) {
+        String signIn = UUID.randomUUID().toString();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        sessionRepository.save(xyz.hustlytasker.auth.entity.Session.builder()
+                .userId(user.getId())
+                .refreshTokenHash(jwtUtil.hashToken("select-ok-" + UUID.randomUUID()))
+                .createdAt(now)
+                .expiresAt(now.plusDays(7))
+                .familyId(signIn)
+                .authenticatedAt(now)
+                .absoluteExpiresAt(now.plusDays(30))
+                .build());
+        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion(),
+                null, null, signIn, null);
     }
 
     // C4: CLIENT role -> newest active workspace, no role membership required.

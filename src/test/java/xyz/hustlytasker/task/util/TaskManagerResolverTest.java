@@ -31,8 +31,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 /**
- * Spec v2 §3: manager = người giao nếu còn là thành viên workspace đang hoạt động (role nào cũng được), ngược lại mọi
- * OWNER/ADMIN đang hoạt động.
+ * Spec v2 §3 + QA VQ-16: manager = Manager của task (managerId) nếu vẫn chọn được làm Manager (OWNER/ADMIN đang hoạt động của
+ * workspace), rồi người giao nếu còn là thành viên đang hoạt động (role nào cũng được), ngược lại mọi OWNER/ADMIN đang hoạt động.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -54,7 +54,7 @@ class TaskManagerResolverTest {
 
     @BeforeEach
     void setUp() {
-        for (String id : List.of("boss", "gone", "owner-1", "admin-1")) {
+        for (String id : List.of("boss", "gone", "owner-1", "admin-1", "picked")) {
             user(id, UserRole.USER);
         }
         when(userRepository.findById(anyString())).thenAnswer(inv -> Optional.ofNullable(users.get(inv.<String>getArgument(0))));
@@ -75,6 +75,10 @@ class TaskManagerResolverTest {
 
     private static Task task(String assignedById) {
         return Task.builder().id("t-1").workspaceId(WS).assignedById(assignedById).build();
+    }
+
+    private static Task task(String managerId, String assignedById) {
+        return Task.builder().id("t-1").workspaceId(WS).managerId(managerId).assignedById(assignedById).build();
     }
 
     private static WorkspaceMember member(String userId, WorkspaceRole role) {
@@ -147,7 +151,7 @@ class TaskManagerResolverTest {
     void fallbackListHasNoDuplicates() {
         admins(member("owner-1", WorkspaceRole.OWNER), member("owner-1", WorkspaceRole.OWNER));
 
-        assertEquals(List.of("owner-1"), resolver.managersOf(WS, null));
+        assertEquals(List.of("owner-1"), resolver.managersOf(WS, null, null));
     }
 
     @Test
@@ -161,7 +165,115 @@ class TaskManagerResolverTest {
     @Test
     void nullTaskOrWorkspaceResolvesToNobody() {
         assertTrue(resolver.managersOf(null).isEmpty());
-        assertTrue(resolver.managersOf(null, "boss").isEmpty());
+        assertTrue(resolver.managersOf(null, "picked", "boss").isEmpty());
         verifyNoInteractions(workspaceMemberRepository, userRepository);
+    }
+    // ---- QA VQ-16: the task's Manager comes first, while they could still be picked ------------------------------------
+
+    /** The Manager's membership row, by role — what {@link TaskManagerResolver#canBeManager} reads. */
+    private void managerRow(String userId, WorkspaceRole role) {
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, WS)).thenReturn(Optional.of(member(userId, role)));
+    }
+
+    @Test
+    void thePickedManagerComesBeforeTheAssigner() {
+        managerRow("picked", WorkspaceRole.ADMIN);
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(anyString(), eq(WS))).thenReturn(true);
+
+        assertEquals(List.of("picked"), resolver.managersOf(task("picked", "boss")));
+        assertEquals(List.of("picked"), resolver.managersOf(WS, "picked", "boss"));
+        verify(workspaceMemberRepository, never()).existsByUserIdAndWorkspaceId("boss", WS);
+        verify(workspaceMemberRepository, never()).findByWorkspaceIdAndRoleIn(anyString(), any());
+    }
+
+    @Test
+    void aPickedManagerWhoLeftFallsBackToTheAssigner() {
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId("picked", WS)).thenReturn(Optional.empty());
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId("boss", WS)).thenReturn(true);
+
+        assertEquals(List.of("boss"), resolver.managersOf(task("picked", "boss")));
+    }
+
+    @Test
+    void aLockedPickedManagerFallsBackToTheAssigner() {
+        user("picked", UserRole.LOCKED);
+        managerRow("picked", WorkspaceRole.OWNER);
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(anyString(), eq(WS))).thenReturn(true);
+
+        assertEquals(List.of("boss"), resolver.managersOf(task("picked", "boss")));
+    }
+
+    @Test
+    void aPickedManagerWhoLeftWithNoAssignerFallsBackToTheActiveOwnersAndAdmins() {
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId("picked", WS)).thenReturn(Optional.empty());
+        user("admin-1", UserRole.LOCKED);
+        admins(member("owner-1", WorkspaceRole.OWNER), member("admin-1", WorkspaceRole.ADMIN));
+
+        assertEquals(List.of("owner-1"), resolver.managersOf(task("picked", null)));
+    }
+
+    @Test
+    void aPickedManagerWhoseAccountIsGoneFallsBackLikeOneWhoLeft() {
+        users.remove("picked");
+        managerRow("picked", WorkspaceRole.ADMIN);
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(anyString(), eq(WS))).thenReturn(true);
+        admins(member("owner-1", WorkspaceRole.OWNER));
+
+        assertEquals(List.of("owner-1"), resolver.managersOf(task("picked", null)));
+    }
+
+    /**
+     * Review finding (VQ-16): a Manager demoted to MEMBER cannot open the task any more (TaskAccessGuard), so they stop being
+     * its manager — the assigner (here an active admin who assigned the editor) hears instead.
+     */
+    @Test
+    void aPickedManagerDemotedToMemberFallsBackToTheAssigner() {
+        managerRow("picked", WorkspaceRole.MEMBER);
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(anyString(), eq(WS))).thenReturn(true);
+
+        assertEquals(List.of("boss"), resolver.managersOf(task("picked", "boss")));
+        assertEquals(List.of("boss"), resolver.managersOf(WS, "picked", "boss"));
+    }
+
+    @Test
+    void aDemotedManagerWithNoAssignerFallsBackToTheOwnersAndAdmins() {
+        managerRow("picked", WorkspaceRole.MEMBER);
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId(anyString(), eq(WS))).thenReturn(true);
+        admins(member("owner-1", WorkspaceRole.OWNER), member("admin-1", WorkspaceRole.ADMIN));
+
+        assertEquals(List.of("owner-1", "admin-1"), resolver.managersOf(task("picked", null)));
+    }
+
+    /** Spec §3 keeps the assigner rule as it was (an active member, any role) — also when the assigner is that Manager. */
+    @Test
+    void aDemotedManagerWhoIsAlsoTheAssignerStillHearsAsTheAssigner() {
+        managerRow("picked", WorkspaceRole.MEMBER);
+        when(workspaceMemberRepository.existsByUserIdAndWorkspaceId("picked", WS)).thenReturn(true);
+
+        assertEquals(List.of("picked"), resolver.managersOf(task("picked", "picked")));
+        verify(workspaceMemberRepository, never()).findByWorkspaceIdAndRoleIn(anyString(), any());
+    }
+
+    /** Who may be PICKED: an OWNER/ADMIN member whose account is active — not a MEMBER, an outsider, a locked admin. */
+    @Test
+    void onlyAnActiveOwnerOrAdminOfTheWorkspaceCanBePicked() {
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId("owner-1", WS))
+                .thenReturn(Optional.of(member("owner-1", WorkspaceRole.OWNER)));
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId("admin-1", WS))
+                .thenReturn(Optional.of(member("admin-1", WorkspaceRole.ADMIN)));
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId("boss", WS))
+                .thenReturn(Optional.of(member("boss", WorkspaceRole.MEMBER)));
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId("gone", WS)).thenReturn(Optional.empty());
+
+        assertTrue(resolver.canBeManager("owner-1", WS));
+        assertTrue(resolver.canBeManager("admin-1", WS));
+        assertFalse(resolver.canBeManager("boss", WS), "a MEMBER (editor) is not a manager");
+        assertFalse(resolver.canBeManager("gone", WS), "not a member of this workspace");
+        assertFalse(resolver.canBeManager("", WS));
+        assertFalse(resolver.canBeManager(null, WS));
+        assertFalse(resolver.canBeManager("owner-1", null));
+
+        user("admin-1", UserRole.LOCKED);
+        assertFalse(resolver.canBeManager("admin-1", WS), "a locked account is no one's manager");
     }
 }

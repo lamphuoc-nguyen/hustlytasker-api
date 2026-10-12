@@ -76,6 +76,8 @@ public class ProfileController {
             @AuthenticationPrincipal(expression = "id") String userId,
             @AuthenticationPrincipal(expression = "user.role.name()") String role,
             @AuthenticationPrincipal(expression = "sessionVersion") Integer sessionVersion,
+            @AuthenticationPrincipal(expression = "sessionId") String sessionId,
+            @AuthenticationPrincipal(expression = "impersonatorId") String impersonatorId,
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse
     ) {
@@ -83,7 +85,9 @@ public class ProfileController {
                 userId,
                 role,
                 sessionVersion,
-                request.getProfileId());
+                request.getProfileId(),
+                sessionId,
+                impersonatorId);
 
         // Web client (cookie-based): re-set cookie ngay để các request tiếp theo dùng token mới.
         // Mobile/API client (Bearer): đọc accessToken mới từ body response.

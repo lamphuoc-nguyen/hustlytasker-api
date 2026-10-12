@@ -193,6 +193,11 @@ class PortalInvoicePdfIntegrationTest {
         Fixture f = fixture();
         String agencyName = profileRepository.findById(f.profileId()).orElseThrow().getName();
         String id = newInvoice(f.clientId(), f.workspaceId(), "SENT", null);
+        // QA R3 VQ-07: the issuer is read from the snapshot frozen at issue (createInvoiceRecord writes it; V79 wrote it into
+        // invoices issued before), never from the live agency profile — this raw-SQL invoice carries it like a real one.
+        // Renaming the agency after issue: FinanceInvoicePdfVoidAndIssuerIntegrationTest.
+        jdbc.update("UPDATE \"Invoice\" SET \"billingSnapshot\" = jsonb_build_object('issuerName', ?::text) WHERE id = ?",
+                agencyName, id);
 
         byte[] pdf = mockMvc.perform(get(BASE + f.token() + "/invoices/" + id + "/pdf")
                         .header("X-Forwarded-For", isolatedIp()))

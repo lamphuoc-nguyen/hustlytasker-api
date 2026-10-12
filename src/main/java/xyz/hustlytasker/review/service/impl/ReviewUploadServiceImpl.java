@@ -102,6 +102,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     // Spec v2 §9.1: an image/PDF READY is a READY like a video's — V7's revoke in this transaction, the trashed row (§14).
     private final xyz.hustlytasker.review.util.ClientLinkRevoker clientLinkRevoker;
     private final xyz.hustlytasker.review.service.TaskSyncService taskSyncService;
+    // W7 (spec v2 §7.2 T2): the staff review page shows the server's reopen time — the same reading as the job and /r/.
+    private final xyz.hustlytasker.review.service.ClientFeedbackReopenService clientFeedbackReopenService;
 
     // ================================================================================ C1 / C2
 
@@ -905,6 +907,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                         : headVersionId.equals(version.getId()) ? version.getVersionNumber()
                         : versionRepository.findVersionNumber(headVersionId))
                 .callerCanSendToClient(reviewSendPolicy.maySendToClient(userId, context.isAdmin(), context.task()))
+                .reopensAt(clientFeedbackReopenService.reopensAt(List.of(taskId)).get(taskId))
                 .build();
     }
 

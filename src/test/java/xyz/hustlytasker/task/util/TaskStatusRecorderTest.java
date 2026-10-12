@@ -143,30 +143,6 @@ class TaskStatusRecorderTest {
     }
 
     @Test
-    void manyChangesAreSavedTogetherWithOneFlush() {
-        List<TaskStatusHistory> rows = recorder.changedAll(List.of(
-                TaskStatusChange.builder().taskId("task-1").to("A1").trigger(Trigger.ROLLOVER).build(),
-                TaskStatusChange.builder().taskId("task-2").to("A2").trigger(Trigger.ROLLOVER).build()));
-
-        assertEquals(2, rows.size());
-        assertEquals(Outcome.CHANGED, rows.get(1).getOutcome());
-        assertEquals("A2", rows.get(1).getToStatus());
-        assertEquals(Trigger.ROLLOVER, rows.get(1).getTrigger());
-        verify(repository).saveAll(anyList());
-        verify(repository, times(1)).flush();
-        verify(repository, never()).saveAndFlush(any());
-    }
-
-    @Test
-    void aBatchWithOneBadChangeWritesNothing() {
-        assertThrows(IllegalArgumentException.class, () -> recorder.changedAll(List.of(
-                TaskStatusChange.builder().taskId("task-1").to("A1").build(),
-                TaskStatusChange.builder().taskId("task-2").build())));
-        verify(repository, never()).saveAll(anyList());
-        assertTrue(recorder.changedAll(List.of()).isEmpty());
-    }
-
-    @Test
     void aSkipIsARowWithItsReasonAndNamespacedEventKey() {
         assertTrue(recorder.skipped(t3Ready().build(), SkipReason.SWITCH_OFF));
 

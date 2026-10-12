@@ -114,6 +114,10 @@ public class RateLimitService {
     private static final int CRM_CLIENT_REORDER_LIMIT_PER_HOUR = 120;
     // Client rename (2026-09-09) — cùng trần 30/h/user, cùng lý do các stub CRM_CLIENT_* ở trên.
     private static final int CRM_CLIENT_RENAME_LIMIT_PER_HOUR = 30;
+    // W5-C (2026-10-04) — client contact directory writes: an agency setting up its client list adds dozens in one sitting.
+    private static final int CLIENT_CONTACT_WRITE_LIMIT_PER_HOUR = 120;
+    // W5-C — invites send messages to people outside the agency (email / WhatsApp / Slack): a tighter, separate cap.
+    private static final int CLIENT_INVITE_WRITE_LIMIT_PER_HOUR = 60;
     // msg#47 — "limitDb share-token 2000 req/60s theo tokenHash". §0 checklist gap: lớp thứ HAI ngoài
     // isPortalGateAllowed (per-IP) đã có sẵn — chưa được gọi ở ClientShareLinkAuthServiceImpl (Giai đoạn C
     // của F15 nối dây), nhưng method cần tồn tại trước để không chặn việc đó.
@@ -670,6 +674,14 @@ public class RateLimitService {
                 PAYROLL_BONUS_CONFIG_UPDATE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
+    /**
+     * Payroll period round A: create, rename, delete and Close of payroll periods — one bucket per admin (Lock/Unlock keep
+     * the bonus-calculate/revert buckets). 60/hour: rare admin actions, same order as the other admin write buckets.
+     */
+    public boolean isPayrollPeriodWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:payroll:period-write:" + userId, 60, Duration.ofHours(1));
+    }
+
     // F14 Giai đoạn C: sequence không vẽ limiter cho endpoint nào của module này — cùng khoảng trống
     // isPayrollPaymentActionAllowed (F13)/isClientRequestActionAllowed (F10) đã lấp: hành động ADMIN có
     // tác dụng phụ thật (tạo/huỷ hoá đơn, ghi/xoá payment, di chuyển tiền cọc) vẫn cần trần dù diagram im
@@ -766,6 +778,18 @@ public class RateLimitService {
     public boolean isCrmClientRenameAllowed(String userId) {
         return checkRateLimit("ratelimit:crm:client-rename:" + userId,
                 CRM_CLIENT_RENAME_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // W5-C — create / update / archive a client contact.
+    public boolean isClientContactWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-contact-write:" + userId,
+                CLIENT_CONTACT_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // W5-C — invite (which messages the contact) / revoke.
+    public boolean isClientInviteWriteAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:client-invite-write:" + userId,
+                CLIENT_INVITE_WRITE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     // msg#47 — KEY THEO tokenHash (không theo IP): đây là lớp giới hạn THỨ HAI, chặn một token cụ thể bị

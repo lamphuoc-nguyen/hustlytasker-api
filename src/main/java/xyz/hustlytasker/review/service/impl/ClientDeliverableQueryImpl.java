@@ -3,14 +3,17 @@ package xyz.hustlytasker.review.service.impl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.review.entity.ReviewActivity;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewMediaKind;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.media.MuxPlaybackTokenIssuer;
 import xyz.hustlytasker.review.portal.ClientDeliverableQuery;
+import xyz.hustlytasker.review.repository.ReviewActivityRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.review.util.ReviewActivityTypes;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -33,6 +36,7 @@ public class ClientDeliverableQueryImpl implements ClientDeliverableQuery {
     private final ReviewVersionRepository versionRepository;
     private final MuxPlaybackTokenIssuer tokenIssuer;
     private final TaskRepository taskRepository;
+    private final ReviewActivityRepository activityRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -52,9 +56,10 @@ public class ClientDeliverableQueryImpl implements ClientDeliverableQuery {
             }
         });
         capClosedTasksAtWhatTheClientSaw(workspaceIds, taskIds, assets, shownByAsset);
+        keepOnlySentCutsOfOpenTasks(taskIds, assets, shownByAsset);
 
-        // The task's latest output is the one the client was sent (a new upload during client review revokes the link
-        // and takes the task off the client's side until it is sent again).
+        // The newest output the client was sent (a new upload during client review revokes the link and takes the task
+        // off the client's side until it is sent again).
         Map<String, ReviewAsset> latestByTask = new HashMap<>();
         assets.stream()
                 .filter(a -> shownByAsset.containsKey(a.getId()))
@@ -117,6 +122,41 @@ public class ClientDeliverableQueryImpl implements ClientDeliverableQuery {
                 shownByAsset.put(asset.getId(), shown);
             }
         }
+    }
+
+    /**
+     * Spec v2 R5 (W3 fix): on an open task the card shows a cut the client was sent — the head of an output that went out
+     * with a send ({@code TASK_SENT_TO_CLIENT}, one row per cut per send) after that head was ready. Before, it was simply
+     * the task's newest-created output: a parent sent with only the cut on screen (T1 off, Q1-B), or a task with a second
+     * output nobody sent, showed the client the version number and poster of an output they were never sent.
+     */
+    private void keepOnlySentCutsOfOpenTasks(Collection<String> taskIds, List<ReviewAsset> assets,
+                                             Map<String, ReviewVersion> shownByAsset) {
+        Map<String, Task> open = new HashMap<>();
+        for (Task task : taskRepository.findAllById(taskIds)) {
+            if (!Boolean.TRUE.equals(task.getIsArchived()) && !TaskStatusCatalog.TERMINAL.contains(task.getStatus())) {
+                open.put(task.getId(), task);
+            }
+        }
+        Map<String, List<ReviewAsset>> openByWorkspace = assets.stream()
+                .filter(a -> open.containsKey(a.getTaskId()) && shownByAsset.containsKey(a.getId()))
+                .collect(Collectors.groupingBy(ReviewAsset::getWorkspaceId));
+        openByWorkspace.forEach((workspaceId, candidates) -> {
+            Map<String, LocalDateTime> lastSent = new HashMap<>();
+            for (ReviewActivity sent : activityRepository.findByWorkspaceIdAndAssetIdInAndTypeOrderByCreatedAtAsc(
+                    workspaceId, candidates.stream().map(ReviewAsset::getId).toList(),
+                    ReviewActivityTypes.TASK_SENT_TO_CLIENT)) {
+                if (sent.getAssetId() != null && sent.getCreatedAt() != null) {
+                    lastSent.merge(sent.getAssetId(), sent.getCreatedAt(), (a, b) -> a.isAfter(b) ? a : b);
+                }
+            }
+            for (ReviewAsset asset : candidates) {
+                LocalDateTime at = lastSent.get(asset.getId());
+                if (at == null || readyAt(shownByAsset.get(asset.getId())).isAfter(at)) {
+                    shownByAsset.remove(asset.getId());
+                }
+            }
+        });
     }
 
     /** When a closed task stopped taking new cuts for the client: its Hoàn tất, else the client's portal decision. */

@@ -1,7 +1,5 @@
 package xyz.hustlytasker.review.service.impl;
 
-import xyz.hustlytasker.notification.service.AgencyNotificationChannel;
-import xyz.hustlytasker.notification.service.AgencyNotificationDefaults;
 import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -11,26 +9,19 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
-import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
-import xyz.hustlytasker.notification.repository.NotificationRepository;
-import xyz.hustlytasker.notification.service.NotificationEmailGate;
-import xyz.hustlytasker.review.config.ReviewProperties;
+import xyz.hustlytasker.notification.service.StaffNoticeText;
 import xyz.hustlytasker.review.dto.response.TaskStatusFlipResponse;
 import xyz.hustlytasker.review.entity.ReviewActivity;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.event.ReviewFixConfirmedEvent;
-import xyz.hustlytasker.review.event.TaskSentToClientEvent;
 import xyz.hustlytasker.review.repository.ReviewActivityRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.GuestSessionRepository;
 import xyz.hustlytasker.review.repository.ReviewCommentRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
-import xyz.hustlytasker.review.service.GuestSubscriptionService;
-import xyz.hustlytasker.review.service.SharesService;
 import xyz.hustlytasker.review.service.TaskSyncService;
 import xyz.hustlytasker.review.util.ClientLinkRevoker;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
@@ -44,10 +35,10 @@ import xyz.hustlytasker.task.entity.TaskStatusHistory.SwitchCode;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
-import xyz.hustlytasker.task.util.TaskAdminNotifier;
 import xyz.hustlytasker.task.util.TaskManagerResolver;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskStatusChange;
+import xyz.hustlytasker.task.util.TaskStatusNotices;
 import xyz.hustlytasker.task.util.TaskStatusRecorder;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -104,7 +95,6 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
-    private static final String CLIENT_REVIEW_AWAITING = "AWAITING";
     /** F08 msg#51/#54. Cột {@code Task.clientReview} là text tự do — xem §6 rủi ro 5 của checklist F08. */
     private static final String CLIENT_REVIEW_CHANGES = "CHANGES";
     private static final String CLIENT_REVIEW_APPROVED = "APPROVED";
@@ -161,17 +151,22 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     static final String REASON_HEAD_CHANGED = "headChangedByRestoreOrStack";
     /** §9.3 "Chỉ chấp nhận khi": the client's request on a task nobody put in front of them moves nothing. */
     static final String REASON_NOT_SENT = "notSentToClient";
-    /** §9.5 / §14: the client approved — recorded, the task stays for an admin to confirm Hoàn tất (V9). */
-    static final String REASON_V8 = "Client approved on the review link — stays until an admin confirms Hoàn tất (V8)";
+    /**
+     * §9.5 / §14: the client approved — recorded, the task stays for an admin to confirm Hoàn tất (V9). Shown to managers
+     * as written: English, statuses by their UI labels (W7).
+     */
+    static final String REASON_V8 = "Client approved on the review link. Stays at "
+            + TaskStatusNotices.staffLabel(TaskStatusCatalog.REVIEW_A5) + " until an admin marks it "
+            + TaskStatusNotices.staffLabel(TaskStatusCatalog.COMPLETED) + ".";
 
-    // §11 texts. Fixed strings, not templates the tests have to rebuild.
-    static final String TITLE_V1 = "Task chuyển → " + TaskStatusCatalog.REVIEW_A2;
-    static final String TITLE_E1 = "Nộp bài khi chưa bấm Bắt đầu — task chuyển " + TaskStatusCatalog.OVERDUE;
-    static final String TITLE_E1B = "Nộp bài khi task đã " + TaskStatusCatalog.OVERDUE;
-    static final String TITLE_LINK_REVOKED = "Link khách đã bị thu hồi do có bản mới";
+    // §11 texts — English (owner 2026-10-04), statuses by their UI labels. Fixed strings, not templates the tests rebuild.
+    static final String TITLE_V1 = "Task moved to " + TaskStatusNotices.staffLabel(TaskStatusCatalog.REVIEW_A2);
+    static final String TITLE_E1 = "Submitted before Start — task moved to " + TaskStatusNotices.staffLabel(TaskStatusCatalog.OVERDUE);
+    static final String TITLE_E1B = "Submitted while the task is " + TaskStatusNotices.staffLabel(TaskStatusCatalog.OVERDUE);
+    static final String TITLE_LINK_REVOKED = "Client link revoked: a new version is up";
     /** V7 moved the task out of the client round but no live link was left to revoke (revoked by hand before). */
-    static final String TITLE_V7_MOVED = "Bản mới trong vòng khách duyệt — task chuyển → ";
-    static final String TITLE_FIX_CONFIRMED = "Editor đã xác nhận sửa xong feedback";
+    static final String TITLE_V7_MOVED = "New version during the client round — task moved to ";
+    static final String TITLE_FIX_CONFIRMED = TaskStatusNotices.TITLE_FIX_CONFIRMED;
 
     private final ReviewAssetRepository assetRepository;
     private final ReviewActivityRepository activityRepository;
@@ -189,27 +184,27 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     private final ReviewSendPolicy reviewSendPolicy;
     private final ReviewAccessGuard reviewAccessGuard;
     // F17 F: cả hai caller của loadAssetTaskContext đều là đường ghi (duyệt & gửi khách — tạo ShareLink qua
-    // SharesService; xác nhận sửa xong) — bảng rule × path hàng "share/decision". Guard ở đây, không ở
-    // SharesService: getOrCreatePrimaryShareForAsset chạy REQUIRES_NEW trong listener AFTER_COMMIT, ném ở đó bị nuốt.
+    // ClientSendChain; xác nhận sửa xong) — bảng rule × path hàng "share/decision". Guard ở đây, trước chuỗi gửi.
     private final xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
-    private final TaskAdminNotifier taskAdminNotifier;
-    private final SharesService sharesService;
-    private final GuestSubscriptionService guestSubscriptionService;
-    private final NotificationRepository notificationRepository;
-    private final NotificationEmailGate notificationEmailGate;
-    private final EmailService emailService;
-    private final ReviewProperties reviewProperties;
+    // Spec v2 §9.4 (W3-A): the one send chain — Approve & send, T1 and an admin's move into A5 all go through it.
+    private final ClientSendChain clientSendChain;
+    // §9.4: "already sent" only while the client can still open the link — a dead one is re-sent.
+    private final xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
     private final ApplicationEventPublisher eventPublisher;
-    private final xyz.hustlytasker.tenant.service.WorkspaceSettingsService workspaceSettingsService;
-    private final AgencyNotificationDefaults agencyNotificationDefaults;
     // Spec v2: the switches (C1, C2, T3...), "the manager" (§3), the after-commit notices (§15) and the R8 replay check.
     private final AutomationSwitches automationSwitches;
     private final TaskManagerResolver taskManagerResolver;
     private final ReviewStaffNotifier staffNotifier;
+    // §11 (W5-A): the notices + task events this module shares with the task module's paths — completion (11-11), feedback
+    // closed (11-4), fix confirmed (11-5 / 11-10) — so every path words them alike and publishes the same event.
+    private final TaskStatusNotices taskStatusNotices;
     private final TaskStatusHistoryRepository taskStatusHistoryRepository;
     // "Editor X đã nộp bản vN…" (§9.2) — the uploader's name.
     private final UserRepository userRepository;
     private final Clock clock;
+    // Payroll period round A: the LOCKED-period guard of a move into/out of Completed (task::util; @InjectMocks tests leave it
+    // null — it is only reached for a task that has a period, TaskPayrollPeriods.guarded).
+    private final xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
 
     private record AssetTaskContext(ReviewAsset asset, Task task, WorkspaceRole callerRole) {
     }
@@ -230,7 +225,7 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
     @Override
     @Transactional
-    public TaskStatusFlipResponse approveAndSendToClient(String callerUserId, String assetId) {
+    public TaskStatusFlipResponse approveAndSendToClient(String callerUserId, String assetId, String expectedVersionId) {
         AssetTaskContext ctx = loadAssetTaskContext(callerUserId, assetId);
         Task task = ctx.task();
 
@@ -240,73 +235,22 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             taskTransitionGuard.ensureCallerAllowed(callerUserId, ctx.callerRole(), task, TaskStatusCatalog.REVIEW_A5);
         }
 
-        if (!READY_TO_SEND.contains(task.getStatus())) {
+        boolean atA5 = TaskStatusCatalog.REVIEW_A5.equals(task.getStatus());
+        if (atA5 && clientLinkLookup.hasLiveClientLink(task.getWorkspaceId(), task.getId())) {
+            // AC19: the other manager's send already went through — say so, not "not ready".
+            throw new AppException(ErrorCode.REVIEW_TASK_ALREADY_SENT);
+        }
+        // At A5 with its client link gone (expired, or revoked by hand), "already sent" would loop the manager with Copy
+        // client link's "send it" (1564): the chain re-sends — it replaces the dead link, and the round restarts.
+        if (!atA5 && !READY_TO_SEND.contains(task.getStatus())) {
             throw new AppException(ErrorCode.REVIEW_TASK_NOT_READY_TO_SEND);
         }
 
-        Task updated = flipStatus(task, TaskStatusCatalog.REVIEW_A5, staffButton(callerUserId, assetId));
-
-        AUDIT_LOG.info("event=REVIEW_TASK_SENT_TO_CLIENT userId={} taskId={} workspaceId={} assetId={}",
-                callerUserId, task.getId(), task.getWorkspaceId(), assetId);
-
-        // #27-32: mọi phần còn lại (activity log, ShareLink, clientReview/productLink, notify khách)
-        // là bridge best-effort — flip A5 ở trên ĐÃ COMMIT khi listener này chạy, một lỗi ở đây không
-        // được rollback nó (#32). Xem javadoc TaskSentToClientEvent.
-        eventPublisher.publishEvent(new TaskSentToClientEvent(
-                task.getWorkspaceId(), task.getId(), assetId, callerUserId));
-
+        // Spec v2 §9.4 (W3-A): the one send chain — link, cuts on it, A5 + "awaiting client" + delivery link in one CAS,
+        // history row, then the guest emails and the editor's notice after commit. A parent whose other outputs are all
+        // approved goes whole (T1's shape, even with T1 off). A lost race throws (AC19) and rolls everything back.
+        Task updated = clientSendChain.approveAndSend(callerUserId, ctx.asset(), task, expectedVersionId).task();
         return toFlipResponse(updated);
-    }
-
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void onTaskSentToClient(TaskSentToClientEvent event) {
-        try {
-            // #27 — saveAndFlush, KHÔNG save (RV-20): hai bước dưới là casUpdateClientReview, một
-            // @Modifying(clearAutomatically) không flush. Với save() dòng activity còn nằm trong action queue lúc
-            // clear() chạy và bị vứt đi im lặng — đúng bẫy F17-1, và không test nào từng đếm dòng này.
-            activityRepository.saveAndFlush(ReviewActivity.builder()
-                    .type(ReviewActivityTypes.TASK_SENT_TO_CLIENT)
-                    .workspaceId(event.workspaceId())
-                    .taskId(event.taskId())
-                    .assetId(event.assetId())
-                    .actorUserId(event.actorUserId())
-                    .createdAt(LocalDateTime.now(clock))
-                    .build());
-
-            // #28-29
-            var share = sharesService.getOrCreatePrimaryShareForAsset(
-                    event.workspaceId(), event.taskId(), event.assetId(), event.actorUserId());
-
-            // #30
-            String productLink = reviewProperties.getClientPortalBaseUrl() + "/r/" + share.getSlug();
-            Task freshTask = taskRepository.findById(event.taskId()).orElse(null);
-            if (freshTask != null) {
-                int updated = taskRepository.casUpdateClientReview(
-                        event.taskId(), CLIENT_REVIEW_AWAITING, productLink, freshTask.getVersion());
-                if (updated == 0) {
-                    log.warn("F07 C2 bridge: casUpdateClientReview thua race cho taskId={} — bỏ qua, flip A5 vẫn giữ nguyên",
-                            event.taskId());
-                }
-            }
-
-            // #31 — stub TODO(F08) của F07 đã được thay thật, 2026-08-26 (F08 D4).
-            //
-            // Người nhận KHÔNG phải "khách của link này": đó là tập A11 — chỉ những địa chỉ đã tự nhập
-            // mã PIN để xác minh và chưa huỷ đăng ký. Một khách từng gõ tên+email để bình luận
-            // (GuestSession) KHÔNG có mặt ở đây, và đó là điểm khác biệt cốt lõi so với cách đọc
-            // "gửi cho mọi khách đã ghé link". Xem GuestSubscriptionRepository.findActiveRecipients.
-            //
-            // Không có người nhận nào là trạng thái BÌNH THƯỜNG (asset mới, chưa ai xác minh) —
-            // notifyGuestsOfAsset tự xử lý im lặng, không ném và không cảnh báo.
-            guestSubscriptionService.notifyGuestsOfAsset(event.assetId(), share.getSlug());
-        } catch (Exception e) {
-            // #32: log rồi bỏ qua, KHÔNG rethrow — flip A5 đã commit ở transaction khác, không có gì
-            // để rollback từ đây nữa.
-            AUDIT_LOG.info("event=REVIEW_TASK_SYNC_BRIDGE_FAILED taskId={} workspaceId={}",
-                    event.taskId(), event.workspaceId());
-            log.error("F07 C2: bridge lỗi (DB/share/email) cho taskId={}", event.taskId(), e);
-        }
     }
 
     // ================================================================================ C3
@@ -326,13 +270,17 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             throw new AppException(ErrorCode.REVIEW_TASK_NOT_IN_FEEDBACK);
         }
 
+        String fromStatus = task.getStatus();
         Task updated = flipStatus(task, targetStatus, staffButton(callerUserId, assetId));
 
         AUDIT_LOG.info("event=REVIEW_TASK_FIX_CONFIRMED userId={} taskId={} workspaceId={} assetId={} toStatus={}",
                 callerUserId, task.getId(), task.getWorkspaceId(), assetId, targetStatus);
 
-        eventPublisher.publishEvent(new ReviewFixConfirmedEvent(
-                task.getWorkspaceId(), task.getId(), assetId, callerUserId));
+        eventPublisher.publishEvent(new ReviewFixConfirmedEvent(task.getWorkspaceId(), task.getId(), assetId,
+                callerUserId, true, fromStatus, targetStatus, null, false));
+        // W5-A: the task-level moment (A6 → A7 tells the client "Revised, pending final approval" — W5-D).
+        taskStatusNotices.publishFixConfirmed(updated, fromStatus, targetStatus, callerUserId, assetId,
+                TaskStatusHistory.Trigger.GUIDED_BUTTON, null);
 
         return toFlipResponse(updated);
     }
@@ -351,25 +299,17 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                 // which already says the task moved on to A7 (§11: one notice per person per event).
                 return;
             }
-            // #42 + spec v2 §3/§11: "the manager" (assigner, else every OWNER/ADMIN), in-app + email, never the actor.
-            // The staff notifier writes after THIS listener's transaction commits, each row on its own.
+            // #42 + spec v2 §3/§11 (11-5 / 11-10): "the manager" (assigner, else every OWNER/ADMIN), in-app + email, never
+            // the actor — the same notice as a document's Confirm fix done or an admin's move (TaskStatusNotices). Written
+            // after THIS listener's transaction commits, each row on its own.
             Task task = taskRepository.findById(event.taskId()).orElse(null);
             if (task == null) {
                 return;
             }
-            String body = "Task: " + task.getTitle() + " vừa được cập nhật sau khi sửa feedback, cần xem lại.";
-            staffNotifier.send(ReviewStaffNotifier.without(taskManagerResolver.managersOf(task), event.actorUserId())
-                    .stream()
-                    .map(managerId -> ReviewStaffNotifier.Notice.builder()
-                            .userId(managerId)
-                            .type(NotificationType.TASK_STATUS_CHANGED)
-                            .title(TITLE_FIX_CONFIRMED)
-                            .body(body)
-                            .taskId(task.getId())
-                            .actorId(event.actorUserId())
-                            .email(true)
-                            .build())
-                    .toList());
+            // An event from before W5-A has no target: the task's status now is where the fix landed.
+            String toStatus = event.toStatus() != null ? event.toStatus() : task.getStatus();
+            taskStatusNotices.send(taskStatusNotices.fixConfirmed(task, toStatus, event.actorUserId(),
+                    event.autoVersionNumber(), event.auto()));
         } catch (Exception e) {
             log.error("F07 C3: bridge lỗi (resolve comment / notify manager) cho taskId={}", event.taskId(), e);
         }
@@ -381,8 +321,10 @@ public class TaskSyncServiceImpl implements TaskSyncService {
      * RV C1 — cạnh "F8 markFeedbackDone" (A2 → A3) và "F8 mở vòng feedback mới" (A4 → A3) của state diagram F07.
      *
      * <p>Admin-only kiểm tường minh: A3 không thuộc {@code CLIENT_FACING}/{@code TERMINAL} nên
-     * {@link TaskTransitionGuard} không tự chặn assignee cho đích này. Diagram không vẽ thông báo hay activity nào cho
-     * cạnh này, và code không thêm.
+     * {@link TaskTransitionGuard} không tự chặn assignee cho đích này.
+     *
+     * <p>Spec v2 §11 row "Quản lý chốt feedback" / AC6 (W5-A): the editor is told, in-app + email — the same notice an
+     * admin's move into A3 sends ({@link TaskStatusNotices#feedbackClosed}). F07's diagram drew none; the spec adds it.
      */
     @Override
     @Transactional
@@ -402,6 +344,8 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
         AUDIT_LOG.info("event=REVIEW_FEEDBACK_CLOSED userId={} taskId={} workspaceId={} assetId={} from={}",
                 callerUserId, task.getId(), task.getWorkspaceId(), assetId, fromStatus);
+        // AC6: last step — the notice is written after commit and never fails the close (11-G3).
+        taskStatusNotices.send(taskStatusNotices.feedbackClosed(updated, callerUserId, null));
         return toFlipResponse(updated);
     }
 
@@ -467,7 +411,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         // Cùng dòng audit của TaskServiceImpl.updateTaskStatus — mốc F13 · Payroll tính lương theo.
         AUDIT_LOG.info("event=TASK_COMPLETED userId={} taskId={} workspaceId={} assigneeId={} wageVND={} from={} source=review",
                 callerUserId, taskId, completed.getWorkspaceId(), completed.getAssigneeId(), completed.getWageVND(), fromStatus);
-        notifyAssigneeCompleted(completed, workspace, callerUserId);
+        // §11 row "Quản lý Hoàn tất" (11-11, W5-A): the same notice + wage email as the status menu's completion, written
+        // after commit — a notice that cannot be saved no longer fails the completion (11-G3). The moment is published for
+        // the client's "Completed" message (W5-D), with whether the client ever saw the task.
+        taskStatusNotices.publishCompleted(task, completed, callerUserId, TaskStatusHistory.Trigger.GUIDED_BUTTON);
+        taskStatusNotices.send(taskStatusNotices.completed(completed, workspace.getName(), callerUserId, null));
         return toFlipResponse(completed);
     }
 
@@ -512,11 +460,6 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                     .versionId(version.versionId())
                     .versionNumber(version.versionNumber())
                     .eventKey(version.versionId());
-        }
-
-        /** "bản v3" — what the notices call the cut. */
-        String label() {
-            return version.versionNumber() == null ? "bản mới" : "bản v" + version.versionNumber();
         }
     }
 
@@ -595,7 +538,7 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             }
         }
 
-        staffNotifier.send(readyNotices(task, cut, revoke, result));
+        staffNotifier.send(readyNotices(task, cut, revoke, result, newCut));
         afterwards.forEach(eventPublisher::publishEvent);
         AUDIT_LOG.info("event=REVIEW_TASK_SYNC_ON_READY taskId={} workspaceId={} assetId={} versionId={} sharesRevoked={} v7To={} move={} to={}",
                 cut.taskId(), workspaceId, assetId, versionId, revoke.sharesRevoked(), revoke.to(), result.move(), result.to());
@@ -675,17 +618,19 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
         String target = TaskStatusCatalog.REVIEW_A2;
         TaskStatusChange t3Move = null;
+        TaskStatusChange t3Skip = null;
         if (TaskStatusCatalog.REVIEW_A6.equals(from) && newCut) {
             // Decision 2026-10-03: a revised cut in the client round goes on to A7 when T3 may act for the uploader.
             // Not for a restore or stack: that is no revision anybody submitted (§9.2) — V7's plain A6 → A2.
-            TaskStatusChange t3 = cut.row(from, SwitchCode.T3)
-                    .to(TaskStatusCatalog.REVIEW_A7).reason(REASON_AUTO_SUBMIT).build();
+            String label = t3Label(cut);
+            t3Skip = cut.row(from, SwitchCode.T3)
+                    .to(TaskStatusCatalog.REVIEW_A7).reason(REASON_T3_NOT_SUBMITTED + label).build();
             SkipReason why = t3SkipReason(task, cut.uploaderId(), switches);
             if (why == null) {
                 target = TaskStatusCatalog.REVIEW_A7;
-                t3Move = t3;
+                t3Move = t3Skip.toBuilder().reason(REASON_T3_SUBMITTED + label).build();
             } else {
-                taskStatusRecorder.skipped(t3, why);
+                taskStatusRecorder.skipped(t3Skip, why);
             }
         }
         TaskStatusChange v7 = cut.row(from, SwitchCode.ALWAYS_ON)
@@ -698,17 +643,23 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                 Boolean.TRUE.equals(fresh.getIsArchived()), fresh.getProductLink(), fresh.getVersion()) == 1;
         if (!moved) {
             // R7: someone moved it between our read and write — the link is revoked all the same; the move is skipped.
-            taskStatusRecorder.skipped(t3Move != null ? t3Move : v7, SkipReason.LOST_OPTIMISTIC_LOCK);
+            taskStatusRecorder.skipped(t3Move != null ? t3Skip : v7, SkipReason.LOST_OPTIMISTIC_LOCK);
             return new ClientRevoke(sharesRevoked, markCleared, null, true);
         }
         if (t3Move != null) {
             taskStatusRecorder.changed(t3Move);
             // §14: V7 ran (the link is gone) but did not pull the task to A2 — T3 sent it on instead. One row each.
             taskStatusRecorder.skipped(v7.toBuilder()
-                    .reason(REASON_V7 + ": client link revoked; T3 submitted the revision instead of A2")
+                    // The code first (the FE reads it), then the words a manager reads: UI labels only (W7).
+                    .reason(REASON_V7 + ": the client link was taken back, and T3 moved the fix on to "
+                            + TaskStatusNotices.staffLabel(TaskStatusCatalog.REVIEW_A7) + " instead of "
+                            + TaskStatusNotices.staffLabel(TaskStatusCatalog.REVIEW_A2) + ".")
                     .build(), SkipReason.OTHER);
             // What "Confirm fix done" does: open notes resolved. The managers hear it in the revoke notice instead.
-            afterwards.add(new ReviewFixConfirmedEvent(cut.workspaceId(), cut.taskId(), cut.assetId(), cut.uploaderId(), false));
+            afterwards.add(new ReviewFixConfirmedEvent(cut.workspaceId(), cut.taskId(), cut.assetId(), cut.uploaderId(),
+                    false, from, TaskStatusCatalog.REVIEW_A7, cut.version().versionNumber(), true));
+            // W5-A: the client round's fix is in (A6 → A7 by T3) — the task-level moment for the client message.
+            afterwards.add(fixConfirmedByT3(cut, from, TaskStatusCatalog.REVIEW_A7));
         } else {
             taskStatusRecorder.changed(v7);
         }
@@ -804,20 +755,27 @@ public class TaskSyncServiceImpl implements TaskSyncService {
     }
 
     /**
-     * §11 for one READY: the managers (§3 — assigner, else every OWNER/ADMIN) hear about a revoked link (always, with
-     * email: §7.5), E1/E1b (always, with email) or the move to A2 (in-app per the agency's "internal review requested"
-     * default, with email). One notice per person — the revoke notice first, it already says where the task went. The
-     * uploader is never among them: they get "vN ready" from the pipeline. T3's notice comes from the fix-confirmed path.
+     * §11 for one READY: the managers (§3 — assigner, else every OWNER/ADMIN) hear about a revoked link (11-12, always on,
+     * App + email: §7.5), E1/E1b (11-3, always on, App + email, with the pay consequence of §9.2) or the move to A2 (11-1,
+     * App + email as the agency's "Internal review requested" row allows). One notice per person — the revoke notice
+     * first, it already says where the task went. The uploader is never among them (11-G1: they get "vN is ready" from the
+     * pipeline). T3's notice comes from the fix-confirmed path.
      */
-    private List<ReviewStaffNotifier.Notice> readyNotices(Task task, ReadyCut cut, ClientRevoke revoke, ReadyResult result) {
-        // "Link khách đã bị thu hồi" only when a link actually died; V7 pulling a task whose link was already revoked by
-        // hand only says that the task moved.
-        boolean linkRevoked = revoke.sharesRevoked() > 0;
+    private List<ReviewStaffNotifier.Notice> readyNotices(Task task, ReadyCut cut, ClientRevoke revoke, ReadyResult result,
+                                                         boolean newCut) {
+        // 11-12 is about the CLIENT's link: "Client link revoked" only when a link actually died AND it was the client's —
+        // the task was with the client (open, in the client group or carrying the "sent" mark: V7 then revokes the task's
+        // client link itself; read on the task as it was before this READY), or the task's own client link held the cut
+        // (a closed task's, or one copied before the task was sent). A staff share holding the cut on an internal-round
+        // task dies too (R5), but it is no client link: the managers then get the ordinary V1 / E1 / E1b notice below
+        // (W5 review fix). V7 pulling a task whose link was already revoked by hand only says that the task moved.
+        boolean closed = isClosed(task);
+        boolean linkRevoked = revoke.sharesRevoked() > 0 && (ClientLinkRevoker.withTheClient(task)
+                || clientLinkRevoker.revokedClientLinkHeld(cut.workspaceId(), task.getId(), cut.assetId()));
         boolean revoked = linkRevoked || revoke.to() != null;
-        boolean v1Allowed = result.move() == ReadyMove.V1 && agencyNotificationDefaults.allows(task.getProfileId(),
-                AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED, AgencyNotificationChannel.IN_APP);
+        boolean v1 = result.move() == ReadyMove.V1;
         boolean e1 = result.move() == ReadyMove.E1 || result.move() == ReadyMove.E1B;
-        if (!revoked && !v1Allowed && !e1) {
+        if (!revoked && !v1 && !e1) {
             return List.of();
         }
         List<String> managers = ReviewStaffNotifier.without(taskManagerResolver.managersOf(task), cut.uploaderId());
@@ -825,33 +783,54 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             return List.of();
         }
         User uploader = cut.uploaderId() == null ? null : userRepository.findById(cut.uploaderId()).orElse(null);
-        String editor = uploader == null ? "Editor" : "Editor " + nameOf(uploader);
+        String editor = uploader == null ? "The editor" : nameOf(uploader);
         // Notification.actorId is a FK to User: only a user that still exists may be named as the actor.
         String actorId = uploader == null ? null : uploader.getId();
 
         String title;
         String body;
+        AgencyNotificationEvent row;
         String finalTo = revoke.to() != null ? revoke.to() : result.to();
+        String task1 = StaffNoticeText.quoted(task.getTitle());
+        String cutOfTask = StaffNoticeText.versionTitle(cut.version().versionNumber()) + " of " + task1;
+        // A processed cut "came in"; a restore, a stack or a removed head made another version the newest (§9.2: an admin's
+        // act, not a submission) — say what really happened.
+        String arrived = newCut ? cutOfTask + " came in"
+                : "The newest version of " + task1 + " changed (now " + StaffNoticeText.version(cut.version().versionNumber())
+                  + ": restored, stacked, or the version the client was sent was removed)";
+        String reviewAgain = " Review it again, then Approve & send.";
         if (linkRevoked) {
             title = TITLE_LINK_REVOKED;
-            body = capitalize(cut.label()) + " mới lên trong lúc khách đang giữ link duyệt của task: " + task.getTitle()
-                    + ". Link khách đã bị thu hồi để khách không thấy bản chưa duyệt."
-                    + (finalTo == null ? "" : " Task chuyển → " + finalTo + ".")
-                    + " Duyệt lại rồi gửi khách.";
+            // A closed task stays closed (R1): nothing to approve or send again, so no such advice.
+            body = arrived + " while the client held its review link. The client link was revoked so the client "
+                    + "does not see a version nobody approved."
+                    + (closed ? " The task stays " + TaskStatusNotices.staffLabel(task.getStatus()) + "."
+                       : (finalTo == null ? "" : " The task moved to " + TaskStatusNotices.staffLabel(finalTo) + ".")
+                         + reviewAgain);
+            row = AgencyNotificationEvent.CLIENT_LINK_REVOKED;
         } else if (revoked) {
-            title = TITLE_V7_MOVED + finalTo;
-            body = capitalize(cut.label()) + " mới lên trong lúc task đang ở vòng khách duyệt: " + task.getTitle()
-                    + ". Task chuyển → " + finalTo + ". Duyệt lại rồi gửi khách.";
+            title = TITLE_V7_MOVED + TaskStatusNotices.staffLabel(finalTo);
+            body = arrived + " during the client round. The task moved to "
+                    + TaskStatusNotices.staffLabel(finalTo) + "." + reviewAgain;
+            row = AgencyNotificationEvent.CLIENT_LINK_REVOKED;
         } else if (result.move() == ReadyMove.E1) {
             title = TITLE_E1;
-            body = editor + " đã nộp " + cut.label() + " nhưng chưa bấm Bắt đầu. Task chuyển Quá hạn. Task: "
-                    + task.getTitle() + ".";
+            body = editor + " submitted " + StaffNoticeText.version(cut.version().versionNumber()) + " of " + task1
+                    + " without pressing Start. The task moved to " + TaskStatusNotices.staffLabel(TaskStatusCatalog.OVERDUE)
+                    + ": this work is not counted in the editor's pending pay until you move the task back into the flow.";
+            row = AgencyNotificationEvent.SUBMITTED_WITHOUT_START;
         } else if (result.move() == ReadyMove.E1B) {
             title = TITLE_E1B;
-            body = editor + " đã nộp " + cut.label() + " khi task đã Quá hạn. Task: " + task.getTitle() + ".";
+            body = editor + " submitted " + StaffNoticeText.version(cut.version().versionNumber()) + " of " + task1
+                    + " while the task is " + TaskStatusNotices.staffLabel(TaskStatusCatalog.OVERDUE)
+                    + ": this work is not counted in the editor's pending pay until you move the task back into the flow.";
+            row = AgencyNotificationEvent.SUBMITTED_WITHOUT_START;
         } else {
             title = TITLE_V1;
-            body = editor + " đã nộp " + cut.label() + " cho task: " + task.getTitle() + ", cần duyệt.";
+            body = editor + " submitted " + StaffNoticeText.version(cut.version().versionNumber()) + " of " + task1
+                    + ". The task moved to " + TaskStatusNotices.staffLabel(TaskStatusCatalog.REVIEW_A2)
+                    + " and needs your review.";
+            row = AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED;
         }
         return managers.stream()
                 .map(managerId -> ReviewStaffNotifier.Notice.builder()
@@ -862,6 +841,8 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                         .taskId(task.getId())
                         .actorId(actorId)
                         .email(true)
+                        .matrixEvent(row)
+                        .profileId(task.getProfileId())
                         .build())
                 .toList();
     }
@@ -875,13 +856,26 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         return user.getId();
     }
 
-    private static String capitalize(String text) {
-        return text == null || text.isEmpty() ? text : Character.toUpperCase(text.charAt(0)) + text.substring(1);
+    /** W5-A: T3 confirmed a fix on READY — the task-level moment, published with the READY's other events (last). */
+    private xyz.hustlytasker.task.event.TaskFixConfirmedEvent fixConfirmedByT3(ReadyCut cut, String from, String to) {
+        return new xyz.hustlytasker.task.event.TaskFixConfirmedEvent(cut.workspaceId(), cut.taskId(), from, to,
+                cut.uploaderId(), cut.assetId(), TaskStatusHistory.Trigger.VIDEO_READY, SwitchCode.T3, clock.instant());
     }
 
     /** R1: Hoàn tất / Đã huỷ (both spellings) or archived — no automatic event rewrites it. */
     private static boolean isClosed(Task task) {
         return Boolean.TRUE.equals(task.getIsArchived()) || TaskStatusCatalog.TERMINAL.contains(task.getStatus());
+    }
+
+    /** §7.2 T3 item 7 — the history text of a T3 move, and of a READY T3 looked at and left (the skip reason says why). */
+    static final String REASON_T3_SUBMITTED = "Auto: revised version submitted ";
+    static final String REASON_T3_NOT_SUBMITTED = "Auto: revised version not submitted ";
+
+    /** "(v3 ready, uploaded by Lan)" — the cut and its uploader, as §7.2 T3 item 7 words it. */
+    private String t3Label(ReadyCut cut) {
+        User uploader = cut.uploaderId() == null ? null : userRepository.findById(cut.uploaderId()).orElse(null);
+        String version = cut.version().versionNumber() == null ? "new version" : "v" + cut.version().versionNumber();
+        return "(" + version + " ready, uploaded by " + (uploader == null ? "unknown" : nameOf(uploader)) + ")";
     }
 
     /** T3 (R11): on, and the uploader could press "Confirm fix done" themselves (the task's editor or an admin). */
@@ -896,34 +890,6 @@ public class TaskSyncServiceImpl implements TaskSyncService {
                 || workspaceMemberRepository.findByUserIdAndWorkspaceId(uploaderId, task.getWorkspaceId())
                 .map(m -> TaskAccessGuard.isAdmin(m.getRole())).orElse(false));
         return allowed ? null : SkipReason.NOT_PERMITTED;
-    }
-
-    // ================================================================================ thông báo
-
-    /** RV C2 — chép nhánh "E1 hoàn tất" của {@code TaskServiceImpl.sendDeliveryOrStartEvents}: in-app + thư kèm tiền công. */
-    private void notifyAssigneeCompleted(Task task, Workspace workspace, String actorUserId) {
-        // VX-E18: the agency's defaults for "Task completed".
-        boolean inApp = agencyNotificationDefaults.allows(workspace.getProfileId(),
-                AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.IN_APP);
-        boolean mail = agencyNotificationDefaults.allows(workspace.getProfileId(),
-                AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.EMAIL);
-        if (task.getAssigneeId() == null || (!inApp && !mail)) {
-            return;
-        }
-        // saveAndFlush: cổng email CAS claimForEmail theo id — một dòng chưa flush thì update trúng 0 dòng.
-        Notification saved = notificationRepository.saveAndFlush(AgencyNotificationDefaults.quietIfInAppOff(Notification.builder()
-                .userId(task.getAssigneeId())
-                .type(NotificationType.TASK_STATUS_CHANGED)
-                .taskId(task.getId())
-                .title("Task đã hoàn tất")
-                .body("Task: " + task.getTitle() + " trong workspace " + workspace.getName() + " đã được duyệt hoàn tất.")
-                .actorId(actorUserId)
-                .build(), inApp));
-        if (!mail) {
-            return;
-        }
-        notificationEmailGate.maybeSend(saved, email ->
-                emailService.sendTaskCompletedEmail(email, task.getTitle(), workspace.getName(), task.getWageVND()));
     }
 
     // ================================================================================ F08 C6/C7 · spec v2 §9.3/§9.5
@@ -1152,6 +1118,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
      * "ai / nguồn / công tắc / bản" của dòng lịch sử (§14); from/to do chính hàm này điền từ cú lật thật.
      */
     private Task flipStatus(Task task, String targetStatus, TaskStatusChange.TaskStatusChangeBuilder history) {
+        // Payroll period round A (§4.4): the review page's Hoàn tất (confirmTaskComplete) is a move into Completed — refused in
+        // a LOCKED period (1197) like the status menu's. The other buttons here never touch Completed/cancelled.
+        if (xyz.hustlytasker.task.util.TaskPayrollPeriods.guarded(task, targetStatus)) {
+            taskPayrollPeriods.ensureStatusMoveAllowed(task, targetStatus);
+        }
         int updated = taskRepository.casUpdateStatus(
                 task.getId(), targetStatus,
                 TaskStatusCatalog.requiresNullDeadline(targetStatus) ? null : task.getDeadline(),
@@ -1179,116 +1150,15 @@ public class TaskSyncServiceImpl implements TaskSyncService {
 
     // ================================================================================ VX-E06 review automation
 
-    /** How long a client's comments must go quiet before they reopen the task (VX-E06; shown in the settings UI). */
-    public static final java.time.Duration REOPEN_DELAY = java.time.Duration.ofMinutes(30);
+    // T2's delay and reopen live in ClientFeedbackReopenService (spec v2 W3).
 
-    static final String REASON_ADVANCE_PARENT = "advanceParentOnOutputsApproved";
-    static final String REASON_REOPEN = "reopenAfterClientFeedback";
-    static final String REASON_AUTO_SUBMIT = "autoSubmitRevisedVersions";
-
+    /**
+     * T1 (W3-A): not {@code @Transactional} on purpose — {@link ClientSendChain#advanceParent} runs in a transaction of its
+     * own, after the approval committed, and never throws (principle 6, R7). Switch T1 is read from AutomationSwitches.
+     */
     @Override
-    @Transactional
     public ParentAdvance advanceParentIfAllOutputsApproved(String callerUserId, String assetId) {
-        ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId).orElse(null);
-        if (asset == null || asset.getTaskId() == null
-                || !workspaceSettingsService.reviewPolicy(asset.getWorkspaceId()).advanceParentOnOutputsApproved()) {
-            return ParentAdvance.NOT_APPLICABLE;
-        }
-        String workspaceId = asset.getWorkspaceId();
-        Task task = taskRepository.findByIdAndWorkspaceId(asset.getTaskId(), workspaceId).orElse(null);
-        if (task == null || task.getKind() != xyz.hustlytasker.task.entity.TaskKind.PARENT
-                || Boolean.TRUE.equals(task.getIsArchived()) || !READY_TO_SEND.contains(task.getStatus())) {
-            return ParentAdvance.NOT_APPLICABLE;
-        }
-        // Required outputs: every live output of the parent. One without the team's approval holds it back.
-        java.util.List<ReviewAsset> outputs = assetRepository.findByWorkspaceIdInAndTaskIdInAndDeletedAtIsNull(
-                java.util.List.of(workspaceId), java.util.List.of(task.getId()));
-        if (outputs.isEmpty() || outputs.stream().anyMatch(o -> !TaskStatusCatalog.COMPLETED.equals(o.getStatusId()))) {
-            return ParentAdvance.OUTPUTS_PENDING;
-        }
-        // The same right as pressing Approve & send: whoever approved last must be allowed to send.
-        boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
-                .map(m -> TaskAccessGuard.isAdmin(m.getRole())).orElse(false);
-        // §14 / AC53: T1 moves the task as the system, set off by this approval; the approver stays on the row. Source
-        // stays INTERNAL, as VX-E06 wrote it.
-        TaskStatusChange.TaskStatusChangeBuilder t1 = TaskStatusChange.builder()
-                .trigger(TaskStatusHistory.Trigger.GUIDED_BUTTON)
-                .switchCode(TaskStatusHistory.SwitchCode.T1)
-                .actorType(TaskStatusHistory.ActorType.SYSTEM)
-                .actorUserId(callerUserId)
-                .source(TaskStatusHistory.Source.INTERNAL)
-                .reason(REASON_ADVANCE_PARENT)
-                .assetId(assetId);
-        if (!reviewSendPolicy.maySendToClient(callerUserId, admin, task)) {
-            // R11: the last approver may not send to the client — T1 does not do it for them, and says so.
-            taskStatusRecorder.skipped(t1.taskId(task.getId()).from(task.getStatus()).to(TaskStatusCatalog.REVIEW_A5).build(),
-                    TaskStatusHistory.SkipReason.NOT_PERMITTED);
-            return ParentAdvance.NEEDS_SENDER;
-        }
-
-        flipStatus(task, TaskStatusCatalog.REVIEW_A5, t1);
-        // The team's approvals were for the internal round; the client decides each output afresh.
-        for (ReviewAsset output : outputs) {
-            assetRepository.setStatus(output.getId(), null);
-        }
-        for (ReviewAsset output : outputs) {
-            eventPublisher.publishEvent(new TaskSentToClientEvent(workspaceId, task.getId(), output.getId(), callerUserId));
-        }
-        AUDIT_LOG.info("event=REVIEW_PARENT_ADVANCED userId={} taskId={} workspaceId={} outputs={}",
-                callerUserId, task.getId(), workspaceId, outputs.size());
-        return ParentAdvance.SENT;
-    }
-
-    @Override
-    @Transactional
-    public boolean reopenAfterClientFeedback(String taskId, String workspaceId) {
-        Task task = taskRepository.findByIdAndWorkspaceId(taskId, workspaceId).orElse(null);
-        if (task == null || Boolean.TRUE.equals(task.getIsArchived())
-                || !TaskStatusCatalog.REVIEW_A5.equals(task.getStatus())
-                || !CLIENT_REVIEW_AWAITING.equals(task.getClientReview())) {
-            return false;
-        }
-        int updated = taskRepository.casUpdateStatus(task.getId(), TaskStatusCatalog.REVIEW_A6, task.getDeadline(),
-                task.getIsArchived(), task.getProductLink(), task.getVersion());
-        TaskStatusChange t2 = TaskStatusChange.builder()
-                .taskId(task.getId())
-                .from(TaskStatusCatalog.REVIEW_A5)
-                .to(TaskStatusCatalog.REVIEW_A6)
-                .trigger(TaskStatusHistory.Trigger.CLIENT_SILENCE)
-                .switchCode(TaskStatusHistory.SwitchCode.T2)
-                .actorType(TaskStatusHistory.ActorType.SYSTEM)
-                .reason(REASON_REOPEN)
-                .build();
-        if (updated == 0) {
-            // Someone moved it in the same instant (§15: the timer racing a client's click); the next run looks again.
-            // R7: skipped quietly — and recorded.
-            taskStatusRecorder.skipped(t2, TaskStatusHistory.SkipReason.LOST_OPTIMISTIC_LOCK);
-            return false;
-        }
-        // Recorder flushes before the bulk update below (casUpdateStatus clears the context — F17-1).
-        taskStatusRecorder.changed(t2);
-        taskRepository.settleGuestClientReview(task.getId(), CLIENT_REVIEW_CHANGES, TaskStatusCatalog.TERMINAL);
-
-        // VX-E18: "Client feedback received" (in-app) — the move happens either way; only the notice follows the defaults.
-        boolean notify = agencyNotificationDefaults.allows(task.getProfileId(),
-                AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED, AgencyNotificationChannel.IN_APP);
-        String title = "Khách đã góp ý — task mở lại để sửa";
-        String body = "Task: " + task.getTitle()
-                + " — khách để lại bình luận trên bản gửi duyệt; task tự chuyển sang sửa theo góp ý.";
-        if (notify && task.getAssigneeId() != null) {
-            notificationRepository.save(Notification.builder()
-                    .userId(task.getAssigneeId())
-                    .type(NotificationType.TASK_STATUS_CHANGED)
-                    .taskId(task.getId())
-                    .title(title)
-                    .body(body)
-                    .build());
-        }
-        if (notify) {
-            taskAdminNotifier.notifyAdmins(workspaceId, NotificationType.TASK_STATUS_CHANGED, title, body, null);
-        }
-        AUDIT_LOG.info("event=REVIEW_TASK_REOPENED_AFTER_CLIENT_FEEDBACK taskId={} workspaceId={}", task.getId(), workspaceId);
-        return true;
+        return clientSendChain.advanceParent(callerUserId, assetId);
     }
 
     /**
@@ -1303,7 +1173,8 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         String target = FIX_TARGET.get(from);
         // §14 / AC53: the order of t3SkipReason decides which ONE skip reason a READY gets. "Switch off" is worth a row
         // here because T3 would otherwise have acted: the 23/07 "uploaded v2, still Đang sửa" case.
-        TaskStatusChange t3 = cut.row(from, SwitchCode.T3).to(target).reason(REASON_AUTO_SUBMIT).build();
+        String label = t3Label(cut);
+        TaskStatusChange t3 = cut.row(from, SwitchCode.T3).to(target).reason(REASON_T3_NOT_SUBMITTED + label).build();
         SkipReason why = t3SkipReason(task, cut.uploaderId(), switches);
         if (why != null) {
             taskStatusRecorder.skipped(t3, why);
@@ -1316,8 +1187,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             taskStatusRecorder.skipped(t3, SkipReason.LOST_OPTIMISTIC_LOCK);
             return ReadyResult.NONE;
         }
-        taskStatusRecorder.changed(t3);
-        afterwards.add(new ReviewFixConfirmedEvent(cut.workspaceId(), task.getId(), cut.assetId(), cut.uploaderId()));
+        taskStatusRecorder.changed(t3.toBuilder().reason(REASON_T3_SUBMITTED + label).build());
+        // 11-5 / 11-10: the managers are told by the fix-confirmed listener (with the cut's number: T3 did it).
+        afterwards.add(new ReviewFixConfirmedEvent(cut.workspaceId(), task.getId(), cut.assetId(), cut.uploaderId(),
+                true, from, target, cut.version().versionNumber(), true));
+        afterwards.add(fixConfirmedByT3(cut, from, target));
         AUDIT_LOG.info("event=REVIEW_REVISION_AUTO_SUBMITTED taskId={} workspaceId={} assetId={} toStatus={}",
                 task.getId(), cut.workspaceId(), cut.assetId(), target);
         return new ReadyResult(ReadyMove.T3, target);

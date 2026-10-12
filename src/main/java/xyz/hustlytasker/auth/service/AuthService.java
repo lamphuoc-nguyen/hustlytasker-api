@@ -20,9 +20,24 @@ public interface AuthService {
 
     AuthResponse refresh(String refreshToken, ClientType clientType, String ipAddress, String userAgent);
 
-    void logout(String refreshToken, String userId);
+    /**
+     * QA VQ-08 — ends the caller's sign-in on THIS device: the one the refresh token belongs to and, when the caller's access
+     * token names one ({@code accessSessionId} = its {@code sid} claim), that one too (only ever one of {@code userId}'s own).
+     * Every access token of an ended sign-in is refused at once. Other devices stay signed in — {@link #logoutAllDevices} ends them.
+     */
+    void logout(String refreshToken, String userId, String accessSessionId);
 
-    void logoutAllDevices(String userId);
+    /** A caller that has no access token at hand (or one minted before QA VQ-08). */
+    default void logout(String refreshToken, String userId) {
+        logout(refreshToken, userId, null);
+    }
+
+    /**
+     * Ends every sign-in of {@code userId} (and every impersonation {@code userId} started, as an admin). {@code impersonatorId}
+     * is the caller's JWT claim: non-null means an admin is acting as {@code userId}, and the call is refused with
+     * {@code IMPERSONATE_ACTION_BLOCKED} (1252) before any write — it would sign the victim out of every real device (r3-final).
+     */
+    void logoutAllDevices(String userId, String impersonatorId);
 
     void signup(SignupRequest request, String ipAddress, String baseUrl);
 
@@ -34,14 +49,31 @@ public interface AuthService {
 
     void resetPassword(ResetPasswordRequest request);
 
-    AuthResponse impersonate(String targetUserId, String impersonatorId, String ipAddress);
+    /**
+     * QA VQ-09 — {@code impersonatorSessionId} is the {@code sid} of the admin's own access token: the impersonation session
+     * inherits that sign-in's real login time and never ends later than it (nor later than its own 7 days).
+     */
+    AuthResponse impersonate(String targetUserId, String impersonatorId, String ipAddress, String impersonatorSessionId);
+
+    default AuthResponse impersonate(String targetUserId, String impersonatorId, String ipAddress) {
+        return impersonate(targetUserId, impersonatorId, ipAddress, null);
+    }
 
     /**
      * P5 MỤC 5 (2026-09-08) — {@code rawImpersonationRefreshToken} là refresh token cookie của phiên
      * đóng vai ĐANG được thoát ra (caller đọc từ request, không phải từ SecurityContext), dùng để thu
      * hồi đúng session đó trước khi cấp token mới cho admin. Xem javadoc {@code AuthServiceImpl}.
+     *
+     * <p>QA VQ-08/VQ-09 — {@code impersonationSessionId} is the {@code sid} of the impersonation access token: that sign-in is
+     * ended too (so a copied impersonation token dies with the revert), and the admin's new session keeps the admin's real
+     * login time, so impersonate + revert never resets the absolute cap.
      */
-    AuthResponse revertImpersonation(String impersonatorId, String rawImpersonationRefreshToken, String ipAddress);
+    AuthResponse revertImpersonation(String impersonatorId, String rawImpersonationRefreshToken, String ipAddress,
+                                     String impersonationSessionId);
+
+    default AuthResponse revertImpersonation(String impersonatorId, String rawImpersonationRefreshToken, String ipAddress) {
+        return revertImpersonation(impersonatorId, rawImpersonationRefreshToken, ipAddress, null);
+    }
 
     /**
      * P8 Giai đoạn C — người đang đăng nhập tự đổi mật khẩu của CHÍNH mình.

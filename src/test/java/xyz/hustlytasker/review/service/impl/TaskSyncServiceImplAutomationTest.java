@@ -176,6 +176,13 @@ class TaskSyncServiceImplAutomationTest {
         assertEquals(MANAGER, notices.get(0).userId());
         assertEquals(TaskSyncServiceImpl.TITLE_V1, notices.get(0).title());
         assertTrue(notices.get(0).email());
+        // 11-1 (W5-A): "Task moved to Submitted for review", the task to open, the uploader named as the actor (11-G1), and
+        // the agency's "Internal review requested" row deciding App and email.
+        assertEquals("Task moved to Submitted for review", notices.get(0).title());
+        assertEquals(TASK, notices.get(0).taskId());
+        assertEquals(EDITOR, notices.get(0).actorId());
+        assertEquals(xyz.hustlytasker.notification.service.AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED,
+                notices.get(0).matrixEvent());
         // R5: every new head asks for its live links to die — none here, so no revoke notice and no client-mark write.
         verify(clientLinkRevoker).revoke(WS, ASSET, task);
         verify(taskRepository, never()).revokeClientExposure(any(), any(), any());
@@ -196,9 +203,13 @@ class TaskSyncServiceImplAutomationTest {
         assertEquals(TaskSyncServiceImpl.REASON_E1, row.reason());
         ReviewStaffNotifier.Notice notice = notices().get(0);
         assertEquals(TaskSyncServiceImpl.TITLE_E1, notice.title());
-        assertTrue(notice.body().startsWith("Editor Lan đã nộp bản v2 nhưng chưa bấm Bắt đầu. Task chuyển Quá hạn."),
+        // 11-3 (English, owner 2026-10-04) — with §9.2's pay consequence, App + email, the task to open.
+        assertTrue(notice.body().startsWith("Lan submitted v2 of \"Promo\" without pressing Start. The task moved to Overdue"),
                 notice.body());
+        assertTrue(notice.body().contains("not counted in the editor's pending pay until you move the task"), notice.body());
         assertTrue(notice.email());
+        assertEquals(TASK, notice.taskId());
+        assertEquals(xyz.hustlytasker.notification.service.AgencyNotificationEvent.SUBMITTED_WITHOUT_START, notice.matrixEvent());
     }
 
     /** AC4 / E1b: Quá hạn stays, managers told — once: a replay finds its skip row already written. */
@@ -215,7 +226,9 @@ class TaskSyncServiceImplAutomationTest {
         assertEquals(VERSION, row.eventKey());
         ReviewStaffNotifier.Notice notice = notices().get(0);
         assertEquals(TaskSyncServiceImpl.TITLE_E1B, notice.title());
-        assertTrue(notice.body().startsWith("Editor Lan đã nộp bản v2 khi task đã Quá hạn."), notice.body());
+        assertTrue(notice.body().startsWith("Lan submitted v2 of \"Promo\" while the task is Overdue"), notice.body());
+        assertTrue(notice.body().contains("not counted in the editor's pending pay"), notice.body());
+        assertTrue(notice.email(), "11-3: App + email");
     }
 
     @Test
@@ -259,13 +272,19 @@ class TaskSyncServiceImplAutomationTest {
     void r1_aCompletedTaskIsNeverMovedButItsLiveLinkIsRevoked() {
         task(TaskStatusCatalog.COMPLETED, "APPROVED");
         when(clientLinkRevoker.revoke(eq(WS), eq(ASSET), any())).thenReturn(1);
+        // 11-12: the link that died was the task's client link (it held the cut) — not a staff share.
+        when(clientLinkRevoker.revokedClientLinkHeld(WS, TASK, ASSET)).thenReturn(true);
 
         ready();
 
         verify(taskRepository, never()).casUpdateStatus(any(), any(), any(), anyBoolean(), any(), anyInt());
         verify(taskRepository, never()).revokeClientExposure(any(), any(), any());
         assertEquals(SwitchCode.C1, skippedRow(SkipReason.TASK_CLOSED).switchCode());
-        assertEquals(TaskSyncServiceImpl.TITLE_LINK_REVOKED, notices().get(0).title());
+        ReviewStaffNotifier.Notice notice = notices().get(0);
+        assertEquals(TaskSyncServiceImpl.TITLE_LINK_REVOKED, notice.title());
+        // 11-12 (W5 review fix): a closed task stays closed (R1) — no "Approve & send" advice for it.
+        assertTrue(notice.body().endsWith("The task stays Completed."), notice.body());
+        assertFalse(notice.body().contains("Approve & send"), notice.body());
     }
 
     /** AC2 / R8: this version's READY already moved the task — a replay does nothing at all. */
@@ -321,8 +340,10 @@ class TaskSyncServiceImplAutomationTest {
         ReviewStaffNotifier.Notice notice = notices().get(0);
         assertEquals(MANAGER, notice.userId());
         assertEquals(TaskSyncServiceImpl.TITLE_LINK_REVOKED, notice.title());
-        assertTrue(notice.body().contains("Task chuyển → " + TaskStatusCatalog.REVIEW_A2), notice.body());
+        assertTrue(notice.body().contains("The task moved to Submitted for review."), notice.body());
         assertTrue(notice.email());
+        // 11-12: never switchable — the locked matrix row.
+        assertEquals(xyz.hustlytasker.notification.service.AgencyNotificationEvent.CLIENT_LINK_REVOKED, notice.matrixEvent());
         verify(taskStatusRecorder, never()).skipped(any(), eq(SkipReason.SWITCH_OFF));
     }
 
@@ -348,7 +369,7 @@ class TaskSyncServiceImplAutomationTest {
         assertFalse(fix.notifyManagers(), "the managers get the revoke notice instead — one notice per person");
         List<ReviewStaffNotifier.Notice> notices = notices();
         assertEquals(1, notices.size());
-        assertTrue(notices.get(0).body().contains("Task chuyển → " + TaskStatusCatalog.REVIEW_A7), notices.get(0).body());
+        assertTrue(notices.get(0).body().contains("The task moved to Client feedback fixed."), notices.get(0).body());
     }
 
     /** A6 with T3 off: the link is revoked and the task goes back to A2; T3's skip is on the record. */
@@ -403,13 +424,17 @@ class TaskSyncServiceImplAutomationTest {
 
         verify(taskRepository).casUpdateStatus(TASK, TaskStatusCatalog.REVIEW_A2, DEADLINE, false, null, 7);
         ReviewStaffNotifier.Notice notice = notices().get(0);
-        assertEquals(TaskSyncServiceImpl.TITLE_V7_MOVED + TaskStatusCatalog.REVIEW_A2, notice.title());
-        assertFalse(notice.body().contains("thu hồi"), notice.body());
+        assertEquals(TaskSyncServiceImpl.TITLE_V7_MOVED + "Submitted for review", notice.title());
+        assertFalse(notice.body().contains("revoked"), notice.body());
     }
 
-    /** R5 (W1 fix): outside the client round a live link holding the cut (copied at A2...) dies too; C1 still moves. */
+    /**
+     * R5 (W1 fix): outside the client round a live link holding the cut (a staff link) dies too; C1 still moves. 11-12
+     * (W5 review fix — this test asserted the revoke notice before): that link was never the CLIENT's, so the managers get
+     * the ordinary V1 notice, not the locked "Client link revoked" one.
+     */
     @Test
-    void r5_aLinkOutsideTheClientRoundIsRevokedAndTheManagersHearItWithTheV1Move() {
+    void r5_aStaffLinkOutsideTheClientRoundIsRevokedAndTheManagersHearTheV1Move() {
         task(TaskStatusCatalog.IN_PROGRESS, null);
         when(clientLinkRevoker.revoke(eq(WS), eq(ASSET), any())).thenReturn(1);
 
@@ -421,8 +446,45 @@ class TaskSyncServiceImplAutomationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A2, row.to());
         List<ReviewStaffNotifier.Notice> notices = notices();
         assertEquals(1, notices.size(), "one notice per person (§11)");
-        assertEquals(TaskSyncServiceImpl.TITLE_LINK_REVOKED, notices.get(0).title());
-        assertTrue(notices.get(0).body().contains("Task chuyển → " + TaskStatusCatalog.REVIEW_A2), notices.get(0).body());
+        assertEquals(TaskSyncServiceImpl.TITLE_V1, notices.get(0).title());
+        assertEquals(xyz.hustlytasker.notification.service.AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED,
+                notices.get(0).matrixEvent());
+        verify(clientLinkRevoker).revokedClientLinkHeld(WS, TASK, ASSET);
+    }
+
+    /** 11-12: a client link copied before the task was sent (legacy CLIENT_BOARD) that held the cut is the client's. */
+    @Test
+    void aClientLinkCopiedBeforeSendingThatDiesIsStillTheClientLinkNotice() {
+        task(TaskStatusCatalog.IN_PROGRESS, null);
+        when(clientLinkRevoker.revoke(eq(WS), eq(ASSET), any())).thenReturn(1);
+        when(clientLinkRevoker.revokedClientLinkHeld(WS, TASK, ASSET)).thenReturn(true);
+
+        ready();
+
+        ReviewStaffNotifier.Notice notice = notices().get(0);
+        assertEquals(TaskSyncServiceImpl.TITLE_LINK_REVOKED, notice.title());
+        assertTrue(notice.body().contains("The task moved to Submitted for review. Review it again, then Approve & send."),
+                notice.body());
+    }
+
+    /**
+     * 11-12 (W5 review fix): a staff share holding the cut on an internal-round task (A2 / A3, never sent) is revoked
+     * (R5), but nobody is told "Client link revoked" — at A2 the READY moves nothing (already there) and at A3 it waits for
+     * Confirm fix done (T3 off), so there is no notice at all.
+     */
+    @Test
+    void aStaffShareOnAnInternalRoundTaskIsRevokedWithoutTheClientLinkNotice() {
+        for (String status : List.of(TaskStatusCatalog.REVIEW_A2, TaskStatusCatalog.REVIEW_A3)) {
+            org.mockito.Mockito.clearInvocations(staffNotifier, taskRepository, taskStatusRecorder);
+            task(status, null);
+            when(clientLinkRevoker.revoke(eq(WS), eq(ASSET), any())).thenReturn(1);
+
+            ready();
+
+            verify(taskRepository, never()).casUpdateStatus(any(), any(), any(), anyBoolean(), any(), anyInt());
+            verify(taskRepository, never()).revokeClientExposure(any(), any(), any());
+            verify(staffNotifier, never()).send(org.mockito.ArgumentMatchers.argThat(n -> !n.isEmpty()));
+        }
     }
 
     /** §9.2 (W1 fix): a head moved by an admin's restore is not the editor's submission — no E1 on a Nhận task. */
@@ -452,6 +514,11 @@ class TaskSyncServiceImplAutomationTest {
         verify(taskRepository).casUpdateStatus(TASK, TaskStatusCatalog.REVIEW_A2, DEADLINE, false, null, 7);
         assertEquals(SwitchCode.ALWAYS_ON, changedRow().switchCode());
         verify(eventPublisher, never()).publishEvent(org.mockito.ArgumentMatchers.isA(ReviewFixConfirmedEvent.class));
+        // 11-12 (W5-A): a restore is no submission — the notice says the newest version changed, not that a cut "came in".
+        ReviewStaffNotifier.Notice notice = notices().get(0);
+        assertEquals(TaskSyncServiceImpl.TITLE_LINK_REVOKED, notice.title());
+        assertTrue(notice.body().startsWith("The newest version of \"Promo\" changed (now v2"), notice.body());
+        assertFalse(notice.body().contains("came in"), notice.body());
     }
 
     /** A3 (internal fix round) with T3 off: stays, T3's skip recorded — the existing behaviour (AC7). */

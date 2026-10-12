@@ -27,6 +27,9 @@ import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.repository.ShareLinkUnlockRepository;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -39,6 +42,7 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -101,6 +105,7 @@ class ReviewShareCrudIntegrationTest {
     @Autowired private ReviewAssetRepository assetRepository;
     @Autowired private ShareLinkRepository shareLinkRepository;
     @Autowired private ShareLinkUnlockRepository shareLinkUnlockRepository;
+    @Autowired private TaskRepository taskRepository;
 
     // ================================================================================ F1 + gate khách
 
@@ -375,6 +380,36 @@ class ReviewShareCrudIntegrationTest {
         gate(slug, null).andExpect(jsonPath("$.data.status").value("OK"));
         assertEquals(List.of(id), ids(list(s.staff(), s, "&state=LIVE")));
         assertNotEquals(v0, reopened.path("rowVersion").asInt());
+    }
+
+    /**
+     * Spec v2 R5 / §9.4 (W3 fix): a task's client link comes back only through Approve &amp; send. Un-revoking it here would
+     * put the old slug in front of the client with whatever the head is now (a send without the chain), or a second live
+     * link beside the one a later send made (every send of the task then failed); renaming it hid it from the send chain,
+     * Copy link and T2, which find it by name. Both refused (1563); revoking it and its other settings stay the admin's.
+     */
+    @Test
+    void aTasksClientLinkIsNeverUnrevokedOrRenamedHere() throws Exception {
+        Scene s = scene();
+        Task task = taskRepository.save(Task.builder().title("T_" + UUID.randomUUID()).workspaceId(s.workspace().getId())
+                .profileId(s.workspace().getProfileId()).status(TaskStatusCatalog.REVIEW_A5).value(BigDecimal.ZERO)
+                .isArchived(false).isPenalized(false).version(0).build());
+        ShareLink link = shareLinkRepository.save(ShareLink.builder().slug("c-" + UUID.randomUUID())
+                .workspaceId(s.workspace().getId()).taskId(task.getId()).name("CLIENT_BOARD")
+                .createdById(s.admin().getId()).build());
+
+        patchLink(s.admin(), link.getId(), Map.of("name", "renamed"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1563));
+        patchLink(s.admin(), link.getId(), Map.of("name", "CLIENT_BOARD", "allowComments", false))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.name").value("CLIENT_BOARD"))
+                .andExpect(jsonPath("$.data.allowComments").value(false));
+
+        mockMvc.perform(staff(post(SHARES + "/" + link.getId() + "/revoke"), s.admin())).andExpect(status().isOk());
+        mockMvc.perform(staffJson(post(SHARES + "/" + link.getId() + "/revoke"), s.admin(), Map.of("revoked", false)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1563));
+        assertFalse(shareLinkRepository.findById(link.getId()).orElseThrow().getRevokedAt() == null, "still revoked");
+        gate(link.getSlug(), null).andExpect(jsonPath("$.data.status").value("UNAVAILABLE"));
     }
 
     // ================================================================================ Helpers

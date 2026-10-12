@@ -118,7 +118,10 @@ class ReviewAutomationIntegrationTest {
         Profile profile = profileRepository.save(Profile.builder().name("P_" + UUID.randomUUID()).build());
         Workspace ws = workspaceRepository.save(Workspace.builder().name("WS_" + UUID.randomUUID())
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
+        // C1-C3 on as well: these flows were written against them, and every switch is off by default since V70 (owner
+        // decision 2026-10-04) — T2 in particular acts only while C2 is on.
         settingsRepository.save(WorkspaceSettings.builder().workspaceId(ws.getId())
+                .moveToReviewWhenReady(true).moveOnClientChanges(true).markOverdueAndRemind(true)
                 .advanceParentOnOutputsApproved(advance).reopenAfterClientFeedback(reopen).autoSubmitRevisedVersions(autoSubmit)
                 .build());
         return ws;
@@ -144,6 +147,19 @@ class ReviewAutomationIntegrationTest {
     private ReviewFolder folder(Workspace ws, Task task) {
         return folderRepository.save(ReviewFolder.builder().workspaceId(ws.getId()).name("root").path("/").depth(0)
                 .systemKey("root:" + UUID.randomUUID()).taskId(task.getId()).build());
+    }
+
+    /**
+     * A reviewer who may not send: a MEMBER who is not the task's editor but works on the same project (the task's folder
+     * sits under a project folder tagged with a task of theirs), so they see — and may decide on — its outputs.
+     */
+    private User reviewerOn(Workspace ws, ReviewFolder folder) {
+        User reviewer = member(ws, WorkspaceRole.MEMBER);
+        Task theirs = task(ws, reviewer, TaskStatusCatalog.IN_PROGRESS, TaskKind.MEDIA);
+        ReviewFolder project = folderRepository.save(ReviewFolder.builder().workspaceId(ws.getId()).name("project")
+                .path("/").depth(0).systemKey("project:" + UUID.randomUUID()).taskId(theirs.getId()).build());
+        jdbcTemplate.update("UPDATE \"ReviewFolder\" SET \"parentId\" = ? WHERE id = ?", project.getId(), folder.getId());
+        return reviewer;
     }
 
     /** An output with a READY head version. */
@@ -226,12 +242,16 @@ class ReviewAutomationIntegrationTest {
         ReviewFolder folder = folder(ws, parent);
         ReviewAsset wide = output(ws, folder, parent, editor);
         ReviewAsset vertical = output(ws, folder, parent, editor);
+        // W3 fix: the parent's own editor may not approve their own outputs (1566) — a reviewer on the project does.
+        User reviewer = reviewerOn(ws, folder);
+        decide(editor, wide, TaskStatusCatalog.COMPLETED).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1566));
 
         // One of two approved: the parent waits.
-        decide(editor, wide, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
+        decide(reviewer, wide, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.parentAdvance").value("OUTPUTS_PENDING"));
-        // All approved, but by an editor who may not send (no extended permissions): still waits, says why.
-        decide(editor, vertical, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
+        // All approved, but by a reviewer who may not send (no extended permissions): still waits, says why.
+        decide(reviewer, vertical, TaskStatusCatalog.COMPLETED).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.parentAdvance").value("NEEDS_SENDER"));
         assertEquals(TaskStatusCatalog.REVIEW_A2, reload(parent).getStatus());
         // Spec v2 §14 / R11: T1 looked and did not act — one skip row saying why, which must not read as "sent".
@@ -240,7 +260,7 @@ class ReviewAutomationIntegrationTest {
         assertEquals(TaskStatusHistory.SkipReason.NOT_PERMITTED, skip.getSkipReason());
         assertEquals(TaskStatusHistory.SwitchCode.T1, skip.getSwitchCode());
         assertEquals(TaskStatusCatalog.REVIEW_A5, skip.getToStatus());
-        assertEquals(editor.getId(), skip.getChangedByUserId());
+        assertEquals(reviewer.getId(), skip.getChangedByUserId());
         assertEquals(false, historyRepository.existsByTaskIdAndToStatus(parent.getId(), TaskStatusCatalog.REVIEW_A5));
 
         // An admin's approval of the last output carries it.
@@ -301,10 +321,16 @@ class ReviewAutomationIntegrationTest {
                 .toStatus(TaskStatusCatalog.REVIEW_A5).changedByUserId(admin.getId())
                 .source(TaskStatusHistory.Source.INTERNAL).createdAt(LocalDateTime.now().minusHours(2)).build());
         ReviewAsset cut = output(ws, folder(ws, sent), sent, editor);
+        // Spec v2 T2 (W3-B): only comments on the cut the task's own client link (CLIENT_BOARD) shows count — a staff link
+        // never sent through Approve & send opens no window.
         ShareLink share = shareLinkRepository.save(ShareLink.builder().slug("s-" + UUID.randomUUID())
-                .workspaceId(ws.getId()).createdById(admin.getId()).allowComments(true).allowDownload(false)
+                .workspaceId(ws.getId()).taskId(sent.getId()).name("CLIENT_BOARD").createdById(admin.getId())
+                .allowComments(true).allowDownload(false)
                 .downloadOnlyWhenApproved(true).showAllVersions(false).build());
         shareLinkItemRepository.insertIfAbsentForAsset(UUID.randomUUID().toString(), share.getId(), cut.getId());
+        // AC51: T2 counts only comments written after it was switched on — it has been on for a while here.
+        jdbcTemplate.update("UPDATE \"WorkspaceSettings\" SET \"reopenAfterClientFeedbackSince\" = ? WHERE \"workspaceId\" = ?",
+                LocalDateTime.now().minusHours(3), ws.getId());
 
         mockMvc.perform(post("/api/v1/review/share/" + share.getSlug() + "/comments").with(csrf())
                         .header("X-Forwarded-For", "203.0.113." + (Math.abs(UUID.randomUUID().hashCode()) % 250 + 1))
@@ -327,7 +353,9 @@ class ReviewAutomationIntegrationTest {
         assertEquals("CHANGES", reopened.getClientReview());
         TaskStatusHistory last = lastHistory(sent);
         assertEquals(TaskStatusHistory.Source.SYSTEM, last.getSource());
-        assertEquals("reopenAfterClientFeedback", last.getReason());
+        // Spec v2 §7.2 T2 step 8 (W3-B): the history says when, in Vietnam time.
+        org.junit.jupiter.api.Assertions.assertTrue(
+                last.getReason().startsWith("Auto: reopened after new feedback (last client comment "), last.getReason());
         assertEquals(TaskStatusHistory.Trigger.CLIENT_SILENCE, last.getTrigger());
         assertEquals(TaskStatusHistory.SwitchCode.T2, last.getSwitchCode());
 
@@ -348,7 +376,9 @@ class ReviewAutomationIntegrationTest {
         taskSyncService.syncTaskOnVersionReady(on.getId(), cutOn.getId(), cutOn.getCurrentVersionId(), editorOn.getId());
         assertEquals(TaskStatusCatalog.REVIEW_A4, reload(revising).getStatus());
         TaskStatusHistory last = lastHistory(revising);
-        assertEquals("autoSubmitRevisedVersions", last.getReason());
+        // Spec v2 §7.2 T3 item 7 (W3-B): the history text names the version and its uploader.
+        assertEquals("Auto: revised version submitted (v1 ready, uploaded by " + editorOn.getUsername() + ")",
+                last.getReason());
         assertEquals(editorOn.getId(), last.getChangedByUserId());
         // §7.2 T3 item 7: "v1 ready, uploaded by <name>" — the row carries the version.
         assertEquals(TaskStatusHistory.SwitchCode.T3, last.getSwitchCode());

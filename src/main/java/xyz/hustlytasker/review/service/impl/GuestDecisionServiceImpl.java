@@ -1,16 +1,16 @@
 package xyz.hustlytasker.review.service.impl;
 
-import xyz.hustlytasker.notification.service.AgencyNotificationChannel;
-import xyz.hustlytasker.notification.service.AgencyNotificationDefaults;
 import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.clientchannel.api.ClientRecipientDirectory;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.NotificationType;
+import xyz.hustlytasker.notification.service.StaffNoticeText;
 import xyz.hustlytasker.review.dto.request.SubmitGuestDecisionRequest;
 import xyz.hustlytasker.review.dto.response.GuestDecisionResponse;
 import xyz.hustlytasker.review.entity.GuestDecision;
@@ -22,6 +22,7 @@ import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewState;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.entity.ShareLink;
+import xyz.hustlytasker.review.event.ClientDecisionEvent;
 import xyz.hustlytasker.review.event.GuestDecisionRecordedEvent;
 import xyz.hustlytasker.review.repository.ReviewActivityRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
@@ -37,6 +38,7 @@ import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskManagerResolver;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskStatusNotices;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -76,7 +78,6 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
     private static final String ACTIVITY_GUEST_CHANGES_REQUESTED =
             xyz.hustlytasker.review.util.ReviewActivityTypes.GUEST_DECISION_CHANGES_REQUESTED;
 
-    private final AgencyNotificationDefaults agencyNotificationDefaults;
     private final ReviewVersionRepository versionRepository;
     private final ReviewAssetRepository assetRepository;
     private final ReviewCommentRepository commentRepository;
@@ -87,6 +88,8 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
     private final TaskManagerResolver taskManagerResolver;
     private final ReviewStaffNotifier staffNotifier;
     private final GuestSubscriptionService guestSubscriptionService;
+    // W7: a personal-link session is a contact — its emails follow the contact's settings, never the /r/ PIN subscription.
+    private final ClientRecipientDirectory clientRecipientDirectory;
     private final GuestWriteContextResolver guestWriteContextResolver;
     private final GuestShareVersionResolver guestShareVersionResolver;
     private final ApplicationEventPublisher eventPublisher;
@@ -164,7 +167,14 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
         // Dòng sinh ra ở đây là PENDING, KHÔNG phải người nhận thư (A12). Nếu ai đó sau này "đơn giản
         // hoá" bằng cách đóng dấu verifiedAt luôn tại đây thì cú bấm duyệt video biến thành sự đồng ý
         // nhận thư mà khách chưa từng bấm — đúng thứ V10 được viết ra để ngăn.
-        guestSubscriptionService.subscribeGuestOnDecision(share, asset.getId(), guest);
+        //
+        // W7 fix: never for a session opened through a personal link (/r/i/{token}). That person is a client CONTACT: the
+        // agency decides how to reach them (the contact's channels, their email opt-out), and the page never offers them
+        // the PIN entry — the PIN email would land in an inbox the agency may have switched email off for, with a code
+        // nobody can use.
+        if (!clientRecipientDirectory.isPersonalLinkSession(guest.getId())) {
+            guestSubscriptionService.subscribeGuestOnDecision(share, asset.getId(), guest);
+        }
 
         if (!changed) {
             AUDIT_LOG.info("event=REVIEW_GUEST_DECISION_NOOP shareLinkId={} guestSessionId={} versionId={} state={}",
@@ -175,6 +185,8 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
             if (decision == GuestDecision.REQUEST_CHANGES && resolved.isHead() && task != null && note != null) {
                 taskSyncService.syncTaskOnGuestChangesRequested(task.getId(), guest.getId(), asset.getId(),
                         version.getId(), "note:" + note.getId());
+                // W5-A: the client's further notes are a decision of their own (AC11) — one event, keyed by the note.
+                publishClientDecision(share, guest, version, asset, decision, true, "note:" + note.getId(), note, task);
                 notifyStaff(task, guest, version, decision, true);
             }
             return buildResponse(version.getId(), current, false, resolved.isHead());
@@ -194,8 +206,11 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
         publishDecisionEvent(share, guest, version, asset, decision, target, resolved.isHead(), activity.getId(),
                 taskStatusBefore);
 
-        // LAST (after every bulk update — F17-1): the notices are written after commit, so a failure there never turns
-        // the client's recorded decision into an error (§15).
+        // LAST (after every bulk update — F17-1): the client-message event and the notices are delivered after commit, so a
+        // failure there never turns the client's recorded decision into an error (§15).
+        if (task != null) {
+            publishClientDecision(share, guest, version, asset, decision, resolved.isHead(), activity.getId(), note, task);
+        }
         if (resolved.isHead() && task != null) {
             notifyStaff(task, guest, version, decision, false);
         }
@@ -280,45 +295,52 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
     }
 
     /**
-     * §11 "Khách yêu cầu sửa / Khách duyệt": editor ({@code Task.assigneeId}) + manager (§3, {@link TaskManagerResolver}),
-     * each once, in-app — unless the agency switched "client feedback received" off (VX-E18). A closed task (AC17) is
-     * still announced: the note must not fall on the floor, only the status stays.
+     * §11 "Khách yêu cầu sửa / Khách duyệt" (11-8 / 11-9): editor ({@code Task.assigneeId}) + manager (§3,
+     * {@link TaskManagerResolver}), each once (an assignee who is also the manager gets one — 11-G2), in-app with the task
+     * to open — the agency's "client feedback received" row decides (VX-E18). A closed task (AC17) is still announced:
+     * the note must not fall on the floor, only the status stays. The approval names the cut and asks the manager to
+     * confirm Completed (§9.5: the client's approval never completes a task).
      *
      * <p>{@code actorId = null}: the actor is a CLIENT, not a {@code User.id}, and {@code Notification.actorId} is a FK to
-     * users. Written after commit by {@link ReviewStaffNotifier}: a failed notice never fails the client's request.
+     * users. Written after commit: a failed notice never fails the client's request (11-G3).
      */
     private void notifyStaff(Task task, GuestSession guest, ReviewVersion version, GuestDecision decision,
                              boolean additionalNote) {
         try {
-            if (!agencyNotificationDefaults.allows(task.getProfileId(),
-                    AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED, AgencyNotificationChannel.IN_APP)) {
-                return;
-            }
             List<String> recipients = new ArrayList<>();
             if (task.getAssigneeId() != null) {
                 recipients.add(task.getAssigneeId());
             }
             recipients.addAll(taskManagerResolver.managersOf(task));
 
-            String cut = version.getVersionNumber() == null ? "bản mới" : "bản v" + version.getVersionNumber();
+            String cut = StaffNoticeText.version(version.getVersionNumber());
+            String taskName = StaffNoticeText.quoted(task.getTitle());
+            String client = guest.getName() == null || guest.getName().isBlank() ? "The client" : guest.getName();
             boolean closed = Boolean.TRUE.equals(task.getIsArchived()) || TaskStatusCatalog.TERMINAL.contains(task.getStatus());
+            // Where V5 took the task (the sync's bulk updates cleared the context — read it again): A5 → A6, Revision (AC12).
+            String statusAfter = taskRepository.findById(task.getId()).map(Task::getStatus).orElse(task.getStatus());
+            String where = closed ? " The task is closed, so its status and pay stay as they are."
+                    : !java.util.Objects.equals(task.getStatus(), statusAfter)
+                    ? " The task moved to " + TaskStatusNotices.staffLabel(statusAfter) + "."
+                    : "";
             NotificationType type;
             String title;
             String body;
             if (decision == GuestDecision.APPROVE) {
                 type = NotificationType.VIDEO_REVIEW_APPROVED;
-                title = "Khách đã duyệt " + cut;
-                body = guest.getName() + " đã duyệt " + cut + " của task: " + task.getTitle() + "."
-                        + (closed ? "" : " Mở task để xác nhận Hoàn tất.");
+                title = "The client approved " + cut;
+                // §9.5 / 11-9: the approval never completes the task — the manager confirms Completed.
+                body = client + " approved " + cut + " of " + taskName + "."
+                        + (closed ? "" : " Open the task to mark it Completed.");
             } else if (additionalNote) {
+                // AC11: the same request again on the newest cut, with a new note — more feedback, still announced.
                 type = NotificationType.VIDEO_CHANGES_REQUESTED;
-                title = "Khách bổ sung góp ý cho " + cut;
-                body = guest.getName() + " đã gửi thêm góp ý cho " + cut + " của task: " + task.getTitle() + ".";
+                title = "The client added notes to " + cut;
+                body = client + " sent more change requests for " + cut + " of " + taskName + "." + where;
             } else {
                 type = NotificationType.VIDEO_CHANGES_REQUESTED;
-                title = "Khách yêu cầu sửa " + cut;
-                body = guest.getName() + " đã yêu cầu chỉnh sửa " + cut + " của task: " + task.getTitle() + "."
-                        + (closed ? " Task đã đóng nên trạng thái không đổi." : "");
+                title = "The client requested changes to " + cut;
+                body = client + " requested changes to " + cut + " of " + taskName + "." + where;
             }
             staffNotifier.send(ReviewStaffNotifier.without(recipients, null).stream()
                     .map(userId -> ReviewStaffNotifier.Notice.builder()
@@ -328,11 +350,47 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
                             .body(body)
                             .taskId(task.getId())
                             .actorId(null)
+                            .matrixEvent(AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED)
+                            .profileId(task.getProfileId())
                             .build())
                     .toList());
         } catch (Exception e) {
             // Only reads and an in-memory publish happen here; still, never let a notice fail the client's decision.
             log.error("F08 C8: không gửi được thông báo cho taskId={}", task.getId(), e);
+        }
+    }
+
+    /**
+     * W5-A — the client-relevant moment (§11 client column, W5-D): one {@link ClientDecisionEvent} per decision, after the
+     * task followed it (the status is read again: the sync's bulk updates cleared the persistence context). Never fails
+     * the decision: a problem here is logged.
+     */
+    private void publishClientDecision(ShareLink share, GuestSession guest, ReviewVersion version, ReviewAsset asset,
+                                       GuestDecision decision, boolean head, String eventKey, ReviewComment note,
+                                       Task taskBefore) {
+        try {
+            Task after = taskRepository.findById(taskBefore.getId()).orElse(taskBefore);
+            boolean closed = Boolean.TRUE.equals(after.getIsArchived()) || TaskStatusCatalog.TERMINAL.contains(after.getStatus());
+            eventPublisher.publishEvent(new ClientDecisionEvent(
+                    share.getWorkspaceId(),
+                    taskBefore.getId(),
+                    asset.getId(),
+                    version.getId(),
+                    version.getVersionNumber(),
+                    decision == GuestDecision.APPROVE
+                            ? ClientDecisionEvent.Decision.APPROVED : ClientDecisionEvent.Decision.CHANGES_REQUESTED,
+                    ClientDecisionEvent.Source.REVIEW_LINK,
+                    List.of(new ClientDecisionEvent.Client(guest.getId(), guest.getName(), guest.getEmail())),
+                    share.getId(),
+                    note == null ? null : note.getId(),
+                    eventKey,
+                    head,
+                    taskBefore.getStatus(),
+                    after.getStatus(),
+                    closed,
+                    clock.instant()));
+        } catch (RuntimeException e) {
+            log.error("W5-A: could not publish the client decision of taskId={}", taskBefore.getId(), e);
         }
     }
 

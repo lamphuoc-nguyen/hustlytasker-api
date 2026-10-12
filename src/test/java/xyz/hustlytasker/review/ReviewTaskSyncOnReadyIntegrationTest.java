@@ -41,6 +41,7 @@ import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.AutomationSwitchesFixture;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -179,14 +180,14 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         // The manager who assigned it: one notice, by email too (the email gate claimed it), the editor as actor.
         awaitUntil("manager được báo", () -> statusChangedFor(manager).size() == 1);
         Notification notification = statusChangedFor(manager).get(0);
-        assertEquals("Task chuyển → " + TaskStatusCatalog.REVIEW_A2, notification.getTitle());
+        assertEquals("Task moved to Submitted for review", notification.getTitle());
         assertEquals(task.getId(), notification.getTaskId());
         assertEquals(editor.getId(), notification.getActorId());
         assertNotNull(notification.getEmailSentAt(), "§11: app + email for the manager");
         // The editor (uploader) only hears "v1 ready".
         assertTrue(statusChangedFor(editor).isEmpty());
         awaitUntil("người up được báo bản sẵn sàng", () -> readyNoticesFor(editor).size() == 1);
-        assertEquals("Bản v1 đã sẵn sàng để review", readyNoticesFor(editor).get(0).getTitle());
+        assertEquals("Version 1 is ready for review", readyNoticesFor(editor).get(0).getTitle());
     }
 
     @Test
@@ -237,8 +238,10 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertEquals(TaskStatusHistory.SwitchCode.C1, row.getSwitchCode());
         awaitUntil("manager được báo E1", () -> statusChangedFor(manager).size() == 1);
         Notification notice = statusChangedFor(manager).get(0);
-        assertTrue(notice.getBody().contains("đã nộp bản v1 nhưng chưa bấm Bắt đầu. Task chuyển Quá hạn."),
-                notice.getBody());
+        // 11-3 (English, owner 2026-10-04): with §9.2's pay consequence.
+        assertTrue(notice.getBody().contains(" without pressing Start. The task moved to Overdue"), notice.getBody());
+        assertTrue(notice.getBody().contains("not counted in the editor's pending pay"), notice.getBody());
+        assertEquals(task.getId(), notice.getTaskId());
         assertNotNull(notice.getEmailSentAt());
     }
 
@@ -262,7 +265,8 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertEquals(TaskStatusHistory.SkipReason.ALREADY_IN_STATE, row.getSkipReason());
         assertEquals(TaskStatusHistory.SwitchCode.C1, row.getSwitchCode());
         awaitUntil("manager được báo E1b", () -> statusChangedFor(manager).size() == 1);
-        assertTrue(statusChangedFor(manager).get(0).getBody().contains("đã nộp bản v1 khi task đã Quá hạn."));
+        assertTrue(statusChangedFor(manager).get(0).getBody().contains(" while the task is Overdue"));
+        assertNotNull(statusChangedFor(manager).get(0).getEmailSentAt(), "11-3: App + email");
 
         // R8: the same READY processed again (a re-run listener) — no second row, no second notice.
         String assetId = versionRepository.findById(versionId).orElseThrow().getAssetId();
@@ -292,6 +296,59 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertEquals(TaskStatusHistory.SwitchCode.C1, row.getSwitchCode());
         awaitUntil("người up vẫn được báo", () -> readyNoticesFor(editor).size() == 1);
         assertTrue(statusChangedFor(manager).isEmpty());
+    }
+
+    /**
+     * Owner decision 2026-10-04 (V70): a workspace that never saved its settings runs with EVERY switch off. A ready cut
+     * moves nothing (one SWITCH_OFF row naming C1, the uploader still hears "v1 ready", the manager nothing) — but V7 has
+     * no switch: a new cut while the client holds the link still revokes it and pulls the task back to A2 (ALWAYS_ON).
+     */
+    @Test
+    void v70_withNoSettingsRowAReadyCutMovesNothingButV7StillRevokesTheClientLink() throws Exception {
+        Workspace workspace = newWorkspaceOnTheDefaults();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String v1 = uploadTaskVideoUntilProcessing(editor, workspace, task, "defaults.mp4");
+        sendReady(v1);
+        awaitReadyEventHandled(v1);
+
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus(), "C1 is off: the status stays");
+        TaskStatusHistory skip = lastHistory(task);
+        assertEquals(TaskStatusHistory.Outcome.SKIPPED, skip.getOutcome());
+        assertEquals(TaskStatusHistory.SkipReason.SWITCH_OFF, skip.getSkipReason());
+        assertEquals(TaskStatusHistory.SwitchCode.C1, skip.getSwitchCode());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, skip.getToStatus());
+        awaitUntil("the uploader is still told", () -> readyNoticesFor(editor).size() == 1);
+        assertTrue(statusChangedFor(manager).isEmpty());
+
+        // The manager moves it on and sends it by hand; then the editor uploads a new cut while the client holds the link.
+        jdbcTemplate.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.REVIEW_A2, task.getId());
+        String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
+        approveSend(manager, assetId);
+        ShareLink liveLink = sharesOf(task).stream().filter(s -> s.getRevokedAt() == null).findFirst().orElseThrow();
+
+        String v2 = uploadTaskVideoUntilProcessing(editor, workspace, task, "defaults.mp4");
+        sendReady(v2);
+        awaitReadyEventHandled(v2);
+
+        Task after = reload(task);
+        assertEquals(TaskStatusCatalog.REVIEW_A2, after.getStatus(), "V7 (always on) pulls the task back");
+        assertNull(after.getClientReview());
+        assertNotNull(shareLinkRepository.findById(liveLink.getId()).orElseThrow().getRevokedAt());
+        assertEquals(TaskStatusHistory.SwitchCode.ALWAYS_ON, lastHistory(task).getSwitchCode());
+        awaitUntil("the manager is told about the revoke", () -> statusChangedFor(manager).stream()
+                .anyMatch(n -> "Client link revoked: a new version is up".equals(n.getTitle())));
+        // 11-12 (W5-A): App + email, the task to open, never switchable (a locked matrix row) — even with every switch off.
+        Notification revoked = statusChangedFor(manager).stream()
+                .filter(n -> "Client link revoked: a new version is up".equals(n.getTitle())).findFirst().orElseThrow();
+        assertEquals(task.getId(), revoked.getTaskId());
+        assertNotNull(revoked.getEmailSentAt(), "11-12: App + email");
+        assertTrue(revoked.getBody().startsWith("Version 2 of "), revoked.getBody());
+        assertTrue(workspaceSettingsRepository.findById(workspace.getId()).isEmpty(), "still on the defaults");
     }
 
     // ================================================================================ V7 + B7 đầu-cuối
@@ -360,8 +417,8 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         // Once for v1's move to A2, once when v2 pulled the task back from the client.
         awaitUntil("manager được báo hai lần", () -> statusChangedFor(manager).size() == 2);
         List<Notification> toManager = statusChangedFor(manager);
-        assertEquals(1, toManager.stream().filter(n -> ("Task chuyển → " + TaskStatusCatalog.REVIEW_A2).equals(n.getTitle())).count());
-        assertEquals(1, toManager.stream().filter(n -> "Link khách đã bị thu hồi do có bản mới".equals(n.getTitle())).count(),
+        assertEquals(1, toManager.stream().filter(n -> ("Task moved to Submitted for review").equals(n.getTitle())).count());
+        assertEquals(1, toManager.stream().filter(n -> "Client link revoked: a new version is up".equals(n.getTitle())).count(),
                 () -> toManager.stream().map(Notification::getTitle).toList().toString());
 
         // Và luồng đi tiếp được: admin duyệt lại bản mới.
@@ -400,7 +457,69 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertNotNull(shareLinkRepository.findById(liveLink.getId()).orElseThrow().getRevokedAt());
         assertEquals(TaskStatusHistory.SwitchCode.ALWAYS_ON, lastHistory(task).getSwitchCode());
         awaitUntil("manager được báo thu hồi", () -> statusChangedFor(manager).stream()
-                .anyMatch(n -> "Link khách đã bị thu hồi do có bản mới".equals(n.getTitle())));
+                .anyMatch(n -> "Client link revoked: a new version is up".equals(n.getTitle())));
+    }
+
+    /**
+     * VQ-12 (QA R1, 2026-10-03): V7 is decided by the task being with the client, not by its client mark. An A5 that
+     * carries no "sent" mark ({@code clientReview} null — moved into the client group by hand while its link lives) still
+     * loses the link when a new cut lands, with every switch off, and the old link no longer serves anything — the QA run
+     * got 200 with the new, unapproved head in it.
+     */
+    @Test
+    void vq12_aNewCutOnAnA5WithNoClientMarkRevokesTheLinkAndTheOldLinkServesNothing() throws Exception {
+        assertANewCutTakesTheOldClientLinkAway(null);
+    }
+
+    /** VQ-12: the same after the client approved (APPROVED counts as "sent", decision 2026-10-03), switches all off. */
+    @Test
+    void vq12_aNewCutAfterTheClientApprovedLeavesTheOldLinkServingNothing() throws Exception {
+        assertANewCutTakesTheOldClientLinkAway("APPROVED");
+    }
+
+    private void assertANewCutTakesTheOldClientLinkAway(String clientReview) throws Exception {
+        Workspace workspace = newWorkspaceOnTheDefaults(); // V70: every switch off — V7 has none
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.REVIEW_A2, null);
+
+        String v1 = uploadTaskVideoUntilProcessing(editor, workspace, task, "vq12.mp4");
+        sendReady(v1);
+        awaitReadyEventHandled(v1);
+        String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
+        approveSend(manager, assetId);
+        ShareLink oldLink = sharesOf(task).stream().filter(s -> s.getRevokedAt() == null).findFirst().orElseThrow();
+        assertTrue(guestContent(oldLink).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()
+                .contains(v1), "the client link serves the approved cut before the new one lands");
+        jdbcTemplate.update("UPDATE \"Task\" SET \"clientReview\" = ? WHERE id = ?", clientReview, task.getId());
+
+        String v2 = uploadTaskVideoUntilProcessing(editor, workspace, task, "vq12.mp4");
+        assertEquals(assetId, versionRepository.findById(v2).orElseThrow().getAssetId());
+        sendReady(v2);
+        awaitReadyEventHandled(v2);
+
+        assertEquals(v2, assetRepository.findById(assetId).orElseThrow().getCurrentVersionId(), "v2 is the head");
+        assertNotNull(shareLinkRepository.findById(oldLink.getId()).orElseThrow().getRevokedAt(),
+                "a new cut nobody re-approved revokes the link the client holds");
+        String body = guestContent(oldLink)
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1159))
+                .andReturn().getResponse().getContentAsString();
+        org.junit.jupiter.api.Assertions.assertFalse(body.contains(v2), "the old link never shows the new head");
+        Task after = reload(task);
+        assertEquals(TaskStatusCatalog.REVIEW_A2, after.getStatus(), "V7 (always on) pulls the task back");
+        assertNull(after.getClientReview());
+        assertEquals(TaskStatusHistory.SwitchCode.ALWAYS_ON, lastHistory(task).getSwitchCode());
+        assertTrue(workspaceSettingsRepository.findById(workspace.getId()).isEmpty(), "still on the all-off defaults");
+    }
+
+    /** The guest's {@code /r/} content read, as the client's browser makes it. */
+    private org.springframework.test.web.servlet.ResultActions guestContent(ShareLink link) throws Exception {
+        return mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/review/share/" + link.getSlug() + "/content")
+                .header("X-Forwarded-For", "198.51.100." + (1 + new java.util.Random().nextInt(250))));
     }
 
     /**
@@ -446,9 +565,9 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                 .map(c -> c.getResolvedAt() != null).orElse(false));
         // One notice for the manager: the revoke one, which says where the task went.
         awaitUntil("manager được báo", () -> statusChangedFor(manager).stream()
-                .anyMatch(n -> "Link khách đã bị thu hồi do có bản mới".equals(n.getTitle())));
+                .anyMatch(n -> "Client link revoked: a new version is up".equals(n.getTitle())));
         assertTrue(statusChangedFor(manager).stream()
-                .noneMatch(n -> "Editor đã xác nhận sửa xong feedback".equals(n.getTitle())));
+                .noneMatch(n -> "Client feedback fixed".equals(n.getTitle())));
     }
 
     // ================================================================================ RV H2 · Q-RV-20: ảnh cũng bridge
@@ -483,7 +602,7 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                 "ảnh chưa duyệt không được lộ qua link /r/ cũ");
         awaitUntil("manager được báo hai lần", () -> statusChangedFor(manager).size() == 2);
         assertEquals(1, statusChangedFor(manager).stream()
-                .filter(n -> "Link khách đã bị thu hồi do có bản mới".equals(n.getTitle())).count(),
+                .filter(n -> "Client link revoked: a new version is up".equals(n.getTitle())).count(),
                 () -> statusChangedFor(manager).stream().map(Notification::getTitle).toList().toString());
 
         approveSend(manager, assetId);
@@ -840,7 +959,7 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                 Integer.class, "%ReviewVersionReadyEvent", "%" + vb + "%", "%\"linksRevoked\":1%"),
                 "the link was revoked in the READY transaction, before the listener ran");
         awaitUntil("manager được báo thu hồi", () -> statusChangedFor(manager).stream()
-                .anyMatch(n -> "Link khách đã bị thu hồi do có bản mới".equals(n.getTitle())));
+                .anyMatch(n -> "Client link revoked: a new version is up".equals(n.getTitle())));
 
         // The client's old slug takes no decision any more: the task stays in internal review.
         Map<String, Object> body = Map.of("versionId", va, "decision", "REQUEST_CHANGES", "note", "đổi nhạc",
@@ -856,9 +975,10 @@ class ReviewTaskSyncOnReadyIntegrationTest {
     }
 
     /**
-     * R5 (W1 fix): "a new cut always revokes the client link", outside the client round too — a client link an admin
-     * copied at A2 dies with the next cut. The task was never sent, so C1 decides the status (A2 stays) and the manager
-     * hears about the revoke.
+     * R5 (W1 fix): "a new cut always revokes the client link", outside the client round too — a client link copied at A2
+     * dies with the next cut. The task was never sent, so C1 decides the status (A2 stays) and the manager hears about the
+     * revoke. W3-A: "Copy client link" no longer mints a link for a task that was never sent (1561), so the link here is
+     * one minted before W3-A (a legacy row) — the revoke must still find it.
      */
     @Test
     void r5_aClientLinkCopiedAtA2DiesWithTheNextCut() throws Exception {
@@ -875,8 +995,13 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
         mockMvc.perform(post("/api/v1/review/assets/" + assetId + "/share")
                         .with(csrf()).header("Authorization", bearerFor(manager)))
-                .andExpect(status().isOk());
-        ShareLink copied = sharesOf(task).stream().filter(s -> s.getRevokedAt() == null).findFirst().orElseThrow();
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1561));
+        ShareLink copied = shareLinkRepository.save(ShareLink.builder().slug(UUID.randomUUID().toString())
+                .workspaceId(workspace.getId()).taskId(task.getId()).name("CLIENT_BOARD").createdById(manager.getId())
+                .build());
+        jdbcTemplate.update("INSERT INTO \"ShareLinkItem\" (id, \"shareLinkId\", \"assetId\", \"sortIndex\", \"createdAt\") "
+                + "VALUES (?, ?, ?, 0, now())", UUID.randomUUID().toString(), copied.getId(), assetId);
 
         String v2 = uploadTaskVideoUntilProcessing(editor, workspace, task, "copy.mp4");
         sendReady(v2);
@@ -887,7 +1012,45 @@ class ReviewTaskSyncOnReadyIntegrationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A2, reload(task).getStatus());
         assertEquals(TaskStatusHistory.SkipReason.ALREADY_IN_STATE, lastHistory(task).getSkipReason());
         awaitUntil("manager được báo thu hồi", () -> statusChangedFor(manager).stream()
-                .anyMatch(n -> "Link khách đã bị thu hồi do có bản mới".equals(n.getTitle())));
+                .anyMatch(n -> "Client link revoked: a new version is up".equals(n.getTitle())));
+    }
+
+    /**
+     * 11-12 (W5 review fix): a STAFF share holding the cut of an internal-round task (A2, never sent) dies with the next
+     * cut (R5) — but it is not the client's link, so the managers get no locked "Client link revoked" email. At A2 the
+     * READY moves nothing (C1: already there), so nobody is told anything.
+     */
+    @Test
+    void aStaffShareOnAnInternalRoundTaskDiesWithoutTheClientLinkNotice() throws Exception {
+        Workspace workspace = newWorkspace();
+        User manager = newUser("manager");
+        addMember(workspace, manager, WorkspaceRole.ADMIN);
+        User editor = newUser("editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        Task task = newTask(workspace, editor, manager, TaskStatusCatalog.IN_PROGRESS, null);
+
+        String v1 = uploadTaskVideoUntilProcessing(editor, workspace, task, "staff.mp4");
+        sendReady(v1);
+        awaitReadyEventHandled(v1);
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(task).getStatus());
+        String assetId = versionRepository.findById(v1).orElseThrow().getAssetId();
+        ShareLink staff = shareLinkRepository.save(ShareLink.builder().slug(UUID.randomUUID().toString())
+                .workspaceId(workspace.getId()).name("Internal check").createdById(manager.getId()).build());
+        jdbcTemplate.update("INSERT INTO \"ShareLinkItem\" (id, \"shareLinkId\", \"assetId\", \"sortIndex\", \"createdAt\") "
+                + "VALUES (?, ?, ?, 0, now())", UUID.randomUUID().toString(), staff.getId(), assetId);
+        int noticesBefore = statusChangedFor(manager).size();
+
+        String v2 = uploadTaskVideoUntilProcessing(editor, workspace, task, "staff.mp4");
+        sendReady(v2);
+        awaitReadyEventHandled(v2);
+
+        assertNotNull(shareLinkRepository.findById(staff.getId()).orElseThrow().getRevokedAt(),
+                "R5: a link that would serve v2, which nobody approved, dies whoever made it");
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(task).getStatus());
+        assertEquals(TaskStatusHistory.SkipReason.ALREADY_IN_STATE, lastHistory(task).getSkipReason());
+        assertEquals(noticesBefore, statusChangedFor(manager).size(), "no notice: the client never held that link");
+        assertTrue(statusChangedFor(manager).stream()
+                .noneMatch(n -> "Client link revoked: a new version is up".equals(n.getTitle())));
     }
 
     /**
@@ -996,7 +1159,7 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                 .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
     }
 
-    /** C1 and T3 for one workspace (the rest on their defaults). */
+    /** C1 and T3 for one workspace (the rest as {@link #newWorkspace} left them). */
     private void saveSettings(Workspace workspace, boolean moveToReviewWhenReady, boolean autoSubmitRevisedVersions) {
         WorkspaceSettings settings = workspaceSettingsRepository.findById(workspace.getId())
                 .orElse(WorkspaceSettings.defaults(workspace.getId()));
@@ -1024,7 +1187,18 @@ class ReviewTaskSyncOnReadyIntegrationTest {
                 .role(UserRole.USER).sessionVersion(0).build());
     }
 
+    /**
+     * A workspace with C1-C3 on: the §9.1 table these tests cover runs under C1, which is off by default since V70 (owner
+     * decision 2026-10-04). Tests of C1 off turn it off again with {@link #saveSettings}.
+     */
     private Workspace newWorkspace() {
+        Workspace workspace = newWorkspaceOnTheDefaults();
+        AutomationSwitchesFixture.coreOn(workspaceSettingsRepository, workspace.getId());
+        return workspace;
+    }
+
+    /** A workspace that never saved its settings: every switch off (V70). */
+    private Workspace newWorkspaceOnTheDefaults() {
         Profile profile = profileRepository.save(Profile.builder().name("Profile_" + UUID.randomUUID()).build());
         return workspaceRepository.save(Workspace.builder()
                 .name("WS_" + UUID.randomUUID()).profileId(profile.getId())

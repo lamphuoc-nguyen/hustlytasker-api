@@ -130,9 +130,14 @@ public final class TaskStatusCatalog {
         return assigneeId != null ? ASSIGNED : WAITING_FOR_ASSIGN;
     }
 
-    // E5: whitelist hàng rào an toàn cho cron — chỉ status trong tập này mới bị đánh "Quá hạn", để cron
-    // của module task không ghi đè trạng thái do Review module (F06/F07/F08) sở hữu.
-    public static final Set<String> OVERDUE_ELIGIBLE = Set.of(IN_PROGRESS);
+    // Spec v2 §9.6 D1 + §9.2 E2 (W2): nhóm Sản xuất CÓ người nhận — cron đánh "Quá hạn" khi qua hạn chót và nhắc 24h/1h trước
+    // hạn. Thêm Nhận task / Đã nhận task (E2: hết hạn mà chưa bấm Bắt đầu; hệ cũ vốn quét cả hai, Velox từng thu hẹp còn
+    // Đang thực hiện). Vẫn là hàng rào: nhóm Duyệt (Revision, A2–A7) KHÔNG BAO GIỜ bị ghi đè status — D2 chỉ gắn cờ + báo.
+    public static final Set<String> OVERDUE_ELIGIBLE = Set.of(ASSIGNED, ASSIGNED_LEGACY, IN_PROGRESS);
+
+    // Spec v2 §9.6 D2: task nhóm Duyệt đang chờ EDITOR (sửa nội bộ A3, sửa theo khách A6, Revision cũ) — quá hạn thì báo thêm
+    // editor; các status còn lại của nhóm Duyệt chờ quản lý/khách nên chỉ quản lý được báo (người chậm không phải editor).
+    public static final Set<String> WAITING_ON_EDITOR = Set.of(REVISION, REVIEW_A3, REVIEW_A6);
 
     public static boolean isValidStatus(String status) {
         return status != null && VALID.contains(status);
@@ -151,14 +156,28 @@ public final class TaskStatusCatalog {
         return COMPLETED.equals(status);
     }
 
+    /**
+     * Spec v2 G4 (§6) + R3'/R4 + §4 ("Đang đợi giao: hạn chót xoá khi trả về hàng đợi, người nhận cũng bị gỡ") — QA VQ-31:
+     * a move INTO "Đang đợi giao" out of work (the production or review group) is the return to the queue, whatever the
+     * task's editor field says (an account deleted under it leaves "assigneeId" null — ON DELETE SET NULL — while the task
+     * is still In progress with that editor's deadline). Not a return: staying in the queue (a fresh marketplace task keeps
+     * the deadline it was created with) or leaving a closed status (reopening a cancelled task keeps its deadline, as the
+     * restore does — §4 "Đã hủy: Giữ"). An admin's pick of the queue on a task that HAS an editor is a return whatever its
+     * status — {@code TaskServiceImpl.updateTaskStatus} checks that itself.
+     */
+    public static boolean returnsToQueue(String from, String to) {
+        return WAITING_FOR_ASSIGN.equals(to) && from != null && !WAITING_FOR_ASSIGN.equals(from)
+                && (PRODUCTION_GROUP.contains(from) || REVIEW_GROUP.contains(from));
+    }
+
     // (REVIEW_EVENT_PREDECESSORS — the RV-B "A2 ← Mux READY" guard — was removed in status automation v2 W1: the ready-cut
     // table, V1/E1/E1b/V7 with their predecessors, lives in review's TaskSyncServiceImpl, its only user.)
 
     // ==================================================================== Spec v2 §4 — nhóm, nhãn khách, lương chờ
     // W0 (automation trạng thái, spec v2 §3/§4/§12): MỘT bảng nhóm dùng chung thay cho việc backend set,
     // analytics stage và cột board FE mỗi nơi tự gộp status theo kiểu riêng. W0 chỉ khai báo; W1 nối lương chờ
-    // (PENDING_PAY thay SALARY_PENDING) và R3' (requiresNullDeadline chỉ còn Hoàn tất). CLIENT_FACING và OVERDUE_ELIGIBLE
-    // vẫn mang nghĩa cũ — các wave sau.
+    // (PENDING_PAY thay SALARY_PENDING) và R3' (requiresNullDeadline chỉ còn Hoàn tất); W2 nối OVERDUE_ELIGIBLE (D1/E2) và
+    // REVIEW_GROUP (cờ D2, TaskDeadlines). CLIENT_FACING vẫn mang nghĩa cũ — các wave sau.
 
     /** Nhóm trạng thái theo cột "Nhóm" của spec v2 §4. Mỗi status trong {@link #VALID} thuộc đúng một nhóm. */
     public enum StatusGroup {

@@ -27,6 +27,14 @@ public interface TaskService {
     /** V32 — file the task into a folder of its own project; {@code folderId} null = back to the top level. ADMIN+. */
     TaskResponse setProjectFolder(String callerUserId, String taskId, String folderId, Integer version);
 
+    /**
+     * Payroll period round A (KE-HOACH-KY-LUONG §4.4) — move the task to payroll period {@code periodId}: workspace OWNER/ADMIN,
+     * workspace ACTIVE, write allowed (plan), the target an OPEN period of the task's workspace (1603 unknown or foreign, 1604
+     * not open) and the task's current period OPEN or none (1604). The same period as now is a no-op. A period is never
+     * cleared: null/blank on a task that has one is refused (400). Version-checked (1128); audited.
+     */
+    TaskResponse setPayrollPeriod(String callerUserId, String taskId, String periodId, Integer version);
+
     TaskBatchResultResponse createTaskBatch(String callerUserId, String workspaceId, CreateTaskBatchRequest request);
 
     default Page<TaskListItemResponse> getTasks(String callerUserId, String workspaceId, String status, String assigneeId, Pageable pageable) {
@@ -62,6 +70,25 @@ public interface TaskService {
     TaskResponse unassignTask(String callerUserId, String taskId, Integer expectedVersion);
 
     TaskResponse updateTaskStatus(String callerUserId, String taskId, UpdateTaskStatusRequest request);
+
+    /**
+     * Spec v2 §10 guided "Start" (G3): Nhận task / Đã nhận task → Đang thực hiện, by the task's editor only. Works while
+     * T4 locks the free moves. History trigger GUIDED_BUTTON; the manager is told, as for a started task today.
+     */
+    TaskResponse startTask(String callerUserId, String taskId, Integer expectedVersion);
+
+    /**
+     * Spec v2 §10 guided "Submit": Đang thực hiện / Revision / A4 → A2 (Đã nộp video (nội bộ)), by the task's editor or an
+     * admin, optionally with the product link. Refused from Nhận task (Start first) and Quá hạn (the manager decides).
+     * Works while T4 locks the free moves.
+     */
+    TaskResponse submitTask(String callerUserId, String taskId, xyz.hustlytasker.task.dto.request.SubmitTaskRequest request);
+
+    /**
+     * Spec v2 V3/V6 "Confirm fix done" for a DOCUMENT task (its notes live with the task, there is no cut): A3 → A4,
+     * A6 → A7, open notes resolved, the manager told. Video/parent tasks confirm on the review page (per asset).
+     */
+    TaskResponse confirmDocumentFix(String callerUserId, String taskId, Integer expectedVersion);
 
     // E3 — endpoint riêng chứ không đi qua updateTaskStatus: trạng thái đích do assignee quyết định
     // (C4), và có điều kiện tiên quyết "nguồn phải là Đã huỷ". Caller không tự chọn được đích, nên

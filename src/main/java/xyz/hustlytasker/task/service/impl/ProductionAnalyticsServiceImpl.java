@@ -11,8 +11,10 @@ import xyz.hustlytasker.task.dto.response.ProductionAnalyticsResponse;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.ProductionAnalyticsService;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.service.AutomationSwitches;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -58,6 +60,8 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
     private final ClientRepository clientRepository;
     private final UserRepository userRepository;
     private final Clock clock;
+    // Spec v2 §9.6 (W2): "overdue" in the statistics is the D2 flag — switch C3 decides it, like on the task board.
+    private final AutomationSwitches automationSwitches;
 
     @Override
     @Transactional(readOnly = true)
@@ -83,13 +87,15 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
                         || (t.getClientId() != null && clientId.equals(parentOf.get(t.getClientId()))))
                 .toList();
 
-        LocalDateTime now = LocalDateTime.now(clock);
+        // Deadlines are Vietnam wall time: "now" in that frame, not the server's (TaskDeadlines.now).
+        LocalDateTime now = TaskDeadlines.now(clock);
+        boolean c3 = automationSwitches.c3(workspaceId);
         Map<String, Integer> pipeline = new LinkedHashMap<>();
         STAGE_ORDER.forEach(stage -> pipeline.put(stage, 0));
         int overdue = 0;
         for (Task t : tasks) {
             pipeline.merge(STAGE_OF.getOrDefault(t.getStatus(), "inProgress"), 1, Integer::sum);
-            if (isOverdue(t, now)) {
+            if (isOverdue(t, now, c3)) {
                 overdue++;
             }
         }
@@ -100,19 +106,20 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
         // existed — is neither on time nor late: it's left out of the rate, never counted against it.
         List<Task> completedDue = completed.stream()
                 .filter(t -> t.getDeadlineAtCompletion() != null && t.getCompletedAt() != null).toList();
+        // A date-only due date is met by the end of that day (TaskDeadlines.dueAt), not by its first second.
         int onTime = (int) completedDue.stream()
-                .filter(t -> !t.getCompletedAt().isAfter(t.getDeadlineAtCompletion()))
+                .filter(t -> !t.getCompletedAt().isAfter(TaskDeadlines.dueAt(t.getDeadlineAtCompletion())))
                 .count();
 
         return new ProductionAnalyticsResponse(
                 from, to, tasks.size(), completed.size(), completedDue.size(), onTime,
                 pipeline.get("review"), pipeline.get("clientReview"), overdue, pipeline,
-                team(tasks, now),
+                team(tasks, now, c3),
                 (int) tasks.stream().filter(t -> t.getAssigneeId() == null && !isDone(t)).count(),
                 clock.getZone().getId());
     }
 
-    private List<ProductionAnalyticsResponse.Member> team(List<Task> tasks, LocalDateTime now) {
+    private List<ProductionAnalyticsResponse.Member> team(List<Task> tasks, LocalDateTime now, boolean c3) {
         Map<String, int[]> load = new HashMap<>(); // [open, overdue, completed]
         for (Task t : tasks) {
             if (t.getAssigneeId() == null) {
@@ -123,7 +130,7 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
                 counts[2]++;
             } else {
                 counts[0]++;
-                if (isOverdue(t, now)) {
+                if (isOverdue(t, now, c3)) {
                     counts[1]++;
                 }
             }
@@ -147,9 +154,12 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
         return TaskStatusCatalog.COMPLETED.equals(t.getStatus());
     }
 
-    private static boolean isOverdue(Task t, LocalDateTime now) {
-        return !isDone(t) && (TaskStatusCatalog.OVERDUE.equals(t.getStatus())
-                || (t.getDeadline() != null && t.getDeadline().isBefore(now)));
+    /**
+     * Spec v2 §9.6 — the same overdue rule as the task's own flag (TaskDeadlines): Quá hạn, or past its due instant while
+     * C3 is on for a production task with an editor or a review-group task. The queue (no editor yet) is not "late".
+     */
+    private static boolean isOverdue(Task t, LocalDateTime now, boolean c3) {
+        return TaskDeadlines.isOverdue(t.getStatus(), t.getDeadline(), now, c3);
     }
 
     /** Due date inside the range; with no due date, created inside it. No range ⇒ every task of the workspace. */

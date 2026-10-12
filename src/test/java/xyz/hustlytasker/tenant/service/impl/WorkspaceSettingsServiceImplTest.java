@@ -28,6 +28,7 @@ import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -88,6 +89,7 @@ class WorkspaceSettingsServiceImplTest {
         return LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
     }
 
+    // Owner decision 2026-10-04 (V70): every automation switch reads OFF for a workspace that never saved its settings.
     @Test
     void aWorkspaceWithNoRowReadsTheDefaults() {
         when(settingsRepository.findById(WS)).thenReturn(Optional.empty());
@@ -95,9 +97,9 @@ class WorkspaceSettingsServiceImplTest {
         WorkspaceSettingsResponse r = service.get("u_member", WS);
 
         verify(workspaceAccessService).verifyAccess("u_member", WS, WorkspaceRole.MEMBER);
-        assertTrue(r.moveToReviewWhenReady());
-        assertTrue(r.moveOnClientChanges());
-        assertTrue(r.markOverdueAndRemind());
+        assertFalse(r.moveToReviewWhenReady());
+        assertFalse(r.moveOnClientChanges());
+        assertFalse(r.markOverdueAndRemind());
         assertFalse(r.advanceParentOnOutputsApproved());
         assertFalse(r.reopenAfterClientFeedback());
         assertFalse(r.reopenAfterClientFeedbackEffective());
@@ -132,6 +134,7 @@ class WorkspaceSettingsServiceImplTest {
     @Test
     void nullKeepsAndOnlyTheRequestedSettingsChange() {
         stored(WorkspaceSettings.builder().workspaceId(WS).extendedEditorPermissions(true)
+                .moveToReviewWhenReady(true).moveOnClientChanges(true).markOverdueAndRemind(true)
                 .advanceParentOnOutputsApproved(true).idleClientDays(5).build());
 
         WorkspaceSettingsResponse r = service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder()
@@ -159,7 +162,7 @@ class WorkspaceSettingsServiceImplTest {
                 .advanceParentOnOutputsApproved(true)        // T1 false -> true
                 .autoSubmitRevisedVersions(true)             // T3 false -> true
                 .idleClientDays(7)                           // T5 3 -> 7
-                .markOverdueAndRemind(true)                  // already true: not a change
+                .markOverdueAndRemind(false)                 // already false (the default, V70): not a change
                 .clientDownloadPolicy(ClientDownloadPolicy.AFTER_APPROVAL) // already: not a change
                 .build());
 
@@ -201,7 +204,7 @@ class WorkspaceSettingsServiceImplTest {
         stored(current);
 
         WorkspaceSettingsResponse r = service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder()
-                .lockStatusForEditors(true).moveToReviewWhenReady(true).idleClientDays(3).build());
+                .lockStatusForEditors(true).moveToReviewWhenReady(false).idleClientDays(3).build());
 
         assertTrue(r.lockStatusForEditors());
         verify(settingsRepository, never()).saveAndFlush(any());
@@ -215,7 +218,8 @@ class WorkspaceSettingsServiceImplTest {
         when(settingsRepository.findForUpdate(WS)).thenReturn(Optional.empty());
 
         WorkspaceSettingsResponse r = service.update(ADMIN, WS, new UpdateWorkspaceSettingsRequest());
-        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().moveToReviewWhenReady(true).build());
+        // C1 off is the default (V70): saving it is not a change either.
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().moveToReviewWhenReady(false).build());
 
         assertNull(r.updatedAt());
         verify(settingsRepository, never()).insertDefaultsIfMissing(any());
@@ -226,7 +230,8 @@ class WorkspaceSettingsServiceImplTest {
     // Two admins saving at once: the save reads its row locked, so it diffs (and audits) against what is committed.
     @Test
     void aSaveDiffsAgainstTheLockedRowNotAnUnlockedRead() {
-        when(settingsRepository.findById(WS)).thenReturn(Optional.of(WorkspaceSettings.builder().workspaceId(WS).build()));
+        when(settingsRepository.findById(WS)).thenReturn(Optional.of(WorkspaceSettings.builder().workspaceId(WS)
+                .moveToReviewWhenReady(true).build()));
         when(settingsRepository.findForUpdate(WS)).thenReturn(Optional.of(WorkspaceSettings.builder().workspaceId(WS)
                 .moveToReviewWhenReady(false).build()));
 
@@ -247,11 +252,11 @@ class WorkspaceSettingsServiceImplTest {
         when(settingsRepository.findForUpdate(WS)).thenReturn(Optional.empty(), Optional.of(inserted));
 
         WorkspaceSettingsResponse r = service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder()
-                .lockStatusForEditors(true).markOverdueAndRemind(false).build());
+                .lockStatusForEditors(true).markOverdueAndRemind(true).build());
 
         verify(settingsRepository).insertDefaultsIfMissing(WS);
         assertTrue(r.lockStatusForEditors());
-        assertFalse(r.markOverdueAndRemind());
+        assertTrue(r.markOverdueAndRemind());
         ArgumentCaptor<WorkspaceSettings> saved = ArgumentCaptor.forClass(WorkspaceSettings.class);
         verify(settingsRepository).saveAndFlush(saved.capture());
         assertSame(inserted, saved.getValue());
@@ -267,10 +272,10 @@ class WorkspaceSettingsServiceImplTest {
                 .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(), any());
 
         WorkspaceSettingsResponse r = service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder()
-                .lockStatusForEditors(true).markOverdueAndRemind(false).build());
+                .lockStatusForEditors(true).markOverdueAndRemind(true).build());
 
         assertTrue(r.lockStatusForEditors());
-        assertFalse(r.markOverdueAndRemind());
+        assertTrue(r.markOverdueAndRemind());
         verify(settingsRepository).saveAndFlush(any());
         // Each row is tried on its own: the first failure doesn't skip the second.
         verify(auditPort, times(2)).record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(),
@@ -324,7 +329,7 @@ class WorkspaceSettingsServiceImplTest {
 
     @Test
     void switchingT2OnStampsNowAndOffClearsIt() {
-        WorkspaceSettings current = WorkspaceSettings.builder().workspaceId(WS).build();
+        WorkspaceSettings current = WorkspaceSettings.builder().workspaceId(WS).moveOnClientChanges(true).build();
         stored(current);
 
         WorkspaceSettingsResponse on = service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder()
@@ -341,7 +346,7 @@ class WorkspaceSettingsServiceImplTest {
     @Test
     void t2KeepsItsStartWhileItStaysInEffect() {
         LocalDateTime since = now().minusDays(10);
-        stored(WorkspaceSettings.builder().workspaceId(WS).reopenAfterClientFeedback(true)
+        stored(WorkspaceSettings.builder().workspaceId(WS).moveOnClientChanges(true).reopenAfterClientFeedback(true)
                 .reopenAfterClientFeedbackSince(since).build());
 
         WorkspaceSettingsResponse r = service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder()
@@ -361,6 +366,55 @@ class WorkspaceSettingsServiceImplTest {
 
         assertTrue(r.reopenAfterClientFeedbackEffective());
         assertEquals(now(), r.reopenAfterClientFeedbackSince());
+    }
+
+    // ---- V75 "on since" stamps: T5 (owner decision 2026-10-08) and C3 (spec 7.1, no retroactive effect).
+
+    /** T5's frame: the JVM's local time, like Task.statusChangedAt (TaskIdleReminderScheduler.now). */
+    private static LocalDateTime nowInJvmZone() {
+        return LocalDateTime.ofInstant(NOW, ZoneId.systemDefault());
+    }
+
+    /** C3's frame: Vietnam wall time, like the deadlines. NOW = 08:00 UTC = 15:00 in Vietnam. */
+    private static LocalDateTime nowInVietnam() {
+        return LocalDateTime.of(2026, 10, 3, 15, 0);
+    }
+
+    @Test
+    void switchingT5OnStampsNow_keepsItWhileOn_offClearsIt_andOnAgainStampsAnew() {
+        WorkspaceSettings current = WorkspaceSettings.builder().workspaceId(WS).build();
+        stored(current);
+
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().remindWhenIdle(true).build());
+        assertEquals(nowInJvmZone(), current.getRemindWhenIdleSince());
+
+        LocalDateTime earlier = nowInJvmZone().minusDays(4);
+        current.setRemindWhenIdleSince(earlier);
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().remindWhenIdle(true).idleClientDays(5).build());
+        assertEquals(earlier, current.getRemindWhenIdleSince(), "a save that keeps T5 on keeps its start");
+
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().remindWhenIdle(false).build());
+        assertNull(current.getRemindWhenIdleSince());
+
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().remindWhenIdle(true).build());
+        assertEquals(nowInJvmZone(), current.getRemindWhenIdleSince(), "switched on again: counted from now");
+    }
+
+    @Test
+    void switchingC3OnStampsNowInVietnamTime_keepsItWhileOn_andOffClearsIt() {
+        WorkspaceSettings current = WorkspaceSettings.builder().workspaceId(WS).build();
+        stored(current);
+
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().markOverdueAndRemind(true).build());
+        assertEquals(nowInVietnam(), current.getMarkOverdueAndRemindSince(), "the deadlines' frame, not the server's");
+
+        LocalDateTime earlier = nowInVietnam().minusDays(2);
+        current.setMarkOverdueAndRemindSince(earlier);
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().moveToReviewWhenReady(true).build());
+        assertEquals(earlier, current.getMarkOverdueAndRemindSince(), "another switch saved: C3 keeps its start");
+
+        service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder().markOverdueAndRemind(false).build());
+        assertNull(current.getMarkOverdueAndRemindSince());
     }
 
     @Test

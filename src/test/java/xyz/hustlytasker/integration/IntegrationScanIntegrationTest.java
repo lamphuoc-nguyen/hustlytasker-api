@@ -151,6 +151,10 @@ class IntegrationScanIntegrationTest {
         List<String> titles = taskRepository.findAll().stream().map(t -> t.getTitle()).toList();
         assertTrue(titles.contains("shot_001.mp4"), titles.toString());
         assertTrue(titles.contains("brief.pdf"), titles.toString());
+        // QA VQ-16, catalogue [ADD-11] a: every scanned task is managed by the admin who ran the scan.
+        List<String> managers = taskRepository.findAll().stream().filter(t -> ws.getId().equals(t.getWorkspaceId()))
+                .map(t -> t.getManagerId()).toList();
+        assertEquals(List.of(member.getId(), member.getId(), member.getId()), managers);
     }
 
     @Test

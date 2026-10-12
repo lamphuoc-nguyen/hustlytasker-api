@@ -286,15 +286,14 @@ class TeamReviewStatusIntegrationTest {
         ReviewAsset asset = newAsset(workspace, folder, task.getId(), editor);
         newReadyVersion(workspace, asset, editor);
 
-        // #33 chỉ xác nhận status trong response — clientReview/productLink được ghi ở bridge
-        // best-effort SAU KHI response này đã được service tính xong (snapshot chụp trước lúc commit,
-        // xem javadoc TaskSentToClientEvent), nên response trả về ở đây chưa thấy 2 field đó dù bridge
-        // đã chạy đồng bộ xong trước khi request HTTP thực sự trả lời — verify chúng qua DB ở dưới.
+        // Spec v2 §9.4 (W3-A): the A5 move, the "awaiting client" mark and the delivery link are ONE commit now (the F07
+        // after-commit bridge is gone), so the response already carries clientReview — and the DB below agrees.
         mockMvc.perform(post("/api/v1/review/assets/" + asset.getId() + "/approve-send")
                         .with(csrf())
                         .header("Authorization", bearerFor(admin)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5))
+                .andExpect(jsonPath("$.data.clientReview").value("AWAITING"));
 
         Task updated = taskRepository.findById(task.getId()).orElseThrow();
         assertEquals(TaskStatusCatalog.REVIEW_A5, updated.getStatus());
@@ -307,7 +306,7 @@ class TeamReviewStatusIntegrationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A5, history.get(0).getToStatus());
         assertEquals(TaskStatusHistory.Source.INTERNAL, history.get(0).getSource());
 
-        // Bridge (AFTER_COMMIT, chạy đồng bộ trong cùng thread test): ShareLink CLIENT_BOARD phải tồn tại.
+        // The send's own transaction created the task's ShareLink CLIENT_BOARD.
         ShareLink share = shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(task.getId(), "CLIENT_BOARD")
                 .orElseThrow(() -> new AssertionError("ShareLink CLIENT_BOARD không được tạo"));
         assertTrue(updated.getProductLink().endsWith("/r/" + share.getSlug()));

@@ -157,4 +157,25 @@ public class User extends BaseEntity {
     public boolean isLockedAt(LocalDateTime now) {
         return role == UserRole.LOCKED || role == UserRole.CLIENT || (lockedUntil != null && now.isBefore(lockedUntil));
     }
+
+    /**
+     * QA VQ-35 — the one form an e-mail address is stored and looked up in: trimmed and lower-cased ({@code null} for blank), so
+     * "Ann@Mail.com " and "ann@mail.com" are one account (V78 unique index on {@code lower(email)}).
+     */
+    public static String normalizeEmail(String email) {
+        if (email == null) {
+            return null;
+        }
+        String trimmed = email.trim();
+        return trimmed.isEmpty() ? null : trimmed.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /**
+     * QA VQ-35 — every new account stores its e-mail normalised, whichever writer creates it (signup and Google sign-in do it
+     * already; this keeps any future writer from storing a second spelling). Existing rows are not rewritten.
+     */
+    @PrePersist
+    void normalizeEmailBeforeInsert() {
+        this.email = normalizeEmail(this.email);
+    }
 }

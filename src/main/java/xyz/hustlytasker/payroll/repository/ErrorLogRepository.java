@@ -36,6 +36,18 @@ public interface ErrorLogRepository extends JpaRepository<ErrorLog, String> {
     List<UserPenaltyProjection> sumCalculatedScoreByUserIdForWorkspace(@Param("workspaceId") String workspaceId);
 
     /**
+     * Payroll period round A (KE-HOACH-KY-LUONG §4.2 "ErrorLog"): {@link #sumCalculatedScoreByUserIdForWorkspace} for ONE
+     * period — the penalties logged on the tasks that carry {@code payrollPeriodId} (joined through {@code ErrorLog.taskId}).
+     * Live figure of an OPEN period on the Salary page; the Lock snapshots it into {@code MonthlyRank.totalPenalty}.
+     */
+    @Query("SELECT e.userId AS userId, COALESCE(SUM(e.calculatedScore), 0) AS totalPenalty "
+            + "FROM ErrorLog e, xyz.hustlytasker.task.entity.Task t "
+            + "WHERE t.id = e.taskId AND e.workspaceId = :workspaceId AND t.workspaceId = :workspaceId "
+            + "AND t.payrollPeriodId = :payrollPeriodId GROUP BY e.userId")
+    List<UserPenaltyProjection> sumCalculatedScoreByUserIdForPeriod(@Param("workspaceId") String workspaceId,
+                                                                    @Param("payrollPeriodId") String payrollPeriodId);
+
+    /**
      * P4 {@code D2b} — {@code errorLog.groupBy({ by: ['errorId'], where: { userId },
      * _sum: { frequency, calculatedScore } })} của {@code getUserErrorDetails}.
      *

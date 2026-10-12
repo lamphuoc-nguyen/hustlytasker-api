@@ -7,6 +7,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.review.dto.response.TaskStatusFlipResponse;
@@ -22,12 +23,15 @@ public class TaskSyncController {
 
     @PostMapping("/api/v1/review/assets/{assetId}/approve-send")
     @Operation(summary = "F07 C2 (#14-33): admin duyệt và gửi video cho khách — Task.status → "
-            + "\"Đã gửi video (khách)\", sinh/dùng lại link /r/[slug].")
+            + "\"Đã gửi video (khách)\", sinh/dùng lại link /r/[slug]. expectedVersionId (tuỳ chọn): bản đang xem — head đã "
+            + "đổi thì 409 1565 thay vì gửi một bản chưa ai duyệt (spec v2 R5).")
     public ResponseEntity<ApiResponse<TaskStatusFlipResponse>> approveAndSendToClient(
             @AuthenticationPrincipal(expression = "id") String userId,
-            @PathVariable String assetId
+            @PathVariable String assetId,
+            @RequestParam(required = false) String expectedVersionId
     ) {
-        return ResponseEntity.ok(ApiResponse.success(taskSyncService.approveAndSendToClient(userId, assetId)));
+        return ResponseEntity.ok(ApiResponse.success(
+                taskSyncService.approveAndSendToClient(userId, assetId, expectedVersionId)));
     }
 
     @PostMapping("/api/v1/review/assets/{assetId}/confirm-fix")

@@ -14,42 +14,35 @@ import java.util.Optional;
 @Repository
 public interface MonthlyRankRepository extends JpaRepository<MonthlyRank, String> {
 
-    // Dời nguyên tên từ task.rank.repository.MonthlyRankRepository — KHÔNG đổi tên, hai guard Rank D
-    // (nay qua MonthlyRankQueryAdapter) phụ thuộc đúng chữ ký này. D11: OrderBy hiện không quyết định
-    // gì (mỗi (userId, workspaceId) chỉ có đúng 1 dòng, đo trên Neon) nhưng vẫn giữ để đúng ngữ nghĩa
-    // "mới nhất" nếu tương lai một (userId, workspaceId) có nhiều dòng qua nhiều cycle.
-    Optional<MonthlyRank> findFirstByUserIdAndWorkspaceIdOrderByYearDescMonthDesc(String userId, String workspaceId);
-
-    // msg#25 (đọc lại rank vừa tính để trả response) — cùng cycle key với PayrollLock/MonthlyBonus.
+    // Legacy cycle read (pre-period rows carry month/year). Round A: no main code reads it any more (the Salary page reads by
+    // period); kept while tests of the payment/query rewrite still use it — delete with them.
     List<MonthlyRank> findByWorkspaceIdAndMonthAndYear(String workspaceId, Integer month, Integer year);
 
-    // msg#24 — xoá rank cũ của cycle trước khi createMany rank mới (D8 shadow mode: recalculation ghi
-    // đè UNRANKED lên rank cũ, xem cảnh báo D8 "amended" trong checklist).
-    @Modifying(clearAutomatically = true)
+    // Round A (ka-period): the cycle writes are gone with PayrollLock — Lock/Unlock delete and write ranks by period below;
+    // MonthlyRank.payrollLockId stays NULL on new rows (D10 backfill retired, PayrollLockBackfillFlushIntegrationTest now
+    // pins the same flush rule on casLock/casClose).
+
+    // ---- Payroll period round A (V81): unique (payrollPeriodId, userId); the per-editor summary of a Lock. ----
+
+    /** Every editor's summary of a period. */
+    List<MonthlyRank> findByWorkspaceIdAndPayrollPeriodId(String workspaceId, String payrollPeriodId);
+
+    /** One editor's summary in a period — {@code MonthlyRankQueryAdapter.latestRankFor} reads it for the newest LOCKED/CLOSED period. */
+    Optional<MonthlyRank> findByPayrollPeriodIdAndUserId(String payrollPeriodId, String userId);
+
+    /** Unlock / re-Lock: drop the period's summaries (bulk, runs at once). */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
-    void deleteByWorkspaceIdAndMonthAndYear(String workspaceId, Integer month, Integer year);
+    @Query("DELETE FROM MonthlyRank m WHERE m.workspaceId = :workspaceId AND m.payrollPeriodId = :payrollPeriodId")
+    int deleteByWorkspaceIdAndPayrollPeriodId(@Param("workspaceId") String workspaceId,
+                                              @Param("payrollPeriodId") String payrollPeriodId);
 
     /**
-     * D10 backfill — chạy SAU khi {@code PayrollLock} của cycle đã {@code upsert} xong (bước cuối
-     * transaction), gán {@code payrollLockId} cho mọi dòng rank vừa {@code createMany} ở msg#25 (lúc
-     * tạo, cột này luôn NULL vì FK target chưa tồn tại — D10). Có {@code workspaceId} trong
-     * {@code WHERE} dù {@code @Modifying} này không trả về nhiều dòng qua Java, để thoả
-     * {@code WorkspaceScopedRepositoryTest} (yêu cầu mọi {@code @Modifying} không id-scoped phải lọc
-     * {@code workspaceId}) và, quan trọng hơn test, để KHÔNG backfill nhầm dòng rank của workspace khác
-     * nếu {@code month}/{@code year} trùng giữa hai workspace.
-     *
-     * <p><b>OC D8 (OPEN_ITEMS N22) — {@code flushAutomatically = true}:</b> caller duy nhất ({@code PayrollBonusServiceImpl.calculate})
-     * vừa {@code set…}/{@code save()} {@code PayrollLock} ngay trước khi gọi câu này — đúng hình dạng "sửa rồi gọi trong cùng
-     * transaction" của N22. Không flush thì {@code clear()} vứt thay đổi chưa ghi của lock. Hôm nay nó chỉ sống sót vì cùng
-     * transaction còn INSERT {@code MonthlyRank} đang chờ và Hibernate auto-flush toàn bộ khi bảng của câu UPDATE trùng bảng có
-     * thay đổi chờ — {@code PayrollLockBackfillFlushIntegrationTest} tái hiện đúng ca không có INSERT nào che.
+     * WorkspaceHardDeletedEvent — round A: "MonthlyRank" rows now reference a period (FK RESTRICT), so they must go before
+     * the periods instead of cascading after the workspace.
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
-    @Query("UPDATE MonthlyRank m SET m.payrollLockId = :payrollLockId " +
-            "WHERE m.workspaceId = :workspaceId AND m.month = :month AND m.year = :year")
-    int backfillPayrollLockId(@Param("workspaceId") String workspaceId,
-                               @Param("month") Integer month,
-                               @Param("year") Integer year,
-                               @Param("payrollLockId") String payrollLockId);
+    @Query("DELETE FROM MonthlyRank m WHERE m.workspaceId = :workspaceId")
+    int deleteByWorkspaceId(@Param("workspaceId") String workspaceId);
 }

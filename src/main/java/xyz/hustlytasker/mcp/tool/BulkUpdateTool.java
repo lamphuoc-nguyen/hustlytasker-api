@@ -28,14 +28,15 @@ public class BulkUpdateTool implements McpTool {
 
     @Override
     public String description() {
-        return BulkItems.description("Sets the same details (deadline, type, money, notes, file links) on tasks")
-                + " Pass at least one field; fields cannot be cleared. Money cannot change once the month's payroll is locked "
-                + "or the assignee was paid.";
+        // ≤ 450 characters with BulkItems' part (McpWriteToolsIntegrationTest.MAX_DESCRIPTION).
+        return BulkItems.description("Sets the same details (deadline, type, money, notes, links, pay period) on tasks")
+                + " Pass at least one field; fields cannot be cleared. Money and period freeze once the task's period is "
+                + "locked or its editor paid.";
     }
 
     @Override
     public Map<String, Object> inputSchema() {
-        return McpArgs.object(McpArgs.props(McpArgs.concat(TaskWriteFields.common(),
+        return McpArgs.object(McpArgs.props(McpArgs.concat(TaskWriteFields.delivery(TaskWriteFields.common()),
                 "workspaceId", McpArgs.id("Workspace id from list_my_workspaces."),
                 "items", BulkItems.schema())), "workspaceId", "items");
     }
@@ -66,6 +67,7 @@ public class BulkUpdateTool implements McpTool {
                 .notesEn(McpArgs.string(args, "notesEn"))
                 .fileLink(McpArgs.string(args, "fileLink"))
                 .collectFilesLink(McpArgs.string(args, "collectFilesLink"))
+                .payrollPeriodId(McpArgs.string(args, "payrollPeriodId"))
                 .build());
         return taskBulkService.update(context.caller().userId(), workspaceId, request);
     }

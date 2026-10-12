@@ -40,7 +40,9 @@
                 // Task Pricing (V63): exchange rates to VND for the client's billing currency.
                 "common::fx",
                 // OC D11 (2026-09-22): port audit chung thay `task::audit` (AF G) — `portal` implement một lần (common/audit).
-                "common::audit"
+                "common::audit",
+                // Status automation v2 W2 (2026-10-04): ScheduledJobLock for the deadline sweeps (one instance per run).
+                "common::scheduling"
         }
 )
 package xyz.hustlytasker.task;

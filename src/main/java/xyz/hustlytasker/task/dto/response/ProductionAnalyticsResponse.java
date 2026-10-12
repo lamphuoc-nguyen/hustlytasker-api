@@ -19,7 +19,8 @@ import java.util.Map;
  *       are left out; zero of them means "nothing to rate", not a low rate.</li>
  *   <li>{@code pipeline}: the same stage roll-up as the project board — waiting, assigned, inProgress (incl.
  *       Revision), review (internal A2–A4), clientReview (A5–A7), overdue, completed.</li>
- *   <li>{@code overdue}: open tasks past their due date (or marked "Quá hạn").</li>
+ *   <li>{@code overdue}: tasks marked "Quá hạn", plus — while switch C3 is on — tasks with an editor or in review past their
+ *       due instant (a date-only due date ends at 23:59:59); the same rule as a task's own {@code overdue} flag.</li>
  * </ul>
  */
 public record ProductionAnalyticsResponse(

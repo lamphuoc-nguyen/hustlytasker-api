@@ -131,6 +131,97 @@ public enum ErrorCode {
     // Spec v2 R9 + §4 "Đã hủy: giữ người nhận để khôi phục" (W1-B): task đã huỷ/lưu trữ không được giao, thu hồi hay đi
     // tiếp vào vòng duyệt — khôi phục (restore) trước. Giao/thu hồi nó từng để lại row lưu trữ không còn đường khôi phục.
     TASK_ARCHIVED(1531, "Task đã huỷ — khôi phục task trước khi thao tác", HttpStatus.CONFLICT),
+    // ---- Status automation v2 W4 (spec §10, R1/R6, T4): manual moves and guided buttons — TaskTransitionGuard. 1540-1549.
+    // T4 on: an editor's free status change (menu, drag, MCP) is refused; Start / Submit / Confirm fix done still work.
+    TASK_STATUS_LOCKED_FOR_EDITORS(1540, "Agency đã khoá đổi trạng thái cho editor — dùng nút Bắt đầu, Nộp bài hoặc Xác nhận đã sửa", HttpStatus.FORBIDDEN),
+    // §9.2: once Quá hạn, the manager decides where the task goes next — an editor can't move it out (nor submit from it).
+    TASK_OVERDUE_MANAGER_DECIDES(1541, "Task đã Quá hạn — quản lý sẽ quyết định bước tiếp theo", HttpStatus.FORBIDDEN),
+    // E1: an editor who never pressed Start can't put the task into review — Start first (Nhận task → Đang thực hiện).
+    TASK_START_REQUIRED(1542, "Bấm Bắt đầu trước khi nộp bài", HttpStatus.CONFLICT),
+    // V3/V6: A3 → A4 by the editor is "Confirm fix done" (it resolves the open notes and tells the manager), not a free move.
+    TASK_CONFIRM_FIX_REQUIRED(1543, "Dùng nút Xác nhận đã sửa để báo đã sửa xong feedback", HttpStatus.CONFLICT),
+    // §9.4 / R5: A5/A6/A7 by hand only on a task whose client link is already live — otherwise send it with Approve & send,
+    // which creates the link and the "awaiting client" mark (a status written alone shows the client nothing).
+    TASK_CLIENT_REVIEW_SEND_REQUIRED(1544, "Đưa task vào vòng khách bằng nút Duyệt và gửi khách trên trang review", HttpStatus.CONFLICT),
+    // R1: a closed task reopens only by an admin's explicit action on that task (status menu, restore) — never in bulk or by AI.
+    TASK_REOPEN_EXPLICIT_ONLY(1545, "Task đã đóng chỉ mở lại được bằng thao tác của admin trên chính task đó", HttpStatus.CONFLICT),
+    TASK_START_NOT_ALLOWED(1546, "Chỉ bắt đầu được task đang ở Nhận task", HttpStatus.CONFLICT),
+    TASK_SUBMIT_NOT_ALLOWED(1547, "Chỉ nộp bài được từ Đang thực hiện, Revision hoặc Đã sửa feedback (nội bộ)", HttpStatus.CONFLICT),
+    // R1/R6: giao hay thu hồi task đã Hoàn tất là mở lại nó (về Nhận task / Đang đợi giao) và gỡ người được trả lương — mở lại
+    // task bằng menu trạng thái trước (thao tác tường minh của admin), rồi mới giao lại. Mọi đường: giao lẻ, hàng loạt, MCP.
+    TASK_COMPLETED_REOPEN_FIRST(1548, "Task đã Hoàn tất — mở lại task (đổi trạng thái) trước khi giao hoặc thu hồi", HttpStatus.CONFLICT),
+    // ---- Status automation v2 W3-A (spec §9.4, R5, AC19): sending to the client. 1560-1569.
+    // AC19: two managers pressed send together — the other one already sent it (or the task is already with the client).
+    REVIEW_TASK_ALREADY_SENT(1560, "Task vừa được gửi khách — tải lại để xem link khách", HttpStatus.CONFLICT),
+    // R5: "Copy client link" never mints a link — a task that was not sent (or a cut that is not on its link) goes through
+    // Approve & send first.
+    REVIEW_CLIENT_LINK_SEND_FIRST(1561, "Bản này chưa được gửi khách — bấm Duyệt và gửi khách trước khi sao chép link", HttpStatus.CONFLICT),
+    // §9.4: an admin's move into A5 sends the finished cuts — refused when there is none (a status alone shows nothing).
+    TASK_CLIENT_REVIEW_NOTHING_TO_SEND(1562, "Task chưa có video nào xử lý xong để gửi khách — tải bản lên trước", HttpStatus.CONFLICT),
+    // R5 / §9.4: a task's client link comes back only through Approve & send (a new link, under the send's lock) — never
+    // un-revoked or renamed on the Storage page (a second live link, or the old slug serving an unapproved head).
+    REVIEW_CLIENT_LINK_TASK_BOUND(1563, "Link khách của task chỉ được tạo lại bằng Duyệt và gửi khách — không mở lại hay đổi tên ở đây", HttpStatus.CONFLICT),
+    // The task is with the client (or completed) but its client link expired or was revoked by hand: copying would hand
+    // out a dead door. Re-send it (the chain replaces the link).
+    REVIEW_CLIENT_LINK_GONE(1564, "Link khách của task đã hết hạn hoặc bị thu hồi — gửi lại cho khách bằng Duyệt và gửi khách", HttpStatus.CONFLICT),
+    // §9.4 / R5: the cut on the reviewer's screen is no longer the head (a newer version finished processing meanwhile) —
+    // sending would put a cut nobody reviewed in front of the client.
+    REVIEW_SEND_HEAD_CHANGED(1565, "Đã có bản mới hơn bản bạn đang xem — tải lại và duyệt bản mới trước khi gửi khách", HttpStatus.CONFLICT),
+    // R5 / R6: the task's own editor approving (or un-approving) their own output is not an internal review — unless the
+    // workspace lets them send to the client themselves (Extended editor permissions).
+    REVIEW_SELF_APPROVAL_NOT_ALLOWED(1566, "Editor không tự duyệt video của task mình — người có quyền gửi khách sẽ duyệt", HttpStatus.FORBIDDEN),
+    // ---- Status automation v2 W5-C (owner 2026-10-04): client contact directory + personal invite links. 1580-1599.
+    CLIENT_CONTACT_NOT_FOUND(1580, "Không tìm thấy liên hệ", HttpStatus.NOT_FOUND),
+    CLIENT_CONTACT_INVALID_EMAIL(1581, "Email liên hệ không hợp lệ", HttpStatus.BAD_REQUEST),
+    CLIENT_CONTACT_INVALID_PHONE(1582, "Số điện thoại phải theo chuẩn quốc tế E.164, ví dụ +84901234567", HttpStatus.BAD_REQUEST),
+    // SSRF: the server POSTs to this URL — only a Slack incoming webhook (https://hooks.slack.com/services/...) is accepted.
+    CLIENT_CONTACT_INVALID_SLACK_WEBHOOK(1583, "Chỉ nhận Slack incoming webhook dạng https://hooks.slack.com/services/...", HttpStatus.BAD_REQUEST),
+    CLIENT_CONTACT_CHANNEL_NEEDS_ADDRESS(1584, "Chỉ bật được kênh khi đã có địa chỉ của kênh đó (email / số điện thoại / Slack webhook)", HttpStatus.BAD_REQUEST),
+    CLIENT_CONTACT_PROJECT_INVALID(1585, "Project không thuộc brand này", HttpStatus.BAD_REQUEST),
+    CLIENT_CONTACT_ARCHIVED(1586, "Liên hệ đã được lưu trữ", HttpStatus.CONFLICT),
+    CLIENT_INVITE_NOT_FOUND(1587, "Không tìm thấy lời mời", HttpStatus.NOT_FOUND),
+    // The contact is archived, of another brand, or scoped to another project of the brand than the task's.
+    CLIENT_INVITE_CONTACT_NOT_ELIGIBLE(1588, "Liên hệ đã lưu trữ hoặc không thuộc brand / project của task", HttpStatus.BAD_REQUEST),
+    CLIENT_INVITE_TASK_HAS_NO_BRAND(1589, "Task chưa gắn brand — gắn task vào một brand trước khi mời khách", HttpStatus.BAD_REQUEST),
+    // VX-E01: an INTERNAL brand is team-only — no client link, so no one to invite.
+    CLIENT_INVITE_INTERNAL_BRAND(1590, "Brand nội bộ không có khách duyệt", HttpStatus.CONFLICT),
+    // Public personal link: unknown token, revoked invite, archived contact, workspace gone — ONE answer, no detail.
+    CLIENT_INVITE_UNAVAILABLE(1591, "Link không còn hiệu lực", HttpStatus.NOT_FOUND),
+    CLIENT_CONTACT_UNSUBSCRIBE_INVALID(1592, "Link huỷ nhận email không hợp lệ", HttpStatus.NOT_FOUND),
+    // QA VQ-02: a voided invoice takes no payment — recording one used to flip it back to PAID.
+    FINANCE_INVOICE_VOID_NO_PAYMENT(1593, "Hoá đơn đã huỷ, không ghi nhận thanh toán vào hoá đơn này", HttpStatus.BAD_REQUEST),
+    // QA VQ-04: a PAID payroll row is changed only by reverting it first (audited) — confirm used to overwrite it.
+    PAYROLL_ALREADY_PAID(1594, "Lương kỳ này đã được ghi trả — hoàn tác thanh toán trước khi ghi lại số khác", HttpStatus.BAD_REQUEST),
+    // QA VQ-16 ([ADD-11]): the Manager picked on create / task update must be an active OWNER or ADMIN of the task's workspace.
+    TASK_MANAGER_INVALID(1595, "Manager phải là OWNER hoặc ADMIN đang hoạt động của workspace này", HttpStatus.BAD_REQUEST),
+    // Payroll period round A (KE-HOACH-KY-LUONG §2.4/§4.5): bonus tiers are rank 1..10, each rank once, percent 0..100 (V83).
+    BONUS_TIER_INVALID(1596, "Bậc thưởng không hợp lệ — hạng từ 1 đến 10, mỗi hạng một lần, phần trăm từ 0 đến 100",
+            HttpStatus.BAD_REQUEST),
+    // QA R3 VQ-03: an Idempotency-Key names ONE Record payment submission; sent again with another payload (client, amount,
+    // invoice, method or note) it is refused and nothing is saved — the same key with the same payload returns the payment.
+    FINANCE_PAYMENT_KEY_REUSED(1600, "Idempotency-Key này đã được dùng cho một khoản thu khác — tạo key mới cho khoản thu mới",
+            HttpStatus.CONFLICT),
+    // QA R3 VQ-05: value and wageVND are the same one wage (payroll reads value, profit reads wageVND) — sent together they must agree.
+    TASK_WAGE_MISMATCH(1601, "value và wageVND là cùng một tiền công — gửi một trong hai, hoặc hai số bằng nhau",
+            HttpStatus.BAD_REQUEST),
+    // QA R3 VQ-06: a cancelled or archived task is never billed — refused by the preview, by create and by the atomic claim.
+    FINANCE_TASK_NOT_BILLABLE(1602, "Task đã huỷ hoặc đã lưu trữ, không thể lập hoá đơn", HttpStatus.BAD_REQUEST),
+    // ---- Payroll period, round A (KE-HOACH-KY-LUONG §4.8, V80-V83). 1608 is round B's (finance); reused: 1197, 1348,
+    // 1355, 1357, 1199, 1594, 1103. ----
+    // An unknown id and a period of another workspace get the SAME code and body (no probing across workspaces).
+    PAYROLL_PERIOD_NOT_FOUND(1603, "Không tìm thấy kỳ lương này trong workspace", HttpStatus.NOT_FOUND),
+    // A task joins or leaves only an OPEN period of its own workspace; adjustments go into an OPEN period only.
+    PAYROLL_PERIOD_NOT_OPEN(1604, "Kỳ lương này không còn mở — chỉ kỳ đang mở mới nhận hoặc chuyển task", HttpStatus.BAD_REQUEST),
+    // Close period with tasks its snapshot does not pay (not Completed, or Completed after the Lock / the legacy payment) and
+    // no OPEN period to move them to (PayrollCloseRule).
+    PAYROLL_PERIOD_HAS_UNFINISHED_TASKS(1605, "Kỳ lương còn task chưa hoàn tất hoặc chưa được tính lương trong kỳ — chọn một kỳ đang mở để chuyển các task này rồi mới đóng kỳ",
+            HttpStatus.BAD_REQUEST),
+    // Names are labels, unique per workspace ignoring case ("PayrollPeriod_workspaceId_name_key", V80).
+    PAYROLL_PERIOD_NAME_TAKEN(1606, "Workspace đã có kỳ lương trùng tên này", HttpStatus.BAD_REQUEST),
+    // Q1=B: the base is computed by the server; recording another figure needs a reason ("Payroll_base_override_reason_check", V81).
+    PAYROLL_BASE_OVERRIDE_NEEDS_REASON(1607, "Lương cơ bản khác số hệ thống tính — cần ghi lý do khi sửa", HttpStatus.BAD_REQUEST),
+    // Delete period: only an OPEN period without tasks, snapshot rows, adjustments or payroll rows.
+    PAYROLL_PERIOD_NOT_EMPTY(1609, "Chỉ xoá được kỳ lương đang mở và chưa có task, điều chỉnh hay dòng lương nào", HttpStatus.BAD_REQUEST),
     // D1 (Bước 8 bước 4, message #16 "editor nộp productLink (isUserDelivery)"): chuyển Đang thực
     // hiện → Revision mà không kèm productLink là "nộp bài" không có gì để nộp — admin nhận task ở
     // Revision sẽ không có link nào để duyệt. Bắt buộc ở đúng transition này, không phải mọi lần đổi status.
@@ -448,7 +539,9 @@ public enum ErrorCode {
     // Giai đoạn E (2026-09-01) — D3 được chốt lại: sản phẩm chọn CHẶN void một invoice đã PAID, khác
     // với đọc mặc định của state diagram (checklist §1 D3 ghi rõ đây là quyết định sản phẩm, không phải
     // suy đoán). Ném TRƯỚC advisory lock, cùng vị trí fast pre-check của FINANCE_INVOICE_ALREADY_VOID.
-    FINANCE_INVOICE_ALREADY_PAID(1211, "Hoá đơn đã thanh toán, không thể huỷ", HttpStatus.BAD_REQUEST),
+    // QA R1 review (2026-10-09): cũng ném (dưới khoá) khi hoá đơn còn khoản thu một phần — VQ-02 để hoá đơn đó ở SENT.
+    FINANCE_INVOICE_ALREADY_PAID(1211, "Hoá đơn đã có khoản thanh toán, không thể huỷ — xoá các khoản thu trước",
+            HttpStatus.BAD_REQUEST),
     // Giai đoạn D rule×path finding #4, chốt lại ở Giai đoạn E: createInvoiceRecord phải từ chối taskIds
     // không thuộc gia đình clientId của request (root + sub-client, cùng phạm vi getUnbilledTasks/msg#7) —
     // trước đây admin (hoặc UI lỗi) có thể gán task của Client X vào hoá đơn của Client Y trong cùng workspace.

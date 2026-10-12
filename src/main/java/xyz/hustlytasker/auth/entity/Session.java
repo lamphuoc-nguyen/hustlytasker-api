@@ -54,6 +54,26 @@ public class Session {
     @Column(name = "\"impersonatorId\"", columnDefinition = "text")
     private String impersonatorId;
 
+    // QA VQ-08/VQ-09 (V77) — the three columns below describe the SIGN-IN this row belongs to, and every rotation copies them
+    // unchanged onto the row it creates. All three are NULL on rows written before V77 (see rootAuthenticatedAt()).
+
+    /** One id per real sign-in; the access token's {@code sid} claim. The JWT filter accepts a token only while its family has a live row. */
+    @Column(name = "\"familyId\"", columnDefinition = "text")
+    private String familyId;
+
+    /** When the person really signed in (for an impersonation: the admin's own sign-in). */
+    @Column(name = "\"authenticatedAt\"")
+    private LocalDateTime authenticatedAt;
+
+    /** The hard end of the sign-in: {@code expiresAt} is clipped to it and refresh is refused once it is reached. */
+    @Column(name = "\"absoluteExpiresAt\"")
+    private LocalDateTime absoluteExpiresAt;
+
+    /** The sign-in time, falling back to {@code createdAt} for a row written before V77 (owner decision 2026-10-09). */
+    public LocalDateTime rootAuthenticatedAt() {
+        return authenticatedAt != null ? authenticatedAt : createdAt;
+    }
+
     /** OC D6 (N11): {@code now} do caller lấy từ bean {@code Clock} — entity không tự đọc đồng hồ hệ thống. */
     public boolean isExpired(LocalDateTime now) {
         return expiresAt != null && expiresAt.isBefore(now);

@@ -9,12 +9,17 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
- * F13 · Payroll — trạng thái chi lương của một editor trong một cycle
- * ({@code V1__baseline.sql:1006}), unique {@code (userId, month, year, workspaceId)}.
+ * F13 · Payroll — một lần chi lương của một editor trong một kỳ lương ({@code V1__baseline.sql:1006}, V81).
  *
- * <p><b>Sự vắng mặt của dòng NÀY LÀ trạng thái {@code UNPAID}</b> — state diagram F13 §4:
- * {@code revertPayment} (msg#46) XOÁ THẬT dòng, không set {@code status = 'UNPAID'}. Đừng viết code
- * coi thiếu-dòng là lỗi.
+ * <p><b>Không có dòng PAID nào cho (kỳ, editor) LÀ trạng thái chưa trả</b> — đừng viết code coi thiếu-dòng là lỗi.
+ *
+ * <p><b>Payroll period round A (V81):</b> keyed by {@link #payrollPeriodId}, no longer by (userId, month, year,
+ * workspaceId) — that unique key is gone. One PAID row per (period, user) (partial unique); a revert keeps the row as
+ * {@link #STATUS_REVERTED} with {@link #revertedAt}/{@link #revertedById}/{@link #revertReason} (Q5=A) and a new payment
+ * makes a new row. {@link #computedBase} is the server's base (Q1=B, null on legacy rows); a {@link #baseSalary} that
+ * differs needs {@link #baseOverrideReason} (1607, DB CHECK). {@link #month}/{@link #year} are legacy (null on rows of
+ * app-made periods). Written only by {@code PayrollPaymentServiceImpl} (Record payment / Revert payment). A legacy
+ * {@link #STATUS_UNPAID} row is never a payment (Record payment upgrades it in place).
  */
 @Entity
 @Table(name = "\"Payroll\"", schema = "public")
@@ -27,6 +32,8 @@ public class Payroll extends BaseEntity implements WorkspaceScopedEntity {
 
     public static final String STATUS_UNPAID = "UNPAID";
     public static final String STATUS_PAID = "PAID";
+    /** V81 — a payment undone; the row stays (Q5=A). */
+    public static final String STATUS_REVERTED = "REVERTED";
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -36,10 +43,16 @@ public class Payroll extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"userId\"", nullable = false, columnDefinition = "text")
     private String userId;
 
-    @Column(name = "month", nullable = false)
+    /** V81 — the period this row pays. Null only on rows written by pre-period code paths. */
+    @Column(name = "\"payrollPeriodId\"", columnDefinition = "text")
+    private String payrollPeriodId;
+
+    /** Legacy cycle month (null on rows of app-made periods). */
+    @Column(name = "month")
     private Integer month;
 
-    @Column(name = "year", nullable = false)
+    /** Legacy cycle year (null on rows of app-made periods). */
+    @Column(name = "year")
     private Integer year;
 
     @Builder.Default
@@ -77,4 +90,22 @@ public class Payroll extends BaseEntity implements WorkspaceScopedEntity {
 
     @Column(name = "\"payoutRate\"", precision = 65, scale = 30)
     private BigDecimal payoutRate;
+
+    /** V81 (Q1=B) — the base the server computed (sum of the editor's TASK + ADJUSTMENT items); null on legacy rows. */
+    @Column(name = "\"computedBase\"", precision = 65, scale = 30)
+    private BigDecimal computedBase;
+
+    /** V81 — required (non-blank) whenever {@link #baseSalary} differs from a non-null {@link #computedBase}. */
+    @Column(name = "\"baseOverrideReason\"", columnDefinition = "text")
+    private String baseOverrideReason;
+
+    /** V81 (Q5=A) — set together with {@link #STATUS_REVERTED} (DB CHECK: REVERTED needs revertedAt). */
+    @Column(name = "\"revertedAt\"")
+    private LocalDateTime revertedAt;
+
+    @Column(name = "\"revertedById\"", columnDefinition = "text")
+    private String revertedById;
+
+    @Column(name = "\"revertReason\"", columnDefinition = "text")
+    private String revertReason;
 }
