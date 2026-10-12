@@ -5,22 +5,15 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.billing.scheduler.BillingJanitor;
 import xyz.hustlytasker.notification.scheduler.NotificationDigestScheduler;
 import xyz.hustlytasker.portal.scheduler.AuditLogRetentionJanitor;
 import xyz.hustlytasker.review.scheduler.CommentAttachmentJanitor;
 import xyz.hustlytasker.review.scheduler.ReviewTrashPurgeJanitor;
 import xyz.hustlytasker.review.scheduler.ReviewUploadJanitor;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
+import xyz.hustlytasker.support.SharedContainers;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -57,28 +50,8 @@ import static org.mockito.Mockito.doAnswer;
  * <p>Chỉ ghi lượt gọi từ CHÍNH thread test: cron thật vẫn chạy trong context test (vd {@code reconcileStuckProcessingVersions}
  * mỗi 10 phút) và không được lẫn vào kết quả.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
 @Timeout(value = 120, unit = TimeUnit.SECONDS)
-class ScheduledJobLockWiringIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class ScheduledJobLockWiringIntegrationTest extends AbstractIntegrationTest {
 
     @MockitoSpyBean
     private ScheduledJobLock jobLock;
@@ -175,7 +148,7 @@ class ScheduledJobLockWiringIntegrationTest {
     }
 
     private static Connection rawConnection() throws SQLException {
-        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        return DriverManager.getConnection(SharedContainers.jdbcUrl(), SharedContainers.username(), SharedContainers.password());
     }
 
     private static void advisory(Connection c, String function, String jobName) throws SQLException {

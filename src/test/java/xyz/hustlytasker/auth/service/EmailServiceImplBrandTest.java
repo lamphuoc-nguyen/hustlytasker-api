@@ -64,16 +64,17 @@ class EmailServiceImplBrandTest {
         resend.stop(0);
     }
 
-    /** Gửi đủ 5 thư tới khách/guest với cùng một brand, trả 5 body theo đúng thứ tự gửi. */
+    /**
+     * Gửi đủ 4 thư tới khách/guest với cùng một brand, trả 4 body theo đúng thứ tự gửi. (W5: thư "có bản mới" đã thành
+     * client message — {@code sendClientMessageEmail}, có test riêng.)
+     */
     private List<Map<String, Object>> sendAllClientMails(MailBrand brand) {
         emailService.sendGuestSubscriptionPin("guest@example.com", "123456", "Bản dựng tháng 9", brand);
-        emailService.sendGuestAssetReadyEmail("guest@example.com", "Video chính", "https://x/r/slug",
-                "https://x/r/unsubscribe?token=t", brand);
         emailService.sendPortalNotifyPin("client@example.com", "654321", "Khách A", brand);
         emailService.sendInvoiceCreatedEmail("client@example.com", "INV-1", BigDecimal.TEN, "USD", brand);
         emailService.sendProjectGuestInvitationEmail("guest@example.com", "Dự án B", "Reviewer",
                 "https://x/share/token", LocalDateTime.of(2026, 10, 1, 0, 0), brand);
-        assertThat(sent).hasSize(5);
+        assertThat(sent).hasSize(4);
         return List.copyOf(sent);
     }
 
@@ -101,11 +102,11 @@ class EmailServiceImplBrandTest {
     @Test
     void whiteLabelSubjectsSwapTheProductSuffixForTheAgency() {
         List<Map<String, Object>> bodies = sendAllClientMails(new MailBrand(AGENCY, true));
-        assertThat(subject(bodies.get(0))).isEqualTo("Mã xác minh email - " + AGENCY);
-        assertThat(subject(bodies.get(1))).isEqualTo("Có bản mới để bạn xem - " + AGENCY);
-        assertThat(subject(bodies.get(2))).isEqualTo("Mã xác minh email - " + AGENCY);
-        assertThat(subject(bodies.get(3))).isEqualTo("Hoá đơn mới #INV-1 - " + AGENCY);
-        assertThat(subject(bodies.get(4))).isEqualTo(AGENCY + " shared \"Dự án B\" with you");
+        // W5 review fix: the guest and portal PIN mails are English client copy (owner rule 2026-10-04).
+        assertThat(subject(bodies.get(0))).isEqualTo("Your verification code - " + AGENCY);
+        assertThat(subject(bodies.get(1))).isEqualTo("Your verification code - " + AGENCY);
+        assertThat(subject(bodies.get(2))).isEqualTo("Hoá đơn mới #INV-1 - " + AGENCY);
+        assertThat(subject(bodies.get(3))).isEqualTo(AGENCY + " shared \"Dự án B\" with you");
     }
 
     /** Ca canh: gói không white-label ⇒ người gửi + tiêu đề nguyên văn hôm nay (xanh trước và sau khi vá). */
@@ -113,11 +114,21 @@ class EmailServiceImplBrandTest {
     void withoutWhiteLabelTheProductSenderAndSubjectsStay() {
         List<Map<String, Object>> bodies = sendAllClientMails(new MailBrand(AGENCY, false));
         bodies.forEach(body -> assertThat(from(body)).isEqualTo(PRODUCT_FROM));
-        assertThat(subject(bodies.get(0))).isEqualTo("Mã xác minh email - HustlyTasker");
-        assertThat(subject(bodies.get(1))).isEqualTo("Có bản mới để bạn xem - HustlyTasker");
-        assertThat(subject(bodies.get(2))).isEqualTo("Mã xác minh email - HustlyTasker");
-        assertThat(subject(bodies.get(3))).isEqualTo("Hoá đơn mới #INV-1 - HustlyTasker");
-        assertThat(subject(bodies.get(4))).isEqualTo(AGENCY + " shared \"Dự án B\" with you");
+        assertThat(subject(bodies.get(0))).isEqualTo("Your verification code - HustlyTasker");
+        assertThat(subject(bodies.get(1))).isEqualTo("Your verification code - HustlyTasker");
+        assertThat(subject(bodies.get(2))).isEqualTo("Hoá đơn mới #INV-1 - HustlyTasker");
+        assertThat(subject(bodies.get(3))).isEqualTo(AGENCY + " shared \"Dự án B\" with you");
+    }
+
+    /** W5 review fix (owner rule 2026-10-04, spec §12): the PIN mails a client reads carry no Vietnamese at all. */
+    @Test
+    void guestAndPortalPinMailsAreEnglishClientCopy() {
+        List<Map<String, Object>> bodies = sendAllClientMails(new MailBrand(AGENCY, true));
+        for (Map<String, Object> body : bodies.subList(0, 2)) {
+            assertThat(html(body)).contains("The code is valid for 10 minutes.");
+            assertThat(html(body)).doesNotContain("Mã").doesNotContain("Bạn").doesNotContain("phút");
+        }
+        assertThat(html(bodies.get(0))).contains("You just left feedback on <b>");
     }
 
     /** D-OC-4: thư hoá đơn tới khách phải nói AI phát hành — ở cả hai chế độ, không riêng white-label. */

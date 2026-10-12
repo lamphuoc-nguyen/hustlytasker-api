@@ -115,6 +115,10 @@ public class ClientServiceImpl implements ClientService {
     private final Clock clock;
     private final EntitlementsService entitlementsService;
     private final ProfileAccessService profileAccessService;
+    // Editors (workspace MEMBER) read the tree too, limited to the projects they have tasks in.
+    private final EditorClientScope editorClientScope;
+    // W5 review fix: a moved client's tasks may no longer admit the old brand's contacts — end what their links opened.
+    private final ClientInviteAccess clientInviteAccess;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
@@ -128,10 +132,17 @@ public class ClientServiceImpl implements ClientService {
         // WORKSPACE_NOT_ACTIVE (workspace tồn tại và đã vào thùng rác) cho BẤT KỲ ai đoán đúng một
         // workspaceId, kể cả người chưa từng là thành viên — một oracle IDOR y hệt thứ WORKSPACE_ACCESS_DENIED
         // được gộp chung mã để chặn ở mọi Fxx khác.
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        //
+        // Editor scope (2026-10): MEMBER+ reads, and a MEMBER gets only the brands and projects their assigned tasks
+        // live in — the same tree, smaller. Still verifyAccess before the Workspace row (inside requireMember).
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        java.util.Optional<Set<Integer>> scope =
+                editorClientScope.visibleClientIds(callerUserId, workspaceId, role, profileId);
+        java.util.function.Predicate<Client> inScope = c -> scope.map(ids -> ids.contains(c.getId())).orElse(true);
 
-        List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS);
+        List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS)
+                .stream().filter(inScope).toList();
 
         // Two queries, not 1 + one-per-root. The per-root read is still there for the single-client paths
         // below (a rename answers about one brand), but a whole list asking N times over is the N+1 the
@@ -139,6 +150,7 @@ public class ClientServiceImpl implements ClientService {
         Map<Integer, List<ClientResponse>> childrenByParent = clientRepository
                 .findByProfileIdAndParentIdIsNotNullAndStatus(profileId, ACTIVE_STATUS)
                 .stream()
+                .filter(inScope)
                 .sorted(ROOT_ORDER)
                 .collect(Collectors.groupingBy(
                         Client::getParentId,
@@ -234,6 +246,42 @@ public class ClientServiceImpl implements ClientService {
         return toResponse(target, null);
     }
 
+    /** V60 — the Project Level View's stages; null clears the hand-set stage. */
+    private static final java.util.Set<String> PROJECT_STAGES =
+            java.util.Set.of("IN_PROGRESS", "IN_REVISIONS", "CLIENT_APPROVAL", "DONE", "ARCHIVED");
+
+    @Override
+    @Transactional
+    public ClientResponse setClientStage(String callerUserId, String workspaceId, Integer clientId,
+                                         xyz.hustlytasker.crm.dto.request.SetClientStageRequest request) {
+        // Same IDOR order, profile-admin rule and plan write lock as setClientTimeline.
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        requireProfileAdmin(callerUserId, profileId);
+        entitlementsService.assertWriteAllowed(profileId);
+
+        Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        if (!ACTIVE_STATUS.equals(target.getStatus())) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
+        }
+        String stage = request == null ? null : request.getStage();
+        if (stage != null && !PROJECT_STAGES.contains(stage)) {
+            throw new AppException(ErrorCode.CRM_CLIENT_STAGE_INVALID);
+        }
+
+        clientAdminService.setProjectStage(clientId, stage);
+        target.setProjectStage(stage);
+
+        try {
+            auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_stage_changed",
+                    "Client", String.valueOf(clientId));
+        } catch (RuntimeException e) {
+            log.warn("crm.client.audit_write_failed action=stage_changed clientId={}", clientId, e);
+        }
+        return toResponse(target, null);
+    }
+
     // ── Brand folders (V57) ────────────────────────────────────────────────────────────────────────────────
     //
     // Read is the client list's gate (workspace ADMIN); writing a folder is the same profile-admin + plan-lock rule
@@ -243,9 +291,18 @@ public class ClientServiceImpl implements ClientService {
     @Transactional(readOnly = true)
     public java.util.List<xyz.hustlytasker.crm.dto.response.BrandFolderResponse> getBrandFolders(
             String callerUserId, String workspaceId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Editor scope: a MEMBER sees only the folders that hold one of the brands in their tree.
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        java.util.Optional<Set<Integer>> scope =
+                editorClientScope.visibleClientIds(callerUserId, workspaceId, role, profileId);
+        Set<String> scopedFolderIds = scope.map(ids -> clientRepository.findAllById(ids).stream()
+                        .map(Client::getBrandFolderId)
+                        .filter(java.util.Objects::nonNull)
+                        .collect(Collectors.toSet()))
+                .orElse(null);
         return brandFolderRepository.findByProfileIdOrderByPositionAscCreatedAtAsc(profileId).stream()
+                .filter(folder -> scopedFolderIds == null || scopedFolderIds.contains(folder.getId()))
                 .map(xyz.hustlytasker.crm.dto.response.BrandFolderResponse::fromEntity)
                 .toList();
     }
@@ -655,6 +712,9 @@ public class ClientServiceImpl implements ClientService {
         }
 
         clientAdminService.moveClient(clientId, newParentId);
+        // Its tasks now belong to another brand: open() and the client messages already stop admitting the old brand's
+        // contacts there (TaskBrandScope); the sessions and unlocks their personal links opened end as well.
+        clientInviteAccess.endWhereNoLongerEligibleOnTasksOf(profileId, clientId);
 
         try {
             auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_moved", "Client",
@@ -927,9 +987,11 @@ public class ClientServiceImpl implements ClientService {
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
     public ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId) {
-        // Same order as getClients: verifyAccess before any read of the Workspace row.
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Same order as getClients: verifyAccess before any read of the Workspace row. Editors read the brief of a
+        // project in their scope (read-only — setBrief stays ADMIN).
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
+        editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
         Client client = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
         return toBriefResponse(client);
@@ -1094,6 +1156,7 @@ public class ClientServiceImpl implements ClientService {
                 .brandFolderId(c.getBrandFolderId())
                 .startDate(c.getStartDate())
                 .endDate(c.getEndDate())
+                .projectStage(c.getProjectStage())
                 .brandKind(c.getBrandKind() == null ? null : c.getBrandKind().name())
                 .logoUrl(c.getLogoUrl())
                 .sample(Boolean.TRUE.equals(c.getIsSample()))

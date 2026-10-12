@@ -15,6 +15,10 @@ public interface ReviewAssetStatusService {
     /** Mọi thành viên workspace; {@code statusId} là một status Task hợp lệ hoặc null ("bỏ trạng thái"). */
     AssetStatusResponse setAssetStatus(String callerUserId, String assetId, SetAssetStatusRequest request);
 
-    /** Activity trạng thái của asset ({@code ReviewActivityTypes.ASSET_STATUS_HISTORY_TYPES}), cũ nhất trước. */
+    /**
+     * The player's history of one cut, oldest first: the cut's activity ({@code ReviewActivityTypes.ASSET_STATUS_HISTORY_TYPES})
+     * and — W7, spec v2 §14 — the task's status-history rows of that cut (type {@code TASK_STATUS}), every line with the
+     * task endpoint's v2 fields. See {@code StatusHistoryEntryResponse}.
+     */
     List<StatusHistoryEntryResponse> getStatusHistory(String callerUserId, String assetId);
 }

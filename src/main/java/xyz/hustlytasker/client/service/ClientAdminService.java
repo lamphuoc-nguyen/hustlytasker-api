@@ -122,6 +122,9 @@ public interface ClientAdminService {
     /** VX-NAV-TIMELINE — the project's period; both null clears it back to automatic. Same pure-write boundary. */
     void setTimeline(Integer clientId, java.time.LocalDate startDate, java.time.LocalDate endDate);
 
+    /** V60 — the project's stage on the Project Level View; {@code null} clears it. Same pure-write boundary. */
+    void setProjectStage(Integer clientId, String stage);
+
     /** VX-E01 — the brand's image URL ({@code null} clears it). Same pure-write boundary. */
     void setLogoUrl(Integer clientId, String logoUrl);
 

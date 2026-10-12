@@ -124,8 +124,9 @@ public class EmailServiceImpl implements EmailService {
     @Async
     @Override
     public void sendTaskAssignedEmail(String toEmail, String taskTitle, String workspaceName) {
-        String subject = "Bạn đã được giao một task mới trong " + workspaceName + " - HustlyTasker";
-        String html = "<p>Bạn đã được giao task mới có tiêu đề: <b>" + escape(taskTitle) + "</b> trong workspace <b>" + escape(workspaceName) + "</b>.</p>";
+        // English like the in-app notice of the same event (spec v2 §11, owner rule 2026-10-04 — W7).
+        String subject = "New task assigned to you in " + workspaceName + " - HustlyTasker";
+        String html = "<p>You were assigned <b>" + escape(taskTitle) + "</b> in <b>" + escape(workspaceName) + "</b>.</p>";
         send(toEmail, subject, html, "TASK_ASSIGNED");
     }
 
@@ -138,37 +139,27 @@ public class EmailServiceImpl implements EmailService {
         send(toEmail, subject, html, "TASK_COMPLETED");
     }
 
+    // Client mails (a guest on /r/, a portal client) are English only — owner rule 2026-10-04, spec §12.
     @Async
     @Override
     public void sendGuestSubscriptionPin(String toEmail, String pin, String shareName, MailBrand brand) {
-        String subject = "Mã xác minh email" + subjectSuffix(brand);
-        String html = "<p>Bạn vừa gửi phản hồi trên link <b>" + escape(shareName) + "</b>.</p>"
-                + "<p>Nhập mã sau để nhận email khi có bản mới: <b>" + escape(pin) + "</b>. "
-                + "Mã có hiệu lực trong " + pinTtlMinutes + " phút.</p>"
-                + "<p>Nếu bạn không muốn nhận thông báo, bỏ qua email này — chúng tôi sẽ không gửi gì thêm.</p>";
+        String subject = "Your verification code" + subjectSuffix(brand);
+        String html = "<p>You just left feedback on <b>" + escape(shareName) + "</b>.</p>"
+                + "<p>Enter this code to get an email when there's a new version: <b>" + escape(pin) + "</b>. "
+                + "The code is valid for " + pinTtlMinutes + " minutes.</p>"
+                + "<p>Don't want updates? Just ignore this email: without the code we won't email you about new "
+                + "versions.</p>";
         send(toEmail, subject, html, "GUEST_SUBSCRIPTION_PIN", fromFor(brand)); // KHÔNG log pin (D8)
     }
 
     @Async
     @Override
-    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl,
-                                         MailBrand brand) {
-        String subject = "Có bản mới để bạn xem" + subjectSuffix(brand);
-        String html = "<p>Đã có bản mới của <b>" + escape(assetName) + "</b> để bạn xem và phản hồi.</p>"
-                + "<p><a href=\"" + escape(reviewUrl) + "\">Xem ngay</a></p>"
-                + "<hr><p style=\"font-size:12px;color:#666\">Bạn nhận email này vì đã xác minh địa chỉ "
-                + "trên link chia sẻ. <a href=\"" + escape(unsubscribeUrl) + "\">Huỷ nhận thông báo</a>.</p>";
-        send(toEmail, subject, html, "GUEST_ASSET_READY", fromFor(brand));
-    }
-
-    @Async
-    @Override
     public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName, MailBrand brand) {
-        String subject = "Mã xác minh email" + subjectSuffix(brand);
-        String html = "<p>Bạn vừa đăng ký nhận thông báo cho <b>" + escape(clientDisplayName) + "</b>.</p>"
-                + "<p>Nhập mã sau để xác minh: <b>" + escape(pin) + "</b>. "
-                + "Mã có hiệu lực trong " + pinTtlMinutes + " phút.</p>"
-                + "<p>Nếu bạn không yêu cầu mã này, bỏ qua email — chúng tôi sẽ không gửi gì thêm.</p>";
+        String subject = "Your verification code" + subjectSuffix(brand);
+        String html = "<p>You asked to get email updates for <b>" + escape(clientDisplayName) + "</b>.</p>"
+                + "<p>Enter this code to verify your email: <b>" + escape(pin) + "</b>. "
+                + "The code is valid for " + pinTtlMinutes + " minutes.</p>"
+                + "<p>If you didn't ask for this code, just ignore this email: we won't send you anything else.</p>";
         send(toEmail, subject, html, "PORTAL_NOTIFY_PIN", fromFor(brand)); // KHÔNG log pin, cùng lý do D8 của F08.
     }
 
@@ -187,11 +178,13 @@ public class EmailServiceImpl implements EmailService {
     public void sendNotificationDigestEmail(String toEmail, String digestMode, List<String> lines,
                                             String unsubscribeUrl) {
         boolean daily = "DAILY".equals(digestMode);
-        String subject = (daily ? "Tổng hợp thông báo trong ngày" : "Tổng hợp thông báo mới")
+        // English around the English notices it carries (spec v2 §11, owner rule 2026-10-04 — W7).
+        String subject = (daily ? "Your notifications today" : "New notifications")
                 + " (" + lines.size() + ") - HustlyTasker";
         StringBuilder html = new StringBuilder()
-                .append("<p>Bạn có <b>").append(lines.size()).append("</b> thông báo mới ")
-                .append(daily ? "trong 24 giờ qua" : "trong một giờ qua").append(":</p><ul>");
+                .append("<p>You have <b>").append(lines.size()).append("</b> new ")
+                .append(lines.size() == 1 ? "notification" : "notifications")
+                .append(daily ? " in the last 24 hours" : " in the last hour").append(":</p><ul>");
         for (String line : lines) {
             html.append("<li>").append(escape(line)).append("</li>");
         }
@@ -231,6 +224,29 @@ public class EmailServiceImpl implements EmailService {
                 + "<p style=\"font-size:12px;color:#666\">" + expiry
                 + " The link is personal to you — don't forward it.</p>";
         send(toEmail, subject, html, "PROJECT_GUEST_INVITATION", fromFor(brand));
+    }
+
+    /** W5-C — see the interface: synchronous so the client channel layer can record SENT / FAILED. */
+    @Override
+    public void sendClientMessageEmail(String toEmail, String subject, List<String> paragraphs, String actionLabel,
+                                       String actionUrl, String footnote, String unsubscribeUrl, MailBrand brand) {
+        StringBuilder html = new StringBuilder();
+        for (String paragraph : paragraphs == null ? List.<String>of() : paragraphs) {
+            html.append("<p>").append(escape(paragraph)).append("</p>");
+        }
+        if (actionUrl != null && !actionUrl.isBlank()) {
+            html.append("<p><a href=\"").append(escape(actionUrl)).append("\">")
+                    .append(escape(actionLabel == null || actionLabel.isBlank() ? "Open" : actionLabel))
+                    .append("</a></p>");
+        }
+        if (footnote != null && !footnote.isBlank()) {
+            html.append("<p style=\"font-size:12px;color:#666\">").append(escape(footnote)).append("</p>");
+        }
+        html.append("<hr><p style=\"font-size:12px;color:#666\">You receive these emails because a team you work with "
+                        + "added this address for project updates. <a href=\"")
+                .append(escape(unsubscribeUrl)).append("\">Unsubscribe</a></p>");
+        // oneLine: the subject carries a task title the agency typed — no line break may reach the Subject header.
+        send(toEmail, oneLine(subject == null ? "" : subject), html.toString(), "CLIENT_MESSAGE", fromFor(brand));
     }
 
     // ============================================================ OC F1 (BG6) — thư tới khách/guest mang tên agency
@@ -328,7 +344,7 @@ public class EmailServiceImpl implements EmailService {
     /**
      * F12 — chân thư huỷ nhận, dùng chung cho cả thư tức thì lẫn thư digest.
      *
-     * <p>Cùng khuôn với {@link #sendGuestAssetReadyEmail} của F08, và cùng lý do nó là bắt buộc ở đó:
+     * <p>Cùng khuôn với {@link #sendClientMessageEmail} (trước W5: thư "có bản mới" của F08), và cùng lý do nó là bắt buộc ở đó:
      * một lá thư định kỳ mà không có đường huỷ thì đường duy nhất còn lại cho người nhận là nút báo
      * spam — thứ làm hỏng danh tiếng gửi thư của cả domain, không riêng lá thư đó.
      */
@@ -337,7 +353,7 @@ public class EmailServiceImpl implements EmailService {
             return "";
         }
         return "<hr><p style=\"font-size:12px;color:#666\">"
-                + "<a href=\"" + escape(unsubscribeUrl) + "\">Huỷ nhận email thông báo</a></p>";
+                + "<a href=\"" + escape(unsubscribeUrl) + "\">Unsubscribe from notification emails</a></p>";
     }
 
     /**

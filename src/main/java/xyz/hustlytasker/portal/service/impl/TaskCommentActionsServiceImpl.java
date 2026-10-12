@@ -340,15 +340,19 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         // Đọc, không ghi — không gác bằng loadActiveWorkspace, cùng lý luận F08 F6/F10 lst-unr: chặn
         // ĐỌC trên một workspace soft-delete chỉ tước mất khả năng xem lại thứ sắp được khôi phục, không
         // bảo vệ được gì. Chỉ cần xác nhận caller còn là thành viên.
-        boolean isMember = workspaceMemberRepository.existsByUserIdAndWorkspaceId(userId, workspaceId);
-        if (!isMember) {
-            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
-        }
+        var member = workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
 
         // taskIds do caller truyền vào có thể chứa task ngoài workspace này — lọc lại theo roster
         // task THẬT của workspace thay vì tin nguyên văn danh sách caller gửi lên (cùng kỷ luật IDOR
-        // mọi nơi khác trong dự án áp dụng: không tin tham số caller tự khai).
-        Set<String> validTaskIds = taskRepository.findByWorkspaceId(workspaceId).stream()
+        // mọi nơi khác trong dự án áp dụng: không tin tham số caller tự khai). Editor scope: an editor's roster is
+        // their own tasks.
+        List<Task> roster = TaskAccessGuard.isAdmin(member.getRole())
+                ? taskRepository.findByWorkspaceId(workspaceId)
+                : taskRepository.findByWorkspaceId(workspaceId).stream()
+                        .filter(t -> TaskAccessGuard.isVisibleToMember(t, userId))
+                        .toList();
+        Set<String> validTaskIds = roster.stream()
                 .map(Task::getId)
                 .filter(taskIds::contains)
                 .collect(Collectors.toCollection(LinkedHashSet::new));

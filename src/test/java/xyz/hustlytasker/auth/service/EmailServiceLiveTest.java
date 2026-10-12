@@ -127,15 +127,6 @@ class EmailServiceLiveTest {
     }
 
     @Test
-    @Order(9)
-    @DisplayName("9/9 · Báo khách có bản mới, kèm link huỷ đăng ký (F08 D4)")
-    void sendGuestAssetReadyEmail() {
-        emailService.sendGuestAssetReadyEmail(TO, "Live Test · Bản dựng cuối",
-                "https://hustlytasker.xyz/r/live-test-slug",
-                "https://hustlytasker.xyz/r/unsubscribe?token=live-test-token", MailBrand.product());
-    }
-
-    @Test
     @Order(10)
     @DisplayName("10 · API key sai thì ném EmailDeliveryException, không im lặng")
     void invalidApiKeyFailsLoudly() {
@@ -154,7 +145,7 @@ class EmailServiceLiveTest {
     /**
      * OC F1 (BG6) — câu hỏi duy nhất test giả không trả lời được: Resend có nhận tên người gửi đã mã hoá RFC 2047
      * ({@code =?UTF-8?B?…?= <addr>}) không, và hộp thư có hiện đúng "Công ty Truyền thông Ánh Dương" không. Test xanh ⇒
-     * Resend nhận; mở hộp thư để kiểm tên hiển thị và tiêu đề "Mã xác minh email - Công ty Truyền thông Ánh Dương".
+     * Resend nhận; mở hộp thư để kiểm tên hiển thị và tiêu đề "Your verification code - Công ty Truyền thông Ánh Dương".
      */
     @Test
     @Order(11)

@@ -83,6 +83,9 @@ app:
     secret: ${JWT_SECRET}
     access-token-expiration-ms: ${JWT_ACCESS_EXPIRATION:900000} # 15 minutes
     refresh-token-expiration-ms: ${JWT_REFRESH_EXPIRATION:604800000} # 7 days
+    # QA VQ-09: a sign-in ends at most this many days after the real login, however often it is refreshed (the 7-day refresh
+    # window slides inside it; an impersonation never outlives its own 7 days). The user then signs in again.
+    absolute-session-days: ${JWT_ABSOLUTE_SESSION_DAYS:30}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
   # `APP_BASE_URL` đã có trong `env.example` từ trước (chuẩn bị cho Caddy proxy /api/* của CHÍNH
@@ -287,3 +290,32 @@ app:
     # TTL của ClientShareLinkUnlock — sau ngần này giờ khách phải nhập lại mật khẩu của link.
     # Cùng 24h với app.review.share.unlock-ttl-hours (F08) và vì cùng lý do; xem PortalProperties.
     unlock-ttl-hours: ${PORTAL_UNLOCK_TTL_HOURS:24}
+  # --- W5-C · Client channels (status automation v2, owner decision 2026-10-04) ---
+  # CẢNH BÁO INDENT: `client-channels:` là con của `app:` (2 space), NGANG HÀNG với `portal:`.
+  # Tin nhắn gửi KHÁCH (email / WhatsApp / Slack) qua clientchannel.ClientMessenger. Email KHÔNG có khối ở đây: nó đi
+  # đúng đường Resend + app.email.mock sẵn có. Profile local (cả suite test chạy profile này) GHIM hai mock dưới đây là
+  # true, không có biến môi trường nào lật được — không lượt chạy local/test nào được chạm graph.facebook.com hay
+  # hooks.slack.com. Prod: WhatsApp vẫn mock tới khi chủ dự án có khoá Meta; Slack thật. Ghim bởi ProdProfileSafeDefaultsTest.
+  client-channels:
+    connect-timeout-seconds: ${CLIENT_CHANNELS_CONNECT_TIMEOUT_SECONDS:3}
+    read-timeout-seconds: ${CLIENT_CHANNELS_READ_TIMEOUT_SECONDS:5}
+    whatsapp:
+      # true -> log "[WHATSAPP MOCK]" + payload (số điện thoại và link bị che), ghi MOCKED, không gọi Meta.
+      mock: ${WHATSAPP_MOCK:true}
+      # Meta WhatsApp Cloud API: POST https://graph.facebook.com/{api-version}/{phone-number-id}/messages
+      phone-number-id: ${WHATSAPP_PHONE_NUMBER_ID:}
+      access-token: ${WHATSAPP_ACCESS_TOKEN:}
+      api-version: ${WHATSAPP_API_VERSION:v23.0}
+      language: ${WHATSAPP_TEMPLATE_LANGUAGE:en}
+      # Tên template ĐÃ DUYỆT trên Meta cho từng loại tin; thứ tự tham số body: xem javadoc ClientMessageTexts.
+      templates:
+        invite: ${WHATSAPP_TEMPLATE_INVITE:velox_client_invite}
+        ready-for-review: ${WHATSAPP_TEMPLATE_READY_FOR_REVIEW:velox_ready_for_review}
+        feedback-received: ${WHATSAPP_TEMPLATE_FEEDBACK_RECEIVED:velox_feedback_received}
+        feedback-sent-to-team: ${WHATSAPP_TEMPLATE_FEEDBACK_SENT_TO_TEAM:velox_feedback_sent_to_team}
+        approval-recorded: ${WHATSAPP_TEMPLATE_APPROVAL_RECORDED:velox_approval_recorded}
+        revised-pending-approval: ${WHATSAPP_TEMPLATE_REVISED_PENDING_APPROVAL:velox_revised_pending_approval}
+        completed: ${WHATSAPP_TEMPLATE_COMPLETED:velox_task_completed}
+    slack:
+      # true -> log "[SLACK MOCK]" + nội dung (link bị che), ghi MOCKED, không gọi webhook của khách.
+      mock: ${SLACK_MOCK:true}

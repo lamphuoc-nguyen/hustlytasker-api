@@ -50,6 +50,14 @@ public class CreateTaskBatchRequest {
 
         private String assigneeId;
 
+        // QA VQ-16 — same field and rule as CreateTaskRequest.managerId (1595 when skipInvalid is false; a skipped row
+        // otherwise). Absent or blank = the creator ([ADD-11] a).
+        private String managerId;
+
+        // Payroll period round A — same field and rule as CreateTaskRequest.payrollPeriodId (1603/1604 when skipInvalid is
+        // false; a skipped row otherwise). Absent or blank = the workspace's newest OPEN period.
+        private String payrollPeriodId;
+
         private LocalDateTime deadline;
 
         private String type;
@@ -64,5 +72,24 @@ public class CreateTaskBatchRequest {
         private BigDecimal wageVND;
 
         private BigDecimal exchangeRate;
+
+        // QA VQ-16: every field of CreateTaskRequest, mapped by the SAME server code (TaskCreateMapper) — the single and
+        // the batch path can no longer drop different fields. Same caps as CreateTaskRequest. No fileLink: the Delivery
+        // folder is empty at creation ([ADD-02] b).
+        private String references;
+
+        private String resources;
+
+        @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
+        private String notesVi;
+
+        @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
+        private String notesEn;
+
+        private String collectFilesLink;
+
+        // The resource links, packed inside the batch's transaction (all-or-nothing) — see CreateTaskRequest.links.
+        @Valid
+        private BulkTaskLinks links;
     }
 }

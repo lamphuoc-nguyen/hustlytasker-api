@@ -37,7 +37,7 @@
                 "task::entity",
                 "task::repository",
                 "task::rank",
-                // TaskStatusCatalog.SALARY_COMPLETED/SALARY_PENDING (D2) — payroll không được tự định
+                // TaskStatusCatalog.SALARY_COMPLETED/PENDING_PAY (spec v2 §4) — payroll không được tự định
                 // nghĩa lại tập status, phải đọc từ nguồn task sở hữu.
                 "task::util",
                 "tenant::entity",
@@ -62,6 +62,8 @@
                 "billing::service",
                 "common::entity",
                 "common::exception",
+                // V65 — payout currencies: a member's pay shown and recorded in their own currency at the live rate.
+                "common::fx",
                 "common::dto-response",
                 "common::repository"
         }

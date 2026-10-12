@@ -2,19 +2,9 @@ package xyz.hustlytasker.finance;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
@@ -22,6 +12,7 @@ import xyz.hustlytasker.finance.entity.BillingProfile;
 import xyz.hustlytasker.finance.entity.Invoice;
 import xyz.hustlytasker.finance.repository.BillingProfileRepository;
 import xyz.hustlytasker.finance.repository.InvoiceRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -73,28 +64,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * same instead of demanding zero contention resolve on the very first simultaneous attempt.
  * never negative.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class FinanceDepositClampRaceIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class FinanceDepositClampRaceIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -130,11 +100,14 @@ class FinanceDepositClampRaceIntegrationTest {
 
         // Two DISJOINT task sets for the SAME client -> the msg#23 task-claim guard never contends; the
         // only shared resource under test is Client.depositBalance itself.
+        // QA R1 VQ-01: each task is priced 70 (was 10). The deduction is now capped at the invoice subtotal, so with a
+        // price of 10 each invoice could take at most 10 and the race on the balance would no longer be exercised; at 70
+        // the two requests (70 + 70) still exceed the 100 available, exactly as this test intends.
         Task taskA = taskRepository.save(Task.builder().title("F14 clamp race task A").workspaceId(ws.getId())
-                .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(10))
+                .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(70))
                 .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
         Task taskB = taskRepository.save(Task.builder().title("F14 clamp race task B").workspaceId(ws.getId())
-                .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(10))
+                .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(70))
                 .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
 
         User adminA = userRepository.save(User.builder().username("f14_clamp_admin_a_" + UUID.randomUUID())
@@ -186,6 +159,14 @@ class FinanceDepositClampRaceIntegrationTest {
                 "the two clamped deductions must sum to exactly the available balance (100), not more (over-deduction) or less");
         assertEquals(0, BigDecimal.ZERO.compareTo(reloadedClient.getDepositBalance()),
                 "final balance must land at exactly zero under the row lock, never negative from a lost update");
+        // QA R1 VQ-01: each invoice's total due is its subtotal minus ITS actual deduction (70-70 and 70-30 in some
+        // order), so together the client owes 140 - 100 = 40.
+        for (Invoice invoice : invoices) {
+            assertEquals(0, invoice.getSubtotalAmount().subtract(invoice.getClientDepositDeducted())
+                    .compareTo(invoice.getTotalDue()), "totalDue = subtotal - actual deduction");
+        }
+        BigDecimal totalOwed = invoices.stream().map(Invoice::getTotalDue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertEquals(0, BigDecimal.valueOf(40).compareTo(totalOwed));
     }
 
     /**

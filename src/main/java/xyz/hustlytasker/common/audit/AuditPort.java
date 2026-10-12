@@ -36,4 +36,13 @@ public interface AuditPort {
 
     void record(String workspaceId, String profileId, String actorUserId,
                 String action, String targetType, String targetId);
+
+    /**
+     * Same row, plus what changed: {@code beforeData}/{@code afterData} land in the {@code AuditLog} columns of the same
+     * name (the audit-log page shows them, redacted). Either may be null. Status automation v2 (spec 7.1): one row per
+     * changed workspace setting, "from -> to".
+     */
+    void record(String workspaceId, String profileId, String actorUserId,
+                String action, String targetType, String targetId,
+                java.util.Map<String, Object> beforeData, java.util.Map<String, Object> afterData);
 }

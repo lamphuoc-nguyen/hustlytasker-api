@@ -9,9 +9,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
-import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
+import xyz.hustlytasker.notification.service.StaffNoticeText;
 import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewState;
@@ -27,16 +27,20 @@ import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.service.ReviewPipelineService;
+import xyz.hustlytasker.review.service.TaskSyncService;
 import xyz.hustlytasker.review.storage.R2Storage;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.billing.service.EntitlementsService;
+import xyz.hustlytasker.review.util.ClientLinkRevoker;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
 import xyz.hustlytasker.review.util.ReviewAssetHeadPointer;
+import xyz.hustlytasker.review.util.ReviewStaffNotifier;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -64,7 +68,11 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
     private final WebhookEventRepository webhookEventRepository;
     private final ReviewVersionRepository versionRepository;
     private final ReviewAssetRepository assetRepository;
-    private final NotificationRepository notificationRepository;
+    // Spec v2 §15: the uploader's "vN ready" is written after READY commits — a notice that cannot be saved never undoes
+    // READY any more (the pre-v2 rule here was the opposite).
+    private final ReviewStaffNotifier staffNotifier;
+    // §9.1 step 3: a READY on a binned cut still leaves its one history row (VERSION_TRASHED), through the review → task door.
+    private final TaskSyncService taskSyncService;
     private final R2Storage r2Storage;
     private final MuxService muxService;
     /** BG3: gói hiệu lực của profile sở hữu workspace quyết định nút chi phí Mux (D-BG-1). */
@@ -78,6 +86,8 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
     private final Clock clock;
     /** OC C4 — luật head chung của RV H. */
     private final ReviewAssetHeadPointer headPointer;
+    // Spec v2 R5 / V7: the client links that would show a new head die in the head's own transaction (§9.1 step 4).
+    private final ClientLinkRevoker clientLinkRevoker;
 
     // ================================================================================ E1
 
@@ -129,9 +139,13 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // cứ thứ gì. Đọc vài chục byte đầu bằng range-request (không tải cả file về VPS).
         byte[] head = r2Storage.readHead(version.getR2Key(), MagicByteSniffer.BYTES_NEEDED);
         if (!MagicByteSniffer.looksLike(head, version.getMediaKind())) {
-            versionRepository.casFailed(versionId, "Nội dung file không phải video hợp lệ", LocalDateTime.now(clock));
+            int failed = versionRepository.casFailed(versionId, "Nội dung file không phải video hợp lệ", LocalDateTime.now(clock));
             AUDIT_LOG.info("event=REVIEW_VERSION_REJECTED_MAGIC_BYTES versionId={} workspaceId={}",
                     versionId, version.getWorkspaceId());
+            if (failed == 1) {
+                // Spec v2 §11 / AC20: processing failed — the uploader must upload again, whatever stopped it.
+                notifyUploaderFailed(version);
+            }
             return;
         }
 
@@ -226,7 +240,8 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         MuxInputCodecs codecs = muxService.getInputCodecs(version.getMuxAssetId());
         // OC C4 (N38): khoá hàng asset TRƯỚC casMuxReady — cùng thứ tự asset → version với thùng rác / RV H, và hai READY của
         // cùng asset chạy nối tiếp nên repoint ở dưới luôn thấy READY của lượt kia. Gọi Mux ở trên, ngoài khoá.
-        assetRepository.findAndLockById(version.getAssetId());
+        String taskId = assetRepository.findAndLockById(version.getAssetId())
+                .map(xyz.hustlytasker.review.entity.ReviewAsset::getTaskId).orElse(null);
         int updated = versionRepository.casMuxReady(
                 version.getId(),
                 ReviewState.AWAITING_REVIEW,
@@ -240,6 +255,7 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
                 codecs.videoCodec(),
                 codecs.audioCodec());
         if (updated == 0) {
+            // §9.1 step 1 / AC2: READY applies once per version — a second delivery changes and announces nothing.
             log.warn("F06: version {} không còn ở PROCESSING khi webhook ready tới", version.getId());
             return;
         }
@@ -260,22 +276,30 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
         // đổi (A6/FR-A04); head không đổi ⇒ không đụng gì.
         boolean headForward = !trashed && headPointer.repoint(version.getWorkspaceId(), version.getAssetId()).forward();
 
-        // Người up vẫn được báo kể cả khi bản đã vào thùng rác — giữ từ trước RV (hệ cũ không báo).
-        notifyUploader(version);
-
         // RV-1: nửa "Task" của note READY (F16 state) chạy ở listener bền, transaction riêng — lỗi phía Task
-        // không được làm version mất READY. Phát SAU notifyUploader (saveAndFlush): registry sự kiện là JPA, và
-        // markProcessed chạy ngay sau đây là @Modifying(clearAutomatically) — nó có flushAutomatically (F17-1),
-        // nên bản ghi event_publication được flush trước khi context bị xoá.
+        // không được làm version mất READY. markProcessed chạy ngay sau đây là @Modifying(clearAutomatically) có
+        // flushAutomatically (F17-1), nên bản ghi event_publication được flush trước khi context bị xoá.
         if (trashed) {
-            log.warn("RV-B: version {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task",
+            // Spec v2 §9.1 step 3 / AC18: metadata only — no task change, no notice (not even the uploader's), no revoke.
+            // Only the history row saying why (best effort, never fails READY).
+            log.warn("RV-B: version {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task, không báo ai",
                     version.getId());
+            taskSyncService.recordReadyOnTrashedVersion(
+                    version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId());
         } else if (!headForward) {
             // OC C4: bản cũ READY trễ — head vẫn là bản mới hơn, task/link khách không có gì mới để bridge.
             log.info("OC C4: version {} READY nhưng không phải head (đã có bản số lớn hơn READY) — không bridge", version.getId());
         } else {
+            // Spec v2 §9.1 step 4 ("trước mọi việc khác") / R5: the links that would now serve this unapproved head die in
+            // THIS transaction, with READY and the head — not later in the listener, which left /r/ serving the new head
+            // until it ran (and for good if it failed). The listener still does V7's status part and the notices.
+            int linksRevoked = clientLinkRevoker.revokeForNewHead(version.getWorkspaceId(), version.getAssetId());
             eventPublisher.publishEvent(new xyz.hustlytasker.review.event.ReviewVersionReadyEvent(
-                    version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId()));
+                    version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId(),
+                    xyz.hustlytasker.review.event.ReviewVersionReadyEvent.Cause.PIPELINE_READY, linksRevoked));
+        }
+        if (!trashed) {
+            notifyUploader(version, taskId);
         }
         AUDIT_LOG.info("event=REVIEW_VERSION_READY versionId={} workspaceId={} muxAssetId={}",
                 version.getId(), version.getWorkspaceId(), version.getMuxAssetId());
@@ -289,9 +313,45 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
      */
     private void applyErrored(ReviewVersion version, String reason) {
         String message = (reason == null || reason.isBlank()) ? "Mux xử lý video thất bại" : reason;
-        versionRepository.casFailed(version.getId(), message, LocalDateTime.now(clock));
+        int failed = versionRepository.casFailed(version.getId(), message, LocalDateTime.now(clock));
         AUDIT_LOG.info("event=REVIEW_VERSION_FAILED versionId={} workspaceId={} reason=mux_errored",
                 version.getId(), version.getWorkspaceId());
+        if (failed == 1) {
+            // Spec v2 §11 / §15 / AC20: the task stays as it is; the uploader is told to upload again. Once per version:
+            // casFailed is the gate, so a redelivered errored webhook or the janitor's reconcile tells nobody again.
+            notifyUploaderFailed(version);
+        }
+    }
+
+    /**
+     * AC20 / §11 row 11-2 — "Version N failed to process — please upload it again", in-app, to the uploader, with the task
+     * to open, after commit (§15: a notice that cannot be written never undoes FAILED). A cut binned meanwhile tells
+     * nobody, like its READY (§9.1 step 3). Its own type since W5-A ({@code VIDEO_VERSION_FAILED}, V71).
+     */
+    private void notifyUploaderFailed(ReviewVersion version) {
+        var asset = assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).orElse(null);
+        if (version.getDeletedAt() != null || asset == null) {
+            return;
+        }
+        staffNotifier.send(List.of(ReviewStaffNotifier.Notice.builder()
+                .userId(version.getUploaderId())
+                .type(NotificationType.VIDEO_VERSION_FAILED)
+                .title(StaffNoticeText.versionTitle(version.getVersionNumber()) + " failed to process — please upload it again")
+                .body("The file " + StaffNoticeText.quoted(version.getFileName()) + " ("
+                        + StaffNoticeText.version(version.getVersionNumber())
+                        + ") could not be processed. Please upload the file again.")
+                .taskId(asset.getTaskId())
+                .actorId(null)
+                // Locked row (AC20): listed in the agency matrix, never switched off.
+                .matrixEvent(AgencyNotificationEvent.VERSION_FAILED)
+                .profileId(profileIdOf(version.getWorkspaceId()))
+                .build()));
+    }
+
+    /** The agency whose notification matrix applies (VX-E18); null when the workspace is gone (then it always sends). */
+    private String profileIdOf(String workspaceId) {
+        return workspaceId == null ? null
+                : workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).orElse(null);
     }
 
     // ================================================================================ F3
@@ -335,32 +395,29 @@ public class ReviewPipelineServiceImpl implements ReviewPipelineService {
     }
 
     /**
-     * #47: báo cho người đã up là video đã sẵn sàng. {@code VIDEO_VERSION_UPLOADED} đã có sẵn trong
-     * enum {@code NotificationType} nên F06 không cần migration cho notification (khác F05 A10).
+     * #47 / spec v2 §11: the uploader hears "Bản vN đã sẵn sàng để review" — in-app, after READY commits, through
+     * {@link ReviewStaffNotifier}. {@code VIDEO_VERSION_UPLOADED} đã có sẵn trong enum {@code NotificationType}.
      *
-     * <p><b>Cố ý KHÔNG bọc try/catch.</b> Bài học F05 (TaskAdminNotifier): một
-     * {@code notificationRepository.save} ném lỗi đã làm transaction thành rollback-only, nên nuốt
-     * exception không cứu được gì — nó vẫn chết ở commit, chỉ khác là chết ở chỗ khó lần ra hơn.
-     *
-     * <p>Ở đây không cần cứu: cả method {@code applyWebhook} là một đơn vị nguyên tử và chạy dưới sự
-     * kiện BỀN của Modulith. Lỗi ⇒ rollback cả cụm (kể cả cú lật sang READY) ⇒ sự kiện được thử lại
-     * ⇒ lần sau áp dụng lại từ đầu. Version tạm thời ở PROCESSING lâu hơn một chút, đổi lấy việc
-     * không bao giờ có trạng thái "đã READY nhưng người up không hề biết".
+     * <p><b>Spec v2 §15 thay quy tắc cũ.</b> Trước đây dòng này được ghi TRONG transaction READY và cố ý không bọc lỗi: lưu
+     * thông báo hỏng ⇒ rollback cả cú lật READY ⇒ thử lại. Hệ quả thật: một lỗi vĩnh viễn (người up đã bị xoá ⇒ FK
+     * Notification hỏng) giữ version ở PROCESSING mãi mãi. §15: thông báo hỏng chỉ được ghi log, hành động chính vẫn thành
+     * công. Đổi lại: một thông báo có thể mất (đã log) — không còn version nào kẹt vì nó.
      */
-    private void notifyUploader(ReviewVersion version) {
-        // saveAndFlush, KHÔNG phải save. Lý do đã tốn 2 test để tìm ra (2026-08-24): ngay sau đây
-        // applyWebhook gọi markProcessed, một @Modifying(clearAutomatically = true). clear() xoá sạch
-        // persistence context KỂ CẢ action queue, nên một persist chưa flush sẽ bị vứt đi im lặng —
-        // webhook có processedAt, version sang READY, và thông báo thì không bao giờ tồn tại. Không
-        // có lỗi nào được ném ra ở bất cứ đâu.
-        notificationRepository.saveAndFlush(Notification.builder()
+    private void notifyUploader(ReviewVersion version, String taskId) {
+        // §11 row 11-1 (English, owner 2026-10-04): "Version N is ready", with the task to open.
+        staffNotifier.send(List.of(ReviewStaffNotifier.Notice.builder()
                 .userId(version.getUploaderId())
                 .type(NotificationType.VIDEO_VERSION_UPLOADED)
-                .title("Video đã sẵn sàng để review")
-                .body("File " + version.getFileName() + " (bản " + version.getVersionNumber()
-                        + ") đã xử lý xong và sẵn sàng để review.")
+                .title(StaffNoticeText.versionTitle(version.getVersionNumber()) + " is ready for review")
+                .body("The file " + StaffNoticeText.quoted(version.getFileName()) + " ("
+                        + StaffNoticeText.version(version.getVersionNumber())
+                        + ") finished processing and is ready for review.")
+                .taskId(taskId)
                 .actorId(null)
-                .build());
+                // VX-E18: the agency's "Version ready" row decides (W5-A).
+                .matrixEvent(AgencyNotificationEvent.VERSION_READY)
+                .profileId(profileIdOf(version.getWorkspaceId()))
+                .build()));
     }
 
     private void markProcessed(String webhookEventId) {

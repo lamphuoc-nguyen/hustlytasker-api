@@ -32,10 +32,12 @@ import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskRawFootageResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
+import xyz.hustlytasker.task.entity.ProductLinkSource;
 import xyz.hustlytasker.task.entity.ProjectFolder;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
+import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
 import xyz.hustlytasker.task.repository.ProjectFolderRepository;
@@ -47,6 +49,10 @@ import xyz.hustlytasker.task.util.TaskAdminNotifier;
 import xyz.hustlytasker.task.util.TaskFieldMasker;
 import xyz.hustlytasker.task.util.TaskProfitCalculator;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.task.util.TaskStatusChange;
+import xyz.hustlytasker.task.util.TaskStatusOrigin;
+import xyz.hustlytasker.task.util.TaskStatusRecorder;
+import xyz.hustlytasker.task.util.TaskWageFigure;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -56,6 +62,11 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import xyz.hustlytasker.common.fx.BillingCurrency;
+import xyz.hustlytasker.common.fx.FxRateService;
+import xyz.hustlytasker.common.fx.FxRates;
+import xyz.hustlytasker.task.dto.request.UpdateTaskPricingRequest;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -108,6 +119,32 @@ public class TaskServiceImpl implements TaskService {
     private final java.time.Clock clock;
     private final EntitlementsService entitlementsService;
     private final AgencyNotificationDefaults agencyNotificationDefaults;
+    // Task Pricing: the one source of exchange rates (live, cached, with a fallback table) — no path invents a rate.
+    private final FxRateService fxRateService;
+    // Spec v2 §14: every move made here (menu/drag, bulk, AI, assign, restore) writes its history row in the same transaction.
+    private final TaskStatusRecorder taskStatusRecorder;
+    // Spec v2 §9.6/§13 (W2): the workspace's switch C3 into the overdue flag of every task response built here — the reads
+    // (list, search, detail) and the single-task writes, so a move never shows a flag the next read drops.
+    private final xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
+    // Spec v2 W4: T4 (editors' free moves locked), "the manager" (§3) and after-commit staff notices (§15) for the status
+    // moves made here. Unit tests built with @InjectMocks get null for any of these they do not mock — see the tests.
+    private final xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
+    private final xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
+    private final xyz.hustlytasker.task.util.TaskStaffNotifier taskStaffNotifier;
+    // Spec v2 §11 (W5-A): the notices + events of moments that also happen in the review module (completion, fix confirmed,
+    // feedback closed, sent to the client) — one wording and one event for every path.
+    private final xyz.hustlytasker.task.util.TaskStatusNotices taskStatusNotices;
+    // Confirm fix done on a document task resolves its open notes (V3, as the review page does for a cut).
+    private final xyz.hustlytasker.task.repository.TaskDocumentCommentRepository taskDocumentCommentRepository;
+    // §9.4/R5 (W4): an admin's manual move into A6/A7 needs a client link that works right now — the review module answers.
+    private final xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
+    // §9.4 (W3-A): an admin's manual move into A5 is a send — the review module runs its send chain.
+    private final xyz.hustlytasker.task.util.ClientSender clientSender;
+    // Payroll period round A (KE-HOACH-KY-LUONG §4.4): a new task's period, a period move, the LOCKED-period guard on status
+    // moves and the list's period names — asked of payroll through the task.rank port. Unit tests built with @InjectMocks that
+    // create tasks mock it; the guard is only reached for a task that has a period (TaskPayrollPeriods.guarded).
+    private final xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
+
     @Override
     @Transactional
     public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
@@ -129,6 +166,16 @@ public class TaskServiceImpl implements TaskService {
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_CLIENT_INVALID));
         }
 
+        // QA VQ-16: the one mapping shared with every batch row — and the picked Manager is checked like the editor below.
+        TaskCreateMapper.Fields fields = TaskCreateMapper.Fields.of(request);
+        requirePickableManager(fields.pickedManagerId(), workspaceId);
+        // Payroll period round A (§4.4): a named period must be an OPEN one of this workspace (1603/1604) — held (shared) first,
+        // so a Lock cannot stamp it between this check and the INSERT (the default period is held the same way, defaultFor).
+        if (fields.pickedPeriodId() != null) {
+            taskPayrollPeriods.holdForMove(null, fields.pickedPeriodId());
+            taskPayrollPeriods.requireOpen(fields.pickedPeriodId(), workspaceId);
+        }
+
         if (request.getAssigneeId() != null) {
             workspaceMemberRepository.findByUserIdAndWorkspaceId(request.getAssigneeId(), workspaceId)
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
@@ -141,58 +188,23 @@ public class TaskServiceImpl implements TaskService {
             }
         }
 
-        // Build entity
-        BigDecimal value = request.getValue() != null ? request.getValue() : BigDecimal.ZERO;
-        BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : BigDecimal.ZERO;
-        BigDecimal wageVND = request.getWageVND() != null ? request.getWageVND() : BigDecimal.ZERO;
-        BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : new BigDecimal("25300");
-        Task.TaskBuilder builder = Task.builder()
-                .title(request.getTitle().trim())
-                .clientId(request.getClientId())
-                .assigneeId(request.getAssigneeId())
-                .deadline(request.getDeadline())
-                .type(request.getType() != null ? request.getType() : "Short form")
-                .kind(request.getKind() != null ? request.getKind() : TaskKind.MEDIA)
-                .value(value)
-                .jobPriceUSD(jobPriceUSD)
-                .wageVND(wageVND)
-                .exchangeRate(exchangeRate)
-                .profitVND(TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, wageVND, value))
-                .references(request.getReferences())
-                .resources(request.getResources())
-                .notesVi(request.getNotesVi())
-                .notesEn(request.getNotesEn())
-                .fileLink(request.getFileLink())
-                .collectFilesLink(request.getCollectFilesLink())
-                .workspaceId(workspaceId)
-                .profileId(workspace.getProfileId())
-                .isArchived(false)
-                .isPenalized(false)
-                .claimSource(ClaimSource.ADMIN)
-                .version(0);
-
-        // C4: status khởi tạo suy từ assignee qua đúng một helper dùng chung (B1/B2/C1/C2/D1) — và set
-        // tường minh, không dựa vào DB default 'Đang thực hiện' (Phát hiện #3, checklist §2).
-        builder.status(TaskStatusCatalog.statusForAssignee(request.getAssigneeId()));
-        if (request.getAssigneeId() != null) {
-            builder.claimedAt(LocalDateTime.now());
-            builder.assignedById(callerUserId);
-        }
-
-        Task task = taskRepository.save(builder.build());
+        String creatorAsManager = fields.pickedManagerId() == null ? creatorAsManager(callerUserId, workspaceId) : null;
+        Task task = taskRepository.save(TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
+                workspace.getProfileId(), this::currentUsdRate, () -> taskPayrollPeriods.defaultFor(workspaceId),
+                LocalDateTime.now()).build());
 
         // F04-12 (audit half): B1 tạo task chưa từng có dòng audit nào, khác F02/F03 log mọi thay đổi
         // vòng đời. Đặt NGOÀI khối fire-and-forget bên dưới — cùng lý do E1 (§7.6 HISTORY_CODE_REVIEWS):
         // 1 lần notification/email lỗi không được xoá luôn dấu vết kiểm toán việc tạo task.
-        AUDIT_LOG.info("event=TASK_CREATE userId={} taskId={} workspaceId={} assigneeId={}",
-                callerUserId, task.getId(), workspaceId, task.getAssigneeId());
+        AUDIT_LOG.info("event=TASK_CREATE userId={} taskId={} workspaceId={} assigneeId={} payrollPeriodId={}",
+                callerUserId, task.getId(), workspaceId, task.getAssigneeId(), task.getPayrollPeriodId());
 
         // Notify and email (fire-and-forget, try-catch)
         if (task.getAssigneeId() != null) {
             sendAssignmentNotificationAndEmail(task, workspace);
         }
 
-        return TaskResponse.fromEntity(task);
+        return taskDeadlineFlags.apply(TaskResponse.fromEntity(task));
     }
 
     @Override
@@ -213,7 +225,66 @@ public class TaskServiceImpl implements TaskService {
         }
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true));
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse setPayrollPeriod(String callerUserId, String taskId, String periodId, Integer version) {
+        // Same order as setProjectFolder: OWNER/ADMIN of the task's workspace (404/403 pair of loadTaskForCaller), ACTIVE, plan.
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        Workspace workspace = loadActiveWorkspace(task);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        PeriodMove move = planPeriodMove(task, periodId);
+        Task after = move == null ? task : movePayrollPeriod(callerUserId, task, move, version);
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(after), true, true));
+    }
+
+    /** A checked period move: the task's current period (null = none) and the OPEN target of the same workspace. */
+    private record PeriodMove(String fromPeriodId, String toPeriodId) {
+    }
+
+    /**
+     * Payroll period round A (§4.4) — the checks of a period move, BEFORE any write of the task row (the period locks come first,
+     * see TaskPayrollPeriods). Null = nothing to do: the same period as now, or blank on a task without one. Blank on a task that
+     * has a period is refused (400: a period is never cleared — the task would leave payroll unseen). Then: hold both periods
+     * (shared), the target an OPEN period of the task's workspace (1603/1604), the source OPEN (1604) — a task never leaves a
+     * LOCKED/CLOSED period, its pay is in that snapshot.
+     */
+    private PeriodMove planPeriodMove(Task task, String requestedPeriodId) {
+        String target = requestedPeriodId == null || requestedPeriodId.isBlank() ? null : requestedPeriodId.trim();
+        String source = task.getPayrollPeriodId();
+        if (target == null) {
+            if (source != null) {
+                throw new AppException(ErrorCode.BAD_REQUEST);
+            }
+            return null;
+        }
+        if (target.equals(source)) {
+            return null;
+        }
+        taskPayrollPeriods.holdForMove(source, target);
+        taskPayrollPeriods.requireOpen(target, task.getWorkspaceId());
+        if (source != null) {
+            // The source belongs to the task's workspace (it was stamped there); a missing or foreign one is drift — not OPEN.
+            try {
+                taskPayrollPeriods.requireOpen(source, task.getWorkspaceId());
+            } catch (AppException e) {
+                throw new AppException(ErrorCode.PAYROLL_PERIOD_NOT_OPEN);
+            }
+        }
+        return new PeriodMove(source, target);
+    }
+
+    /** The version-checked write of a planned move (1128 when the task moved on), its audit line, the task as it is now. */
+    private Task movePayrollPeriod(String callerUserId, Task task, PeriodMove move, Integer expectedVersion) {
+        if (expectedVersion == null || taskRepository.casSetPayrollPeriod(task.getId(), move.toPeriodId(), expectedVersion) == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        AUDIT_LOG.info("event=TASK_PAYROLL_PERIOD userId={} taskId={} workspaceId={} fromPeriodId={} toPeriodId={}",
+                callerUserId, task.getId(), task.getWorkspaceId(), move.fromPeriodId(), move.toPeriodId());
+        return taskRepository.findById(task.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
     }
 
     @Override
@@ -224,6 +295,15 @@ public class TaskServiceImpl implements TaskService {
         // F17 E: khoá ghi theo gói.
         workspaceRepository.findById(task.getWorkspaceId())
                 .ifPresent(w -> entitlementsService.assertWriteAllowed(w.getProfileId()));
+
+        // Payroll period round A (§4.4): payrollPeriodId null = keep, an id = setPayrollPeriod's move. Checked (and the periods
+        // held) before any write of the task row; written after the details, on the version they produced.
+        PeriodMove periodMove = request.getPayrollPeriodId() == null ? null : planPeriodMove(task, request.getPayrollPeriodId());
+        if (request.getPayrollPeriodId() != null && !request.touchesDetails()) {
+            // The task page's Period field: the move alone — one version step, no details write.
+            Task after = periodMove == null ? task : movePayrollPeriod(callerUserId, task, periodMove, request.getVersion());
+            return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(after), true, true));
+        }
 
         // "Field null = giữ nguyên" (partial update) — casUpdateDetails không có ngữ nghĩa đó ở tầng
         // SQL (SET t.x = :x luôn ghi đè), nên merge phải làm ở đây trước khi gọi CAS. Trước bản vá này
@@ -238,19 +318,23 @@ public class TaskServiceImpl implements TaskService {
         }
 
         String title = request.getTitle() != null ? request.getTitle().trim() : task.getTitle();
-        LocalDateTime deadline = request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
-        // D2 (rule "deadline null khi Revision/Hoàn tất" × path sửa task): endpoint này không đổi status
-        // nên status hiện tại của task là status hiệu lực — nếu nó đã thuộc nhóm phải null deadline thì
-        // không đường nào được đặt lại deadline cho nó, kể cả đường sửa thông tin. Derive chứ không
-        // reject, cùng lý do C4 ở D1: luật thuộc về status, giữ ở một chỗ (TaskStatusCatalog) và mọi
-        // path áp lại, thay vì bắt client tự biết task đang ở trạng thái nào mà bỏ field ra khỏi request.
+        LocalDateTime deadline = Boolean.TRUE.equals(request.getClearDeadline())
+                ? null
+                : request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
+        // R3' (rule "deadline null khi Hoàn tất" × path sửa task): endpoint này không đổi status nên status hiện tại của
+        // task là status hiệu lực — task đã Hoàn tất không được đặt lại deadline, kể cả qua đường sửa thông tin. Revision
+        // thì nay GIỮ và SỬA được hạn như mọi trạng thái khác (spec v2 Q5). Derive chứ không reject, cùng lý do C4 ở D1:
+        // luật thuộc về status, giữ ở một chỗ (TaskStatusCatalog) và mọi path áp lại.
         if (TaskStatusCatalog.requiresNullDeadline(task.getStatus())) {
             deadline = null;
         }
         String type = request.getType() != null ? request.getType() : task.getType();
-        BigDecimal value = request.getValue() != null ? request.getValue() : task.getValue();
+        // QA R3 VQ-05: value (payroll) and wageVND (profit, list, agreed pay) are ONE wage — one sent sets both, both sent must
+        // agree (else 1601, nothing written). Neither sent keeps the task's own pair untouched.
+        BigDecimal wage = TaskWageFigure.of(request.getValue(), request.getWageVND());
+        BigDecimal value = wage != null ? wage : task.getValue();
         BigDecimal jobPriceUSD = request.getJobPriceUSD() != null ? request.getJobPriceUSD() : task.getJobPriceUSD();
-        BigDecimal wageVND = request.getWageVND() != null ? request.getWageVND() : task.getWageVND();
+        BigDecimal wageVND = wage != null ? wage : task.getWageVND();
         BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : task.getExchangeRate();
         BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, wageVND, value);
         String references = request.getReferences() != null ? request.getReferences() : task.getReferences();
@@ -259,13 +343,23 @@ public class TaskServiceImpl implements TaskService {
         String notesEn = request.getNotesEn() != null ? request.getNotesEn() : task.getNotesEn();
         String fileLink = request.getFileLink() != null ? request.getFileLink() : task.getFileLink();
         String collectFilesLink = request.getCollectFilesLink() != null ? request.getCollectFilesLink() : task.getCollectFilesLink();
+        // QA VQ-16: null keeps the Manager, blank clears it, an id sets it — checked only when it changes, so a form sent
+        // back with the current Manager still saves after that person's role changed.
+        String managerId = task.getManagerId();
+        if (request.getManagerId() != null) {
+            String requested = request.getManagerId().isBlank() ? null : request.getManagerId().trim();
+            if (requested != null && !requested.equals(task.getManagerId())) {
+                requirePickableManager(requested, task.getWorkspaceId());
+            }
+            managerId = requested;
+        }
 
         // AF F4 (AF-16, Q-AF-8 = (a)): sau khi merge, trước CAS — so trên giá trị ĐÍCH nên FE gửi lại cả form với đúng số tiền cũ vẫn qua.
         requireMoneyEditableInPayrollCycle(workspace, task, value, jobPriceUSD, wageVND, exchangeRate);
 
         int updatedRows = taskRepository.casUpdateDetails(
                 taskId, title, deadline, type, value, jobPriceUSD, wageVND, exchangeRate, profitVND,
-                references, resources, notesVi, notesEn, fileLink, collectFilesLink,
+                references, resources, notesVi, notesEn, fileLink, collectFilesLink, managerId,
                 request.getVersion()
         );
         if (updatedRows == 0) {
@@ -274,8 +368,86 @@ public class TaskServiceImpl implements TaskService {
 
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        if (periodMove != null) {
+            // Same transaction, on the version the details write just produced (a lost race already failed above).
+            updated = movePayrollPeriod(callerUserId, updated, periodMove, updated.getVersion());
+        }
         // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask, isOwner không còn ý nghĩa.
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true);
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true));
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse updatePricing(String callerUserId, String taskId, UpdateTaskPricingRequest request) {
+        Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        Workspace workspace = loadActiveWorkspace(task);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+
+        BillingCurrency currency = BillingCurrency.of(request.getClientCurrency())
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
+        BillingCurrency editorCurrency = request.getEditorCurrency() == null
+                ? BillingCurrency.VND
+                : BillingCurrency.of(request.getEditorCurrency())
+                        .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
+        BigDecimal clientPrice = request.getClientPrice().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal editorAmount = request.getEditorAmount().setScale(2, RoundingMode.HALF_UP);
+        FxRates rates = null;
+
+        // The quote unchanged (only the editor's pay edited) keeps the rate it was converted at — re-converting at
+        // today's rate would move the client price and the profit without anyone touching them.
+        BigDecimal quoted = task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD();
+        boolean sameQuote = currency.name().equals(task.getClientCurrency())
+                && quoted != null && quoted.compareTo(clientPrice) == 0;
+        BigDecimal jobPriceUSD;
+        BigDecimal exchangeRate;
+        if (sameQuote) {
+            jobPriceUSD = task.getJobPriceUSD();
+            exchangeRate = task.getExchangeRate();
+        } else {
+            rates = fxRateService.current();
+            exchangeRate = rates.vnd(BillingCurrency.USD);
+            jobPriceUSD = currency == BillingCurrency.USD
+                    ? clientPrice
+                    : clientPrice.multiply(rates.vnd(currency)).divide(exchangeRate, 2, RoundingMode.HALF_UP);
+        }
+        // The editor's pay in dong — what payroll counts. Same rule as the quote: an unchanged agreement keeps the dong
+        // amount it was converted to; dong itself is taken as is.
+        BigDecimal agreed = task.getEditorAmount() != null ? task.getEditorAmount()
+                : (task.getWageVND() != null ? task.getWageVND() : task.getValue());
+        boolean samePay = editorCurrency.name().equals(task.getEditorCurrency())
+                && agreed != null && agreed.compareTo(editorAmount) == 0;
+        BigDecimal editorVND;
+        if (editorCurrency == BillingCurrency.VND) {
+            editorVND = editorAmount.setScale(0, RoundingMode.HALF_UP);
+        } else if (samePay && task.getWageVND() != null) {
+            editorVND = task.getWageVND();
+        } else {
+            if (rates == null) {
+                rates = fxRateService.current();
+            }
+            editorVND = editorAmount.multiply(rates.vnd(editorCurrency)).setScale(0, RoundingMode.HALF_UP);
+        }
+        BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, editorVND, editorVND);
+
+        requireMoneyEditableInPayrollCycle(workspace, task, editorVND, jobPriceUSD, editorVND, exchangeRate);
+
+        int updatedRows = taskRepository.casUpdatePricing(taskId, currency.name(), clientPrice,
+                editorCurrency.name(), editorAmount, jobPriceUSD, exchangeRate, editorVND, profitVND, request.getVersion());
+        if (updatedRows == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        AUDIT_LOG.info("event=TASK_PRICING userId={} taskId={} workspaceId={} clientCurrency={} editorCurrency={}",
+                callerUserId, taskId, task.getWorkspaceId(), currency.name(), editorCurrency.name());
+
+        Task updated = taskRepository.findById(taskId)
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true));
+    }
+
+    /** VND per US dollar right now; the calculator's fallback if the rate service has nothing (a bare test mock). */
+    private BigDecimal currentUsdRate() {
+        BigDecimal rate = fxRateService.usdToVnd();
+        return rate != null ? rate : TaskProfitCalculator.DEFAULT_EXCHANGE_RATE;
     }
 
     /**
@@ -284,16 +456,20 @@ public class TaskServiceImpl implements TaskService {
      * update đi qua chính method này, nên lô và lẻ cùng một luật (hệ cũ từng lệch đúng chỗ này).
      *
      * <p>Chỉ hỏi khi một trong bốn cột tiền THẬT SỰ đổi (so {@code compareTo}, không {@code equals}: 100 và 100.00 là cùng số tiền) và
-     * workspace có kỳ ({@code cycleMonth/cycleYear}) — không kỳ thì không có gì để đóng.
+     * task có kỳ lương ({@code payrollPeriodId}, payroll period round A — thay cho {@code Workspace.cycleMonth/cycleYear}) — không kỳ
+     * thì không có gì để đóng. Kỳ LOCKED/CLOSED ⇒ 1197; assignee đã PAID trong kỳ ⇒ 1348.
      */
     private void requireMoneyEditableInPayrollCycle(Workspace workspace, Task task, BigDecimal value, BigDecimal jobPriceUSD,
                                                     BigDecimal wageVND, BigDecimal exchangeRate) {
         boolean moneyChanges = moneyDiffers(task.getValue(), value) || moneyDiffers(task.getJobPriceUSD(), jobPriceUSD)
                 || moneyDiffers(task.getWageVND(), wageVND) || moneyDiffers(task.getExchangeRate(), exchangeRate);
-        if (!moneyChanges || workspace.getCycleMonth() == null || workspace.getCycleYear() == null) {
+        if (!moneyChanges || task.getPayrollPeriodId() == null) {
             return;
         }
-        payrollCycleGateQuery.moneyEditClosure(workspace.getId(), workspace.getCycleMonth(), workspace.getCycleYear(), task.getAssigneeId())
+        // Payroll period round A: the period held (shared) before its state is read, like a status move — a Lock either
+        // snapshots this task after the edit committed, or makes the edit wait and then refuses it (1197).
+        taskPayrollPeriods.holdForMove(null, task.getPayrollPeriodId());
+        payrollCycleGateQuery.moneyEditClosure(task.getPayrollPeriodId(), task.getAssigneeId())
                 .ifPresent(closure -> {
                     throw new AppException(closure == xyz.hustlytasker.task.rank.PayrollCycleGateQuery.Closure.CYCLE_LOCKED
                             ? ErrorCode.PAYROLL_CYCLE_LOCKED
@@ -328,9 +504,15 @@ public class TaskServiceImpl implements TaskService {
         List<String> taskIds = new ArrayList<>();
         List<TaskBatchResultResponse.SkippedRow> skipped = new ArrayList<>();
 
+        // QA VQ-16: every row is checked BEFORE the first one is written. A refused batch (skipInvalid false) used to have
+        // saved — and told the editors about — the rows before the bad one, then rolled them back: all-or-nothing in the
+        // database but not in what had already gone out. Now nothing is written and nobody is told.
+        List<TaskCreateMapper.Fields> accepted = new ArrayList<>();
+        // Payroll period round A: one verdict per named period for the whole batch (the wizard names the same one on every row).
+        Map<String, java.util.Optional<String>> periodVerdicts = new java.util.HashMap<>();
         for (int i = 0; i < request.getRows().size(); i++) {
             CreateTaskBatchRequest.Row row = request.getRows().get(i);
-            String reason = validateRow(row, workspaceId, workspace.getProfileId());
+            String reason = validateRow(row, workspaceId, workspace.getProfileId(), periodVerdicts);
             if (reason != null) {
                 if (Boolean.TRUE.equals(request.getSkipInvalid())) { // OC D7: null (trường vắng) = false
                     skipped.add(TaskBatchResultResponse.SkippedRow.builder()
@@ -338,43 +520,42 @@ public class TaskServiceImpl implements TaskService {
                             .reason(reason)
                             .build());
                     continue;
-                } else {
-                    throw new AppException(ErrorCode.TASK_BATCH_ROW_INVALID);
                 }
+                // The wizard sends one Manager for every row: a wrong one is named, not "a row is invalid".
+                throw new AppException(ErrorCode.TASK_MANAGER_INVALID.getMessage().equals(reason)
+                        ? ErrorCode.TASK_MANAGER_INVALID
+                        // QA R3 VQ-05: a row whose value and wageVND disagree is named too, not "a row is invalid".
+                        : ErrorCode.TASK_WAGE_MISMATCH.getMessage().equals(reason)
+                        ? ErrorCode.TASK_WAGE_MISMATCH
+                        // Payroll period round A: the wizard's one period for every row — named, like the Manager.
+                        : ErrorCode.PAYROLL_PERIOD_NOT_FOUND.getMessage().equals(reason)
+                        ? ErrorCode.PAYROLL_PERIOD_NOT_FOUND
+                        : ErrorCode.PAYROLL_PERIOD_NOT_OPEN.getMessage().equals(reason)
+                        ? ErrorCode.PAYROLL_PERIOD_NOT_OPEN
+                        : ErrorCode.TASK_BATCH_ROW_INVALID);
             }
+            accepted.add(TaskCreateMapper.Fields.of(row));
+        }
 
-            // Build entity
-            BigDecimal rowValue = row.getValue() != null ? row.getValue() : BigDecimal.ZERO;
-            BigDecimal rowJobPriceUSD = row.getJobPriceUSD() != null ? row.getJobPriceUSD() : BigDecimal.ZERO;
-            BigDecimal rowWageVND = row.getWageVND() != null ? row.getWageVND() : BigDecimal.ZERO;
-            BigDecimal rowExchangeRate = row.getExchangeRate() != null ? row.getExchangeRate() : new BigDecimal("25300");
-            Task.TaskBuilder builder = Task.builder()
-                    .title(row.getTitle().trim())
-                    .clientId(row.getClientId())
-                    .assigneeId(row.getAssigneeId())
-                    .deadline(row.getDeadline())
-                    .type(row.getType() != null ? row.getType() : "Short form")
-                    .kind(row.getKind() != null ? row.getKind() : TaskKind.MEDIA)
-                    .value(rowValue)
-                    .jobPriceUSD(rowJobPriceUSD)
-                    .wageVND(rowWageVND)
-                    .exchangeRate(rowExchangeRate)
-                    .profitVND(TaskProfitCalculator.calculate(rowJobPriceUSD, rowExchangeRate, rowWageVND, rowValue))
-                    .workspaceId(workspaceId)
-                    .profileId(workspace.getProfileId())
-                    .isArchived(false)
-                    .isPenalized(false)
-                    .claimSource(ClaimSource.ADMIN)
-                    .version(0);
-
-            // C4: cùng helper với B1 — 2 đường tạo task không được suy status theo 2 cách khác nhau.
-            builder.status(TaskStatusCatalog.statusForAssignee(row.getAssigneeId()));
-            if (row.getAssigneeId() != null) {
-                builder.claimedAt(LocalDateTime.now());
-                builder.assignedById(callerUserId);
+        // [ADD-11] a: a row without a picked Manager gets the creator — asked once for the whole batch.
+        String creatorAsManager = accepted.stream().anyMatch(f -> f.pickedManagerId() == null)
+                ? creatorAsManager(callerUserId, workspaceId)
+                : null;
+        // Payroll period round A (§4.4): rows naming no period (a folder scan's always) get the workspace's newest OPEN
+        // period — asked once for the batch, and only if a row needs it.
+        String[] defaultPeriod = new String[1];
+        boolean[] defaultAsked = new boolean[1];
+        java.util.function.Supplier<String> batchDefaultPeriod = () -> {
+            if (!defaultAsked[0]) {
+                defaultPeriod[0] = taskPayrollPeriods.defaultFor(workspaceId);
+                defaultAsked[0] = true;
             }
-
-            Task task = taskRepository.save(builder.build());
+            return defaultPeriod[0];
+        };
+        for (TaskCreateMapper.Fields fields : accepted) {
+            // The same mapping as createTask (TaskCreateMapper) — the two paths can no longer keep different fields.
+            Task task = taskRepository.save(TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
+                    workspace.getProfileId(), this::currentUsdRate, batchDefaultPeriod, LocalDateTime.now()).build());
             taskIds.add(task.getId());
 
             // Notify and email
@@ -408,6 +589,15 @@ public class TaskServiceImpl implements TaskService {
         }
         assertStaffAccess(workspaceId);
         boolean isAdmin = isAdmin(member.getRole());
+        // Editor scope: a MEMBER's list is only ever their own tasks, whatever assignee filter was sent — the
+        // marketplace has its own endpoint for the unassigned pool.
+        if (!isAdmin) {
+            assigneeId = callerUserId;
+            if (filter != null) {
+                // The period filter stays: an editor may look at their own tasks of one period (the period is not money).
+                filter = new TaskListFilter(java.util.Set.of(), false, filter.kinds(), filter.periodId(), filter.withoutPeriod());
+            }
+        }
 
         Page<Task> tasks;
         if (filter != null && !filter.isEmpty()) {
@@ -420,10 +610,10 @@ public class TaskServiceImpl implements TaskService {
                     ? Page.empty(pageable)
                     : taskRepository.findByWorkspaceIdWithFiltersAndClientIds(workspaceId, status, assigneeId, clientIds, pageable);
         }
-        return tasks.map(task -> {
+        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task -> {
             TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
-            return TaskFieldMasker.mask(res, isAdmin);
-        });
+            return TaskFieldMasker.mask(res, isAdmin, callerUserId);
+        })));
     }
 
     /**
@@ -445,6 +635,8 @@ public class TaskServiceImpl implements TaskService {
                 clientId == null, clientIds,
                 anyAssignee, assignees.isEmpty() ? List.of("") : assignees, filter.unassigned(),
                 filter.kinds().isEmpty(), filter.kinds().isEmpty() ? List.of(TaskKind.MEDIA) : filter.kinds(),
+                // Payroll period round A: "" is the never-matching sentinel when no single period is asked for.
+                filter.anyPeriod(), filter.withoutPeriod(), filter.periodId() == null ? "" : filter.periodId(),
                 pageable);
     }
 
@@ -465,8 +657,12 @@ public class TaskServiceImpl implements TaskService {
             return Page.empty(pageable);
         }
         String pattern = "%" + escapeLike(trimmed.toLowerCase(java.util.Locale.ROOT)) + "%";
-        return taskRepository.searchByTitle(workspaceId, pattern, pageable)
-                .map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin));
+        // Editor scope: an editor searches their own tasks only.
+        Page<Task> found = isAdmin
+                ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
+                : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
+        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
+                found.map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin, callerUserId))));
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -483,7 +679,7 @@ public class TaskServiceImpl implements TaskService {
         // task trong workspace, kể cả task người khác đang giữ. isOwner = caller đúng là assignee HIỆN
         // TẠI; task chưa ai claim (assigneeId null) cũng không lộ credential cho ai xem trước.
         boolean isOwner = callerUserId.equals(ctx.task().getAssigneeId());
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin(), isOwner);
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin(), isOwner));
     }
 
     // G3 (IDOR): mọi endpoint /tasks/{taskId} phải trả về CÙNG một response cho "taskId không tồn tại"
@@ -585,6 +781,8 @@ public class TaskServiceImpl implements TaskService {
         Workspace workspace = loadActiveWorkspace(task);
         // F17 F: khoá ghi theo gói — ô "giao task" của bảng rule × path (E để trống, F đóng).
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        requireNotCancelled(task);
+        requireNotCompleted(task);
         workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
         
@@ -620,13 +818,15 @@ public class TaskServiceImpl implements TaskService {
         
         Task updatedTask = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        // R4: giao lại có thể kéo status về "Nhận task" — đó cũng là một lần đổi status (§14).
+        recordStatusChange(task, updatedTask, callerUserId, TaskStatusHistory.Trigger.ASSIGNMENT);
 
         // F04-12 (audit half): C1 giao task — trước ngoài fire-and-forget bên dưới, cùng lý do B1/E1.
         AUDIT_LOG.info("event=TASK_ASSIGN userId={} taskId={} workspaceId={} assigneeId={} previousAssigneeId={}",
                 callerUserId, taskId, updatedTask.getWorkspaceId(), assigneeId, oldAssigneeId);
 
         sendAssignmentEvent(updatedTask, workspace, oldAssigneeId);
-        return TaskResponse.fromEntity(updatedTask);
+        return taskDeadlineFlags.apply(TaskResponse.fromEntity(updatedTask));
     }
 
     @Override
@@ -638,18 +838,34 @@ public class TaskServiceImpl implements TaskService {
         // F17 F: khoá ghi theo gói — ô "thu hồi task".
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
-        String oldAssigneeId = task.getAssigneeId();
-        if (oldAssigneeId == null) {
-            return TaskResponse.fromEntity(task);
+        if (task.getAssigneeId() == null) {
+            return taskDeadlineFlags.apply(TaskResponse.fromEntity(task));
         }
+        Task updatedTask = returnToQueue(callerUserId, task, workspace, expectedVersion,
+                TaskStatusHistory.Trigger.ASSIGNMENT);
+        return taskDeadlineFlags.apply(TaskResponse.fromEntity(updatedTask));
+    }
 
-        int updateRows = taskRepository.casAssign(
+    /**
+     * Spec v2 G4 — the manager returns a task to the queue ("Đang đợi giao"): ONE domain operation for the unassign button
+     * (C2), the bulk unassign, and an admin's "Đang đợi giao" picked in the status menu, the bulk bar or MCP (QA VQ-32:
+     * that pick used to be derived back to "Nhận task", keeping the editor). R3'/R4/§4: the editor, the assigner and the
+     * deadline go in the same version-checked write ({@code casUnassign} writes all three null), with one history row.
+     * The caller has checked access, the workspace and the plan.
+     */
+    private Task returnToQueue(String callerUserId, Task task, Workspace workspace, Integer expectedVersion,
+                               TaskStatusHistory.Trigger trigger) {
+        // §4 "Đã hủy: giữ người nhận để khôi phục" — thu hồi task đã huỷ là mất người đó và để lại row lưu trữ không khôi phục được.
+        requireNotCancelled(task);
+        requireNotCompleted(task);
+
+        String taskId = task.getId();
+        String oldAssigneeId = task.getAssigneeId();
+        // R3'/R4: về hàng đợi = gỡ người nhận, "người giao" VÀ hạn chót trong cùng một câu (casUnassign ghi cứng cả ba null).
+        int updateRows = taskRepository.casUnassign(
                 taskId,
-                null,
                 TaskStatusCatalog.statusForAssignee(null), // C4 — thu hồi ⇒ "Đang đợi giao"
                 ClaimSource.ADMIN,
-                null,
-                null, // thu hồi ⇒ không còn "người giao" nào, xoá luôn cho khớp assigneeId = null
                 expectedVersion
         );
 
@@ -659,41 +875,47 @@ public class TaskServiceImpl implements TaskService {
 
         Task updatedTask = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        recordStatusChange(task, updatedTask, callerUserId, trigger);
 
-        // F04-12 (audit half): C2 thu hồi — trước khối fire-and-forget bên dưới, cùng lý do B1/C1/E1.
-        // Early-return ở trên (oldAssigneeId == null) đã lọc trường hợp no-op, nên tới đây chắc chắn có
-        // thay đổi thật để ghi.
+        // F04-12 (audit half): C2 thu hồi — trước khối fire-and-forget bên dưới, cùng lý do B1/C1/E1. Tới đây chắc chắn có
+        // thay đổi thật để ghi (unassignTask lọc no-op; đường đổi status chỉ vào đây khi rời một status khác hoặc gỡ người).
         AUDIT_LOG.info("event=TASK_UNASSIGN userId={} taskId={} workspaceId={} previousAssigneeId={}",
                 callerUserId, taskId, updatedTask.getWorkspaceId(), oldAssigneeId);
 
-        try {
-            notificationRepository.save(Notification.builder()
-                    .userId(oldAssigneeId)
-                    .type(NotificationType.TASK_UNASSIGNED)
-                    .title("Thu hồi task")
-                    .body("Bạn đã bị thu hồi task: " + updatedTask.getTitle() + " trong workspace " + workspace.getName())
-                    .actorId(callerUserId)
-                    .build());
-        } catch (Exception e) {
-            log.error("Failed to send task unassignment notification for task {}", taskId, e);
-        }
-
-        return TaskResponse.fromEntity(updatedTask);
+        // Spec v2 §11 general rules (W5-A): after commit, never the actor, a failure never undoes the unassignment — the old
+        // in-transaction save + try/catch could not keep that promise (rollback-only). Last step of the move (F17-1).
+        notifyUnassigned(updatedTask, workspace, oldAssigneeId, callerUserId);
+        return updatedTask;
     }
 
 
-    private void sendAssignmentEvent(Task task, Workspace workspace, String oldAssigneeId) {
+    /**
+     * The editor taken off a task (unassigned, or reassigned to someone else) hears it — English (owner 2026-10-04), with
+     * the task to open, written after commit through the one staff-notice path (§11 general rules, W5-A).
+     */
+    private void notifyUnassigned(Task task, Workspace workspace, String oldAssigneeId, String actorUserId) {
+        if (oldAssigneeId == null || oldAssigneeId.equals(task.getAssigneeId())) {
+            return;
+        }
         try {
-            // Gửi thông báo hủy giao cho Editor cũ
-            if (oldAssigneeId != null && !oldAssigneeId.equals(task.getAssigneeId())) {
-                notificationRepository.save(Notification.builder()
-                        .userId(oldAssigneeId)
-                        .type(NotificationType.TASK_UNASSIGNED)
-                        .title("Thu hồi task")
-                        .body("Bạn đã bị thu hồi task: " + task.getTitle() + " trong workspace " + workspace.getName())
-                        .actorId(task.getAssignedById())
-                        .build());
-            }
+            taskStaffNotifier.send(List.of(xyz.hustlytasker.task.util.TaskStaffNotifier.Notice.builder()
+                    .userId(oldAssigneeId)
+                    .type(NotificationType.TASK_UNASSIGNED)
+                    .title(TITLE_UNASSIGNED)
+                    .body("You were taken off " + quoted(task.getTitle())
+                            + (workspace == null || workspace.getName() == null ? "" : " in " + workspace.getName()) + ".")
+                    .taskId(task.getId())
+                    .actorId(actorUserId)
+                    .build()));
+        } catch (RuntimeException e) {
+            log.error("Failed to queue the unassignment notice for task {}", task.getId(), e);
+        }
+    }
+
+    private void sendAssignmentEvent(Task task, Workspace workspace, String oldAssigneeId) {
+        // The editor taken off the task by this reassignment (W5-A: after commit, never the actor).
+        notifyUnassigned(task, workspace, oldAssigneeId, task.getAssignedById());
+        try {
             // Gửi thông báo & email cho Editor mới
             User assignee = userRepository.findById(task.getAssigneeId()).orElse(null);
             // VX-E18: the agency's defaults for "Task assigned" — in-app and email each.
@@ -709,8 +931,9 @@ public class TaskServiceImpl implements TaskService {
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
                         .taskId(task.getId())
-                        .title("Bạn được giao task mới")
-                        .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
+                        // English (owner 2026-10-04); the email keeps its own template (sendTaskAssignedEmail).
+                        .title(TITLE_ASSIGNED)
+                        .body("You were assigned " + quoted(task.getTitle()) + " in " + workspace.getName() + ".")
                         .actorId(task.getAssignedById())
                         .build(), inApp));
                 // F12: thư này KHÔNG đổi một chữ nào — chỉ đi thêm qua cổng gác preference. Trước F12
@@ -725,7 +948,24 @@ public class TaskServiceImpl implements TaskService {
         }
     }
 
-    private String validateRow(CreateTaskBatchRequest.Row row, String workspaceId, String profileId) {
+    /** QA VQ-16 — a picked Manager (null = none) must be an active OWNER/ADMIN of the workspace (TaskManagerResolver). */
+    private void requirePickableManager(String managerId, String workspaceId) {
+        if (managerId != null && !taskManagerResolver.canBeManager(managerId, workspaceId)) {
+            throw new AppException(ErrorCode.TASK_MANAGER_INVALID);
+        }
+    }
+
+    /**
+     * Catalogue [ADD-11] a — a task created without a picked Manager is managed by its creator, on every create path (the
+     * wizard, "Several tasks", a folder scan, an accepted client request, MCP). The creator already passed
+     * {@code verifyAccess(ADMIN)}; the same rule as a pick still applies (an active OWNER/ADMIN), else no Manager.
+     */
+    private String creatorAsManager(String callerUserId, String workspaceId) {
+        return taskManagerResolver.canBeManager(callerUserId, workspaceId) ? callerUserId : null;
+    }
+
+    private String validateRow(CreateTaskBatchRequest.Row row, String workspaceId, String profileId,
+                               Map<String, java.util.Optional<String>> periodVerdicts) {
         if (row.getTitle() == null || row.getTitle().trim().isEmpty()) {
             return "Title is required";
         }
@@ -738,12 +978,30 @@ public class TaskServiceImpl implements TaskService {
         if (row.getValue() != null && row.getValue().compareTo(BigDecimal.ZERO) < 0) {
             return "value không được âm";
         }
+        // QA R3 VQ-05 — the message doubles as the batch's 1601 marker (same pattern as 1595 below).
+        if (TaskWageFigure.conflicts(row.getValue(), row.getWageVND())) {
+            return ErrorCode.TASK_WAGE_MISMATCH.getMessage();
+        }
         if (row.getExchangeRate() != null && row.getExchangeRate().compareTo(BigDecimal.ZERO) < 0) {
             return "exchangeRate không được âm";
         }
         if (row.getClientId() != null) {
             if (clientRepository.findByIdAndProfileId(row.getClientId(), profileId).isEmpty()) {
                 return "Client không hợp lệ";
+            }
+        }
+        // QA VQ-16 — same rule as createTask (requirePickableManager); the message doubles as the batch's 1595 marker.
+        String managerId = TaskCreateMapper.Fields.of(row).pickedManagerId();
+        if (managerId != null && !taskManagerResolver.canBeManager(managerId, workspaceId)) {
+            return ErrorCode.TASK_MANAGER_INVALID.getMessage();
+        }
+        // Payroll period round A — same rule as createTask (1603/1604); the message doubles as the batch's marker.
+        String periodId = TaskCreateMapper.Fields.of(row).pickedPeriodId();
+        if (periodId != null) {
+            String periodReason = periodVerdicts.computeIfAbsent(periodId,
+                    id -> java.util.Optional.ofNullable(taskPayrollPeriods.openOrReason(id, workspaceId))).orElse(null);
+            if (periodReason != null) {
+                return periodReason;
             }
         }
         if (row.getAssigneeId() != null) {
@@ -776,8 +1034,9 @@ public class TaskServiceImpl implements TaskService {
                         .userId(assignee.getId())
                         .type(NotificationType.TASK_ASSIGNED)
                         .taskId(task.getId())
-                        .title("Bạn được giao task mới")
-                        .body("Bạn đã được giao task: " + task.getTitle() + " trong workspace " + workspace.getName())
+                        // English (owner 2026-10-04); the email keeps its own template (sendTaskAssignedEmail).
+                        .title(TITLE_ASSIGNED)
+                        .body("You were assigned " + quoted(task.getTitle()) + " in " + workspace.getName() + ".")
                         .actorId(task.getAssignedById())
                         .build(), inApp));
 
@@ -808,29 +1067,81 @@ public class TaskServiceImpl implements TaskService {
         // G2 (rule "workspace phải ACTIVE" × path D1): B1/C1/C2 đều check, riêng D1 bỏ trống — tức
         // task trong workspace đã soft-delete vẫn đổi trạng thái thoải mái. Đúng dạng lỗi rule × path.
         // F17 F: cùng chỗ, thêm khoá ghi theo gói — ô "đổi trạng thái" của bảng rule × path.
-        entitlementsService.assertWriteAllowed(loadActiveWorkspace(task).getProfileId());
+        Workspace workspace = loadActiveWorkspace(task);
+        entitlementsService.assertWriteAllowed(workspace.getProfileId());
+
+        // Spec v2 G4 (§6: "bất kỳ → Đang đợi giao — quản lý trả về hàng đợi") + §4/R3'/R4 — QA VQ-32: an ADMIN's
+        // "Đang đợi giao" on a task that has an editor is the return to the queue (the editor, the assigner and the deadline
+        // go), never a silent "Nhận task" that keeps the editor. Same domain operation as Unassign (returnToQueue, below).
+        // An editor's pick still follows the assignee (C4): giving work back is the marketplace's Return, with its own rules.
+        boolean returnsToQueue = isAdmin && TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(newStatus)
+                && task.getAssigneeId() != null;
 
         // C4 (rule "status ↔ assignee nhất quán" × path D1): 3 status ràng buộc với assignee không được
         // nhận thẳng từ request — suy lại từ assignee THẬT của task. D1 từng là path duy nhất bỏ trống
         // bất biến này (B1/B2/C1/C2 đều giữ), nên set "Đang đợi giao" cho task còn assignee, hoặc
         // "Nhận task" cho task trống, đều lọt. Derive chứ không reject: B1 vốn đã suy status từ assignee,
         // reject sẽ đẻ ra quy ước thứ hai và bắt client phải thu hồi trước rồi mới đổi được status.
-        if (TaskStatusCatalog.ASSIGNMENT_COUPLED.contains(newStatus)) {
+        if (!returnsToQueue && TaskStatusCatalog.ASSIGNMENT_COUPLED.contains(newStatus)) {
             newStatus = TaskStatusCatalog.statusForAssignee(task.getAssigneeId());
         }
+        // QA VQ-31 (R3'): the same return for a working task whose editor is gone ("assigneeId" is ON DELETE SET NULL, so a
+        // deleted account leaves its task In progress with nobody on it) — the queue is the admin's only move for it besides
+        // cancelling (R4 below), and the deadline it carries was that editor's.
+        returnsToQueue = returnsToQueue || (isAdmin && TaskStatusCatalog.returnsToQueue(task.getStatus(), newStatus));
 
-        // Security check on terminal state transition
-        if (TaskStatusCatalog.TERMINAL.contains(task.getStatus()) && !isAdmin) {
-            throw new AppException(ErrorCode.TASK_ADMIN_ONLY_STATUS);
+        // Spec v2 R9: task đã huỷ/lưu trữ không đi tiếp vào vòng duyệt, kể cả bằng tay — khôi phục (về sản xuất) rồi mới
+        // duyệt tiếp, hai bước admin riêng. Không chặn thì menu/hàng loạt/MCP nhảy thẳng Đã huỷ → A2..A7 và bỏ lưu trữ luôn.
+        // First, so a cancelled task answers "restore first" (AC21) before any rule about who may move it.
+        if (isCancelledOrArchived(task) && TaskStatusCatalog.REVIEW_GROUP.contains(newStatus)) {
+            throw new AppException(ErrorCode.TASK_ARCHIVED);
         }
-        taskTransitionGuard.ensureCallerAllowed(callerUserId, callerRole, task, newStatus);
+
+        // Spec v2 §10 / R1 / R6 / T4 (W4): who may move this task where by hand — ONE guard for the status menu, a board
+        // drag, the bulk bar and MCP, which all land here. T4 is read only for an editor: admins are never locked.
+        boolean editorsLocked = !isAdmin && automationSwitches.t4(task.getWorkspaceId());
+        // §9.4/R5: asked of the link itself (revoked by hand or expired counts as gone), and only when the guard needs it —
+        // A6/A7; a move into A5 is a send (W3-A, below).
+        boolean clientLinkLive = isAdmin && TaskStatusCatalog.CLIENT_REVIEW_GROUP.contains(newStatus)
+                && !TaskStatusCatalog.REVIEW_A5.equals(newStatus)
+                && !newStatus.equals(task.getStatus())
+                && clientLinkLookup.hasLiveClientLink(task.getWorkspaceId(), task.getId());
+        taskTransitionGuard.ensureManualMoveAllowed(new xyz.hustlytasker.task.util.TaskTransitionGuard.ManualMove(
+                callerUserId, callerRole, task, newStatus, editorsLocked, manualPath(), clientLinkLive));
 
         // State machine check
         if (!taskTransitionGuard.canTransition(task.getStatus(), newStatus)) {
             throw new AppException(ErrorCode.TASK_INVALID_STATUS);
         }
+        // Spec v2 R4: không người nhận ⇔ "Đang đợi giao". C4 ở trên đã lo 3 status ràng buộc; mọi đích khác (Đang thực
+        // hiện, Quá hạn, Revision, A2..A7, Hoàn tất) trên task trống là lương không ai nhận và rơi khỏi mọi tổng — từ chối,
+        // không derive: đổi ngầm đích admin đã chọn thành "Đang đợi giao" là nuốt mất thao tác. Huỷ thì vẫn được.
+        if (task.getAssigneeId() == null
+                && !TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(newStatus)
+                && !TaskStatusCatalog.CANCELLED_ANY.contains(newStatus)) {
+            throw new AppException(ErrorCode.TASK_ASSIGNEE_REQUIRED);
+        }
+        // Payroll period round A (§4.4/§6): in a LOCKED period a task neither enters nor leaves Completed, nor is cancelled or
+        // reopened (1197) — its bonuses were computed on the snapshot. After the who-may/state-machine rules, before any write;
+        // every path lands here (menu, drag, bulk bar, MCP, an admin's A5 send, the queue return).
+        if (xyz.hustlytasker.task.util.TaskPayrollPeriods.guarded(task, newStatus)) {
+            taskPayrollPeriods.ensureStatusMoveAllowed(task, newStatus);
+        }
 
-        // Deadline nullification
+        // §10/§14: menu, kéo thả, hàng loạt, AI — cùng một đường. The request says drag or menu (null = menu ⇒ MANUAL);
+        // hàng loạt/AI tự khai qua TaskStatusOrigin (and win over this).
+        TaskStatusHistory.Trigger trigger = request.getVia() == UpdateTaskStatusRequest.Via.DRAG
+                ? TaskStatusHistory.Trigger.DRAG : TaskStatusHistory.Trigger.MANUAL;
+
+        if (returnsToQueue) {
+            // G4 (QA VQ-31/32): one version-checked write, one history row (this move's trigger), the editor told after
+            // commit. A closed task is refused like Unassign (restore / reopen it first: 1531 / 1548).
+            Task queued = returnToQueue(callerUserId, task, workspace, request.getVersion(), trigger);
+            return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(queued), true, false));
+        }
+
+        // R3' (spec v2 Q5): chỉ Hoàn tất xoá hạn chót — Revision và A2..A7 giữ, trên mọi đường (menu, kéo thả, hàng loạt, MCP).
+        // Đang đợi giao: xoá cùng người nhận ở returnToQueue (trên) — ở lại hàng đợi / mở lại task huỷ thì giữ.
         LocalDateTime newDeadline = task.getDeadline();
         if (TaskStatusCatalog.requiresNullDeadline(newStatus)) {
             newDeadline = null;
@@ -851,28 +1162,58 @@ public class TaskServiceImpl implements TaskService {
         // Đang thực hiện → Revision — không có nó thì admin nhận task ở Revision mà không có gì để duyệt.
         // Bắt buộc ĐÚNG một transition này, không phải mọi lần đổi status (admin resume Revision → Đang
         // thực hiện, hay bất kỳ status khác, không đụng tới field này).
+        // W4 (§10 "admins move freely"): it is the EDITOR's submission that needs the link — an admin dragging a card into
+        // In Revisions carries none, and was refused for it although nothing was being submitted.
         String newProductLink = request.getProductLink() != null ? request.getProductLink() : task.getProductLink();
-        boolean isDeliverySubmission = TaskStatusCatalog.IN_PROGRESS.equals(task.getStatus())
+        boolean isDeliverySubmission = !isAdmin && TaskStatusCatalog.IN_PROGRESS.equals(task.getStatus())
                 && TaskStatusCatalog.REVISION.equals(newStatus);
         if (isDeliverySubmission && (newProductLink == null || newProductLink.isBlank())) {
             throw new AppException(ErrorCode.TASK_PRODUCT_LINK_REQUIRED);
         }
+        // §9.4 (V69): a link THIS move carries is its writer's — a manager's typed link survives the send, the editor's
+        // own submission is replaced by the review link (and hidden from the client portal until then). No link, or the
+        // same one again, keeps whoever wrote it before.
+        boolean linkWritten = request.getProductLink() != null
+                && !java.util.Objects.equals(stripToNull(request.getProductLink()), stripToNull(task.getProductLink()));
+        ProductLinkSource linkSource = !linkWritten ? task.getProductLinkSource()
+                : stripToNull(request.getProductLink()) == null ? null
+                : isAdmin ? ProductLinkSource.MANAGER : ProductLinkSource.EDITOR;
 
-        int updatedRows = taskRepository.casUpdateStatus(
-                taskId,
-                newStatus,
-                newDeadline,
-                newIsArchived,
-                newProductLink,
-                request.getVersion()
-        );
+        // (trigger: see above — the same for the queue return and every other move)
+        Task updatedTask;
+        if (isAdmin && TaskStatusCatalog.REVIEW_A5.equals(newStatus) && !newStatus.equals(task.getStatus())) {
+            // §9.4 / R5 (W3-A): an admin's move into A5 — menu, drag, bulk, MCP — IS a send to the client. The review
+            // module runs the one send chain in this transaction (client link with the finished cuts, "awaiting client"
+            // mark, delivery-link rule, history row, guest emails after commit), or refuses when nothing has finished
+            // processing. Editors never get here (R6: the guard refused them above).
+            updatedTask = clientSender.sendOnStatusMove(callerUserId, task, request.getVersion(), newProductLink,
+                    linkSource == ProductLinkSource.MANAGER,
+                    TaskStatusChange.builder()
+                            .trigger(TaskStatusOrigin.triggerOr(trigger))
+                            .actorType(TaskStatusOrigin.actorTypeOr(TaskStatusHistory.ActorType.USER))
+                            .actorUserId(callerUserId)
+                            .build());
+        } else {
+            int updatedRows = taskRepository.casUpdateStatus(
+                    taskId,
+                    newStatus,
+                    newDeadline,
+                    newIsArchived,
+                    newProductLink,
+                    request.getVersion()
+            );
 
-        if (updatedRows == 0) {
-            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+            if (updatedRows == 0) {
+                throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+            }
+            if (linkWritten) {
+                taskRepository.setProductLinkSource(taskId, linkSource);
+            }
+
+            updatedTask = taskRepository.findById(taskId)
+                    .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+            recordStatusChange(task, updatedTask, callerUserId, trigger);
         }
-
-        Task updatedTask = taskRepository.findById(taskId)
-                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
 
         // E1 (#58): audit nằm ở ĐÂY chứ không trong sendDeliveryOrStartEvents — method đó là
         // fire-and-forget nuốt mọi exception, đặt audit vào trong nghĩa là một lỗi email cũng làm mất
@@ -892,19 +1233,24 @@ public class TaskServiceImpl implements TaskService {
                     callerUserId, taskId, updatedTask.getWorkspaceId(), updatedTask.getAssigneeId());
         }
 
-        sendDeliveryOrStartEvents(callerUserId, task, updatedTask, request.getNotes());
+        sendDeliveryOrStartEvents(callerUserId, task, updatedTask, request.getNotes(), TaskStatusOrigin.triggerOr(trigger));
 
         TaskResponse res = TaskResponse.fromEntity(updatedTask);
         // C1-mask: caller ở đây có thể là chính assignee (MEMBER tự đổi status task của mình) — họ
         // vẫn phải thấy credential của task họ đang làm, chỉ non-owner mới bị che.
         boolean isOwner = callerUserId.equals(updatedTask.getAssigneeId());
-        return TaskFieldMasker.mask(res, isAdmin, isOwner);
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(res, isAdmin, isOwner));
     }
 
     @Override
     @Transactional
     public TaskResponse restoreCancelledTask(String callerUserId, String taskId, Integer expectedVersion) {
         Task task = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.ADMIN).task();
+        // R1 (W4): restoring reopens a closed task — the admin's own explicit action, never an AI's (the same line the guard
+        // draws for update_task_status; MCP offers no restore tool). After the access check, so an outsider learns nothing.
+        if (TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.MANUAL) == TaskStatusHistory.Trigger.AI) {
+            throw new AppException(ErrorCode.TASK_REOPEN_EXPLICIT_ONLY);
+        }
         Workspace workspace = loadActiveWorkspace(task);
         // F17 F: khoá ghi theo gói — ô "khôi phục task đã huỷ".
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
@@ -921,11 +1267,16 @@ public class TaskServiceImpl implements TaskService {
 
         // C4 — 2 nhánh của edge25/edge26 chính là helper dùng chung, không viết lại if/else ở đây.
         String restoredStatus = TaskStatusCatalog.statusForAssignee(task.getAssigneeId());
+        // Payroll period round A (§4.4): no restore inside a LOCKED period (1197); CLOSED/OPEN allow it.
+        if (xyz.hustlytasker.task.util.TaskPayrollPeriods.guarded(task, restoredStatus)) {
+            taskPayrollPeriods.ensureStatusMoveAllowed(task, restoredStatus);
+        }
 
         // Nghịch đảo của bất biến E2 (huỷ ⇒ isArchived=true): khôi phục ⇒ bỏ lưu trữ, nếu không task
         // sống lại nhưng vẫn vô hình với mọi danh sách lọc isArchived=false.
-        // deadline giữ nguyên: D2 chỉ null hoá cho Revision/Hoàn tất, và 2 status khôi phục đều không
-        // nằm trong OVERDUE_ELIGIBLE nên deadline quá khứ cũng không bị cron đánh "Quá hạn" ngay.
+        // deadline giữ nguyên: R3' chỉ null hoá khi Hoàn tất (và khi gỡ người nhận — khôi phục không gỡ ai). Spec v2 §9.6 (W2):
+        // khôi phục về Nhận task mà hạn đã qua ⇒ lượt quét hằng giờ kế tiếp đánh Quá hạn (C3 bật) — FE hỏi hạn mới trước
+        // (TaskResponse.deadlinePassed, AC26); TaskDeadlineScheduler không báo lại cho một hạn chót đã báo.
         int updatedRows = taskRepository.casUpdateStatus(
                 taskId,
                 restoredStatus,
@@ -940,27 +1291,31 @@ public class TaskServiceImpl implements TaskService {
 
         Task restored = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        recordStatusChange(task, restored, callerUserId, TaskStatusHistory.Trigger.MANUAL);
 
         AUDIT_LOG.info("event=TASK_RESTORE userId={} taskId={} workspaceId={} restoredStatus={}",
                 callerUserId, taskId, restored.getWorkspaceId(), restoredStatus);
 
         if (restored.getAssigneeId() != null) {
+            // §11 general rules (W5-A): English, the task to open, after commit, never the actor (an admin restoring their
+            // own task), and a failed notice never undoes the restore (11-G3).
             try {
-                notificationRepository.save(Notification.builder()
+                taskStaffNotifier.send(List.of(xyz.hustlytasker.task.util.TaskStaffNotifier.Notice.builder()
                         .userId(restored.getAssigneeId())
                         .type(NotificationType.TASK_STATUS_CHANGED)
-                        .title("Task được khôi phục")
-                        .body("Task: " + restored.getTitle() + " trong workspace " + workspace.getName()
-                                + " đã được khôi phục, trạng thái hiện tại: " + restoredStatus)
+                        .title(TITLE_RESTORED)
+                        .body(quoted(restored.getTitle()) + " in " + workspace.getName() + " was restored. It is now "
+                                + staffLabel(restoredStatus) + ".")
+                        .taskId(restored.getId())
                         .actorId(callerUserId)
-                        .build());
-            } catch (Exception e) {
-                log.error("Failed to send task restore notification for task {}", taskId, e);
+                        .build()));
+            } catch (RuntimeException e) {
+                log.error("Failed to queue the restore notice for task {}", taskId, e);
             }
         }
 
         // ADMIN-only path (loadTaskForCaller ADMIN ở đầu method) — isOwner không còn ý nghĩa.
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true, true);
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true, true));
     }
 
     @Override
@@ -972,140 +1327,337 @@ public class TaskServiceImpl implements TaskService {
         // findByWorkspaceIdAndStatusIn. Thiếu chỗ này thì task di sản chính tả cũ không hiện trong
         // màn hình "task đã huỷ" dù đang thật sự bị huỷ.
         Page<Task> tasks = taskRepository.findByWorkspaceIdAndStatusIn(workspaceId, TaskStatusCatalog.CANCELLED_ANY, pageable);
-        return tasks.map(task -> {
+        return taskPayrollPeriods.withNames(workspaceId, tasks.map(task -> {
             TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
             return TaskFieldMasker.mask(res, true);
-        });
+        }));
     }
 
-    // callerUserId là người THẬT SỰ gây ra thay đổi — trước đây method này không nhận nó nên phải lấy
-    // tạm assignedById làm actorId của notification, tức ghi sai người trong lịch sử (F04-12).
-    private void sendDeliveryOrStartEvents(String callerUserId, Task oldTask, Task newTask, String notes) {
+    /** Đã huỷ (cả hai chính tả) hoặc đang lưu trữ — hai cờ đi cùng nhau, kiểm cả hai cho row lệch. */
+    private static boolean isCancelledOrArchived(Task task) {
+        return Boolean.TRUE.equals(task.getIsArchived()) || TaskStatusCatalog.CANCELLED_ANY.contains(task.getStatus());
+    }
+
+    /** Giao / thu hồi task đã huỷ: từ chối, khôi phục trước (§4 "giữ người nhận để khôi phục", R9). */
+    private static void requireNotCancelled(Task task) {
+        if (isCancelledOrArchived(task)) {
+            throw new AppException(ErrorCode.TASK_ARCHIVED);
+        }
+    }
+
+    /**
+     * R1/R6 (W4): assigning writes Nhận task and unassigning Đang đợi giao (C4) — on a Hoàn tất task that reopens
+     * payroll-counted work, or strips the editor it is paid to, as a side effect. Refused on every path (single, bulk bar,
+     * MCP): the admin reopens it with the status menu first, an explicit move, then reassigns.
+     */
+    private static void requireNotCompleted(Task task) {
+        if (TaskStatusCatalog.COMPLETED.equals(task.getStatus())) {
+            throw new AppException(ErrorCode.TASK_COMPLETED_REOPEN_FIRST);
+        }
+    }
+
+    /**
+     * Spec v2 §14: một dòng lịch sử cho mỗi lần status THẬT SỰ đổi (đặt lại đúng status cũ chỉ bump version, không phải
+     * một bước chuyển). {@code defaultTrigger} là đường REST trực tiếp; hàng loạt/AI gọi vào đây qua proxy và tự khai
+     * nguồn bằng {@link TaskStatusOrigin}.
+     */
+    private void recordStatusChange(Task before, Task after, String callerUserId, TaskStatusHistory.Trigger defaultTrigger) {
+        if (java.util.Objects.equals(before.getStatus(), after.getStatus())) {
+            return;
+        }
+        taskStatusRecorder.changed(TaskStatusChange.builder()
+                .taskId(after.getId())
+                .from(before.getStatus())
+                .to(after.getStatus())
+                .trigger(TaskStatusOrigin.triggerOr(defaultTrigger))
+                .actorType(TaskStatusOrigin.actorTypeOr(TaskStatusHistory.ActorType.USER))
+                .actorUserId(callerUserId)
+                .build());
+    }
+
+    /**
+     * Spec v2 §11 for a status move made here (status menu, drag, bulk, MCP, Start, Submit): who is told, and the task-level
+     * event of the moment (W5-A). All notices of the move go in ONE send — after commit, once per person, never the actor
+     * (11-G1..G3, StaffNotifier); a failure here is logged and never touches the move (it is in-memory work plus reads).
+     *
+     * <p>callerUserId là người THẬT SỰ gây ra thay đổi — trước đây method này không nhận nó nên phải lấy tạm assignedById
+     * làm actorId của notification, tức ghi sai người trong lịch sử (F04-12). F04-12 cũng là lý do {@code notes} (admin gõ
+     * kèm lúc đổi status) được gắn vào thông báo cho editor.
+     */
+    private void sendDeliveryOrStartEvents(String callerUserId, Task oldTask, Task newTask, String notes,
+                                           TaskStatusHistory.Trigger trigger) {
+        String newStatus = newTask.getStatus();
+        String oldStatus = oldTask.getStatus();
+        if (newStatus == null || newStatus.equals(oldStatus)) {
+            return;
+        }
+        boolean fixConfirmed = isFixConfirmed(oldStatus, newStatus);
         try {
-            String newStatus = newTask.getStatus();
-            String oldStatus = oldTask.getStatus();
-            if (newStatus.equals(oldStatus)) {
-                return;
+            // The events first, on their own: a notice that cannot be built must not cost the client message (W5-D).
+            if (TaskStatusCatalog.COMPLETED.equals(newStatus)) {
+                taskStatusNotices.publishCompleted(oldTask, newTask, callerUserId, trigger);
+            } else if (fixConfirmed) {
+                taskStatusNotices.publishFixConfirmed(newTask, oldStatus, newStatus, callerUserId, null, trigger, null);
             }
-            // F04-12: "notes" của UpdateTaskStatusRequest trước đây không được đọc ở đâu cả — admin
-            // gõ feedback (vd. trả task về Đang thực hiện) nhưng editor không bao giờ thấy nội dung đó.
-            // Gắn vào cuối body của MỌI nhánh dưới đây (không chỉ nhánh "khác"), vì notes có thể đi
-            // kèm bất kỳ lần đổi status nào, không riêng gì admin resume.
-            String notesSuffix = (notes != null && !notes.isBlank()) ? " Ghi chú: " + notes : "";
-
+        } catch (RuntimeException e) {
+            log.error("W5-A: could not publish the status event of task {} ({} -> {})", newTask.getId(), oldStatus,
+                    newStatus, e);
+        }
+        try {
             Workspace workspace = workspaceRepository.findById(newTask.getWorkspaceId()).orElse(null);
-            if (workspace == null) {
-                return;
-            }
+            String workspaceName = workspace == null ? null : workspace.getName();
+            String notesSuffix = xyz.hustlytasker.task.util.TaskStatusNotices.notesSuffix(notes);
 
-            // 1. Editor starts task
-            if (TaskStatusCatalog.IN_PROGRESS.equals(newStatus)) {
-                String title = "Editor bắt đầu thực hiện task";
-                String body = "Editor đã bắt đầu thực hiện task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix;
-                if (newTask.getAssignedById() != null) {
-                    notificationRepository.save(Notification.builder()
-                            .userId(newTask.getAssignedById())
-                            .type(NotificationType.TASK_STARTED)
-                            .title(title)
-                            .body(body)
-                            .actorId(callerUserId)
-                            .build());
-                } else {
-                    // F05 A3: task claim từ phiên chợ không có assignedById (không ai "giao" cả) — trước
-                    // bản vá này nhánh này im lặng bỏ qua toàn bộ, tái diễn đúng lỗ hổng F04-7 qua cửa
-                    // mới. Báo cho mọi ADMIN/OWNER của workspace thay vì im lặng.
-                    taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_STARTED, title, body, callerUserId);
-                }
-            }
-            // 2. Editor delivers task
-            else if (TaskStatusCatalog.REVISION.equals(newStatus) && TaskStatusCatalog.IN_PROGRESS.equals(oldStatus)) {
-                String title = "Editor đã nộp sản phẩm";
-                String body = "Editor đã nộp sản phẩm cho task: " + newTask.getTitle() + " trong workspace " + workspace.getName() + notesSuffix;
-                if (newTask.getAssignedById() != null) {
-                    notificationRepository.save(Notification.builder()
-                            .userId(newTask.getAssignedById())
-                            .type(NotificationType.TASK_DELIVERED)
-                            .title(title)
-                            .body(body)
-                            .actorId(callerUserId)
-                            .build());
-                } else {
-                    // F05 A3: cùng lý do nhánh 1.
-                    taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_DELIVERED, title, body, callerUserId);
-                }
-            }
-            // VX-E08: the editor submitted a version for internal review. Since a finished upload no longer moves the
-            // task by itself, this is the moment the manager hears about it (the same people the upload used to tell).
-            else if (TaskStatusCatalog.REVIEW_A2.equals(newStatus)) {
-                // VX-E18: "Internal review requested" is in-app only; the agency may have switched it off.
-                if (!agencyNotificationDefaults.allows(workspace.getProfileId(),
-                        AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED, AgencyNotificationChannel.IN_APP)) {
-                    return;
-                }
-                String title = "Editor đã gửi bản để duyệt";
-                String body = "Editor đã gửi bản mới của task: " + newTask.getTitle() + " để duyệt nội bộ." + notesSuffix;
-                if (newTask.getAssignedById() != null) {
-                    if (!newTask.getAssignedById().equals(callerUserId)) {
-                        notificationRepository.save(Notification.builder()
-                                .userId(newTask.getAssignedById())
-                                .type(NotificationType.TASK_STATUS_CHANGED)
-                                .taskId(newTask.getId())
-                                .title(title)
-                                .body(body)
-                                .actorId(callerUserId)
-                                .build());
-                    }
-                } else {
-                    taskAdminNotifier.notifyAdmins(workspace.getId(), NotificationType.TASK_STATUS_CHANGED, title, body, callerUserId);
-                }
-            }
-            // 3. E1 hoàn tất (#57): báo cho editor kèm tiền công. Ở lại trong D1 chứ không tách endpoint
-            // riêng như E3 — caller thật sự tự chọn đích "Hoàn tất", guard terminal đã có sẵn, thêm
-            // đường hoàn tất thứ hai chỉ tạo thêm bề mặt rule × path.
-            else if (TaskStatusCatalog.COMPLETED.equals(newStatus)) {
-                // VX-E18: the agency's defaults for "Task completed" — in-app and email each.
-                boolean inApp = agencyNotificationDefaults.allows(workspace.getProfileId(),
-                        AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.IN_APP);
-                boolean mail = agencyNotificationDefaults.allows(workspace.getProfileId(),
-                        AgencyNotificationEvent.TASK_COMPLETED, AgencyNotificationChannel.EMAIL);
-                if (newTask.getAssigneeId() != null && (inApp || mail)) {
-                    // F12 retrofit (3/5), xem sendAssignmentEvent về saveAndFlush.
-                    Notification saved = notificationRepository.saveAndFlush(AgencyNotificationDefaults.quietIfInAppOff(
-                            Notification.builder()
-                            .userId(newTask.getAssigneeId())
-                            .type(NotificationType.TASK_STATUS_CHANGED)
-                            .taskId(newTask.getId())
-                            .title("Task đã hoàn tất")
-                            .body("Task: " + newTask.getTitle() + " trong workspace " + workspace.getName()
-                                    + " đã được duyệt hoàn tất." + notesSuffix)
-                            .actorId(callerUserId)
-                            .build(), inApp));
+            // W4: the three "the editor did something" notices go to the manager (§3: the assigner while still an active
+            // member, else every OWNER/ADMIN — TaskManagerResolver; this also covers F05 A3's task claimed from the
+            // market with no assigner). They are only true when the editor made the move — the Start/Submit buttons or
+            // their own menu/drag. An admin moving the task there instead falls to the editor's notices below.
+            boolean byTheEditor = callerUserId != null && callerUserId.equals(newTask.getAssigneeId());
+            // A link this move carried (Submit, delivery by link) belongs in the manager's notice.
+            String linkSuffix = newTask.getProductLink() != null
+                    && !java.util.Objects.equals(oldTask.getProductLink(), newTask.getProductLink())
+                    ? " Link: " + newTask.getProductLink() : "";
+            String editorName = byTheEditor ? taskStatusNotices.nameOf(callerUserId) : null;
+            String editor = editorName == null ? "The editor" : editorName;
+            String inWorkspace = workspaceName == null ? "" : " in " + workspaceName;
 
-                    // Cổng email tự resolve userId → email, nên lời gọi userRepository.findById ở đây
-                    // không còn cần nữa — một lượt tra ít đi, và địa chỉ dùng để gửi luôn là địa chỉ
-                    // mà chính cổng đã kiểm.
-                    if (mail) {
-                        notificationEmailGate.maybeSend(saved, email ->
-                                emailService.sendTaskCompletedEmail(email, newTask.getTitle(),
-                                        workspace.getName(), newTask.getWageVND()));
-                    }
+            List<xyz.hustlytasker.task.util.TaskStaffNotifier.Notice> notices = new ArrayList<>();
+            if (byTheEditor && TaskStatusCatalog.IN_PROGRESS.equals(newStatus)) {
+                // The editor pressed Start (or moved their own task back to In progress).
+                notices.addAll(managerNotices(newTask, callerUserId, NotificationType.TASK_STARTED, TITLE_STARTED,
+                        editor + " started " + quoted(newTask.getTitle()) + inWorkspace + "." + notesSuffix,
+                        false, AgencyNotificationEvent.TASK_STARTED));
+            } else if (byTheEditor && TaskStatusCatalog.REVISION.equals(newStatus)
+                    && TaskStatusCatalog.IN_PROGRESS.equals(oldStatus)) {
+                // The legacy delivery by link (In progress → Revision): work waiting for internal review.
+                notices.addAll(managerNotices(newTask, callerUserId, NotificationType.TASK_DELIVERED, TITLE_DELIVERED,
+                        editor + " delivered " + quoted(newTask.getTitle()) + inWorkspace + " for review." + linkSuffix
+                                + notesSuffix,
+                        false, AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED));
+            } else if (byTheEditor && TaskStatusCatalog.REVIEW_A2.equals(newStatus)) {
+                // VX-E08 / W4 Submit: §11 row 1's manager notice ("Task moved → Submitted for review"), App + email —
+                // the agency's "Internal review requested" row decides each channel.
+                notices.addAll(managerNotices(newTask, callerUserId, NotificationType.TASK_STATUS_CHANGED, TITLE_SUBMITTED,
+                        editor + " submitted " + quoted(newTask.getTitle()) + " for internal review. The task moved to "
+                                + staffLabel(TaskStatusCatalog.REVIEW_A2) + "." + linkSuffix + notesSuffix,
+                        true, AgencyNotificationEvent.INTERNAL_REVIEW_REQUESTED));
+            } else if (TaskStatusCatalog.COMPLETED.equals(newStatus)) {
+                // 11-11: the editor's "Congratulations" with the wage — the same notice as the review page's Hoàn tất.
+                notices.addAll(taskStatusNotices.completed(newTask, workspaceName, callerUserId, notes));
+            } else if (fixConfirmed) {
+                // 11-5 / 11-10: the managers hear the fix is in; an editor moved by someone else hears that first.
+                if (!byTheEditor) {
+                    notices.addAll(taskStatusNotices.statusChanged(newTask, newStatus, callerUserId, notes));
                 }
+                notices.addAll(taskStatusNotices.fixConfirmed(newTask, newStatus, callerUserId, null, false));
+            } else if (TaskStatusCatalog.REVIEW_A3.equals(newStatus) && !byTheEditor) {
+                // 11-4 / AC6: an admin closed the internal feedback by hand — the editor, App + email.
+                notices.addAll(taskStatusNotices.feedbackClosed(newTask, callerUserId, notes));
+            } else if (TaskStatusCatalog.REVIEW_A5.equals(newStatus) && !byTheEditor) {
+                // 11-6: an admin's move into A5 ran the send chain (which leaves the editor's notice to this path, for
+                // the admin's note) — one notice per send.
+                notices.addAll(taskStatusNotices.sentToClient(newTask, callerUserId, 1, notes));
+            } else if (!byTheEditor) {
+                // Any other move on the editor's task by someone else; never the actor (§11).
+                notices.addAll(taskStatusNotices.statusChanged(newTask, newStatus, callerUserId, notes));
             }
-            // 4. Other status changes
-            else {
-                if (newTask.getAssigneeId() != null) {
-                    notificationRepository.save(Notification.builder()
-                            .userId(newTask.getAssigneeId())
-                            .type(NotificationType.TASK_STATUS_CHANGED)
-                            .title("Trạng thái task đã thay đổi")
-                            .body("Trạng thái task: " + newTask.getTitle() + " đã thay đổi sang " + newStatus + notesSuffix)
-                            .actorId(callerUserId)
-                            .build());
-                }
-            }
+            taskStatusNotices.send(notices);
         } catch (Exception e) {
             log.error("Failed to send status update notification/event", e);
         }
+    }
+
+    /** V3 / V6 — the fix round confirmed: A3 → A4 (internal) or A6 → A7 (the client's). */
+    private static boolean isFixConfirmed(String fromStatus, String toStatus) {
+        return toStatus != null && toStatus.equals(xyz.hustlytasker.task.util.TaskTransitionGuard.FIX_TARGET.get(fromStatus));
+    }
+
+    /** §3/§11: one notice per manager of the task, never the actor. */
+    private List<xyz.hustlytasker.task.util.TaskStaffNotifier.Notice> managerNotices(
+            Task task, String actorUserId, NotificationType type, String title, String body, boolean email,
+            AgencyNotificationEvent matrixEvent) {
+        return xyz.hustlytasker.task.util.TaskStaffNotifier
+                .without(taskManagerResolver.managersOf(task), actorUserId).stream()
+                .map(managerId -> xyz.hustlytasker.task.util.TaskStaffNotifier.Notice.builder()
+                        .userId(managerId)
+                        .type(type)
+                        .title(title)
+                        .body(body)
+                        .taskId(task.getId())
+                        .actorId(actorUserId)
+                        .email(email)
+                        .matrixEvent(matrixEvent)
+                        .profileId(task.getProfileId())
+                        .build())
+                .toList();
+    }
+
+    private static String quoted(String text) {
+        return xyz.hustlytasker.notification.service.StaffNoticeText.quoted(text);
+    }
+
+    private static String staffLabel(String status) {
+        return xyz.hustlytasker.task.util.TaskStatusNotices.staffLabel(status);
+    }
+
+    // =========================================================================== Spec v2 §10: guided buttons (W4)
+
+    // §11 notice titles of the editor's own moves — fixed strings the tests read back (English: owner 2026-10-04).
+    static final String TITLE_STARTED = "Editor started the task";
+    static final String TITLE_DELIVERED = "Editor delivered the task";
+    static final String TITLE_SUBMITTED = "Task submitted for review";
+    static final String TITLE_UNASSIGNED = "Task unassigned";
+    static final String TITLE_ASSIGNED = "New task assigned to you";
+    static final String TITLE_RESTORED = "Task restored";
+    static final String TITLE_FIX_CONFIRMED = xyz.hustlytasker.task.util.TaskStatusNotices.TITLE_FIX_CONFIRMED;
+
+    @Override
+    @Transactional
+    public TaskResponse startTask(String callerUserId, String taskId, Integer expectedVersion) {
+        TaskAccessGuard.TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        Task task = ctx.task();
+        entitlementsService.assertWriteAllowed(loadActiveWorkspace(task).getProfileId());
+        // No T4 here, on purpose (§10/§18.4): Start is how a locked editor keeps working.
+        taskTransitionGuard.ensureCanStart(callerUserId, task);
+
+        Task started = guidedMove(task, TaskStatusCatalog.IN_PROGRESS, task.getProductLink(), expectedVersion, callerUserId);
+        // The same side effects as the editor's own menu move to Đang thực hiện today: the manager hears about it.
+        sendDeliveryOrStartEvents(callerUserId, task, started, null,
+                TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.GUIDED_BUTTON));
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(started), ctx.isAdmin(),
+                callerUserId.equals(started.getAssigneeId())));
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse submitTask(String callerUserId, String taskId, xyz.hustlytasker.task.dto.request.SubmitTaskRequest request) {
+        TaskAccessGuard.TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        Task task = ctx.task();
+        entitlementsService.assertWriteAllowed(loadActiveWorkspace(task).getProfileId());
+        taskTransitionGuard.ensureCanSubmit(callerUserId, ctx.callerRole(), task);
+
+        // "Submit by link": the link is what the manager opens, so only http(s) — the same rule as the handoff links.
+        String link = request.getProductLink() == null || request.getProductLink().isBlank() ? null : request.getProductLink().strip();
+        if (link != null && !isHttpUrl(link)) {
+            throw new AppException(ErrorCode.TASK_HANDOFF_LINK_INVALID);
+        }
+        if (link != null && !link.equals(stripToNull(task.getProductLink()))) {
+            // §9.4 (V69): the editor's "submit by link" is their internal submission — the send replaces it with the
+            // review link and the client portal never shows it. (An admin pressing Submit typed it as a manager.)
+            // Before the move: its CAS is the R7 guard, and a lost CAS rolls this back with it.
+            taskRepository.setProductLinkSource(task.getId(),
+                    ctx.isAdmin() ? ProductLinkSource.MANAGER : ProductLinkSource.EDITOR);
+        }
+        Task submitted = guidedMove(task, TaskStatusCatalog.REVIEW_A2, link != null ? link : task.getProductLink(),
+                request.getVersion(), callerUserId);
+        // The same side effects as today's move to A2 by the editor: the manager is told (with the link, if one came).
+        sendDeliveryOrStartEvents(callerUserId, task, submitted, request.getNotes(),
+                TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.GUIDED_BUTTON));
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(submitted), ctx.isAdmin(),
+                callerUserId.equals(submitted.getAssigneeId())));
+    }
+
+    @Override
+    @Transactional
+    public TaskResponse confirmDocumentFix(String callerUserId, String taskId, Integer expectedVersion) {
+        TaskAccessGuard.TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        Task task = ctx.task();
+        entitlementsService.assertWriteAllowed(loadActiveWorkspace(task).getProfileId());
+        // A cut's notes live in the review module: video and parent tasks confirm per asset on the review page, which
+        // resolves THOSE notes. Doing it here would be Confirm fix done without its side effect.
+        if (task.getKind() != TaskKind.DOCUMENT) {
+            throw new AppException(ErrorCode.TASK_NOT_DOCUMENT);
+        }
+        taskTransitionGuard.ensureCanConfirmFix(callerUserId, ctx.callerRole(), task);
+
+        String target = xyz.hustlytasker.task.util.TaskTransitionGuard.FIX_TARGET.get(task.getStatus());
+        Task fixed = guidedMove(task, target, task.getProductLink(), expectedVersion, callerUserId);
+        int resolved = resolveOpenDocumentNotes(fixed, callerUserId);
+
+        AUDIT_LOG.info("event=TASK_DOCUMENT_FIX_CONFIRMED userId={} taskId={} workspaceId={} toStatus={} notesResolved={}",
+                callerUserId, taskId, fixed.getWorkspaceId(), target, resolved);
+        // V3/V6 (11-5 / 11-10): the managers are told (in-app + email, the same notice as the review page's Confirm fix
+        // done), and the moment is published for the client message (A6 → A7). Last step: written after commit.
+        try {
+            taskStatusNotices.publishFixConfirmed(fixed, task.getStatus(), target, callerUserId, null,
+                    TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.GUIDED_BUTTON), null);
+            taskStatusNotices.send(taskStatusNotices.fixConfirmed(fixed, target, callerUserId, null, false));
+        } catch (RuntimeException e) {
+            log.error("W4: could not queue the fix-confirmed notice for task {}", taskId, e);
+        }
+        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(fixed), ctx.isAdmin(),
+                callerUserId.equals(fixed.getAssigneeId())));
+    }
+
+    /**
+     * One guided move: CAS on the caller's version (R7), deadline kept (R3' — none of these targets is Hoàn tất), one
+     * history row with trigger GUIDED_BUTTON (§14) — an AI calling a button would still be recorded as the AI's.
+     */
+    private Task guidedMove(Task task, String target, String productLink, Integer expectedVersion, String callerUserId) {
+        if (expectedVersion == null) {
+            throw new AppException(ErrorCode.BAD_REQUEST);
+        }
+        // Payroll period round A: none of the guided targets is Completed or cancelled today — kept for whatever is added.
+        if (xyz.hustlytasker.task.util.TaskPayrollPeriods.guarded(task, target)) {
+            taskPayrollPeriods.ensureStatusMoveAllowed(task, target);
+        }
+        int updated = taskRepository.casUpdateStatus(task.getId(), target,
+                TaskStatusCatalog.requiresNullDeadline(target) ? null : task.getDeadline(),
+                Boolean.TRUE.equals(task.getIsArchived()), productLink, expectedVersion);
+        if (updated == 0) {
+            throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        Task moved = taskRepository.findById(task.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        recordStatusChange(task, moved, callerUserId, TaskStatusHistory.Trigger.GUIDED_BUTTON);
+        return moved;
+    }
+
+    /**
+     * V3 on a document: the open remarks are resolved, as Confirm fix done resolves the open notes of a cut. Suggestions
+     * stay: a suggested edit is closed by accepting or rejecting it, never by "done".
+     */
+    private int resolveOpenDocumentNotes(Task task, String callerUserId) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        List<xyz.hustlytasker.task.entity.TaskDocumentComment> open = taskDocumentCommentRepository
+                .findByWorkspaceIdAndTaskIdOrderByCreatedAtAsc(task.getWorkspaceId(), task.getId()).stream()
+                .filter(c -> c.getParentId() == null
+                        && xyz.hustlytasker.task.entity.TaskDocumentComment.COMMENT.equals(c.getKind())
+                        && xyz.hustlytasker.task.entity.TaskDocumentComment.OPEN.equals(c.getStatus()))
+                .toList();
+        for (xyz.hustlytasker.task.entity.TaskDocumentComment note : open) {
+            note.setStatus(xyz.hustlytasker.task.entity.TaskDocumentComment.RESOLVED);
+            note.setResolvedById(callerUserId);
+            note.setResolvedAt(now);
+            note.setUpdatedAt(now);
+        }
+        if (!open.isEmpty()) {
+            taskDocumentCommentRepository.saveAllAndFlush(open);
+        }
+        return open.size();
+    }
+
+    private static String stripToNull(String s) {
+        return s == null || s.isBlank() ? null : s.strip();
+    }
+
+    private static boolean isHttpUrl(String link) {
+        try {
+            java.net.URI uri = new java.net.URI(link);
+            String scheme = uri.getScheme();
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && uri.getHost() != null;
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    /** Where a free move comes from: bulk and AI declare themselves (TaskStatusOrigin); anything else is one person. */
+    private static xyz.hustlytasker.task.util.TaskTransitionGuard.ManualPath manualPath() {
+        return switch (TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.MANUAL)) {
+            case BULK -> xyz.hustlytasker.task.util.TaskTransitionGuard.ManualPath.BULK;
+            case AI -> xyz.hustlytasker.task.util.TaskTransitionGuard.ManualPath.AI;
+            default -> xyz.hustlytasker.task.util.TaskTransitionGuard.ManualPath.SINGLE;
+        };
     }
 
     @Override

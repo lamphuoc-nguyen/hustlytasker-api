@@ -68,6 +68,8 @@ class TaskCompleteTest {
     private static final BigDecimal WAGE = new BigDecimal("800000");
 
     @Mock private TaskRepository taskRepository;
+
+    @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
     @Mock private UserRepository userRepository;
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
@@ -83,11 +85,32 @@ class TaskCompleteTest {
 
     // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+    // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
+    // Spec v2 W4: updateTaskStatus reads T4 for an editor's move — an @InjectMocks field left null would NPE there.
+    @Mock private xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
     // VX-E18: agency notification defaults — none switched off, as for an agency that never opened the matrix.
     @Mock private xyz.hustlytasker.notification.service.AgencyNotificationDefaults agencyNotificationDefaults;
+    // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
+    // W4 (§9.4/R5): an admin's manual move into A5–A7 asks the review module for a live client link — none by default.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
     @InjectMocks
     private TaskServiceImpl taskService;
+
+    // W5-A (§11, 11-11): the completion notice + wage email goes through the ONE staff-notice path, after commit. The real
+    // path up to the after-commit hand-off, so 11-G1/11-G2 apply as in production.
+    private final xyz.hustlytasker.notification.StaffNoticeCapture notices = new xyz.hustlytasker.notification.StaffNoticeCapture();
+    @Mock private xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
+    @Mock private xyz.hustlytasker.task.repository.TaskStatusHistoryRepository taskStatusHistoryRepository;
+    @Mock private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
+    @org.junit.jupiter.api.BeforeEach
+    void deadlineFlagsPassThrough() {
+        org.mockito.Mockito.lenient().when(taskDeadlineFlags.apply(org.mockito.ArgumentMatchers.any(
+                xyz.hustlytasker.task.dto.response.TaskResponse.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
 
     private ch.qos.logback.classic.Logger auditLogger;
     private ListAppender<ILoggingEvent> auditAppender;
@@ -115,6 +138,10 @@ class TaskCompleteTest {
             email.ifPresent(sender::accept);
             return email.isPresent();
         });
+
+        org.springframework.test.util.ReflectionTestUtils.setField(taskService, "taskStatusNotices", notices.taskStatusNotices(
+                taskManagerResolver, taskStatusHistoryRepository, userRepository, eventPublisher, java.time.Clock.systemUTC()));
+        org.springframework.test.util.ReflectionTestUtils.setField(taskService, "taskStaffNotifier", notices.taskStaffNotifier());
 
         auditLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("AUTH_AUDIT");
         auditAppender = new ListAppender<>();
@@ -149,14 +176,62 @@ class TaskCompleteTest {
         return auditAppender.list.stream().map(ILoggingEvent::getFormattedMessage).reduce("", (a, b) -> a + "\n" + b);
     }
 
+    /**
+     * 11-11 (W5-A, replaces the Vietnamese sendTaskCompletedEmail template): the editor's "Congratulations" carries the
+     * wage, in-app + email (through the email gate after commit), with the task to open; the agency's "Task completed" row
+     * decides each channel. The completing admin is the actor and is not told (11-G1).
+     */
     @Test
     void completingSendsTheEditorTheirWage() {
         givenTransition(TaskStatusCatalog.REVISION, TaskStatusCatalog.COMPLETED, EDITOR_ID);
 
         complete();
 
-        verify(emailService).sendTaskCompletedEmail(
-                eq("editor@hustlytasker.xyz"), eq("Dựng video A"), eq("Tháng 8/2026"), eq(WAGE));
+        java.util.List<xyz.hustlytasker.notification.service.StaffNotice> sent = notices.delivered();
+        assertEquals(1, sent.size());
+        xyz.hustlytasker.notification.service.StaffNotice notice = sent.get(0);
+        assertEquals(EDITOR_ID, notice.userId());
+        assertEquals(xyz.hustlytasker.task.util.TaskStatusNotices.TITLE_COMPLETED, notice.title());
+        assertTrue(notice.body().contains("Your wage for this task: 800,000 VND."), notice.body());
+        assertTrue(notice.body().startsWith("Congratulations! \"Dựng video A\" in Tháng 8/2026"), notice.body());
+        assertTrue(notice.email(), "11-11: the wage goes by email too");
+        assertEquals(TASK_ID, notice.taskId());
+        assertEquals(ADMIN_ID, notice.actorId());
+        assertEquals(xyz.hustlytasker.notification.service.AgencyNotificationEvent.TASK_COMPLETED, notice.matrixEvent());
+        verify(emailService, never()).sendTaskCompletedEmail(anyString(), anyString(), anyString(), any());
+    }
+
+    /** 11-G1: an admin completing a task assigned to themselves is the actor — nobody is told about it. */
+    @Test
+    void anAdminCompletingTheirOwnTaskIsNotToldAboutIt_11G1() {
+        givenTransition(TaskStatusCatalog.REVISION, TaskStatusCatalog.COMPLETED, ADMIN_ID);
+
+        complete();
+
+        assertTrue(notices.delivered().isEmpty(), notices.delivered().toString());
+    }
+
+    /** W5-A: the completion is published once for the client's "Completed" message — with whether the client ever saw it. */
+    @Test
+    void completingPublishesTheTaskCompletedEvent() {
+        givenTransition(TaskStatusCatalog.REVISION, TaskStatusCatalog.COMPLETED, EDITOR_ID);
+        when(taskStatusHistoryRepository.existsByTaskIdAndToStatus(TASK_ID, TaskStatusCatalog.REVIEW_A5)).thenReturn(true);
+
+        complete();
+
+        org.mockito.ArgumentCaptor<Object> events = org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher, org.mockito.Mockito.atLeastOnce()).publishEvent(events.capture());
+        java.util.List<xyz.hustlytasker.task.event.TaskCompletedEvent> completed = events.getAllValues().stream()
+                .filter(xyz.hustlytasker.task.event.TaskCompletedEvent.class::isInstance)
+                .map(xyz.hustlytasker.task.event.TaskCompletedEvent.class::cast).toList();
+        assertEquals(1, completed.size(), "one event per completion");
+        xyz.hustlytasker.task.event.TaskCompletedEvent event = completed.get(0);
+        assertEquals(TASK_ID, event.taskId());
+        assertEquals(TaskStatusCatalog.REVISION, event.fromStatus());
+        assertEquals(EDITOR_ID, event.assigneeId());
+        assertEquals(ADMIN_ID, event.actorUserId());
+        assertTrue(event.exposedToClient(), "a move into A5 is on its history");
+        assertEquals(xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.MANUAL, event.trigger());
     }
 
     @Test
@@ -177,26 +252,32 @@ class TaskCompleteTest {
         // Điểm chính của việc đặt audit NGOÀI khối fire-and-forget: Redis/DB notification hỏng thì
         // vẫn phải còn dấu vết kiểm toán cho mốc tính lương.
         givenTransition(TaskStatusCatalog.REVISION, TaskStatusCatalog.COMPLETED, EDITOR_ID);
-        // saveAndFlush, không phải save: F12 Giai đoạn C đổi nhánh COMPLETED sang saveAndFlush (cổng
-        // email chạy một câu UPDATE theo id nên dòng phải có mặt trong DB). Để nguyên `save` ở đây thì
-        // stub không còn khớp lời gọi nào, không có exception nào được ném, và test này xanh MÀ KHÔNG
-        // còn kiểm gì cả — đúng loại hỏng âm thầm nó sinh ra để bắt.
-        when(notificationRepository.saveAndFlush(any())).thenThrow(new RuntimeException("notification store down"));
+        // W5-A (11-G3): the notice is built and queued after the move; a failure there is logged and never reaches the
+        // completion — the audit line and the response stand.
+        xyz.hustlytasker.task.util.TaskStatusNotices broken = org.mockito.Mockito.mock(xyz.hustlytasker.task.util.TaskStatusNotices.class);
+        when(broken.completed(any(), any(), any(), any())).thenThrow(new RuntimeException("notification store down"));
+        org.springframework.test.util.ReflectionTestUtils.setField(taskService, "taskStatusNotices", broken);
 
-        complete();
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(this::complete);
 
         assertTrue(auditLines().contains("event=TASK_COMPLETED"),
                 "audit bị mất khi notification lỗi — nghĩa là nó đang nằm trong khối nuốt exception");
     }
 
+    /**
+     * Spec v2 R4 (W1-B, replaces "completingAnUnassignedTaskEmailsNobody"): a task with no editor is in the queue, and
+     * completing it would lock pay for nobody — it is refused before anything is written, so no mail and no audit line.
+     */
     @Test
-    void completingAnUnassignedTaskEmailsNobody() {
+    void completingAnUnassignedTaskIsRefused_R4() {
         givenTransition(TaskStatusCatalog.REVISION, TaskStatusCatalog.COMPLETED, null);
 
-        complete();
+        xyz.hustlytasker.common.exception.AppException e =
+                org.junit.jupiter.api.Assertions.assertThrows(xyz.hustlytasker.common.exception.AppException.class, this::complete);
 
-        verify(emailService, never()).sendTaskCompletedEmail(anyString(), anyString(), anyString(), any());
-        assertTrue(auditLines().contains("event=TASK_COMPLETED"), "task không assignee vẫn phải có audit");
+        assertEquals(xyz.hustlytasker.common.exception.ErrorCode.TASK_ASSIGNEE_REQUIRED, e.getErrorCode());
+        assertTrue(notices.delivered().isEmpty(), "nothing was completed, so nobody is told");
+        assertTrue(!auditLines().contains("event=TASK_COMPLETED"), "nothing was completed, so nothing is audited");
     }
 
     @Test
@@ -208,7 +289,10 @@ class TaskCompleteTest {
                 .version(4)
                 .build());
 
-        verify(emailService, never()).sendTaskCompletedEmail(anyString(), anyString(), anyString(), any());
+        // The editor hears the move (in-app, no email) — not a completion.
+        assertTrue(notices.delivered().stream().noneMatch(n -> n.email()), notices.delivered().toString());
+        assertTrue(notices.delivered().stream().noneMatch(n ->
+                xyz.hustlytasker.task.util.TaskStatusNotices.TITLE_COMPLETED.equals(n.title())));
         assertEquals("", auditLines().trim(), "chỉ E1 mới ghi audit ở đường D1");
     }
 

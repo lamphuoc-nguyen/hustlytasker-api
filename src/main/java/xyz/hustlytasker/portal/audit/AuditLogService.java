@@ -99,4 +99,13 @@ public interface AuditLogService {
      */
     void record(String workspaceId, String profileId, String actorUserId,
                 String action, String targetType, String targetId);
+
+    /**
+     * Status automation v2 (spec 7.1) — the same row with what changed in {@code beforeData}/{@code afterData} (either
+     * may be null). Not the overload P7 D12 warns about: it still makes the caller name {@code profileId}. The
+     * impersonator / MCP markers are merged into {@code afterData} exactly as for the six-argument form.
+     */
+    void record(String workspaceId, String profileId, String actorUserId,
+                String action, String targetType, String targetId,
+                java.util.Map<String, Object> beforeData, java.util.Map<String, Object> afterData);
 }

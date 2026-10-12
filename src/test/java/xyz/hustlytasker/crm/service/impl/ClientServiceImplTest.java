@@ -62,6 +62,9 @@ class ClientServiceImplTest {
     @Mock private ClientAdminService clientAdminService;
     @Mock private ProjectRepository projectRepository;
     @Mock private AuditLogService auditLogService;
+    // Editor scope: who the caller is in the workspace, and which projects their tasks are in.
+    @Mock private xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
+    @Mock private xyz.hustlytasker.task.repository.TaskRepository taskRepository;
 
     /**
      * P7 F3 — mốc cố định cho cổng cửa sổ khôi phục ({@code restoreClient}).
@@ -89,7 +92,14 @@ class ClientServiceImplTest {
                 // F17 E: gate gói — mock no-op (trước enforcement-start mọi gate cho qua, test này không kiểm gói)
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                 // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
-                org.mockito.Mockito.mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class));
+                org.mockito.Mockito.mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class),
+                new EditorClientScope(workspaceAccessService, workspaceMemberRepository, taskRepository, clientRepository),
+                // W5 review fix: a moved client's personal-link access — pinned by ClientInviteIntegrationTest.
+                org.mockito.Mockito.mock(ClientInviteAccess.class));
+        // Default caller: a workspace admin — no editor scope applies.
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId(ADMIN_ID, WORKSPACE_ID)).thenReturn(Optional.of(
+                xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(ADMIN_ID).workspaceId(WORKSPACE_ID)
+                        .role(WorkspaceRole.ADMIN).build()));
 
         when(workspaceRepository.findById(WORKSPACE_ID)).thenReturn(Optional.of(
                 Workspace.builder().id(WORKSPACE_ID).profileId(PROFILE_ID).status(WorkspaceStatus.ACTIVE).build()));
@@ -111,9 +121,9 @@ class ClientServiceImplTest {
     // learn "this workspace exists and is soft-deleted" (WORKSPACE_NOT_ACTIVE) vs. "no such workspace"
     // (WORKSPACE_ACCESS_DENIED) by probing workspaceId alone. Same discipline InvoiceServiceImpl (F14) uses.
     @Test
-    void getClients_notWorkspaceAdmin_throwsBeforeEverReadingTheWorkspaceRow() {
+    void getClients_notWorkspaceMember_throwsBeforeEverReadingTheWorkspaceRow() {
         doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
-                .when(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
+                .when(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.MEMBER);
 
         AppException ex = assertThrows(AppException.class, () -> service.getClients(ADMIN_ID, WORKSPACE_ID));
         assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, ex.getErrorCode());
@@ -127,8 +137,46 @@ class ClientServiceImplTest {
 
         AppException ex = assertThrows(AppException.class, () -> service.getClients(ADMIN_ID, WORKSPACE_ID));
         assertEquals(ErrorCode.WORKSPACE_NOT_ACTIVE, ex.getErrorCode());
-        verify(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
+        verify(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.MEMBER);
         verifyNoInteractions(clientRepository);
+    }
+
+    // Editor scope — a MEMBER sees the projects their tasks are in, and the brands above them; nothing else.
+    @Test
+    void getClients_editor_seesOnlyTheProjectsTheirTasksAreInAndTheirBrands() {
+        String editor = "editor-1";
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId(editor, WORKSPACE_ID)).thenReturn(Optional.of(
+                xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(editor).workspaceId(WORKSPACE_ID)
+                        .role(WorkspaceRole.MEMBER).build()));
+        Client brand = client(1, "Brand", null);
+        Client otherBrand = client(3, "Other brand", null);
+        Client mine = client(2, "My project", 1);
+        Client notMine = client(4, "Not my project", 1);
+        when(taskRepository.findAssignedClientIds(WORKSPACE_ID, editor)).thenReturn(List.of(2));
+        when(clientRepository.findAllById(List.of(2))).thenReturn(List.of(mine));
+        when(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of(brand, otherBrand));
+        when(clientRepository.findByProfileIdAndParentIdIsNotNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of(mine, notMine));
+
+        List<ClientResponse> result = service.getClients(editor, WORKSPACE_ID);
+
+        assertEquals(1, result.size());
+        assertEquals("Brand", result.get(0).getName());
+        assertEquals(List.of("My project"), result.get(0).getSubsidiaries().stream().map(ClientResponse::getName).toList());
+    }
+
+    // Editor scope — another project's brief answers like a missing one.
+    @Test
+    void getBrief_editorOutsideTheirProjects_notFound() {
+        String editor = "editor-1";
+        when(workspaceMemberRepository.findByUserIdAndWorkspaceId(editor, WORKSPACE_ID)).thenReturn(Optional.of(
+                xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(editor).workspaceId(WORKSPACE_ID)
+                        .role(WorkspaceRole.MEMBER).build()));
+        when(taskRepository.findAssignedClientIds(WORKSPACE_ID, editor)).thenReturn(List.of());
+
+        AppException ex = assertThrows(AppException.class, () -> service.getBrief(editor, WORKSPACE_ID, 9));
+        assertEquals(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE, ex.getErrorCode());
     }
 
     // msg#6-8 — root clients each carry exactly one level of subsidiaries.

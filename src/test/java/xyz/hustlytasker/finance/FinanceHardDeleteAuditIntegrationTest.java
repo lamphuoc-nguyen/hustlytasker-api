@@ -2,15 +2,6 @@ package xyz.hustlytasker.finance;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.finance.entity.BillingProfile;
 import xyz.hustlytasker.finance.entity.Payment;
 import xyz.hustlytasker.finance.repository.BillingProfileRepository;
@@ -18,6 +9,7 @@ import xyz.hustlytasker.finance.repository.PaymentRepository;
 import xyz.hustlytasker.finance.service.BillingProfileService;
 import xyz.hustlytasker.finance.service.PaymentService;
 import xyz.hustlytasker.portal.audit.AuditLogService;
+import xyz.hustlytasker.support.AbstractAuditLogServiceIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -57,31 +49,9 @@ import static org.mockito.Mockito.verify;
  * <p>Cron {@code workspace.hard_deleted} cố ý KHÔNG nằm trong D4 (Q-OC-15 = b): còn vết dự phòng {@code AUTH_AUDIT}, và bọc nó
  * đổi ngữ nghĩa từng-workspace-một-transaction của ba listener — dời sang §3B, kích hoạt khi Giai đoạn E đụng scheduler.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class FinanceHardDeleteAuditIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class FinanceHardDeleteAuditIntegrationTest extends AbstractAuditLogServiceIntegrationTest {
 
     /** Mock để ép "audit down" đúng tại bước ghi audit; Mockito reset sau mỗi test nên các test "audit OK" không bị ảnh hưởng. */
-    @MockitoBean
-    private AuditLogService auditLogService;
 
     @Autowired private PaymentService paymentService;
     @Autowired private BillingProfileService billingProfileService;

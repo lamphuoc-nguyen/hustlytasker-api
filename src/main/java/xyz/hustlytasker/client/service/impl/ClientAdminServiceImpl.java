@@ -115,6 +115,16 @@ public class ClientAdminServiceImpl implements ClientAdminService {
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
+    public void setProjectStage(Integer clientId, String stage) {
+        // crm.ClientService already checked existence and the stage's value.
+        Client client = clientRepository.findById(clientId).orElseThrow();
+        client.setProjectStage(stage);
+        client.setUpdatedAt(LocalDateTime.now());
+        clientRepository.save(client);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
     public void renameClient(Integer clientId, String newName) {
         // crm.ClientService đã kiểm client tồn tại ngay trước khi gọi — orElseThrow() ở đây chỉ là hàng
         // rào phòng thủ, không phải guard nghiệp vụ (đúng ranh giới "cổng ghi thuần").

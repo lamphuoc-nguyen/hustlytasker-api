@@ -31,7 +31,7 @@ import java.time.LocalDateTime;
  *   <li>{@code verifiedAt == null} — tạo bởi một quyết định của khách (msg#49), <b>đang chờ PIN</b>.
  *       KHÔNG nhận email.</li>
  *   <li>{@code verifiedAt != null}, {@code unsubscribedAt == null} — <b>đây là tập DUY NHẤT mà
- *       {@code notifyGuestsOfAsset} được phép gửi tới</b> (A11: verified subscribers only).</li>
+ *       {@code subscribersOf} (W5-D: người nhận tin nhắn cho khách) được phép gửi tới</b> (A11: verified subscribers only).</li>
  *   <li>{@code unsubscribedAt != null} — đã huỷ, không nhận nữa dù từng verify.</li>
  * </ul>
  * Đừng "dọn" {@code verifiedAt} về non-null: đó chính là cái mà {@code V10} vừa gỡ ra, và làm vậy sẽ

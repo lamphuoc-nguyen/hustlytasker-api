@@ -53,6 +53,8 @@ public class ClientResponse {
     private java.time.LocalDate startDate;
 
     private java.time.LocalDate endDate;
+    /** V60 — the project's stage set by hand on the Project Level View; null = read from its tasks. */
+    private String projectStage;
     /** VX-E01 — CLIENT or INTERNAL; meaningful on a root (a campaign follows its brand). */
     private String brandKind;
     /** VX-E01 — the brand's image; null = initials. */

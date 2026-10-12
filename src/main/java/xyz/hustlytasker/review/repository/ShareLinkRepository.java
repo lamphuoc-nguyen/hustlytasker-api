@@ -29,6 +29,15 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
     Optional<ShareLink> findByTaskIdAndNameAndRevokedAtIsNull(String taskId, String name);
 
     /**
+     * Spec v2 §9.4 (W3 fix): the task's non-revoked links of this name, newest first — expired ones included (the caller
+     * decides). One by construction; a list so that a second one (an old row revived before un-revoking a task's link was
+     * refused) can never turn every send of the task into a 500: the send keeps the newest and revokes the rest.
+     */
+    List<ShareLink> findByWorkspaceIdAndTaskIdAndNameAndRevokedAtIsNullOrderByCreatedAtDescIdDesc(String workspaceId,
+                                                                                                 String taskId,
+                                                                                                 String name);
+
+    /**
      * F08 B2 — lookup công khai từ URL {@code /r/{slug}}, không cần workspace context (khách chưa
      * xác thực gì cả). {@code slug} là UNIQUE (V1 baseline), nên một dòng là đủ để xác định link.
      */
@@ -56,6 +65,47 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
     int revokeLiveSharesContainingAsset(@Param("workspaceId") String workspaceId,
                                         @Param("assetId") String assetId,
                                         @Param("now") LocalDateTime now);
+
+    /**
+     * Spec v2 V7 (§7.5, §9.1 step 4, AC13): a new cut while the task is with the client revokes the task's client link
+     * itself — the task's live shares ({@code taskId}, i.e. its CLIENT_BOARD, which may hold OTHER outputs that the new
+     * cut does not touch) — as well as every live link holding this cut. Same bookkeeping as
+     * {@link #revokeLiveSharesContainingAsset}.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ShareLink s
+               SET s.revokedAt = :now,
+                   s.updatedAt = :now,
+                   s.rowVersion = s.rowVersion + 1
+             WHERE s.workspaceId = :workspaceId
+               AND s.revokedAt IS NULL
+               AND (s.taskId = :taskId
+                    OR EXISTS (SELECT i.id FROM ShareLinkItem i WHERE i.shareLinkId = s.id AND i.assetId = :assetId))
+            """)
+    int revokeLiveSharesOfTaskOrContainingAsset(@Param("workspaceId") String workspaceId,
+                                                @Param("taskId") String taskId,
+                                                @Param("assetId") String assetId,
+                                                @Param("now") LocalDateTime now);
+
+    /**
+     * Spec v2 11-12 (W5 review fix): does the task have a REVOKED link of this name (its CLIENT_BOARD) that holds
+     * {@code assetId} — i.e. was the link V7 just killed for a new cut of a task that is not (or no longer) with the
+     * client the CLIENT's link (a legacy one copied before sending, or a closed task's), rather than a staff share?
+     */
+    @Query("""
+            SELECT COUNT(s) > 0 FROM ShareLink s
+             WHERE s.workspaceId = :workspaceId
+               AND s.taskId = :taskId
+               AND s.name = :name
+               AND s.revokedAt IS NOT NULL
+               AND EXISTS (SELECT i.id FROM ShareLinkItem i WHERE i.shareLinkId = s.id AND i.assetId = :assetId)
+            """)
+    boolean existsRevokedTaskLinkHoldingAsset(@Param("workspaceId") String workspaceId,
+                                              @Param("taskId") String taskId,
+                                              @Param("name") String name,
+                                              @Param("assetId") String assetId);
 
     /**
      * F08 B2 — đếm một lượt khách xem (#16). <b>Bulk update, KHÔNG phải dirty-checking</b>, vì hai lý
@@ -186,4 +236,22 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
     int setRevoked(@Param("id") String id,
                    @Param("revokedAt") LocalDateTime revokedAt,
                    @Param("now") LocalDateTime now);
+
+    /**
+     * Spec v2 §9.4 / R5 (W4, {@code task.util.ClientLinkLookup}): the task has a link of this name that the client can open
+     * right now — not revoked (by V7 or by hand), not expired. Same reading of "expired" as the {@code /r/} gate
+     * ({@code GuestShareGateServiceImpl}: an {@code expiresAt} in the past).
+     */
+    @Query("""
+            SELECT count(s) > 0 FROM ShareLink s
+             WHERE s.workspaceId = :workspaceId
+               AND s.taskId = :taskId
+               AND s.name = :name
+               AND s.revokedAt IS NULL
+               AND (s.expiresAt IS NULL OR s.expiresAt >= :now)
+            """)
+    boolean existsLiveTaskShare(@Param("workspaceId") String workspaceId,
+                                @Param("taskId") String taskId,
+                                @Param("name") String name,
+                                @Param("now") LocalDateTime now);
 }

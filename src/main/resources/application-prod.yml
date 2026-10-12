@@ -19,6 +19,7 @@ app:
     secret: ${JWT_SECRET}
     access-token-expiration-ms: ${JWT_ACCESS_EXPIRATION:900000}
     refresh-token-expiration-ms: ${JWT_REFRESH_EXPIRATION:604800000}
+    absolute-session-days: ${JWT_ABSOLUTE_SESSION_DAYS:30}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS}
   # Bắt buộc, không default — dùng để dựng `redirect_uri` TĨNH của luồng connect Google Drive
@@ -108,6 +109,18 @@ app:
   # Ba khoá còn lại giữ default của application.yml.
   notification:
     web-base-url: ${NOTIFICATION_WEB_BASE_URL:https://hustlytasker.xyz}
+
+  # --- W5-C · Client channels — mặc định AN TOÀN cho prod (ghim bởi ProdProfileSafeDefaultsTest) ---
+  # WhatsApp: MOCK tới khi chủ dự án có khoá Meta — đặt WHATSAPP_MOCK=false CÙNG LÚC với WHATSAPP_PHONE_NUMBER_ID +
+  # WHATSAPP_ACCESS_TOKEN (thiếu khoá mà mock=false thì mỗi tin WhatsApp ghi SKIPPED, có log ERROR lúc khởi động).
+  # Slack: thật (webhook do agency nhập, chỉ nhận https://hooks.slack.com/services/...).
+  client-channels:
+    whatsapp:
+      mock: ${WHATSAPP_MOCK:true}
+      phone-number-id: ${WHATSAPP_PHONE_NUMBER_ID:}
+      access-token: ${WHATSAPP_ACCESS_TOKEN:}
+    slack:
+      mock: ${SLACK_MOCK:false}
 
 springdoc:
   api-docs:

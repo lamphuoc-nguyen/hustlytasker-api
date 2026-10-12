@@ -1,0 +1,241 @@
+package xyz.hustlytasker.tenant;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
+import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository;
+import xyz.hustlytasker.tenant.service.AutomationSwitches;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.entity.UserRole;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
+
+/**
+ * Status automation v2, Agency settings → Media & workflow (spec 7.1, 7.3-7.5): V66 columns end to end, the admin log
+ * (AC47), read-only for non-admins (AC49), the 1..30 day rule, T2-while-C2-off (AC34) and the shared read helper — and
+ * the owner decision of 2026-10-04 (V70): every switch is off by default, with or without a settings row.
+ */
+class WorkspaceSettingsIntegrationTest extends AbstractIntegrationTest {
+
+
+
+
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private JwtUtil jwtUtil;
+    @Autowired private UserRepository userRepository;
+    @Autowired private ProfileRepository profileRepository;
+    @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private WorkspaceSettingsRepository workspaceSettingsRepository;
+    @Autowired private AutomationSwitches automationSwitches;
+    @Autowired private JdbcTemplate jdbc;
+
+    private String bearer(User user) {
+        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    private User newUser(String prefix) {
+        String username = prefix + "_" + UUID.randomUUID();
+        return userRepository.save(User.builder().username(username).email(username + "@example.com")
+                .role(UserRole.USER).sessionVersion(0).build());
+    }
+
+    private Workspace newWorkspace() {
+        Profile profile = profileRepository.save(Profile.builder().name("SettingsProfile").build());
+        return workspaceRepository.save(Workspace.builder().name("Tháng 10/2026").profileId(profile.getId())
+                .status(WorkspaceStatus.ACTIVE).cycleMonth(10).cycleYear(2026).build());
+    }
+
+    private User member(Workspace ws, WorkspaceRole role) {
+        User user = newUser(role.name().toLowerCase());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        return user;
+    }
+
+    private static String url(Workspace ws) {
+        return "/api/v1/workspaces/" + ws.getId() + "/settings";
+    }
+
+    private List<Map<String, Object>> auditRows(Workspace ws) {
+        return jdbc.queryForList("SELECT \"actorUserId\", \"beforeData\"::text AS before, \"afterData\"::text AS after "
+                + "FROM \"AuditLog\" WHERE \"workspaceId\" = ? AND action = 'workspace.setting_changed' ORDER BY id", ws.getId());
+    }
+
+    // V70 (owner decision 2026-10-04): a workspace with no settings row shows — and runs with — EVERY switch off.
+    @Test
+    void aWorkspaceOnTheDefaultsShowsEverySwitchOffToEveryMember() throws Exception {
+        Workspace ws = newWorkspace();
+        User editor = member(ws, WorkspaceRole.MEMBER);
+
+        mockMvc.perform(get(url(ws)).header("Authorization", bearer(editor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.moveToReviewWhenReady").value(false))
+                .andExpect(jsonPath("$.data.moveOnClientChanges").value(false))
+                .andExpect(jsonPath("$.data.markOverdueAndRemind").value(false))
+                .andExpect(jsonPath("$.data.advanceParentOnOutputsApproved").value(false))
+                .andExpect(jsonPath("$.data.reopenAfterClientFeedback").value(false))
+                .andExpect(jsonPath("$.data.autoSubmitRevisedVersions").value(false))
+                .andExpect(jsonPath("$.data.lockStatusForEditors").value(false))
+                .andExpect(jsonPath("$.data.remindWhenIdle").value(false))
+                .andExpect(jsonPath("$.data.idleManagerReviewEnabled").value(true))
+                .andExpect(jsonPath("$.data.idleManagerReviewDays").value(1))
+                .andExpect(jsonPath("$.data.idleEditorFixDays").value(1))
+                .andExpect(jsonPath("$.data.idleClientDays").value(3))
+                .andExpect(jsonPath("$.data.reopenAfterClientFeedbackEffective").value(false));
+        assertTrue(workspaceSettingsRepository.findById(ws.getId()).isEmpty());
+        assertEquals(AutomationSwitches.Switches.defaults(ws.getId()), automationSwitches.of(ws.getId()));
+        assertAllOff(automationSwitches.of(ws.getId()));
+    }
+
+    /**
+     * V70: a row created by a workspace's first save (INSERT of the workspace id only — the column defaults) has every
+     * switch off except the one saved, and a bare row equals the entity defaults: the column defaults and
+     * {@code WorkspaceSettings.defaults} cannot drift apart.
+     */
+    @Test
+    void aFreshlyCreatedRowHasEverySwitchOff() throws Exception {
+        Workspace ws = newWorkspace();
+        User admin = member(ws, WorkspaceRole.ADMIN);
+
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"lockStatusForEditors\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockStatusForEditors").value(true))
+                .andExpect(jsonPath("$.data.moveToReviewWhenReady").value(false))
+                .andExpect(jsonPath("$.data.moveOnClientChanges").value(false))
+                .andExpect(jsonPath("$.data.markOverdueAndRemind").value(false));
+        Map<String, Object> row = jdbc.queryForMap("SELECT \"moveToReviewWhenReady\", \"moveOnClientChanges\", "
+                + "\"markOverdueAndRemind\", \"advanceParentOnOutputsApproved\", \"reopenAfterClientFeedback\", "
+                + "\"autoSubmitRevisedVersions\", \"remindWhenIdle\" FROM \"WorkspaceSettings\" WHERE \"workspaceId\" = ?",
+                ws.getId());
+        assertTrue(row.values().stream().allMatch(Boolean.FALSE::equals), row.toString());
+        assertTrue(automationSwitches.t4(ws.getId()));
+        assertFalse(automationSwitches.c1(ws.getId()));
+
+        Workspace bare = newWorkspace();
+        jdbc.update("INSERT INTO \"WorkspaceSettings\" (\"workspaceId\") VALUES (?)", bare.getId());
+        AutomationSwitches.Switches fromColumns = automationSwitches.of(bare.getId());
+        assertEquals(AutomationSwitches.Switches.defaults(bare.getId()), fromColumns);
+        assertAllOff(fromColumns);
+    }
+
+    private static void assertAllOff(AutomationSwitches.Switches s) {
+        assertFalse(s.c1());
+        assertFalse(s.c2());
+        assertFalse(s.c3());
+        assertFalse(s.t1());
+        assertFalse(s.t2Effective());
+        assertFalse(s.reopenAfterClientFeedback());
+        assertFalse(s.t3());
+        assertFalse(s.t4());
+        assertFalse(s.t5().enabled());
+        assertTrue(s.t5().managerReviewDays().isEmpty());
+        assertTrue(s.t5().editorFixDays().isEmpty());
+        assertTrue(s.t5().clientDays().isEmpty());
+    }
+
+    // AC47 + AC49: three switches in one Save → all in force at once and three admin-log rows; a member reads but can't save.
+    @Test
+    void threeSwitchesSavedTogetherWriteThreeAdminLogRows() throws Exception {
+        Workspace ws = newWorkspace();
+        User admin = member(ws, WorkspaceRole.ADMIN);
+        User editor = member(ws, WorkspaceRole.MEMBER);
+
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(editor))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"lockStatusForEditors\":true}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"moveToReviewWhenReady\":true,\"lockStatusForEditors\":true,\"idleClientDays\":5,"
+                                + "\"markOverdueAndRemind\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.moveToReviewWhenReady").value(true))
+                .andExpect(jsonPath("$.data.lockStatusForEditors").value(true))
+                .andExpect(jsonPath("$.data.idleClientDays").value(5));
+
+        List<Map<String, Object>> rows = auditRows(ws);
+        assertEquals(3, rows.size());
+        assertTrue(rows.stream().allMatch(r -> admin.getId().equals(r.get("actorUserId"))));
+        // C3 off was already the value (the default, V70): not a change, not a row.
+        assertTrue(rows.get(0).get("before").toString().contains("\"switch\": \"C1\""), rows.toString());
+        assertTrue(rows.get(0).get("before").toString().contains("\"value\": false"), rows.toString());
+        assertTrue(rows.get(0).get("after").toString().contains("\"value\": true"), rows.toString());
+        assertTrue(rows.get(2).get("before").toString().contains("\"value\": 3"), rows.toString());
+        assertTrue(rows.get(2).get("after").toString().contains("\"value\": 5"), rows.toString());
+
+        // The editor still reads the saved values (AC49), and the automations see them at once (AC47).
+        mockMvc.perform(get(url(ws)).header("Authorization", bearer(editor)))
+                .andExpect(jsonPath("$.data.lockStatusForEditors").value(true));
+        assertTrue(automationSwitches.c1(ws.getId()));
+        assertTrue(automationSwitches.t4(ws.getId()));
+
+        // Saving the same values again changes nothing and logs nothing.
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"lockStatusForEditors\":true}"))
+                .andExpect(status().isOk());
+        assertEquals(3, auditRows(ws).size());
+    }
+
+    @Test
+    void anIdleDayCountOutside1To30IsRejected() throws Exception {
+        Workspace ws = newWorkspace();
+        User admin = member(ws, WorkspaceRole.OWNER);
+
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"remindWhenIdle\":true,\"idleEditorFixDays\":31}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1520));
+
+        assertTrue(workspaceSettingsRepository.findById(ws.getId()).isEmpty());
+        assertTrue(auditRows(ws).isEmpty());
+    }
+
+    // AC34 — T2 saved on while C2 is off: stored, but not in effect.
+    @Test
+    void t2OnWithC2OffIsStoredButInactive() throws Exception {
+        Workspace ws = newWorkspace();
+        User admin = member(ws, WorkspaceRole.ADMIN);
+
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"moveOnClientChanges\":false,\"reopenAfterClientFeedback\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reopenAfterClientFeedback").value(true))
+                .andExpect(jsonPath("$.data.reopenAfterClientFeedbackEffective").value(false));
+        assertFalse(automationSwitches.t2Effective(ws.getId()));
+
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"moveOnClientChanges\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reopenAfterClientFeedbackEffective").value(true));
+        assertTrue(automationSwitches.t2Effective(ws.getId()));
+        assertNotNull(automationSwitches.t2Since(ws.getId()));
+    }
+}

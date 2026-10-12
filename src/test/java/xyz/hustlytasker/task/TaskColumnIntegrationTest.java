@@ -4,20 +4,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -54,27 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * column's type (a text cell would otherwise hold a date nobody can sort), a column belongs to its own project, and
  * inventing columns is an admin's job while reading them is everyone's.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class TaskColumnIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
+class TaskColumnIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -192,12 +163,24 @@ class TaskColumnIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1409));
 
+        // Editor scope: an editor (MEMBER) reads the values of their own tasks only — so the brand task is theirs.
+        Task brandTask = taskRepository.findById(s.brandTask().getId()).orElseThrow();
+        brandTask.setAssigneeId(s.editor().getId());
+        taskRepository.save(brandTask);
         mockMvc.perform(get(base).header("Authorization", auth(s.editor())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.columns.length()").value(3))
                 .andExpect(jsonPath("$.data.values.length()").value(2))
                 // A number is stored as digits, whatever the cell was typed as.
                 .andExpect(jsonPath("$.data.values[?(@.columnId=='" + number + "')].value").value("1200.5"));
+        // Another editor of the workspace sees the project's columns but none of a task that isn't theirs.
+        User otherEditor = user();
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(otherEditor.getId()).workspaceId(s.workspace().getId()).role(WorkspaceRole.MEMBER).build());
+        mockMvc.perform(get(base).header("Authorization", auth(otherEditor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.columns.length()").value(3))
+                .andExpect(jsonPath("$.data.values.length()").value(0));
 
         // Blank clears it rather than storing an empty cell.
         mockMvc.perform(put(value + number).with(csrf()).header("Authorization", auth(s.admin()))

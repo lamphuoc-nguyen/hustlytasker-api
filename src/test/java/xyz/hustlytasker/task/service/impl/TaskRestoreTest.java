@@ -62,6 +62,8 @@ class TaskRestoreTest {
     private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 8, 1, 10, 0);
 
     @Mock private TaskRepository taskRepository;
+
+    @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
     @Mock private UserRepository userRepository;
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
@@ -77,9 +79,27 @@ class TaskRestoreTest {
 
     // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+    // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
+    // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
 
     @InjectMocks
     private TaskServiceImpl taskService;
+
+    // W5-A: the restore notice takes the ONE staff-notice path (after commit) — read through the real path.
+    private final xyz.hustlytasker.notification.StaffNoticeCapture notices = new xyz.hustlytasker.notification.StaffNoticeCapture();
+
+    @BeforeEach
+    void realNoticePath() {
+        org.springframework.test.util.ReflectionTestUtils.setField(taskService, "taskStaffNotifier", notices.taskStaffNotifier());
+    }
+
+    @org.junit.jupiter.api.BeforeEach
+    void deadlineFlagsPassThrough() {
+        org.mockito.Mockito.lenient().when(taskDeadlineFlags.apply(org.mockito.ArgumentMatchers.any(
+                xyz.hustlytasker.task.dto.response.TaskResponse.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
 
     @BeforeEach
     void setUp() {
@@ -140,8 +160,8 @@ class TaskRestoreTest {
 
     @Test
     void restoringKeepsTheDeadline() {
-        // D2 chỉ null hoá deadline cho Revision/Hoàn tất; 2 status khôi phục đều không thuộc
-        // OVERDUE_ELIGIBLE nên deadline quá khứ cũng không bị cron E5 đánh "Quá hạn" ngay sau đó.
+        // R3': chỉ Hoàn tất null hoá deadline. Spec v2 W2: Nhận task nay thuộc OVERDUE_ELIGIBLE (E2), nên một task khôi phục
+        // với hạn đã qua sẽ bị lượt quét hằng giờ kế tiếp đánh "Quá hạn" — FE hỏi hạn mới trước (deadlinePassed, AC26).
         givenTask(TaskStatusCatalog.CANCELLED, "editor-1");
 
         taskService.restoreCancelledTask(ADMIN_ID, TASK_ID, 7);
@@ -171,6 +191,23 @@ class TaskRestoreTest {
                 () -> taskService.restoreCancelledTask(ADMIN_ID, TASK_ID, 3));
 
         assertEquals(ErrorCode.TASK_VERSION_CONFLICT, ex.getErrorCode());
+    }
+
+    /**
+     * R1 (W4): restoring reopens a closed task, the admin's own explicit action — never an AI's, the same line the guard
+     * draws for update_task_status (MCP no longer offers restore_task; this holds for any AI path).
+     */
+    @Test
+    void anAiCannotRestoreACancelledTask_R1() {
+        givenTask(TaskStatusCatalog.CANCELLED, "editor-1");
+
+        AppException ex = assertThrows(AppException.class, () -> xyz.hustlytasker.task.util.TaskStatusOrigin.call(
+                xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger.AI,
+                xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType.AI,
+                () -> taskService.restoreCancelledTask(ADMIN_ID, TASK_ID, 7)));
+
+        assertEquals(ErrorCode.TASK_REOPEN_EXPLICIT_ONLY, ex.getErrorCode());
+        verify(taskRepository, never()).casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt());
     }
 
     @Test
@@ -206,10 +243,16 @@ class TaskRestoreTest {
     void theAssigneeIsNotifiedButAnUnassignedRestoreNotifiesNobody() {
         givenTask(TaskStatusCatalog.CANCELLED, null);
         taskService.restoreCancelledTask(ADMIN_ID, TASK_ID, 7);
-        verify(notificationRepository, never()).save(any(Notification.class));
+        assertEquals(0, notices.delivered().size());
 
         givenTask(TaskStatusCatalog.CANCELLED, "editor-1");
         taskService.restoreCancelledTask(ADMIN_ID, TASK_ID, 7);
-        verify(notificationRepository).save(any(Notification.class));
+        // W5-A: English, the task to open, after commit (never an in-transaction save that could undo the restore).
+        java.util.List<xyz.hustlytasker.notification.service.StaffNotice> sent = notices.to("editor-1");
+        assertEquals(1, sent.size());
+        assertEquals(TASK_ID, sent.get(0).taskId());
+        assertEquals(ADMIN_ID, sent.get(0).actorId());
+        org.junit.jupiter.api.Assertions.assertTrue(sent.get(0).body().contains("was restored"), sent.get(0).body());
+        verify(notificationRepository, never()).save(any(Notification.class));
     }
 }

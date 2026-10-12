@@ -3,19 +3,9 @@ package xyz.hustlytasker.review;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -31,6 +21,7 @@ import xyz.hustlytasker.review.media.MuxPlaybackTokenIssuer;
 import xyz.hustlytasker.review.media.MuxSignatureVerifier;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.webhook.repository.WebhookEventRepository;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
 import xyz.hustlytasker.tenant.entity.Profile;
@@ -69,28 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * lớp verifier nghĩa là cơ chế bảo vệ duy nhất của một endpoint {@code permitAll} không bao giờ được
  * chạy trong test — đúng loại "test xanh mà lỗ hổng vẫn còn nguyên".
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ReviewPipelineIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class ReviewPipelineIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
@@ -134,9 +104,13 @@ class ReviewPipelineIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
     }
 
+    /**
+     * Editor scope: these tests upload at the workspace root, which an editor (MEMBER) can't; the pipeline itself is
+     * role-agnostic, so the uploader joins as a workspace ADMIN.
+     */
     private void addMember(Workspace workspace, User user) {
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(user.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(user.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
     }
 
     /**
@@ -345,6 +319,10 @@ class ReviewPipelineIntegrationTest {
 
         awaitUntil("webhook " + eventId + " được đánh dấu processedAt",
                 () -> webhookEventRepository.findById(eventId).map(e -> e.getProcessedAt() != null).orElse(false));
+        // Spec v2 §15: the uploader's notice is written right AFTER the READY commit (it can no longer roll READY back),
+        // so wait for it — then make sure the duplicate delivery did not add a second one.
+        awaitUntil("uploader được báo", () -> notificationRepository.findAll().stream()
+                .anyMatch(n -> editor.getId().equals(n.getUserId()) && n.getType() == NotificationType.VIDEO_VERSION_UPLOADED));
         assertEquals(1, notificationRepository.findAll().stream()
                 .filter(n -> editor.getId().equals(n.getUserId()))
                 .filter(n -> n.getType() == NotificationType.VIDEO_VERSION_UPLOADED)
@@ -365,6 +343,30 @@ class ReviewPipelineIntegrationTest {
 
         ReviewVersion version = awaitPipelineStatus(versionId, ReviewPipelineStatus.FAILED);
         assertEquals("Input file is corrupted", version.getErrorMessage());
+
+        // AC20 / spec v2 §11: the uploader is told to upload again — in-app, once.
+        awaitUntil("người up được báo xử lý thất bại", () -> failedNoticesFor(editor).size() == 1);
+        // 11-2 (W5-A): its own type (V71), English, with the task to open when the cut belongs to one.
+        Notification failed = failedNoticesFor(editor).get(0);
+        assertEquals("Version 1 failed to process — please upload it again", failed.getTitle());
+        assertEquals(NotificationType.VIDEO_VERSION_FAILED, failed.getType());
+        assertEquals(assetRepository.findById(version.getAssetId()).orElseThrow().getTaskId(), failed.getTaskId());
+        assertTrue(!failed.isArchived(), "VERSION_FAILED is a locked matrix row: always in the inbox");
+
+        // R8: a redelivered errored webhook (a new event id from Mux) changes nothing and tells nobody again.
+        String again = "evt_" + UUID.randomUUID();
+        sendWebhook(fakeMuxService.erroredWebhookPayload(again, muxAssetId, "Input file is corrupted"),
+                Instant.now().getEpochSecond());
+        awaitUntil("webhook lỗi lần hai đã xử lý", () -> webhookEventRepository.findById(again)
+                .map(e -> e.getProcessedAt() != null).orElse(false));
+        assertEquals(1, failedNoticesFor(editor).size());
+    }
+
+    private List<Notification> failedNoticesFor(User user) {
+        return notificationRepository.findAll().stream()
+                .filter(n -> user.getId().equals(n.getUserId()))
+                .filter(n -> n.getType() == NotificationType.VIDEO_VERSION_FAILED)
+                .toList();
     }
 
     @Test

@@ -2,19 +2,9 @@ package xyz.hustlytasker.task;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.availability.entity.ScheduleException;
 import xyz.hustlytasker.availability.entity.ScheduleExceptionType;
@@ -34,6 +24,7 @@ import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -70,28 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>{@code assignee-suggestion}: người mà đường giao việc sẽ nhận — MEMBER, không LOCKED, không rank D, không bận ở {@code deadline}; ít
  * task mở nhất, hoà theo {@code userId}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class VeloxHelperIntegrationTest {
-
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    JavaMailSender javaMailSender;
+class VeloxHelperIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;
@@ -103,6 +73,7 @@ class VeloxHelperIntegrationTest {
     @Autowired TaskRepository taskRepository;
     @Autowired ClientRepository clientRepository;
     @Autowired MonthlyRankRepository monthlyRankRepository;
+    @Autowired xyz.hustlytasker.payroll.repository.PayrollPeriodRepository payrollPeriodRepository;
     @Autowired ScheduleExceptionRepository scheduleExceptionRepository;
     @Autowired BillingProperties billingProperties;
     @Autowired PlanRepository planRepository;
@@ -196,7 +167,12 @@ class VeloxHelperIntegrationTest {
         User locked = newUser("suggest_locked", UserRole.LOCKED);
         join(locked, ws, WorkspaceRole.MEMBER);
         User rankD = memberWithOpenTasks(ws, "suggest_rankd", 0);
-        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).month(8).year(2026)
+        // Payroll period round A: the rank of the workspace's newest LOCKED/CLOSED period is the one the guard reads.
+        xyz.hustlytasker.payroll.entity.PayrollPeriod graded = payrollPeriodRepository.save(
+                xyz.hustlytasker.payroll.entity.PayrollPeriod.builder().workspaceId(ws.getId()).profileId(profile.getId())
+                        .name("August 2026").status(xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.LOCKED)
+                        .lockedAt(java.time.LocalDateTime.now()).build());
+        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).payrollPeriodId(graded.getId())
                 .workspaceId(ws.getId()).profileId(profile.getId())
                 .totalTasks(1).totalPenalty(3).errorRate(1d).rank("D").build());
         User busyAtDeadline = memberWithOpenTasks(ws, "suggest_busy", 0);

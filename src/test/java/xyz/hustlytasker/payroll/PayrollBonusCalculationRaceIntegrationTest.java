@@ -2,30 +2,29 @@ package xyz.hustlytasker.payroll;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.payroll.entity.BonusTier;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
+import xyz.hustlytasker.payroll.repository.BonusTierRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.ProfileAccess;
+import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
+import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
@@ -48,123 +47,112 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
- * F13 Giai đoạn D — the single most important structural test this checklist calls for (§5, "the
- * pre-transaction findUnique at msg#14 is a fast path only; the authoritative check is msg#22, inside
- * the advisory-locked transaction. Building only the first one leaves two admins able to
- * double-calculate."). Same shape as F04 G5 / F05 F2, targeted at
- * {@code POST /api/v1/workspaces/{workspaceId}/payroll/bonus} instead: N simultaneous
- * {@code calculateMonthlyBonus} calls on ONE cycle must produce exactly one winner (200) and every loser
- * must fail with {@code PAYROLL_CALCULATION_RACE_LOST} (1202), not a duplicated/partial bonus set.
+ * F13 Giai đoạn D, moved onto payroll periods in round A (plan §5 M2 "two tabs Lock at once"): N simultaneous
+ * {@code POST /api/v1/workspaces/{ws}/payroll/periods/{id}/bonus} on ONE period produce exactly one winner (200); every other
+ * call waits on the period's advisory lock, then reads LOCKED and gets 1197 — a 400, never a 500 — and the period holds ONE
+ * snapshot: one item per task, one rank and one bonus per editor.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class PayrollBonusCalculationRaceIntegrationTest {
+class PayrollBonusCalculationRaceIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
     @Autowired private JwtUtil jwtUtil;
     @Autowired private ProfileRepository profileRepository;
+    @Autowired private ProfileAccessRepository profileAccessRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
-    @Autowired private PayrollLockRepository payrollLockRepository;
+    @Autowired private PayrollPeriodRepository payrollPeriodRepository;
+    @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
     @Autowired private MonthlyBonusRepository monthlyBonusRepository;
-    @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
+    @Autowired private BonusTierRepository bonusTierRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
     }
 
     @Test
-    void exactlyOneOfManySimultaneousBonusCalculationsSucceeds() throws Exception {
-        Profile profile = profileRepository.save(Profile.builder().name("F13RaceProfile_" + UUID.randomUUID()).build());
-        Workspace ws = workspaceRepository.save(Workspace.builder()
-                .name("Tháng 8/2026 F13Race_" + UUID.randomUUID()).profileId(profile.getId())
-                .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
+    void exactlyOneOfManySimultaneousLocksOfAPeriodSucceeds_theOthersGet1197_oneSnapshot() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("RaRaceProfile_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("RaRace_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        PayrollPeriod period = payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(ws.getId())
+                .profileId(profile.getId()).name("October 2026").build());
+        bonusTierRepository.save(BonusTier.builder().profileId(profile.getId()).rank(1).percent(BigDecimal.TEN).build());
 
-        User editor = userRepository.save(User.builder()
-                .username("f13_editor_" + UUID.randomUUID()).email("f13editor@example.com")
-                .role(UserRole.USER).sessionVersion(0).build());
-        taskRepository.save(Task.builder()
-                .title("F13 race revenue task").workspaceId(ws.getId()).profileId(profile.getId())
-                .assigneeId(editor.getId()).status(TaskStatusCatalog.COMPLETED)
-                .value(BigDecimal.valueOf(500)).isArchived(false).isPenalized(false).version(0).build());
+        List<User> editors = IntStream.range(0, 3).mapToObj(i -> userRepository.save(User.builder()
+                .username("ra_race_editor_" + i + "_" + UUID.randomUUID()).email("ra_race_e" + i + "@example.com")
+                .role(UserRole.USER).sessionVersion(0).build())).toList();
+        for (int i = 0; i < 6; i++) {
+            User editor = editors.get(i % editors.size());
+            taskRepository.save(Task.builder().title("RA race task " + i).workspaceId(ws.getId()).profileId(profile.getId())
+                    .payrollPeriodId(period.getId()).assigneeId(editor.getId()).status(TaskStatusCatalog.COMPLETED)
+                    .value(BigDecimal.valueOf(100L * (i + 1))).isArchived(false).isPenalized(false).version(0).build());
+        }
 
         int concurrency = 5;
         List<String> bearers = IntStream.range(0, concurrency).mapToObj(i -> {
             User admin = userRepository.save(User.builder()
-                    .username("f13_admin_" + i + "_" + UUID.randomUUID()).email("f13admin" + i + "@example.com")
+                    .username("ra_race_admin_" + i + "_" + UUID.randomUUID()).email("ra_race_admin" + i + "@example.com")
                     .role(UserRole.USER).sessionVersion(0).build());
             workspaceMemberRepository.save(WorkspaceMember.builder()
                     .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
-            // AF B5 (OPEN_ITEMS N46 (a)): tính thưởng nay đòi Profile ADMIN — fixture cũ chỉ Workspace ADMIN nên cả 5 lượt 403, không
-            // còn cuộc đua nào để đo. Luật mới ghim ở ProfileLevelWriteRoleIntegrationTest.
-            profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
-                    .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
+            profileAccessRepository.save(ProfileAccess.builder()
+                    .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
             return bearerFor(admin);
         }).collect(Collectors.toList());
 
         ExecutorService pool = Executors.newFixedThreadPool(concurrency);
         CountDownLatch startingGate = new CountDownLatch(1);
+        List<Integer> statuses;
+        List<String> bodies;
         try {
-            List<Future<Integer>> futures = bearers.stream()
+            List<Future<MvcResult>> futures = bearers.stream()
                     .map(bearer -> pool.submit(() -> {
                         startingGate.await();
-                        MvcResult result = mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/payroll/bonus")
-                                        .with(csrf())
-                                        .header("Authorization", bearer))
+                        return mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/payroll/periods/" + period.getId()
+                                        + "/bonus").with(csrf()).header("Authorization", bearer))
                                 .andReturn();
-                        return result.getResponse().getStatus();
                     }))
                     .collect(Collectors.toList());
-
             startingGate.countDown();
-
-            List<Integer> statuses = futures.stream().map(f -> {
+            List<MvcResult> results = futures.stream().map(f -> {
                 try {
-                    return f.get(20, TimeUnit.SECONDS);
+                    return f.get(30, TimeUnit.SECONDS);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
-            }).collect(Collectors.toList());
-
-            long successCount = statuses.stream().filter(s -> s == 200).count();
-            long raceLostCount = statuses.stream().filter(s -> s == 400).count();
-
-            assertEquals(1, successCount,
-                    "đúng 1 request tính lương thành công dù " + concurrency + " admin cùng bấm. Kết quả thật: " + statuses);
-            assertEquals(concurrency - 1, raceLostCount,
-                    "tất cả request còn lại phải thua race (PAYROLL_CALCULATION_RACE_LOST), không phải 200 thứ hai");
+            }).toList();
+            statuses = results.stream().map(r -> r.getResponse().getStatus()).toList();
+            bodies = results.stream().map(r -> {
+                try {
+                    return r.getResponse().getContentAsString();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }).toList();
         } finally {
             pool.shutdown();
         }
 
-        // Exactly one PayrollLock row for this cycle, and exactly one MonthlyRank/MonthlyBonus set —
-        // not duplicated, not partially overwritten by a racer that got past msg#14 but lost at msg#22.
-        assertTrue(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, ws.getId())
-                .map(l -> Boolean.TRUE.equals(l.getIsLocked())).orElse(false));
-        assertEquals(1, monthlyRankRepository.findByWorkspaceIdAndMonthAndYear(ws.getId(), 8, 2026).size());
+        assertEquals(1, statuses.stream().filter(s -> s == 200).count(),
+                "exactly one Lock wins although " + concurrency + " admins clicked at once: " + statuses + " " + bodies);
+        long lostWith1197 = bodies.stream().filter(b -> b.contains("\"code\":1197")).count();
+        assertEquals(concurrency - 1, lostWith1197, "every other call reads LOCKED after the lock and gets 1197: " + bodies);
+        assertTrue(statuses.stream().noneMatch(s -> s >= 500), "no 500: " + statuses);
+
+        assertEquals(PayrollPeriodStatus.LOCKED, payrollPeriodRepository.findById(period.getId()).orElseThrow().getStatus());
+        assertEquals(6, payrollPeriodItemRepository.findByWorkspaceIdAndPayrollPeriodIdAndKind(ws.getId(), period.getId(),
+                PayrollPeriodItemKind.TASK).size(), "one item per task, no duplicate snapshot");
+        assertEquals(3, monthlyRankRepository.findByWorkspaceIdAndPayrollPeriodId(ws.getId(), period.getId()).size());
+        assertEquals(1, monthlyBonusRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByRankAsc(ws.getId(), period.getId()).size());
     }
 }

@@ -2,22 +2,13 @@ package xyz.hustlytasker.tenant;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -44,33 +35,18 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * VX-E18 against real Postgres: the agency matrix shows which cells have a send behind them, only admins change it,
  * and switching "Task assigned" off really changes what an assignment sends — in-app off keeps the row out of the
  * inbox (the email still has its row), both off sends nothing.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class AgencyNotificationDefaultsIntegrationTest {
+class AgencyNotificationDefaultsIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -115,14 +91,35 @@ class AgencyNotificationDefaultsIntegrationTest {
         User editor = user(profile, ws, ProfileRole.USER, WorkspaceRole.MEMBER);
         String url = "/api/v1/profiles/" + profile.getId() + "/notification-defaults";
 
-        // 6 events × 4 channels; only real sends are available; everything starts on.
+        // W5-A (§11): every event that sends × 4 channels; only real sends are available; everything starts on. Staff
+        // never get Slack/WhatsApp. Locked rows (a failed cut, V7 revoke, E1/E1b, overdue, reminders, T5) are shown on.
         mockMvc.perform(get(url).header("Authorization", auth(editor)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(24))
+                .andExpect(jsonPath("$.data.length()").value(AgencyNotificationEvent.values().length * 4))
                 .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'EMAIL')].available").value(true))
                 .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'EMAIL')].enabled").value(true))
-                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_CHANGES_REQUESTED' && @.channel == 'IN_APP')].available").value(false))
-                .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'SLACK')].available").value(false));
+                .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'EMAIL')].locked").value(false))
+                // AC6 (11-4) and 11-1 now send: their cells are real.
+                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_CHANGES_REQUESTED' && @.channel == 'IN_APP')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_CHANGES_REQUESTED' && @.channel == 'EMAIL')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'INTERNAL_REVIEW_REQUESTED' && @.channel == 'EMAIL')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'VERSION_READY' && @.channel == 'IN_APP')].available").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_LINK_REVOKED' && @.channel == 'EMAIL')].locked").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_LINK_REVOKED' && @.channel == 'EMAIL')].enabled").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'SUBMITTED_WITHOUT_START' && @.channel == 'IN_APP')].locked").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'TASK_OVERDUE' && @.channel == 'IN_APP')].locked").value(true))
+                .andExpect(jsonPath("$.data[?(@.event == 'TASK_ASSIGNED' && @.channel == 'SLACK')].available").value(false))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_FEEDBACK_RECEIVED' && @.channel == 'WHATSAPP')].available").value(false));
+
+        // §7.5: a mandatory notice can never be switched off — the request is refused and the row stays on.
+        mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"CLIENT_LINK_REVOKED\":{\"IN_APP\":false}}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"SUBMITTED_WITHOUT_START\":{\"EMAIL\":false}}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get(url).header("Authorization", auth(editor)))
+                .andExpect(jsonPath("$.data[?(@.event == 'CLIENT_LINK_REVOKED' && @.channel == 'IN_APP')].enabled").value(true));
 
         // Only agency admins change it; a cell with no send can't be switched.
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth(editor)).contentType(MediaType.APPLICATION_JSON)

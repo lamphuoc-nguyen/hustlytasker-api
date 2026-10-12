@@ -7,6 +7,7 @@ import xyz.hustlytasker.mcp.server.McpArgs;
 import xyz.hustlytasker.mcp.server.McpCallContext;
 import xyz.hustlytasker.mcp.server.McpScope;
 import xyz.hustlytasker.mcp.server.McpTool;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -29,7 +30,9 @@ public class GetMyPerformanceTool implements McpTool {
 
     @Override
     public String description() {
-        return "Returns one person's numbers in a workspace: count of tasks completed or in revision, total penalty points, "
+        // R10: "completed" is Hoàn tất only — Revision is no longer counted (built from the catalog, like the leaderboard).
+        return "Returns one person's numbers in a workspace: count of tasks in "
+                + GetLeaderboardTool.quoted(TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES) + ", total penalty points, "
                 + "plus their recorded errors grouped by error code. Without userId it returns your own; only a workspace admin "
                 + "may ask about someone else. Needs the ANALYTICS feature of the plan.";
     }

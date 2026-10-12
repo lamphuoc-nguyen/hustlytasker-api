@@ -3,14 +3,14 @@ package xyz.hustlytasker.portal.service.impl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.portal.dto.response.PortalSnapshotResponse;
 import xyz.hustlytasker.portal.invoice.InvoicePortalQuery;
 import xyz.hustlytasker.portal.pdf.InvoicePdfData;
-import xyz.hustlytasker.portal.pdf.InvoicePdfItem;
+import xyz.hustlytasker.portal.pdf.IssuedInvoicePdf;
+import xyz.hustlytasker.portal.pdf.IssuedInvoiceSnapshot;
 import xyz.hustlytasker.portal.pdf.PortalBillingInfo;
 import xyz.hustlytasker.portal.service.PortalInvoiceService;
 import xyz.hustlytasker.portal.service.ShareLinkScope;
@@ -38,7 +38,6 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
     private static final org.slf4j.Logger AUDIT_LOG = org.slf4j.LoggerFactory.getLogger("AUTH_AUDIT");
 
     private final InvoicePortalQuery invoicePortalQuery;
-    private final xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
     // Jackson 3 — Spring Boot 4.1 auto-config bean MVC dùng là tools.jackson, KHÔNG phải com.fasterxml
     // (vốn còn trên classpath chỉ vì jjwt-jackson). Inject nhầm thì compile sạch, context chết lúc boot.
     private final ObjectMapper objectMapper;
@@ -65,29 +64,12 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
 
     @Override
     public InvoicePdfData loadForPdf(InvoicePortalQuery.InvoiceView invoice) {
-        // F14 Giai đoạn C: vẫn đi qua toPortalInvoice() — nguồn whitelist DUY NHẤT (xem javadoc lớp) —
-        // rồi ánh xạ xuống 7 trường InvoicePdfRenderer thật sự đọc. Không nhân bản whitelistBilling().
-        PortalSnapshotResponse.PortalInvoice pi =
-                toPortalInvoice(invoice, invoicePortalQuery.findItemsByInvoiceIdIn(List.of(invoice.id())));
-        return InvoicePdfData.builder()
-                // OC F1 (BG6) D-OC-4: agency của workspace hoá đơn — cùng tên cổng khách đang hiện.
-                .issuerName(agencyBrandService.forWorkspace(invoice.workspaceId()).agencyName())
-                .invoiceNumber(pi.invoiceNumber())
-                .issueDate(pi.issueDate())
-                .dueDate(pi.dueDate())
-                .subtotal(pi.subtotal())
-                .totalDue(pi.totalDue())
-                .currency(pi.currency())
-                .billing(pi.billing())
-                .items(pi.items() == null ? List.of() : pi.items().stream()
-                        .map(it -> InvoicePdfItem.builder()
-                                .description(it.description())
-                                .quantity(it.quantity())
-                                .unitPrice(it.unitPrice())
-                                .amount(it.amount())
-                                .build())
-                        .toList())
-                .build();
+        // QA R3 VQ-07: the ONE stored-invoice → PDF mapping, shared with the admin route (IssuedInvoicePdf): issuer and bank
+        // fields from the snapshot frozen at issue (IssuedInvoiceSnapshot — the same whitelist toPortalInvoice uses), never
+        // the live agency profile (OC F1 printed AgencyBrandService.forWorkspace(...) here, so a renamed agency re-titled
+        // every old invoice); VOID from the status. The renderer formats every figure to cents itself.
+        return IssuedInvoicePdf.of(invoice, invoicePortalQuery.findItemsByInvoiceIdIn(List.of(invoice.id())),
+                objectMapper);
     }
 
     @Override
@@ -138,31 +120,9 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
      * <p>Snapshot hỏng hoặc null không được làm sập cả trang — hoá đơn vẫn hiện, chỉ thiếu khối ngân hàng.
      */
     private PortalBillingInfo whitelistBilling(String snapshotJson) {
-        if (snapshotJson == null || snapshotJson.isBlank()) {
-            return null;
-        }
-        try {
-            JsonNode n = objectMapper.readTree(snapshotJson);
-            if (n == null || !n.isObject()) {
-                return null;
-            }
-            return PortalBillingInfo.builder()
-                    .beneficiaryName(text(n, "beneficiaryName"))
-                    .bankName(text(n, "bankName"))
-                    .accountNumber(text(n, "accountNumber"))
-                    .swiftCode(text(n, "swiftCode"))
-                    .address(text(n, "address"))
-                    .currency(text(n, "currency"))
-                    .build();
-        } catch (RuntimeException e) {
-            log.warn("portal.invoice.billing_snapshot_unreadable length={}", snapshotJson.length(), e);
-            return null;
-        }
-    }
-
-    private static String text(JsonNode n, String field) {
-        JsonNode v = n.get(field);
-        return v == null || v.isNull() ? null : v.asString();
+        // QA R3 VQ-07: the key-by-key whitelist moved to IssuedInvoiceSnapshot (portal.pdf) so the admin PDF route reads the
+        // snapshot through the very same code — still one whitelist, same six fields, same "unreadable ⇒ no bank block".
+        return IssuedInvoiceSnapshot.read(snapshotJson, objectMapper).billing();
     }
 
     /**

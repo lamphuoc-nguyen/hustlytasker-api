@@ -30,15 +30,15 @@ public class UpdateTaskTool implements McpTool {
     @Override
     public String description() {
         return "Changes a task's details (workspace admins only). Only the fields you pass change; a field cannot be cleared "
-                + "(an empty value keeps the old one). A deadline is ignored while the task is in '" + TaskStatusCatalog.REVISION
-                + "' or '" + TaskStatusCatalog.COMPLETED + "'. Money cannot change once the month's payroll is locked or the "
+                + "(an empty value keeps the old one). A deadline is ignored while the task is '" + TaskStatusCatalog.COMPLETED
+                + "'. Money and the payroll period cannot change once the task's payroll period is locked or the "
                 + "assignee was paid. Needs the current version. Status and assignee have their own tools. "
                 + McpArgs.RETURNS_TASK;
     }
 
     @Override
     public Map<String, Object> inputSchema() {
-        return McpArgs.object(McpArgs.props(McpArgs.concat(TaskWriteFields.single(),
+        return McpArgs.object(McpArgs.props(McpArgs.concat(TaskWriteFields.delivery(TaskWriteFields.single()),
                 "taskId", McpArgs.id("Task id."),
                 "version", McpArgs.version())), "taskId", "version");
     }
@@ -66,6 +66,7 @@ public class UpdateTaskTool implements McpTool {
                 .collectFilesLink(McpArgs.string(args, "collectFilesLink"))
                 .references(McpArgs.string(args, "references"))
                 .resources(McpArgs.string(args, "resources"))
+                .payrollPeriodId(McpArgs.string(args, "payrollPeriodId"))
                 .version(McpArgs.requiredInteger(args, "version"))
                 .build());
         return taskService.updateTask(context.caller().userId(), taskId, request);

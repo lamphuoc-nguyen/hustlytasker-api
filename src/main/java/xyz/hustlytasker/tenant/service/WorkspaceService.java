@@ -3,7 +3,6 @@ package xyz.hustlytasker.tenant.service;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.MyWorkspaceResponse;
-import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -27,7 +26,7 @@ public interface WorkspaceService {
 
     void restoreWorkspace(String userId, String workspaceId);
 
-    RolloverResponse rollover(String userId, String workspaceId);
+    // (rollover — POST /workspaces/{id}/rollover — removed in payroll period round A, KE-HOACH-KY-LUONG §2.7 / Q7.)
 
     /**
      * AF D1 (OPEN_ITEMS N48 (1)) — đổi tên Workspace (ADMIN+ của Workspace). Tên y hệt ⇒ no-op, không audit. Trùng tên ACTIVE
@@ -50,9 +49,20 @@ public interface WorkspaceService {
 
     /**
      * D2 — hard-delete 1 WorkspaceMember (ADMIN+ của Workspace, không có trash/restore như F02
-     * Workspace soft-delete). Cùng guard D3.
+     * Workspace soft-delete). Cùng guard D3. Payroll period round A (plan §5, H2): the answer carries what the member had not
+     * been paid yet ({@link xyz.hustlytasker.tenant.dto.response.RemoveMemberResponse#getUnpaidPay()}) — a warning, never a
+     * refusal.
      */
-    void removeMember(String callerId, String workspaceId, String targetUserId);
+    xyz.hustlytasker.tenant.dto.response.RemoveMemberResponse removeMember(String callerId, String workspaceId,
+                                                                         String targetUserId);
+
+    /**
+     * Payroll period round A (plan §5, H2) — the pre-check of Remove member: what {@code targetUserId} has not been paid yet in
+     * the workspace (Completed work in OPEN periods, unpaid snapshots of LOCKED/CLOSED ones, Completed tasks without a period).
+     * Same access as {@link #removeMember} (workspace ADMIN+, allowed while LOCKED); the target must be a member (1117).
+     */
+    xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse memberUnpaidPay(String callerId, String workspaceId,
+                                                                                String targetUserId);
 
     /**
      * D4 — caller tự rời Workspace (không yêu cầu ADMIN, chỉ cần đang là member). Cùng guard D3.

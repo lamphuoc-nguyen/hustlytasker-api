@@ -30,6 +30,7 @@ import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -78,7 +79,39 @@ public class StorageOverviewServiceImpl implements StorageOverviewService {
                 hq,
                 versionRepository.sumTrashBytesByWorkspaceIds(workspaces),
                 live + commentImages + hq,
-                reviewProperties.getPurge().getTrashRetentionDays());
+                reviewProperties.getPurge().getTrashRetentionDays(),
+                byBrand(workspaces));
+    }
+
+    /** Live bytes per brand: a project's files count towards the brand it sits under (Client.parentId). */
+    private List<StorageBreakdownResponse.BrandUsage> byBrand(List<String> workspaces) {
+        List<Object[]> rows = versionRepository.liveBytesByClientInWorkspaceIds(workspaces);
+        Map<Integer, Client> clients = new HashMap<>();
+        clientRepository.findAllById(rows.stream().map(r -> (String) r[0]).filter(Objects::nonNull)
+                        .map(StorageOverviewServiceImpl::parseClientId).filter(Objects::nonNull).distinct().toList())
+                .forEach(c -> clients.put(c.getId(), c));
+        List<Integer> parents = clients.values().stream().map(Client::getParentId).filter(Objects::nonNull)
+                .filter(id -> !clients.containsKey(id)).distinct().toList();
+        clientRepository.findAllById(parents).forEach(c -> clients.put(c.getId(), c));
+
+        Map<String, long[]> totals = new LinkedHashMap<>();
+        for (Object[] row : rows) {
+            Integer id = row[0] == null ? null : parseClientId((String) row[0]);
+            Client client = id == null ? null : clients.get(id);
+            Client brand = client != null && client.getParentId() != null && clients.containsKey(client.getParentId())
+                    ? clients.get(client.getParentId()) : client;
+            String key = brand == null ? "" : String.valueOf(brand.getId());
+            long[] sum = totals.computeIfAbsent(key, k -> new long[2]);
+            sum[0] += ((Number) row[1]).longValue();
+            sum[1] += ((Number) row[2]).longValue();
+        }
+        return totals.entrySet().stream()
+                .map(e -> e.getKey().isEmpty()
+                        ? new StorageBreakdownResponse.BrandUsage(null, null, e.getValue()[0], e.getValue()[1])
+                        : new StorageBreakdownResponse.BrandUsage(e.getKey(),
+                                clients.get(Integer.valueOf(e.getKey())).getName(), e.getValue()[0], e.getValue()[1]))
+                .sorted((x, y) -> Long.compare(y.bytes(), x.bytes()))
+                .toList();
     }
 
     @Override

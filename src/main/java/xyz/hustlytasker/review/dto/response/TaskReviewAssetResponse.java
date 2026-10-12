@@ -9,6 +9,7 @@ import xyz.hustlytasker.review.entity.ReviewMediaKind;
 import xyz.hustlytasker.review.entity.ReviewPipelineStatus;
 import xyz.hustlytasker.review.entity.ReviewState;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 /**
@@ -60,4 +61,13 @@ public class TaskReviewAssetResponse {
 
     /** Velox — whether the caller may Approve &amp; send this task's cut to the client (see {@code ReviewSendPolicy}). */
     private boolean callerCanSendToClient;
+
+    /**
+     * Spec v2 §7.2 T2 (W7) — when the TASK reopens for changes by itself if the client adds nothing more (an instant, with
+     * its zone): the very reading the job fires on and the client's own page shows
+     * ({@code ClientFeedbackReopenService#reopensAt}). Null when T2 is not in effect (T2 or C2 off) or nothing is
+     * waiting — no qualifying client comment, or the client already decided. Task-level: the same on every output of the
+     * task.
+     */
+    private Instant reopensAt;
 }

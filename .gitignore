@@ -113,3 +113,11 @@ scripts/
 !src/**/*.ps1
 !src/**/*.bat
 !src/**/*.http
+### Ngoại lệ: script mà CI / vận hành THẬT SỰ cần (luật ở khối trên: "thêm một dòng phủ định đích danh") ###
+# .github/scripts/ci_test_report.py — bước "Test report" của job Build & test gọi nó; thiếu file là job đỏ (N68).
+# deploy/ — script sao lưu chạy trên VPS + tài liệu chuẩn bị go-live (deploy/PREPARATION_RUNBOOK.md, 2026-10-13).
+!.github/scripts/
+!.github/scripts/*.py
+!deploy/**/*.sh
+!deploy/**/*.ps1
+!deploy/**/*.md

@@ -2,24 +2,15 @@ package xyz.hustlytasker.analytics;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.payroll.entity.ErrorLog;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -61,27 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * TRẦN chỉ có nghĩa khi có transaction thật (luật P7 F1 vế (b)). Cùng lý lẽ
  * {@code PresenceIntegrationTest}/{@code LeaderboardIntegrationTest}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class AnalyticsIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
+class AnalyticsIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -160,18 +131,18 @@ class AnalyticsIntegrationTest {
     // ────────────────────────────────────────────── D3/D5 · bảng tổng hợp
 
     /**
-     * {@code D3} — hợp của HAI tập userId, {@code completedTasks} đếm {@code COMPLETED}+{@code REVISION}
-     * ({@code D5}), {@code totalPenalty} là tổng {@code calculatedScore}, sắp xếp điểm phạt giảm dần.
+     * {@code D3} — hợp của HAI tập userId, {@code completedTasks} đếm CHỈ {@code COMPLETED} (spec v2 R10 — trước W1-B nó
+     * đếm cả {@code REVISION}, D5), {@code totalPenalty} là tổng {@code calculatedScore}, sắp xếp điểm phạt giảm dần.
      */
     @Test
-    void analytics_unionsTaskAndErrorLogUsers_countsRevisionAsCompleted_ordersByPenaltyDesc() throws Exception {
+    void analytics_unionsTaskAndErrorLogUsers_countsOnlyCompleted_R10_ordersByPenaltyDesc() throws Exception {
         Workspace ws = newWorkspace("d3");
         User admin = newMember(ws, "d3_admin", WorkspaceRole.ADMIN);
         User worker = newMember(ws, "d3_worker", WorkspaceRole.MEMBER);
         User errorOnly = newMember(ws, "d3_erroronly", WorkspaceRole.MEMBER);
         String dictId = newErrorDictionaryEntry("D3_" + UUID.randomUUID(), true);
 
-        // worker: 2 task tính là hoàn tất (1 COMPLETED + 1 REVISION) + 1 task IN_PROGRESS không tính.
+        // worker: 1 task tính là hoàn tất (COMPLETED); REVISION (R10) và IN_PROGRESS không tính.
         newTask(ws, worker.getId(), TaskStatusCatalog.COMPLETED);
         newTask(ws, worker.getId(), TaskStatusCatalog.REVISION);
         newTask(ws, worker.getId(), TaskStatusCatalog.IN_PROGRESS);
@@ -189,7 +160,7 @@ class AnalyticsIntegrationTest {
                 .andExpect(jsonPath("$.data[0].completedTasks").value(0))
                 .andExpect(jsonPath("$.data[1].id").value(worker.getId()))
                 .andExpect(jsonPath("$.data[1].totalPenalty").value(3))
-                .andExpect(jsonPath("$.data[1].completedTasks").value(2));
+                .andExpect(jsonPath("$.data[1].completedTasks").value(1));
     }
 
     /**

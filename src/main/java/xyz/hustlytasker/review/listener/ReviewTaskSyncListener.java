@@ -8,15 +8,14 @@ import xyz.hustlytasker.review.event.ReviewVersionReadyEvent;
 import xyz.hustlytasker.review.service.TaskSyncService;
 
 /**
- * RV Giai đoạn B ({@code RV-1}) — nửa "Task" của note READY trong state diagram F16 và bốn cạnh vào A2 của
- * state diagram F07: {@code revokeClientExposureOnNewVersion} → {@code syncTaskFromReviewEvent} → báo manager.
+ * RV Giai đoạn B ({@code RV-1}) / status automation v2 §9.1 — nửa "Task" của note READY: V7 (thu hồi link khách,
+ * luôn bật) → bảng C1 (V1, E1, E1b) hoặc T3 → báo manager.
  *
  * <p>Tách khỏi {@link ReviewPipelineListener} vì khác chủ: listener kia là của F06 (pipeline media), còn
  * đây là cánh cửa ghi {@code review → task} duy nhất ({@link TaskSyncService}).
  *
- * <p>Chạy lại được: cả ba bước đều idempotent theo trạng thái (link đã thu hồi thì {@code clientReview}
- * đã null; task đã ở A2 thì cú lật là no-op), và thông báo manager chỉ bắn khi một trong hai bước ĐẦU thật
- * sự đổi dữ liệu — nên chạy lần hai không báo lần hai.
+ * <p>Chạy lại được (R8, AC2): các cú lật idempotent theo trạng thái, dòng "bỏ qua" khử trùng theo khoá sự kiện, và một
+ * READY đã lật task rồi thì lần sau không làm gì — nên chạy lần hai không đổi gì, không báo lần hai.
  */
 @Slf4j
 @Component
@@ -28,7 +27,7 @@ public class ReviewTaskSyncListener {
     @ApplicationModuleListener
     public void onVersionReady(ReviewVersionReadyEvent event) {
         log.debug("RV-B: xử lý ReviewVersionReadyEvent versionId={} assetId={}", event.versionId(), event.assetId());
-        taskSyncService.syncTaskOnVersionReady(
-                event.workspaceId(), event.assetId(), event.versionId(), event.uploaderId());
+        taskSyncService.syncTaskOnVersionReady(event.workspaceId(), event.assetId(), event.versionId(),
+                event.uploaderId(), event.newCut(), event.linksRevokedOrZero());
     }
 }

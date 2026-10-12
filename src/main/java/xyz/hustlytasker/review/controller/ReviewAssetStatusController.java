@@ -45,8 +45,9 @@ public class ReviewAssetStatusController {
     }
 
     @GetMapping("/api/v1/review/assets/{assetId}/status-history")
-    @Operation(summary = "RV C7: lịch sử trạng thái của asset — khách duyệt/yêu cầu sửa, đổi status asset, xác nhận "
-            + "Hoàn tất. Cũ nhất trước.")
+    @Operation(summary = "RV C7 + spec v2 §14: lịch sử của asset trong trình phát — gửi khách, khách duyệt/yêu cầu sửa, đổi "
+            + "status asset, xác nhận Hoàn tất, và (type TASK_STATUS) các dòng lịch sử trạng thái của task cho asset này "
+            + "với đủ trường v2 như GET /tasks/{id}/status-history. Cũ nhất trước.")
     public ResponseEntity<ApiResponse<List<StatusHistoryEntryResponse>>> getStatusHistory(
             @AuthenticationPrincipal(expression = "id") String userId,
             @PathVariable String assetId

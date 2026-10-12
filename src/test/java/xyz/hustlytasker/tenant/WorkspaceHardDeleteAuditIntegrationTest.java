@@ -4,17 +4,10 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -52,30 +45,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * bảng ấy. Nếu chỉ test dòng của F16 thì ta chứng minh được migration cứu được thứ mình vừa viết, mà
  * không chứng minh được nó cứu lịch sử tiền lương và thanh toán — thứ đắt hơn nhiều.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
 // OC E1c: audit THẬT ⇒ đây là nơi bẫy treo tái hiện được (audit REQUIRES_NEW mang workspaceId thật chờ khoá hàng của chính
 // transaction đang xoá). Thread riêng: lệnh JDBC đang chờ khoá không nhận interrupt, timeout cùng thread sẽ không bao giờ nổ.
 @Timeout(value = 60, unit = java.util.concurrent.TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-class WorkspaceHardDeleteAuditIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    private JavaMailSender javaMailSender;
+class WorkspaceHardDeleteAuditIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private WorkspaceHardDeleteScheduler scheduler;
     @Autowired private WorkspaceRepository workspaceRepository;

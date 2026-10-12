@@ -114,6 +114,11 @@ public class SecurityConfig {
                 // F06 E1 / F08 A6 / F09 B6 đã ghi ba lần phía trên: thiếu vế CSRF thì POST huỷ nhận
                 // ăn 403 rỗng và người debug đi tìm lỗi ở tầng token.
                 "/api/v1/notifications/unsubscribe",
+                // W5-C (2026-10-04): a client contact opens their PERSONAL invite link (token in the body) and opts out of
+                // client emails. A third token space (ClientInvite / ClientContact), so exact paths of its own — not folded
+                // into /review/share/** or /portal/share/**. Both lists, same trap as above.
+                "/api/v1/client-invites/open",
+                "/api/v1/client-contacts/unsubscribe",
                 "/swagger-ui/**",
                 "/swagger-ui.html",
                 "/v3/api-docs/**"
@@ -145,6 +150,9 @@ public class SecurityConfig {
                                 "/api/v1/portal/share/**",
                                 // F12 — xem giải thích ở publicPaths phía trên.
                                 "/api/v1/notifications/unsubscribe",
+                                // W5-C — xem giải thích ở publicPaths phía trên.
+                                "/api/v1/client-invites/open",
+                                "/api/v1/client-contacts/unsubscribe",
                                 "/api/mobile/**",
                                 "/api/auth/login", 
                                 "/api/auth/signup", 

@@ -2,19 +2,9 @@ package xyz.hustlytasker.review;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
@@ -31,6 +21,7 @@ import xyz.hustlytasker.review.repository.ReviewCommentRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -69,28 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * cái sinh ra ShareLink/notification thật, đúng nguyên tắc "test xanh mà lỗ hổng vẫn còn nguyên" đã
  * ghi ở {@code ReviewPipelineIntegrationTest}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class TeamReviewStatusIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class TeamReviewStatusIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
@@ -190,8 +160,10 @@ class TeamReviewStatusIntegrationTest {
         Workspace workspace = newWorkspace();
         User editor = newUser("editor");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
+        // Editor scope: the file belongs to the editor's own task, so the 409 below is the readiness check, not access.
+        Task task = newTask(workspace, editor, TaskStatusCatalog.REVIEW_A2);
         ReviewFolder folder = newFolder(workspace, null);
-        ReviewAsset asset = newAsset(workspace, folder, null, editor);
+        ReviewAsset asset = newAsset(workspace, folder, task.getId(), editor);
         ReviewVersion version = versionRepository.save(ReviewVersion.builder()
                 .assetId(asset.getId()).versionNumber(1).workspaceId(workspace.getId())
                 .fileName("v1.mp4").mediaKind(ReviewMediaKind.VIDEO).mimeType("video/mp4")
@@ -212,9 +184,26 @@ class TeamReviewStatusIntegrationTest {
         Workspace workspace = newWorkspace();
         User editor = newUser("editor");
         addMember(workspace, editor, WorkspaceRole.MEMBER);
+        // Editor scope: an editor comments on the files of their own task.
+        Task task = newTask(workspace, editor, TaskStatusCatalog.REVIEW_A2);
         ReviewFolder folder = newFolder(workspace, null);
-        ReviewAsset asset = newAsset(workspace, folder, null, editor);
+        ReviewAsset asset = newAsset(workspace, folder, task.getId(), editor);
         ReviewVersion version = newReadyVersion(workspace, asset, editor);
+
+        // Another editor of the same workspace, with no task on this file, can neither comment nor read the thread.
+        User otherEditor = newUser("other");
+        addMember(workspace, otherEditor, WorkspaceRole.MEMBER);
+        mockMvc.perform(post("/api/v1/review/versions/" + version.getId() + "/comments")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(otherEditor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("body", "không phải task của tôi"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1144));
+        mockMvc.perform(get("/api/v1/review/versions/" + version.getId() + "/comments")
+                        .header("Authorization", bearerFor(otherEditor)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1144));
 
         mockMvc.perform(post("/api/v1/review/versions/" + version.getId() + "/comments")
                         .with(csrf())
@@ -267,15 +256,14 @@ class TeamReviewStatusIntegrationTest {
         ReviewAsset asset = newAsset(workspace, folder, task.getId(), editor);
         newReadyVersion(workspace, asset, editor);
 
-        // #33 chỉ xác nhận status trong response — clientReview/productLink được ghi ở bridge
-        // best-effort SAU KHI response này đã được service tính xong (snapshot chụp trước lúc commit,
-        // xem javadoc TaskSentToClientEvent), nên response trả về ở đây chưa thấy 2 field đó dù bridge
-        // đã chạy đồng bộ xong trước khi request HTTP thực sự trả lời — verify chúng qua DB ở dưới.
+        // Spec v2 §9.4 (W3-A): the A5 move, the "awaiting client" mark and the delivery link are ONE commit now (the F07
+        // after-commit bridge is gone), so the response already carries clientReview — and the DB below agrees.
         mockMvc.perform(post("/api/v1/review/assets/" + asset.getId() + "/approve-send")
                         .with(csrf())
                         .header("Authorization", bearerFor(admin)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5));
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A5))
+                .andExpect(jsonPath("$.data.clientReview").value("AWAITING"));
 
         Task updated = taskRepository.findById(task.getId()).orElseThrow();
         assertEquals(TaskStatusCatalog.REVIEW_A5, updated.getStatus());
@@ -288,7 +276,7 @@ class TeamReviewStatusIntegrationTest {
         assertEquals(TaskStatusCatalog.REVIEW_A5, history.get(0).getToStatus());
         assertEquals(TaskStatusHistory.Source.INTERNAL, history.get(0).getSource());
 
-        // Bridge (AFTER_COMMIT, chạy đồng bộ trong cùng thread test): ShareLink CLIENT_BOARD phải tồn tại.
+        // The send's own transaction created the task's ShareLink CLIENT_BOARD.
         ShareLink share = shareLinkRepository.findByTaskIdAndNameAndRevokedAtIsNull(task.getId(), "CLIENT_BOARD")
                 .orElseThrow(() -> new AssertionError("ShareLink CLIENT_BOARD không được tạo"));
         assertTrue(updated.getProductLink().endsWith("/r/" + share.getSlug()));

@@ -24,6 +24,11 @@ public class CustomUserDetails implements UserDetails {
     @lombok.Setter
     private String impersonatorId;
 
+    // QA VQ-08 — claim `sid` of the access token: the sign-in (Session.familyId) this request belongs to. Null only for a token
+    // minted before that change. Logout, revert and the profile switch pass it on, so they act on THIS sign-in.
+    @lombok.Setter
+    private String sessionId;
+
     public CustomUserDetails(User user) {
         this.user = user;
     }

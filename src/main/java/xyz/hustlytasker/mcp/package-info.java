@@ -17,6 +17,9 @@
                 "task::repository",
                 "task::entity",
                 "task::util",
+                // Payroll period round A (2026-10-12): list_payroll_periods reads periods through the task.rank port
+                // (PayrollPeriodQuery) — the read-only window task already exposes on payroll's data; mcp -> payroll never.
+                "task::rank",
                 // BG7 D: get_task_activity — TaskCommentActionsService (NamedInterface mới portal::service).
                 "portal::service",
                 // BG7 D: get_my_performance / get_leaderboard (NamedInterface mới analytics::service).

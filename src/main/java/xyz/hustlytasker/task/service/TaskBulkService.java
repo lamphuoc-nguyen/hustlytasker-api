@@ -21,4 +21,11 @@ public interface TaskBulkService {
 
     /** Velox — file tasks into a project folder (or back to the top level); per-row results like the others. */
     TaskBulkResultResponse setFolder(String callerUserId, String workspaceId, BulkTaskFolderRequest request);
+
+    /**
+     * Payroll period round A (KE-HOACH-KY-LUONG §4.4) — move tasks to one OPEN payroll period: each row through
+     * {@link TaskService#setPayrollPeriod} in its own transaction, per-row ok/code (1603/1604/1128...).
+     */
+    TaskBulkResultResponse setPeriod(String callerUserId, String workspaceId,
+                                     xyz.hustlytasker.task.dto.request.BulkTaskPeriodRequest request);
 }

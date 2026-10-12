@@ -56,9 +56,9 @@ public record NotificationResponse(
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Pattern ID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
 
-    /** A discussion channel key a link may carry: "client:12" or "dm:<id>". */
+    /** A discussion channel key a link may carry: "client:12", "dm:<id>" or the agency's "global". */
     private static final java.util.regex.Pattern CHANNEL =
-            java.util.regex.Pattern.compile("(client:\\d{1,10}|dm:[A-Za-z0-9-]{1,64})");
+            java.util.regex.Pattern.compile("(client:\\d{1,10}|dm:[A-Za-z0-9-]{1,64}|global)");
 
     private static String linkOf(Notification n) {
         if (n.getMetadata() == null) {

@@ -12,6 +12,8 @@ import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.service.GuestDecisionBackupService;
 import xyz.hustlytasker.review.service.TaskSyncService;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.repository.TaskRepository;
 
 import java.util.Objects;
 
@@ -49,6 +51,7 @@ public class GuestDecisionBackupServiceImpl implements GuestDecisionBackupServic
     private final ReviewVersionRepository versionRepository;
     private final ReviewAssetRepository assetRepository;
     private final TaskSyncService taskSyncService;
+    private final TaskRepository taskRepository;
 
     @Override
     @Transactional
@@ -86,14 +89,28 @@ public class GuestDecisionBackupServiceImpl implements GuestDecisionBackupServic
             return false;
         }
 
+        // Spec v2: the task moved on since the decision (the sync path did its job, or someone changed the task) —
+        // replaying would push it again from wherever it is now (A5 of a NEW round → A6, a manager's A2 → Revision).
+        // Only a task still in the status the decision found needs the backup. Old events carry no status (null).
+        if (event.taskStatus() != null) {
+            Task task = taskRepository.findById(taskId).orElse(null);
+            if (task == null || !event.taskStatus().equals(task.getStatus())) {
+                log.info("event=share_decision.task_moved_on versionId={} taskId={} statusThen={} statusNow={}",
+                        event.versionId(), taskId, event.taskStatus(), task == null ? null : task.getStatus());
+                return false;
+            }
+        }
+
         // Step 3/4 (msg#63-64): nhánh theo loại quyết định — xem javadoc class. Cả hai method dưới
-        // đây đã idempotent sẵn ở tầng SQL (`IS DISTINCT FROM` trong WHERE, và luật status hẹp của
+        // đây đã idempotent sẵn ở tầng SQL (`IS DISTINCT FROM` trong WHERE, và luật status của
         // guestChangesTargetStatus): chạy lần thứ hai sau đường đồng bộ ⇒ 0 dòng, không bơm thêm một
-        // nhịp `version` nào của Task và không đá vào CAS của ai. Đó là điều kiện để listener này
-        // được phép retry — không phải một cái cờ "đã chạy chưa" nào cả.
+        // nhịp `version` nào của Task và không đá vào CAS của ai. Dòng lịch sử "bỏ qua" mang cùng khoá quyết
+        // định (decisionKey) với đường đồng bộ nên cũng chỉ ghi một lần (R8).
         boolean changed = event.decision() == GuestDecision.REQUEST_CHANGES
-                ? taskSyncService.syncTaskOnGuestChangesRequested(taskId, event.guestSessionId())
-                : taskSyncService.settleTaskOnGuestApproved(taskId, event.guestSessionId());
+                ? taskSyncService.syncTaskOnGuestChangesRequested(
+                        taskId, event.guestSessionId(), asset.getId(), version.getId(), event.decisionKey())
+                : taskSyncService.settleTaskOnGuestApproved(
+                        taskId, event.guestSessionId(), asset.getId(), version.getId(), event.decisionKey());
 
         if (changed) {
             // Đường bình thường KHÔNG đi qua đây (xem javadoc interface): tới được đây nghĩa là

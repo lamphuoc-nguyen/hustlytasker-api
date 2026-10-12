@@ -12,6 +12,22 @@
 # https://hustlytasker.xyz/login/oauth2/code/google (không phải api.hustlytasker.xyz).
 # =============================================================================
 
+# Header bảo mật cho MỌI response (web lẫn API) — chỗ duy nhất thấy mọi response, đúng như FE/next.config.ts ghi.
+#  - HSTS 1 năm, CHƯA includeSubDomains/preload: bật preload là khó rút lại, để sau khi chạy ổn định.
+#  - CSP ở chế độ Report-Only: trình duyệt chỉ báo vi phạm ở console, KHÔNG chặn gì — chạy một vòng staging sạch rồi mới
+#    đổi tên header thành Content-Security-Policy (plan 2026-10-12 C4). Nguồn ngoài: Paddle (checkout), Mux (player,
+#    ảnh thumbnail, số liệu), R2 (upload presigned + ảnh công khai) — ảnh/kết nối mở `https:` vì domain R2 public
+#    theo cấu hình MEDIA_R2_PUBLIC_BASE_URL.
+#  - Next tự đặt nosniff / Referrer-Policy / X-Frame-Options / frame-ancestors cho trang web (next.config.ts).
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://*.mux.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src https://*.paddle.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+		-Server
+		-X-Powered-By
+	}
+}
+
 hustlytasker.xyz {
 	# Email nhận cảnh báo hết hạn cert từ Let's Encrypt
 	tls admin@hustlytasker.xyz
@@ -43,12 +59,11 @@ hustlytasker.xyz {
 		}
 	}
 
-	# Mọi path còn lại -> frontend SPA (image build từ repo riêng, service `web`
-	# trong docker-compose.yml, Nginx nội bộ serve trên port 80).
+	# Mọi path còn lại -> frontend Next.js (image build từ repo hustlytasker-web, FE/Dockerfile:
+	# server standalone `node server.js` trên port 80, service `web` trong docker-compose.yml).
 	handle {
 		reverse_proxy web:80
 	}
 
-	# Ẩn version server
-	header -Server
+	import security_headers
 }

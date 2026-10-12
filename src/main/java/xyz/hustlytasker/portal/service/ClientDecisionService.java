@@ -9,12 +9,16 @@ package xyz.hustlytasker.portal.service;
  *       controller.</li>
  *   <li>Task ngoài phạm vi ném {@link xyz.hustlytasker.common.exception.ErrorCode#PORTAL_LINK_UNAVAILABLE},
  *       giống hệt token hỏng — msg#18 gộp hai lý do làm một câu.</li>
- *   <li>Guard "đã quyết định" (msg#19-style) chạy TRƯỚC guard "đúng pha" (msg#20-style) cho cả hai
- *       method — §0.2(2) của checklist, thứ tự là hợp đồng.</li>
+ *   <li>Approve: guard "đã quyết định" (msg#19-style) chạy TRƯỚC guard "đúng pha" (msg#20-style) — §0.2(2) của
+ *       checklist, thứ tự là hợp đồng. Request changes (spec v2 §9.3): nhận trên mọi task đã đưa tới tay khách
+ *       ({@code PortalDerive.wasSentToClient}), kể cả Hoàn tất (chỉ lưu ghi chú, R1/AC17).</li>
  *   <li>Ghi là một CAS nguyên tử theo {@code version} — 0 dòng nghĩa là ai đó vừa đổi dưới chân
  *       ({@link xyz.hustlytasker.common.exception.ErrorCode#TASK_VERSION_CONFLICT}), không phải lỗi của
  *       khách.</li>
  * </ol>
+ *
+ * <p><b>Spec v2 V8/§16:</b> không quyết định nào của khách đưa task tới Hoàn tất — duyệt chỉ ghi nhận, Hoàn tất (chốt lương)
+ * là việc của admin.
  */
 public interface ClientDecisionService {
 

@@ -40,6 +40,20 @@ public final class ReviewMediaTypes {
             Map.entry("image/heic", "image/heic"),
             Map.entry("image/heif", "image/heif"));
 
+    /** Voice notes on review comments — the formats browsers record and phones export. Key → canonical mime. */
+    private static final Map<String, String> AUDIO_CANONICAL = Map.ofEntries(
+            Map.entry("audio/webm", "audio/webm"),
+            Map.entry("audio/ogg", "audio/ogg"),
+            Map.entry("audio/mp4", "audio/mp4"),
+            Map.entry("audio/m4a", "audio/mp4"),
+            Map.entry("audio/x-m4a", "audio/mp4"),
+            Map.entry("audio/aac", "audio/mp4"),
+            Map.entry("audio/mpeg", "audio/mpeg"),
+            Map.entry("audio/mp3", "audio/mpeg"),
+            Map.entry("audio/wav", "audio/wav"),
+            Map.entry("audio/x-wav", "audio/wav"),
+            Map.entry("audio/wave", "audio/wav"));
+
     /** Video vẫn nhận mọi định dạng (A4) — chỉ ép đúng dạng token để giá trị đi vào header không mang được ký tự lạ. */
     private static final Pattern VIDEO_MIME = Pattern.compile("video/[a-z0-9][a-z0-9.+-]{0,100}");
 
@@ -60,11 +74,21 @@ public final class ReviewMediaTypes {
         return base == null ? null : IMAGE_CANONICAL.get(base);
     }
 
+    /** @return the canonical mime when {@code mimeType} is an allowed voice-note format, else {@code null}. */
+    public static String canonicalAudioMime(String mimeType) {
+        String base = base(mimeType);
+        return base == null ? null : AUDIO_CANONICAL.get(base);
+    }
+
     /** Giá trị {@code response-content-type} cho một object review/ảnh đính kèm có mime đã lưu là {@code storedMime}. */
     public static String servedContentType(String storedMime) {
         String image = canonicalImageMime(storedMime);
         if (image != null) {
             return image;
+        }
+        String audio = canonicalAudioMime(storedMime);
+        if (audio != null) {
+            return audio;
         }
         String base = base(storedMime);
         return base != null && VIDEO_MIME.matcher(base).matches() ? base : OPAQUE;

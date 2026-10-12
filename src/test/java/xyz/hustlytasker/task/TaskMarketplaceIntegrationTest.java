@@ -8,21 +8,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -56,28 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@link TaskMarketplaceReturnWindowIntegrationTest} (cần Clock tiêm được); guard trạng thái của E1
  * (isArchived/status, thêm sau review 2026-08-21) nằm ở cuối file này vì chạy được với đồng hồ thật.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class TaskMarketplaceIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class TaskMarketplaceIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -313,11 +284,22 @@ class TaskMarketplaceIntegrationTest {
                         .contentType("application/json").content(body))
                 .andExpect(status().isOk());
 
+        // Editor scope: once claimed the task left the pool and is `first`'s — for another editor it no longer
+        // exists (same 404 as a missing id), so the claim stops at the access guard.
         mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
                         .with(csrf()).header("Authorization", bearerFor(second))
                         .contentType("application/json").content(body))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+        // An admin still sees it, and the claim CAS itself refuses an already-assigned task.
+        User admin = newUser("d1_admin_" + UUID.randomUUID());
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
+                        .contentType("application/json").content(body))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(1140));
+        assertEquals(first.getId(), taskRepository.findById(task.getId()).orElseThrow().getAssigneeId());
     }
 
     @Test
@@ -362,10 +344,14 @@ class TaskMarketplaceIntegrationTest {
         // bảng này, xem MonthlyRank.java) nhưng cột DB là NOT NULL không default ⇒ repository.save()
         // 500 ở đây (chỉ ở test, production không có path nào ghi bảng này). Insert thẳng qua JDBC để
         // né đúng phần entity cố ý không map, không sửa entity chỉ vì 1 test.
+        // Payroll period round A: the rank row belongs to a period; the guard reads the workspace's newest LOCKED/CLOSED one.
+        String periodId = UUID.randomUUID().toString();
+        jdbcTemplate.update("INSERT INTO \"PayrollPeriod\" (id, \"workspaceId\", name, status, \"lockedAt\") "
+                + "VALUES (?, ?, 'August 2026', 'LOCKED', now())", periodId, ws.getId());
         jdbcTemplate.update(
-                "INSERT INTO \"MonthlyRank\" (id, \"userId\", month, year, \"workspaceId\", rank, \"updatedAt\") " +
-                        "VALUES (?, ?, ?, ?, ?, ?, now())",
-                UUID.randomUUID().toString(), editor.getId(), 8, 2026, ws.getId(), "D");
+                "INSERT INTO \"MonthlyRank\" (id, \"userId\", month, year, \"workspaceId\", rank, \"updatedAt\", \"payrollPeriodId\") " +
+                        "VALUES (?, ?, ?, ?, ?, ?, now(), ?)",
+                UUID.randomUUID().toString(), editor.getId(), 8, 2026, ws.getId(), "D", periodId);
 
         String body = objectMapper.writeValueAsString(Map.of("version", 0));
         mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
@@ -518,8 +504,19 @@ class TaskMarketplaceIntegrationTest {
                 .title("Orphaned in-progress").workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .status(TaskStatusCatalog.IN_PROGRESS).isArchived(false).version(0).build());
 
+        // Editor scope: an unassigned task that isn't waiting for assignment isn't in the pool, so an editor doesn't
+        // see it at all (404, like a missing id)...
         mockMvc.perform(post("/api/v1/tasks/" + orphaned.getId() + "/claim")
                         .with(csrf()).header("Authorization", bearerFor(editor))
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(Map.of("version", 0))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1125));
+        // ...and the status condition of casClaim is pinned through an admin, who passes the guard.
+        User admin = newUser("r5_d1_admin_" + UUID.randomUUID());
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        mockMvc.perform(post("/api/v1/tasks/" + orphaned.getId() + "/claim")
+                        .with(csrf()).header("Authorization", bearerFor(admin))
                         .contentType("application/json")
                         .content(objectMapper.writeValueAsString(Map.of("version", 0))))
                 .andExpect(status().isConflict())
@@ -685,6 +682,39 @@ class TaskMarketplaceIntegrationTest {
                         .header("Authorization", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content.length()").value(0));
+    }
+
+    /**
+     * Spec v2 R3' (W1-B): "Đang đợi giao" không mang hạn chót — trả task về chợ gỡ người nhận VÀ xoá hạn trong cùng câu
+     * casReturn. Claim thì giữ hạn của phiên chợ (không có người nào bị gỡ).
+     */
+    @Test
+    void returningToTheMarketClearsTheDeadline_R3prime() throws Exception {
+        Workspace ws = newWorkspace(true);
+        User editor = newUser("e1_deadline_" + UUID.randomUUID());
+        addMember(ws, editor, WorkspaceRole.MEMBER);
+        java.time.LocalDateTime deadline = java.time.LocalDateTime.of(2026, 11, 2, 17, 0);
+        Task task = taskRepository.save(Task.builder()
+                .title("Marketplace task with a due date").workspaceId(ws.getId()).profileId(ws.getProfileId())
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).deadline(deadline).isArchived(false).version(0).build());
+
+        mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
+                        .with(csrf()).header("Authorization", bearerFor(editor))
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(Map.of("version", versionOf(task.getId())))))
+                .andExpect(status().isOk());
+        assertEquals(deadline, taskRepository.findById(task.getId()).orElseThrow().getDeadline(), "claim giữ hạn của phiên chợ");
+
+        mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/return")
+                        .with(csrf()).header("Authorization", bearerFor(editor))
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(Map.of("version", versionOf(task.getId())))))
+                .andExpect(status().isOk());
+
+        Task returned = taskRepository.findById(task.getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, returned.getStatus());
+        assertNull(returned.getAssigneeId());
+        assertNull(returned.getDeadline(), "R3': về hàng đợi là không còn hạn chót");
     }
 
     /**

@@ -28,7 +28,8 @@ public class AgencyNotificationDefaultsImpl implements AgencyNotificationDefault
         if (!event.supports(channel)) {
             return false;
         }
-        if (profileId == null) {
+        if (event.locked() || profileId == null) {
+            // §7.5 / W5-A: a locked row always sends (save never stores one for it).
             return true;
         }
         return repository.findByProfileIdAndEventAndChannel(profileId, event.name(), channel.name())
@@ -47,8 +48,9 @@ public class AgencyNotificationDefaultsImpl implements AgencyNotificationDefault
         for (AgencyNotificationEvent event : AgencyNotificationEvent.values()) {
             for (AgencyNotificationChannel channel : AgencyNotificationChannel.values()) {
                 boolean available = event.supports(channel);
-                boolean enabled = available && stored.getOrDefault(event.name() + "|" + channel.name(), true);
-                cells.add(new Cell(event, channel, available, enabled));
+                boolean enabled = available
+                        && (event.locked() || stored.getOrDefault(event.name() + "|" + channel.name(), true));
+                cells.add(new Cell(event, channel, available, enabled, event.locked()));
             }
         }
         return cells;
@@ -60,7 +62,7 @@ public class AgencyNotificationDefaultsImpl implements AgencyNotificationDefault
                            Map<AgencyNotificationEvent, Map<AgencyNotificationChannel, Boolean>> changes) {
         LocalDateTime now = LocalDateTime.now(clock);
         changes.forEach((event, byChannel) -> byChannel.forEach((channel, enabled) -> {
-            if (!event.supports(channel) || enabled == null) {
+            if (!event.switchable(channel) || enabled == null) {
                 return;
             }
             AgencyNotificationDefault row = repository

@@ -16,8 +16,11 @@ import xyz.hustlytasker.review.service.ProjectAccessService;
 import xyz.hustlytasker.review.util.ReviewSendPolicy;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.ClientLinkLookup;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
+import xyz.hustlytasker.task.util.TaskTransitionGuard.ManualMove;
+import xyz.hustlytasker.task.util.TaskTransitionGuard.ManualPath;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -26,6 +29,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.ProfileAccessRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.service.AutomationSwitches;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceSettingsService;
 
@@ -54,6 +58,14 @@ public class ProjectAccessServiceImpl implements ProjectAccessService {
     private final TaskRepository taskRepository;
     private final TaskTransitionGuard taskTransitionGuard;
     private final ReviewSendPolicy reviewSendPolicy;
+    // Spec v2 W4: the move answer runs the guard every manual move runs, so it needs what that guard is given — switch T4
+    // and whether the task's client link works right now.
+    private final AutomationSwitches automationSwitches;
+    private final ClientLinkLookup clientLinkLookup;
+
+    /** The task-level facts the move answer depends on, read once for the whole roster. */
+    private record MoveContext(Task task, boolean editorsLocked, boolean clientLinkLive) {
+    }
 
     @Override
     @Transactional(readOnly = true)
@@ -74,6 +86,8 @@ public class ProjectAccessServiceImpl implements ProjectAccessService {
                 : loadTaskInProject(workspaceId, profileId, project, taskId);
         WorkspaceSettingsService.ReviewPolicy policy = workspaceSettingsService.reviewPolicy(workspaceId);
         boolean sentBefore = task != null && reviewSendPolicy.hasBeenSentToClient(task);
+        MoveContext move = task == null ? null : new MoveContext(task, automationSwitches.t4(workspaceId),
+                clientLinkLookup.hasLiveClientLink(workspaceId, task.getId()));
 
         Map<String, ProfileRole> agencyRoles = profileAccessRepository.findByProfileId(profileId).stream()
                 .collect(Collectors.toMap(ProfileAccess::getUserId, ProfileAccess::getRole, (a, b) -> a));
@@ -85,7 +99,7 @@ public class ProjectAccessServiceImpl implements ProjectAccessService {
                     ProfileRole agencyRole = agencyRoles.get(member.getUserId());
                     return new MemberAccess(member.getUserId(), member.getRole().name(),
                             agencyRole == null ? null : agencyRole.name(),
-                            answersFor(member, agencyRole, task));
+                            answersFor(member, agencyRole, task, move));
                 })
                 .toList();
 
@@ -111,7 +125,7 @@ public class ProjectAccessServiceImpl implements ProjectAccessService {
         return task;
     }
 
-    private List<Answer> answersFor(WorkspaceMember member, ProfileRole agencyRole, Task task) {
+    private List<Answer> answersFor(WorkspaceMember member, ProfileRole agencyRole, Task task, MoveContext move) {
         WorkspaceRole role = member.getRole();
         boolean workspaceAdmin = role.isAtLeast(WorkspaceRole.ADMIN);
         boolean agencyAdmin = agencyRole != null && agencyRole.isAtLeast(ProfileRole.ADMIN);
@@ -132,12 +146,19 @@ public class ProjectAccessServiceImpl implements ProjectAccessService {
             return answers;
         }
 
-        // Asked of the guard itself, twice: an ordinary status, then a client-facing one. An editor who may do the
-        // first but not the second is the product's real shape, and saying so is the point of the row.
-        boolean movesInternally = guardAllows(member.getUserId(), role, task, TaskStatusCatalog.IN_PROGRESS);
-        boolean movesAnywhere = guardAllows(member.getUserId(), role, task, TaskStatusCatalog.REVIEW_A5);
-        answers.add(new Answer(Capability.MOVE_TASK, verdict(movesInternally),
-                movesAnywhere ? "ANY_STATUS" : movesInternally ? "ASSIGNEE_INTERNAL_ONLY" : "NOT_ASSIGNEE"));
+        // Asked of the guard every manual move runs (menu, drag, bulk, MCP), twice: an ordinary status, then a client-facing
+        // one. An editor who may do the first but not the second is the product's real shape, and saying so is the point of
+        // the row. The guard sees what the real move would — T4, where the task is now (Quá hạn, with the client, closed)
+        // and whether its client link is live — so the screen cannot say "allowed" to a move the server refuses.
+        String internalRefusal = manualMoveRefusal(member.getUserId(), role, move, TaskStatusCatalog.IN_PROGRESS);
+        // W3-A: probed with A6 — an admin's move into A5 is a send (it never needs a live link, only a finished cut), so the
+        // client-round statuses that still need a live link by hand are A6/A7; for an editor any of the three is refused.
+        String clientRefusal = manualMoveRefusal(member.getUserId(), role, move, TaskStatusCatalog.REVIEW_A6);
+        String moveReason = internalRefusal != null ? internalRefusal
+                : clientRefusal == null ? "ANY_STATUS"
+                : workspaceAdmin ? REASON_CLIENT_VIA_SEND
+                : "ASSIGNEE_INTERNAL_ONLY";
+        answers.add(new Answer(Capability.MOVE_TASK, verdict(internalRefusal == null), moveReason));
 
         ReviewSendPolicy.SendVerdict send = reviewSendPolicy.sendVerdict(member.getUserId(), workspaceAdmin, task);
         answers.add(new Answer(Capability.SEND_TO_CLIENT, verdict(send.isAllowed()), send.name()));
@@ -148,12 +169,26 @@ public class ProjectAccessServiceImpl implements ProjectAccessService {
         return answers;
     }
 
-    private boolean guardAllows(String userId, WorkspaceRole role, Task task, String newStatus) {
+    /** {@code TaskTransitionGuard} refused a manual move into the client group: no live link, send it instead (1544). */
+    static final String REASON_CLIENT_VIA_SEND = "CLIENT_STATUSES_VIA_SEND";
+
+    /** The guard's refusal of this person's manual move to {@code newStatus}, as a reason key; {@code null} = allowed. */
+    private String manualMoveRefusal(String userId, WorkspaceRole role, MoveContext move, String newStatus) {
+        boolean admin = role.isAtLeast(WorkspaceRole.ADMIN);
         try {
-            taskTransitionGuard.ensureCallerAllowed(userId, role, task, newStatus);
-            return true;
+            taskTransitionGuard.ensureManualMoveAllowed(new ManualMove(userId, role, move.task(), newStatus,
+                    !admin && move.editorsLocked(), ManualPath.SINGLE, move.clientLinkLive()));
+            return null;
         } catch (AppException denied) {
-            return false;
+            return switch (denied.getErrorCode()) {
+                case TASK_NOT_ASSIGNEE -> "NOT_ASSIGNEE";
+                case TASK_STATUS_LOCKED_FOR_EDITORS -> "LOCKED_FOR_EDITORS";
+                case TASK_OVERDUE_MANAGER_DECIDES -> "OVERDUE_MANAGER_DECIDES";
+                // The task is closed or with the client: from there only an admin moves it.
+                case TASK_ADMIN_ONLY_STATUS -> "ADMIN_ONLY_FROM_HERE";
+                case TASK_CLIENT_REVIEW_SEND_REQUIRED -> REASON_CLIENT_VIA_SEND;
+                default -> denied.getErrorCode().name();
+            };
         }
     }
 

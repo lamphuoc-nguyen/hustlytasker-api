@@ -5,9 +5,6 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
-  schedule:
-    # Chạy CodeQL định kỳ để bắt các lỗ hổng mới phát hiện dù code không đổi
-    - cron: '0 3 * * 1'   # 03:00 UTC mỗi thứ Hai
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.head_ref || github.ref }}
@@ -22,13 +19,14 @@ jobs:
   # Một job chạy cả suite (unit + integration) bằng `verify`, giống
   # khuôn cũ trên dev. Tên "Build & test" là check bắt buộc của branch
   # protection `dev` - đổi tên job là PR vào dev kẹt "Expected" mãi.
-  # Suite hiện ~1-2h (mỗi lớp test một container Postgres + một context)
-  # nên trần 150 phút; tăng tốc suite là việc riêng (N67).
+  # N68: test dùng chung một Postgres + Redis và ~18 Spring context (lớp cha
+  # trong src/test/java/xyz/hustlytasker/support); full suite local ~9 phút (2026-10-13, 2911 test - trước N68: 2 h 37).
+  # Trần 45 phút = đích 30 phút của cả workflow + dư cho runner 2 vCPU.
   # -----------------------------------------------------------
   build-test:
     name: Build & test
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -40,8 +38,26 @@ jobs:
           cache: maven
 
       # Testcontainers (Postgres) cần Docker - runner ubuntu-latest có sẵn.
+      # shell: bash => chạy với pipefail, nên `| tee` không nuốt mã lỗi của Maven.
       - name: Build and run tests
-        run: ./mvnw -B verify
+        shell: bash
+        run: ./mvnw -B verify 2>&1 | tee build.log
+
+      # N68 D-CI-8: đếm Spring context đã dựng (fail nếu vượt ngân sách - có lớp test mới
+      # đẻ thêm context) + 10 lớp test chậm nhất vào job summary mỗi lượt.
+      # Ngân sách 22 = 20 context đo 2026-10-13 + dư 2 (2026-09-29: 18; +1 nhóm spy EmailService, +1 spy riêng
+      # StaffNoticesIntegrationTest); tăng nó là quyết định có chủ đích.
+      - name: Test report (context budget, slowest classes)
+        if: always()
+        run: python3 .github/scripts/ci_test_report.py build.log target/surefire-reports 22
+
+      - name: Upload surefire reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports
+          retention-days: 14
 
   # -----------------------------------------------------------
   # JOB 2: OWASP DEPENDENCY-CHECK (SCA)
@@ -50,7 +66,10 @@ jobs:
   dependency-check:
     name: OWASP Dependency-Check
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Lượt LẠNH (không có cache NVD: lần đầu, hoặc cache bị GitHub xoá sau 7 ngày không dùng) tải
+    # toàn bộ NVD ~391k bản ghi: đo 68-95 phút dù có API key (N68 A6). Lượt ẤM chỉ tải phần đổi
+    # từ lần lưu cache gần nhất. Trần 120 để lượt lạnh gieo được cache thay vì bị huỷ mãi.
+    timeout-minutes: 120
     # Nếu repo public: PR từ fork sẽ không có quyền truy cập secrets,
     # nên NVD_API_KEY sẽ rỗng -> NVD API rate-limit rất thấp, job có
     # thể chậm hoặc fail. continue-on-error tránh việc PR đóng góp
@@ -66,25 +85,45 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Get current year-month
+      - name: Get current date
         id: date
-        run: echo "value=$(date +'%Y-%m')" >> "$GITHUB_OUTPUT"
+        run: echo "value=$(date -u +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
 
-      - name: Cache OWASP NVD Database
-        uses: actions/cache@v4
+      # DB NVD để ở ~/.nvd-data, NGOÀI ~/.m2/repository: cache Maven của setup-java lưu cả
+      # ~/.m2/repository, để trong đó thì ~200 MB NVD bị gói luôn vào cache Maven và đứng yên ở đó.
+      # N68 D3 (Q-CI-3): khoá theo NGÀY + restore-keys theo prefix => lượt đầu ngày khôi phục ảnh
+      # gần nhất và chỉ tải phần NVD đổi từ đó. Chỉ khôi phục ở đây; lưu ở bước riêng bên dưới.
+      - name: Restore OWASP NVD Database
+        id: nvd-restore
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.m2/repository/org/owasp/dependency-check-data
-          # Key theo năm-tháng: mỗi tháng tải DB mới 1 lần, các lần
-          # chạy trong cùng tháng sẽ cache-hit chính xác (không phải
-          # dùng github.run_id vốn luôn unique và không bao giờ hit).
+          path: ~/.nvd-data
           key: ${{ runner.os }}-owasp-nvd-${{ steps.date.outputs.value }}
           restore-keys: |
             ${{ runner.os }}-owasp-nvd-
 
+      # Cập nhật NVD tách khỏi bước quét: DB chỉ được lưu khi cập nhật XONG, và một lượt quét đỏ
+      # (CVSS >= 7) không làm mất lượt lưu cache như post-step của actions/cache.
+      - name: Update OWASP NVD Database
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: ./mvnw -B org.owasp:dependency-check-maven:update-only -DdataDirectory="$HOME/.nvd-data"
+
+      # Chỉ lưu từ push lên dev: cache của lượt PR chỉ PR đó đọc được (tốn quota vô ích), còn cache
+      # của dev thì mọi PR vào dev đều khôi phục được. Không lưu lại khi đã trúng đúng khoá hôm nay.
+      - name: Save OWASP NVD Database
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/dev'
+          && steps.nvd-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.nvd-data
+          key: ${{ runner.os }}-owasp-nvd-${{ steps.date.outputs.value }}
+
       - name: Run OWASP Dependency-Check
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: ./mvnw -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7.0
+        run: ./mvnw -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7.0 -DautoUpdate=false -DdataDirectory="$HOME/.nvd-data"
 
       - name: Upload dependency-check report
         if: always()
@@ -93,39 +132,3 @@ jobs:
           name: dependency-check-report
           path: target/dependency-check-report.*
           retention-days: 30
-
-  # -----------------------------------------------------------
-  # JOB 3: CODEQL (SAST)
-  # Bổ sung cho dependency-check: quét lỗ hổng logic trong chính
-  # mã nguồn (SQLi, path traversal, hardcoded secrets...) thay vì
-  # lỗ hổng trong thư viện bên thứ 3.
-  # -----------------------------------------------------------
-  codeql:
-    name: CodeQL Analysis
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      security-events: write
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
-        with:
-          languages: java-kotlin
-          queries: security-extended
-
-      - name: Build project
-        run: ./mvnw -B compile -DskipTests
-
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3

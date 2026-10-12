@@ -2,19 +2,10 @@ package xyz.hustlytasker.task;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -52,28 +43,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * minh {@code UPDATE ... WHERE id=? AND version=?} thật sự khoá đúng trên Postgres thật dưới tải
  * đồng thời thay vì chỉ đúng về mặt lý thuyết.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class TaskConcurrentStatusUpdateIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class TaskConcurrentStatusUpdateIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -96,8 +66,9 @@ class TaskConcurrentStatusUpdateIntegrationTest {
                 .name("G5Workspace_" + UUID.randomUUID()).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        // Spec v2 R4 (W1-B): "Nhận task" has an editor — an unassigned task can no longer be moved to a working status.
         Task task = taskRepository.save(Task.builder()
-                .title("G5 task").workspaceId(ws.getId()).status(TaskStatusCatalog.ASSIGNED)
+                .title("G5 task").workspaceId(ws.getId()).status(TaskStatusCatalog.ASSIGNED).assigneeId(admin.getId())
                 .isArchived(false).isPenalized(false).version(0).build());
 
         String body = "{\"status\":\"" + TaskStatusCatalog.IN_PROGRESS + "\",\"version\":0}";

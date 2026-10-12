@@ -3,18 +3,8 @@ package xyz.hustlytasker.task;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.billing.config.BillingProperties;
@@ -30,6 +20,7 @@ import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -68,28 +59,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * thuộc workspace đường dẫn nhận dòng 1125 y hệt id bịa, kể cả khi caller cũng là ADMIN ở workspace của task đó — đường lẻ sẽ cho qua;
  * (3) mỗi id đi đúng đường lẻ trong transaction riêng, nên một dòng hỏng không kéo các dòng khác theo; (4) "xoá hàng loạt" là huỷ.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class TaskBulkIntegrationTest {
-
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    JavaMailSender javaMailSender;
+class TaskBulkIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;
@@ -100,6 +70,7 @@ class TaskBulkIntegrationTest {
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
     @Autowired MonthlyRankRepository monthlyRankRepository;
+    @Autowired xyz.hustlytasker.payroll.repository.PayrollPeriodRepository payrollPeriodRepository;
     @Autowired NotificationRepository notificationRepository;
     @Autowired BillingProperties billingProperties;
     @Autowired PlanSubscriptionRepository subscriptionRepository;
@@ -305,17 +276,49 @@ class TaskBulkIntegrationTest {
         assertEquals(TaskStatusCatalog.ASSIGNED, restored.getStatus());
     }
 
+    /**
+     * Spec v2 §10 "admins move freely" (W4): the product link is the EDITOR's submission (In progress → Revision); the bulk
+     * bar is admin-only, so an admin's bulk move into Revision needs no link. Replaces the old "row without a link fails"
+     * assertion; the editor's refusal is pinned in TaskManualMoveServiceTest / TaskDeliveryTest.
+     */
     @Test
-    void movingToRevisionWithoutAProductLinkFailsThatRowOnly() throws Exception {
+    void movingToRevisionInBulkNeedsNoProductLink_adminMovesFreely() throws Exception {
         Ws ws = newWorkspace("bulk_revision");
-        Task noLink = newTask(ws, TaskStatusCatalog.IN_PROGRESS, null);
-        Task withLink = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.IN_PROGRESS, null).productLink("https://p.example").build());
+        // R4 (W1-B): the tasks have an editor — an unassigned task cannot be moved to a working status at all.
+        User editor = newMember(ws, "bulk_revision_editor", WorkspaceRole.MEMBER);
+        LocalDateTime deadline = LocalDateTime.of(2026, 10, 25, 18, 0);
+        Task noLink = newTask(ws, TaskStatusCatalog.IN_PROGRESS, editor.getId());
+        Task withLink = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.IN_PROGRESS, editor.getId())
+                .productLink("https://p.example").deadline(deadline).build());
 
         bulk(ws.admin(), ws, "status", statusBody(List.of(item(noLink, 0), item(withLink, 0)), TaskStatusCatalog.REVISION))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.results[0].code").value(ErrorCode.TASK_PRODUCT_LINK_REQUIRED.getCode()))
+                .andExpect(jsonPath("$.data.succeeded").value(2))
+                .andExpect(jsonPath("$.data.results[0].ok").value(true))
                 .andExpect(jsonPath("$.data.results[1].ok").value(true));
-        assertEquals(TaskStatusCatalog.REVISION, reload(withLink).getStatus());
+        assertEquals(TaskStatusCatalog.REVISION, reload(noLink).getStatus());
+        Task revised = reload(withLink);
+        assertEquals(TaskStatusCatalog.REVISION, revised.getStatus());
+        // Spec v2 R3' (replaces D2/RV 2026-09-10): a bulk move to Revision keeps the deadline.
+        assertEquals(deadline, revised.getDeadline());
+    }
+
+    /** Spec v2 R4: a bulk move of an unassigned task into a working status fails that row only (assign first). */
+    @Test
+    void movingAnUnassignedTaskToAWorkingStatusFailsThatRowOnly_R4() throws Exception {
+        Ws ws = newWorkspace("bulk_r4");
+        User editor = newMember(ws, "bulk_r4_editor", WorkspaceRole.MEMBER);
+        Task queued = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
+        Task assigned = newTask(ws, TaskStatusCatalog.ASSIGNED, editor.getId());
+
+        bulk(ws.admin(), ws, "status", statusBody(List.of(item(queued, 0), item(assigned, 0)), TaskStatusCatalog.IN_PROGRESS))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.results[0].code").value(ErrorCode.TASK_ASSIGNEE_REQUIRED.getCode()))
+                .andExpect(jsonPath("$.data.results[1].ok").value(true));
+        Task stillQueued = reload(queued);
+        assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, stillQueued.getStatus());
+        assertNull(stillQueued.getAssigneeId());
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(assigned).getStatus());
     }
 
     @Test
@@ -323,11 +326,17 @@ class TaskBulkIntegrationTest {
         Ws ws = newWorkspace("bulk_assign");
         User editor = newMember(ws, "bulk_assign_editor", WorkspaceRole.MEMBER);
         User rankD = newMember(ws, "bulk_assign_rankd", WorkspaceRole.MEMBER);
-        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).month(8).year(2026)
+        // Payroll period round A: the rank of the workspace's newest LOCKED/CLOSED period is the one the guard reads.
+        xyz.hustlytasker.payroll.entity.PayrollPeriod graded = payrollPeriodRepository.save(
+                xyz.hustlytasker.payroll.entity.PayrollPeriod.builder().workspaceId(ws.id()).profileId(ws.profile().getId())
+                        .name("August 2026").status(xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.LOCKED)
+                        .lockedAt(LocalDateTime.now()).build());
+        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).payrollPeriodId(graded.getId())
                 .workspaceId(ws.id()).profileId(ws.profile().getId())
                 .totalTasks(1).totalPenalty(3).errorRate(1d).rank("D").build());
         User stranger = newUser("bulk_assign_stranger", UserRole.USER);
-        Task t1 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
+        LocalDateTime deadline = LocalDateTime.of(2026, 10, 25, 18, 0);
+        Task t1 = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null).deadline(deadline).build());
         Task t2 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
         Task t3 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
 
@@ -353,6 +362,8 @@ class TaskBulkIntegrationTest {
         Task unassigned = reload(t1);
         assertNull(unassigned.getAssigneeId());
         assertEquals(TaskStatusCatalog.WAITING_FOR_ASSIGN, unassigned.getStatus());
+        // Spec v2 R3': back in the queue = no assignee AND no deadline (the assignment itself had kept it).
+        assertNull(unassigned.getDeadline(), "bulk unassign clears the deadline with the assignee");
     }
 
     @Test
@@ -399,6 +410,39 @@ class TaskBulkIntegrationTest {
     // ---------------------------------------------------------------------------------------------------------------
     // fixtures
     // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Spec v2 §11 row 11-11 (W5-A): completing in the bulk bar is the status menu's completion, once per task — the editor
+     * gets "Task completed" with the wage, in-app + email (the gate claimed it), with the task to open; the admin who did it
+     * is never told (11-G1).
+     */
+    @Test
+    void completingInBulkSendsEachEditorTheirWage_11_11() throws Exception {
+        Ws ws = newWorkspace("bulk_done");
+        User editor = newMember(ws, "bulk_done_editor", WorkspaceRole.MEMBER);
+        Task t1 = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.REVIEW_A2, editor.getId())
+                .wageVND(new java.math.BigDecimal("1200000")).build());
+        Task t2 = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.REVIEW_A2, editor.getId())
+                .wageVND(new java.math.BigDecimal("300000")).build());
+
+        bulk(ws.admin(), ws, "status", statusBody(List.of(item(t1, 0), item(t2, 0)), TaskStatusCatalog.COMPLETED))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.succeeded").value(2));
+
+        for (Task t : List.of(t1, t2)) {
+            assertEquals(TaskStatusCatalog.COMPLETED, reload(t).getStatus());
+            List<xyz.hustlytasker.notification.entity.Notification> done = notificationRepository.findAll().stream()
+                    .filter(n -> editor.getId().equals(n.getUserId()) && t.getId().equals(n.getTaskId())
+                            && "Task completed".equals(n.getTitle()))
+                    .toList();
+            assertEquals(1, done.size(), "one notice per completed task");
+            assertTrue(done.get(0).getBody().contains("Your wage for this task: "
+                    + (t == t1 ? "1,200,000" : "300,000") + " VND."), done.get(0).getBody());
+            assertTrue(done.get(0).getEmailSentAt() != null, "11-11: the wage goes by email");
+        }
+        assertTrue(notificationRepository.findAll().stream().noneMatch(n -> ws.admin().getId().equals(n.getUserId())
+                && "Task completed".equals(n.getTitle())), "never the admin who completed them");
+    }
 
     record Ws(Profile profile, Workspace workspace, User admin) {
         String id() {

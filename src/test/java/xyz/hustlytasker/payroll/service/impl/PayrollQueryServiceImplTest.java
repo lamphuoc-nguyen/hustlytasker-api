@@ -7,150 +7,354 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.payroll.dto.response.PayrollDataResponse;
+import xyz.hustlytasker.common.fx.BillingCurrency;
+import xyz.hustlytasker.common.fx.FxRateService;
+import xyz.hustlytasker.common.fx.FxRates;
+import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollPeriodDetailResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
+import xyz.hustlytasker.payroll.entity.MonthlyBonus;
+import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
-import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
+import xyz.hustlytasker.payroll.util.PayrollAccessGuard;
+import xyz.hustlytasker.payroll.util.PayrollFolderPaths;
+import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
-import xyz.hustlytasker.tenant.entity.ProfileRole;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
-import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
-import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.user.entity.User;
-import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
-import xyz.hustlytasker.billing.service.EntitlementsService;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
- * F13 Giai đoạn D — pure Mockito. Covers cluster 1's guard (msg#2, profile-ADMIN, D9) and, specifically,
- * the IDOR-ordering fix made alongside this test: {@link PayrollQueryServiceImpl#getPayrollData} must
- * normalize BOTH "workspace has no resolvable profile" (PAYROLL_PROFILE_UNRESOLVED) and "caller isn't
- * that profile's admin" (PROFILE_ACCESS_DENIED) into the SAME generic WORKSPACE_ACCESS_DENIED a random
- * UUID already gets from {@code loadActiveWorkspace} — otherwise a caller with zero relationship to the
- * workspace can fingerprint its existence/configuration purely from which error code comes back.
+ * Payroll period round A — pure Mockito, {@link PayrollQueryServiceImpl}: the Salary page of a period (snapshot recipients,
+ * not members — H2; live figures of an OPEN period), the "Changes after lock" rules (Q2=A), the caller's own history with
+ * REVERTED rows (Q5=A) and "My pay".
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class PayrollQueryServiceImplTest {
 
-    @Mock private EntitlementsService entitlementsService; // AF A2: khoá ghi/gate tính năng theo gói
+    private static final String WS = "ws-1";
+    private static final String PERIOD_ID = "october";
+    private static final String ADMIN = "admin-1";
+    private static final String ED_A = "editor-a";
+    private static final String ED_REMOVED = "editor-removed";
 
-    private static final String WORKSPACE_ID = "ws-1";
-    private static final String CALLER_ID = "caller-1";
-
-    @Mock private PayrollCycleResolver payrollCycleResolver;
-    @Mock private ProfileAccessService profileAccessService;
-    @Mock private WorkspaceMemberRepository workspaceMemberRepository;
-    @Mock private UserRepository userRepository;
-    @Mock private TaskRepository taskRepository;
-    @Mock private ErrorLogRepository errorLogRepository;
+    @Mock private PayrollAccessGuard accessGuard;
+    @Mock private EntitlementsService entitlementsService;
+    @Mock private PayrollPeriodRepository payrollPeriodRepository;
+    @Mock private PayrollPeriodItemRepository itemRepository;
+    @Mock private PayrollRepository payrollRepository;
     @Mock private MonthlyRankRepository monthlyRankRepository;
     @Mock private MonthlyBonusRepository monthlyBonusRepository;
-    @Mock private PayrollRepository payrollRepository;
-    @Mock private PayrollLockRepository payrollLockRepository;
+    @Mock private ErrorLogRepository errorLogRepository;
+    @Mock private PayoutCurrencyRepository payoutCurrencyRepository;
+    @Mock private TaskRepository taskRepository;
+    @Mock private WorkspaceMemberRepository workspaceMemberRepository;
+    @Mock private UserRepository userRepository;
+    @Mock private FxRateService fxRateService;
+    @Mock private PayrollFolderPaths payrollFolderPaths;
 
     private PayrollQueryServiceImpl service;
-    private Workspace workspace;
+    private PayrollPeriod period;
 
     @BeforeEach
     void setUp() {
-        service = new PayrollQueryServiceImpl(payrollCycleResolver, profileAccessService, workspaceMemberRepository,
-                userRepository, taskRepository, errorLogRepository, monthlyRankRepository, monthlyBonusRepository,
-                payrollRepository, payrollLockRepository, entitlementsService);
-
-        workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
-                .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();
-        when(payrollCycleResolver.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(workspace);
-        when(payrollCycleResolver.resolveCycle(workspace)).thenReturn(new PayrollCycleResolver.Cycle(8, 2026));
+        service = new PayrollQueryServiceImpl(accessGuard, entitlementsService, payrollPeriodRepository, itemRepository,
+                payrollRepository, monthlyRankRepository, monthlyBonusRepository, errorLogRepository, payoutCurrencyRepository,
+                taskRepository, workspaceMemberRepository, userRepository, fxRateService, payrollFolderPaths);
+        Workspace workspace = Workspace.builder().id(WS).profileId("profile-1").status(WorkspaceStatus.ACTIVE).build();
+        when(accessGuard.requirePayrollReader(ADMIN, WS)).thenReturn(workspace);
+        when(accessGuard.requireMember(anyString(), eq(WS))).thenReturn(workspace);
+        period = PayrollPeriod.builder().id(PERIOD_ID).workspaceId(WS).name("October 2026")
+                .status(PayrollPeriodStatus.LOCKED).version(1).build();
+        when(accessGuard.loadPeriod(WS, PERIOD_ID)).thenAnswer(inv -> period);
+        when(fxRateService.current()).thenReturn(new FxRates(Map.of(BillingCurrency.USD, new BigDecimal("26000")),
+                Instant.parse("2026-10-12T00:00:00Z"), true));
+        when(workspaceMemberRepository.findByWorkspaceId(WS)).thenReturn(List.of(
+                WorkspaceMember.builder().userId(ADMIN).workspaceId(WS).build(),
+                WorkspaceMember.builder().userId(ED_A).workspaceId(WS).build()));
+        when(userRepository.findAllById(anyCollection())).thenReturn(List.of(
+                User.builder().id(ED_A).username("a").nickname("Anh").build(),
+                User.builder().id(ED_REMOVED).username("gone").build()));
+        when(payoutCurrencyRepository.findByWorkspaceId(WS)).thenReturn(List.of());
+        when(payoutCurrencyRepository.findByWorkspaceIdAndUserId(anyString(), anyString())).thenReturn(Optional.empty());
+        when(taskRepository.sumValueByAssigneeIdForStatusesInPeriod(anyString(), anyString(), anyCollection())).thenReturn(List.of());
+        when(taskRepository.findPayrollSnapshotRows(anyString(), anyString(), anyCollection())).thenReturn(List.of());
+        when(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByUserIdAscCreatedAtDesc(WS, PERIOD_ID)).thenReturn(List.of());
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByAssigneeIdAscCreatedAtAscIdAsc(WS, PERIOD_ID))
+                .thenReturn(List.of());
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdAndKind(anyString(), anyString(), any())).thenReturn(List.of());
+        when(taskRepository.findAllById(anyCollection())).thenReturn(List.of());
+        when(payrollFolderPaths.forTasks(anyString(), anyCollection(), anyCollection()))
+                .thenReturn(new PayrollFolderPaths(null, null).forTasks(WS, List.of(), List.of()));
     }
 
-    // GET /users/me/payroll — the caller's own PAID rows only, in the repository's newest-first order, with no
-    // profile/workspace guard involved (the id comes from the security context, so there's nothing to authorize).
-    @Test
-    void getMyPayrollHistory_returnsCallersPaidRowsInRepositoryOrder() {
-        Payroll august = Payroll.builder().id("p-aug").userId(CALLER_ID).workspaceId(WORKSPACE_ID).month(8).year(2026)
-                .baseSalary(BigDecimal.valueOf(900)).bonus(BigDecimal.valueOf(100)).totalAmount(BigDecimal.valueOf(1000))
-                .status(Payroll.STATUS_PAID).build();
-        Payroll july = Payroll.builder().id("p-jul").userId(CALLER_ID).workspaceId("ws-0").month(7).year(2026)
-                .baseSalary(BigDecimal.valueOf(800)).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.valueOf(800))
-                .status(Payroll.STATUS_PAID).build();
-        Payroll notPaid = Payroll.builder().id("p-unpaid").userId(CALLER_ID).workspaceId(WORKSPACE_ID).month(6).year(2026)
-                .baseSalary(BigDecimal.TEN).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.TEN)
-                .status(Payroll.STATUS_UNPAID).build();
-        when(payrollRepository.findByUserIdOrderByYearDescMonthDesc(CALLER_ID)).thenReturn(List.of(august, july, notPaid));
-
-        List<PayrollResponse> history = service.getMyPayrollHistory(CALLER_ID);
-
-        assertEquals(List.of("p-aug", "p-jul"), history.stream().map(PayrollResponse::getId).toList());
-        assertEquals(0, BigDecimal.valueOf(1000).compareTo(history.get(0).getTotalAmount()));
-        verifyNoInteractions(profileAccessService);
+    private static PayrollPeriodItem taskItem(String id, String assignee, String value, String brand, String project) {
+        return PayrollPeriodItem.builder().id(id).payrollPeriodId(PERIOD_ID).workspaceId(WS).kind(PayrollPeriodItemKind.TASK)
+                .taskId("task-" + id).assigneeId(assignee).valueVnd(new BigDecimal(value)).title("T " + id)
+                .brandName(brand).projectName(project).clientId(project != null ? 2 : 1).build();
     }
 
-    // IDOR fix — workspace exists, but has no profile assigned. Caller (even a legitimate one — there's
-    // no profile to be admin OF) must see the same generic denial an outsider would, not a distinct code
-    // that confirms "this workspace exists and is missing its profile link".
-    @Test
-    void getPayrollData_profileUnresolved_normalizedToWorkspaceAccessDenied() {
-        when(payrollCycleResolver.resolveProfileId(workspace))
-                .thenThrow(new AppException(ErrorCode.PAYROLL_PROFILE_UNRESOLVED));
-
-        AppException ex = assertThrows(AppException.class, () -> service.getPayrollData(CALLER_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, ex.getErrorCode());
+    private static Task liveTask(String id, String assignee, String status, String value, String periodId) {
+        return Task.builder().id(id).workspaceId(WS).assigneeId(assignee).status(status).value(new BigDecimal(value))
+                .payrollPeriodId(periodId).title("live " + id).build();
     }
 
-    // IDOR fix — workspace exists with a resolved profile, but the caller isn't that profile's admin.
-    // Must be indistinguishable from the profile-unresolved case and from a random UUID.
-    @Test
-    void getPayrollData_notProfileAdmin_normalizedToWorkspaceAccessDenied() {
-        when(payrollCycleResolver.resolveProfileId(workspace)).thenReturn("profile-1");
-        doThrow(new AppException(ErrorCode.PROFILE_ACCESS_DENIED))
-                // AF A3 allowlist (Q-AF-7 = (b)): guard trong vòng try đổi sang IgnoringLock; khoá LOCKED do requireFeature phía sau trả 1271.
-                .when(profileAccessService).verifyAccessIgnoringLock(CALLER_ID, "profile-1", ProfileRole.ADMIN);
+    // ---------------------------------------------------------------------------------------------------- Salary page
 
-        AppException ex = assertThrows(AppException.class, () -> service.getPayrollData(CALLER_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, ex.getErrorCode());
+    /** H2 — a snapshot pays its people: a removed editor is a row (NOT_A_MEMBER), a member without pay is not. */
+    @Test
+    void lockedPeriod_recipientsComeFromTheSnapshot_notFromTheMembers() {
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByAssigneeIdAscCreatedAtAscIdAsc(WS, PERIOD_ID)).thenReturn(List.of(
+                taskItem("i1", ED_A, "1000000", "Ronda", "Tháng 10"),
+                taskItem("i2", ED_A, "500000", "Ronda", "Tháng 10"),
+                taskItem("i3", ED_A, "250000", "Leo Nieto", null),
+                taskItem("i4", ED_REMOVED, "300000", "Ronda", null),
+                PayrollPeriodItem.builder().id("adj").payrollPeriodId(PERIOD_ID).workspaceId(WS)
+                        .kind(PayrollPeriodItemKind.ADJUSTMENT).assigneeId(ED_A).valueVnd(new BigDecimal("-50000"))
+                        .reason("late").build()));
+        when(taskRepository.findAllById(anyCollection())).thenReturn(List.of(
+                liveTask("task-i1", ED_A, TaskStatusCatalog.COMPLETED, "1000000", PERIOD_ID),
+                liveTask("task-i2", ED_A, TaskStatusCatalog.COMPLETED, "500000", PERIOD_ID),
+                liveTask("task-i3", ED_A, TaskStatusCatalog.COMPLETED, "250000", PERIOD_ID),
+                liveTask("task-i4", ED_REMOVED, TaskStatusCatalog.COMPLETED, "300000", PERIOD_ID)));
+        when(monthlyRankRepository.findByWorkspaceIdAndPayrollPeriodId(WS, PERIOD_ID)).thenReturn(List.of(
+                MonthlyRank.builder().userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID).totalPenalty(3).rank("B").build()));
+        when(monthlyBonusRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByRankAsc(WS, PERIOD_ID)).thenReturn(List.of(
+                MonthlyBonus.builder().userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID).rank(1)
+                        .revenue(new BigDecimal("1750000")).bonusPercent(BigDecimal.TEN).bonusAmount(new BigDecimal("175000"))
+                        .calculatedAt(LocalDateTime.now()).build()));
+
+        PayrollPeriodDetailResponse page = service.getPeriodDetail(ADMIN, WS, PERIOD_ID);
+
+        assertEquals("SNAPSHOT", page.getSource());
+        assertEquals(2, page.getEditors().size(), "the admin (a member with nothing in the snapshot) is not listed");
+        PayrollPeriodDetailResponse.EditorRow a = page.getEditors().get(0);
+        assertEquals(ED_A, a.getUserId());
+        assertEquals(new BigDecimal("1750000"), a.getCompletedRevenue());
+        assertEquals(new BigDecimal("-50000"), a.getAdjustmentTotal());
+        assertEquals(new BigDecimal("1700000"), a.getBase());
+        assertEquals(new BigDecimal("175000"), a.getBonusAmount());
+        assertEquals(new BigDecimal("1875000"), a.getTotal());
+        assertEquals(3, a.getTotalPenalty());
+        assertEquals("B", a.getRank());
+        assertEquals("UNPAID", a.getPaymentStatus());
+        assertEquals(List.of(), a.getUnpaidReasons());
+        assertEquals(2, a.getBreakdown().size());
+        assertEquals("Ronda", a.getBreakdown().get(0).getBrandName());
+        assertEquals("Tháng 10", a.getBreakdown().get(0).getProjectName());
+        assertEquals(2L, a.getBreakdown().get(0).getTaskCount());
+        assertEquals(new BigDecimal("1500000"), a.getBreakdown().get(0).getTotalVnd());
+        assertEquals(1, a.getAdjustments().size());
+
+        PayrollPeriodDetailResponse.EditorRow removed = page.getEditors().get(1);
+        assertEquals(ED_REMOVED, removed.getUserId());
+        assertFalse(removed.getMember());
+        assertEquals(List.of("NOT_A_MEMBER"), removed.getUnpaidReasons());
+        assertEquals(0, page.getDiscrepancyCount());
+        assertEquals(new BigDecimal("2175000"), page.getTotals().getTotal());
+        assertEquals(2, page.getTotals().getUnpaidCount());
     }
 
-    // Happy path — composed read returns one row per WorkspaceMember, values defaulted where no
-    // task/bonus/payroll/rank row exists yet for that editor this cycle.
     @Test
-    void getPayrollData_admin_returnsComposedRowPerMember() {
-        when(payrollCycleResolver.resolveProfileId(workspace)).thenReturn("profile-1");
-        WorkspaceMember member = WorkspaceMember.builder().userId("editor-1").workspaceId(WORKSPACE_ID)
-                .role(WorkspaceRole.MEMBER).build();
-        when(workspaceMemberRepository.findByWorkspaceId(WORKSPACE_ID)).thenReturn(List.of(member));
-        User user = User.builder().id("editor-1").username("editor1").role(UserRole.USER).sessionVersion(0).build();
-        when(userRepository.findAllById(List.of("editor-1"))).thenReturn(List.of(user));
-        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection())).thenReturn(List.of());
-        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID)).thenReturn(List.of());
-        when(monthlyRankRepository.findByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(List.of());
-        when(monthlyBonusRepository.findByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(List.of());
-        when(payrollRepository.findByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(List.of());
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID)).thenReturn(java.util.Optional.empty());
+    void lockedPeriod_paidAndRevertedRows_givePaymentStatusAndHistory_andChangesFlagTheEditor() {
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByAssigneeIdAscCreatedAtAscIdAsc(WS, PERIOD_ID)).thenReturn(List.of(
+                taskItem("i1", ED_A, "100", "Ronda", null), taskItem("i2", ED_REMOVED, "200", "Ronda", null)));
+        // i2's task was reopened after the lock.
+        when(taskRepository.findAllById(anyCollection())).thenReturn(List.of(
+                liveTask("task-i1", ED_A, TaskStatusCatalog.COMPLETED, "100", PERIOD_ID),
+                liveTask("task-i2", ED_REMOVED, TaskStatusCatalog.REVISION, "200", PERIOD_ID)));
+        Payroll paid = Payroll.builder().id("p2").userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID).baseSalary(BigDecimal.TEN)
+                .bonus(BigDecimal.ZERO).totalAmount(new BigDecimal("100")).status(Payroll.STATUS_PAID).build();
+        Payroll reverted = Payroll.builder().id("p1").userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID).baseSalary(BigDecimal.ONE)
+                .bonus(BigDecimal.ZERO).totalAmount(BigDecimal.ONE).status(Payroll.STATUS_REVERTED).revertReason("typo").build();
+        Payroll revertedOnly = Payroll.builder().id("p3").userId(ED_REMOVED).workspaceId(WS).payrollPeriodId(PERIOD_ID)
+                .baseSalary(BigDecimal.ONE).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.ONE).status(Payroll.STATUS_REVERTED).build();
+        when(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByUserIdAscCreatedAtDesc(WS, PERIOD_ID))
+                .thenReturn(List.of(paid, reverted, revertedOnly));
 
-        PayrollDataResponse response = service.getPayrollData(CALLER_ID, WORKSPACE_ID);
+        PayrollPeriodDetailResponse page = service.getPeriodDetail(ADMIN, WS, PERIOD_ID);
 
-        assertEquals(1, response.getEditors().size());
-        assertEquals("editor-1", response.getEditors().get(0).getUserId());
-        assertNull(response.getEditors().get(0).getBonus());
-        assertNull(response.getEditors().get(0).getPaymentStatus(), "no Payroll row -> absence-is-UNPAID, per state diagram");
-        assertFalse(response.getLockStatus().isLocked());
+        PayrollPeriodDetailResponse.EditorRow a = row(page, ED_A);
+        assertEquals("PAID", a.getPaymentStatus());
+        assertEquals("p2", a.getPayment().getId());
+        assertEquals(2, a.getPayments().size());
+        assertTrue(a.getUnpaidReasons().isEmpty());
+        PayrollPeriodDetailResponse.EditorRow r = row(page, ED_REMOVED);
+        assertEquals("REVERTED", r.getPaymentStatus());
+        assertNull(r.getPayment());
+        assertEquals(List.of("PAYMENT_REVERTED", "CHANGED_AFTER_LOCK", "NOT_A_MEMBER"), r.getUnpaidReasons());
+        assertEquals(1, page.getDiscrepancyCount());
+        assertEquals(new BigDecimal("100"), page.getTotals().getPaid());
+    }
+
+    /** OPEN: live from the period's Completed tasks; every member is listed; nobody is payable yet. */
+    @Test
+    void openPeriod_isLive_listsTheMembers_andSaysPeriodOpen() {
+        period.setStatus(PayrollPeriodStatus.OPEN);
+        TaskRepository.PayrollSnapshotRow done = mock(TaskRepository.PayrollSnapshotRow.class);
+        when(done.getAssigneeId()).thenReturn(ED_A);
+        when(done.getValue()).thenReturn(new BigDecimal("750000"));
+        when(taskRepository.findPayrollSnapshotRows(WS, PERIOD_ID, TaskStatusCatalog.SALARY_COMPLETED)).thenReturn(List.of(done));
+        TaskRepository.AssigneeRevenueProjection pending = mock(TaskRepository.AssigneeRevenueProjection.class);
+        when(pending.getAssigneeId()).thenReturn(ED_A);
+        when(pending.getTaskCount()).thenReturn(2L);
+        when(pending.getTotalValue()).thenReturn(new BigDecimal("300000"));
+        when(taskRepository.sumValueByAssigneeIdForStatusesInPeriod(WS, PERIOD_ID, TaskStatusCatalog.PENDING_PAY))
+                .thenReturn(List.of(pending));
+        ErrorLogRepository.UserPenaltyProjection penalty = mock(ErrorLogRepository.UserPenaltyProjection.class);
+        when(penalty.getUserId()).thenReturn(ED_A);
+        when(penalty.getTotalPenalty()).thenReturn(4);
+        when(errorLogRepository.sumCalculatedScoreByUserIdForPeriod(WS, PERIOD_ID)).thenReturn(List.of(penalty));
+
+        PayrollPeriodDetailResponse page = service.getPeriodDetail(ADMIN, WS, PERIOD_ID);
+
+        assertEquals("LIVE", page.getSource());
+        assertEquals(2, page.getEditors().size());
+        PayrollPeriodDetailResponse.EditorRow a = row(page, ED_A);
+        assertEquals(new BigDecimal("750000"), a.getCompletedRevenue());
+        assertEquals(new BigDecimal("300000"), a.getPendingRevenue());
+        assertEquals(2L, a.getPendingTaskCount());
+        assertEquals(4, a.getTotalPenalty());
+        assertNull(a.getBonus());
+        assertEquals(List.of("PERIOD_OPEN"), a.getUnpaidReasons());
+        assertEquals(List.of("PERIOD_OPEN"), row(page, ADMIN).getUnpaidReasons());
+        verifyNoInteractions(monthlyRankRepository, monthlyBonusRepository);
+    }
+
+    @Test
+    void periodDetail_aForeignOrUnknownPeriodIs1603() {
+        doThrow(new AppException(ErrorCode.PAYROLL_PERIOD_NOT_FOUND)).when(accessGuard).loadPeriod(WS, "nope");
+        AppException ex = assertThrows(AppException.class, () -> service.getPeriodDetail(ADMIN, WS, "nope"));
+        assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_FOUND, ex.getErrorCode());
+    }
+
+    private static PayrollPeriodDetailResponse.EditorRow row(PayrollPeriodDetailResponse page, String userId) {
+        return page.getEditors().stream().filter(r -> userId.equals(r.getUserId())).findFirst().orElseThrow();
+    }
+
+    // ---------------------------------------------------------------------------------------------- changes after lock
+
+    @Test
+    void changesAfterLock_detectsEveryKindOfChange() {
+        List<PayrollPeriodItem> items = List.of(
+                taskItem("same", ED_A, "100", null, null),
+                taskItem("value", ED_A, "100", null, null),
+                taskItem("reopened", ED_A, "100", null, null),
+                taskItem("reassigned", ED_A, "100", null, null),
+                taskItem("deleted", ED_A, "100", null, null),
+                taskItem("moved", ED_A, "100", null, null));
+        when(taskRepository.findAllById(anyCollection())).thenReturn(List.of(
+                liveTask("task-same", ED_A, TaskStatusCatalog.COMPLETED, "100.000", PERIOD_ID),
+                liveTask("task-value", ED_A, TaskStatusCatalog.COMPLETED, "120", PERIOD_ID),
+                liveTask("task-reopened", ED_A, TaskStatusCatalog.REVISION, "100", PERIOD_ID),
+                liveTask("task-reassigned", "someone-else", TaskStatusCatalog.COMPLETED, "100", PERIOD_ID),
+                liveTask("task-moved", ED_A, TaskStatusCatalog.COMPLETED, "100", "november")));
+
+        Map<String, List<String>> kinds = service.changesAfterLock(WS, items).stream()
+                .collect(java.util.stream.Collectors.toMap(c -> c.item().getId(), PayrollQueryServiceImpl.Change::kinds));
+
+        assertEquals(Map.of(
+                "value", List.of("VALUE_CHANGED"),
+                "reopened", List.of("NOT_COMPLETED"),
+                "reassigned", List.of("ASSIGNEE_CHANGED"),
+                "deleted", List.of("TASK_DELETED"),
+                "moved", List.of("PERIOD_CHANGED")), kinds);
+    }
+
+    // ------------------------------------------------------------------------------------------------------- my pay
+
+    @Test
+    void myHistory_listsPaidAndRevertedRows_withTheirPeriodName_neverLegacyUnpaid() {
+        when(payrollRepository.findByUserIdOrderByCreatedAtDescIdDesc(ED_A)).thenReturn(List.of(
+                Payroll.builder().id("new").userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID).status(Payroll.STATUS_PAID)
+                        .totalAmount(BigDecimal.TEN).build(),
+                Payroll.builder().id("undone").userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID)
+                        .status(Payroll.STATUS_REVERTED).totalAmount(BigDecimal.ONE).revertReason("typo").build(),
+                Payroll.builder().id("legacy").userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID)
+                        .status(Payroll.STATUS_UNPAID).totalAmount(BigDecimal.ONE).build()));
+        when(payrollPeriodRepository.findAllById(anyCollection())).thenReturn(List.of(period));
+
+        List<PayrollResponse> history = service.getMyPayrollHistory(ED_A);
+
+        assertEquals(List.of("new", "undone"), history.stream().map(PayrollResponse::getId).toList());
+        assertEquals("October 2026", history.get(0).getPeriodName());
+        assertEquals(WS, history.get(0).getWorkspaceId());
+        assertEquals("typo", history.get(1).getRevertReason());
+    }
+
+    @Test
+    void myPending_withoutAnOpenPeriod_isAllZeros() {
+        when(payrollPeriodRepository.findFirstByWorkspaceIdAndStatusInOrderByCreatedAtDescIdDesc(eq(WS), anyCollection()))
+                .thenReturn(Optional.empty());
+
+        MyPendingPayResponse mine = service.getMyPendingPay(ED_A, WS, null);
+
+        assertNull(mine.getPayrollPeriodId());
+        assertEquals(0L, mine.getPendingTaskCount());
+        assertEquals(0, BigDecimal.ZERO.compareTo(mine.getApprovedPayout()));
+        assertFalse(mine.getPaid());
+    }
+
+    /** Own numbers only: other editors' Completed tasks of the period never count, and nothing leaks into the brands. */
+    @Test
+    void myPending_openPeriod_approvedIsTheCallersCompletedTasksOnly() {
+        period.setStatus(PayrollPeriodStatus.OPEN);
+        TaskRepository.PayrollSnapshotRow mine = mock(TaskRepository.PayrollSnapshotRow.class);
+        when(mine.getAssigneeId()).thenReturn(ED_A);
+        when(mine.getValue()).thenReturn(new BigDecimal("400000"));
+        TaskRepository.PayrollSnapshotRow theirs = mock(TaskRepository.PayrollSnapshotRow.class);
+        when(theirs.getAssigneeId()).thenReturn("someone-else");
+        when(theirs.getValue()).thenReturn(new BigDecimal("9000000"));
+        when(taskRepository.findPayrollSnapshotRows(WS, PERIOD_ID, TaskStatusCatalog.SALARY_COMPLETED))
+                .thenReturn(List.of(mine, theirs));
+
+        MyPendingPayResponse response = service.getMyPendingPay(ED_A, WS, PERIOD_ID);
+
+        assertEquals(PERIOD_ID, response.getPayrollPeriodId());
+        assertEquals("OPEN", response.getPeriodStatus());
+        assertEquals(1L, response.getApprovedTaskCount());
+        assertEquals(new BigDecimal("400000"), response.getApprovedRevenue());
+        assertEquals(1, response.getApprovedByBrand().size());
+        assertEquals(new BigDecimal("400000"), response.getApprovedByBrand().get(0).getRevenue());
     }
 }

@@ -30,9 +30,13 @@ import xyz.hustlytasker.task.service.TaskService;
 public class TaskController {
 
     private final TaskService taskService;
+    private final xyz.hustlytasker.common.fx.FxRateService fxRateService;
 
     /** The assignee filter's "nobody" choice. */
     private static final String UNASSIGNED = "UNASSIGNED";
+
+    /** The period filter's "no period" choice ({@code ?periodId=none}). */
+    static final String WITHOUT_PERIOD = "none";
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/tasks")
     @Operation(summary = "Tạo mới một Task đơn lẻ (yêu cầu ADMIN+)")
@@ -57,7 +61,8 @@ public class TaskController {
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/tasks")
-    @Operation(summary = "Liệt kê danh sách Task của Workspace có phân trang và bộ lọc (yêu cầu MEMBER+)")
+    @Operation(summary = "Liệt kê danh sách Task của Workspace có phân trang và bộ lọc (yêu cầu MEMBER+). periodId = một kỳ lương; "
+            + "periodId=none = các task chưa có kỳ (Tasks without a period)")
     public ResponseEntity<ApiResponse<Page<TaskListItemResponse>>> getTasks(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -67,13 +72,17 @@ public class TaskController {
             // VX-D27: repeatable; the token "UNASSIGNED" stands for tasks nobody holds.
             @RequestParam(required = false) java.util.List<String> assigneeIds,
             @RequestParam(required = false) java.util.List<TaskKind> kinds,
+            // Payroll period round A (§4.4): one period's tasks; the token "none" stands for the tasks without a period.
+            @RequestParam(required = false) String periodId,
             Pageable pageable
     ) {
         java.util.Set<String> people = assigneeIds == null ? java.util.Set.of()
                 : assigneeIds.stream().filter(id -> id != null && !id.isBlank() && !UNASSIGNED.equals(id))
                         .collect(java.util.stream.Collectors.toSet());
         boolean unassigned = assigneeIds != null && assigneeIds.contains(UNASSIGNED);
-        TaskListFilter filter = new TaskListFilter(people, unassigned, kinds == null ? null : java.util.Set.copyOf(kinds));
+        boolean withoutPeriod = periodId != null && WITHOUT_PERIOD.equalsIgnoreCase(periodId.trim());
+        TaskListFilter filter = new TaskListFilter(people, unassigned, kinds == null ? null : java.util.Set.copyOf(kinds))
+                .withPeriod(withoutPeriod ? null : periodId, withoutPeriod);
         Page<TaskListItemResponse> response =
                 taskService.getTasks(userId, workspaceId, status, assigneeId, clientId, filter, pageable);
         return ResponseEntity.ok(ApiResponse.success(response));
@@ -92,7 +101,8 @@ public class TaskController {
     // Sửa thông tin task — KHÔNG đụng status/assignee, 2 việc đó có endpoint riêng (D1/C1/C2) với
     // guard riêng. ADMIN+ vì phần lớn field sửa được (jobPriceUSD/wageVND) là dữ liệu B5 che theo role.
     @PatchMapping("/api/v1/tasks/{taskId}")
-    @Operation(summary = "Sửa thông tin Task (title/deadline/giá/ghi chú...) — không đổi status/assignee (yêu cầu ADMIN+)")
+    @Operation(summary = "Sửa thông tin Task (title/deadline/giá/ghi chú...) — không đổi status/assignee (yêu cầu ADMIN+). "
+            + "payrollPeriodId: null = giữ, id = chuyển sang kỳ lương đang mở (1603/1604), không xoá được kỳ")
     public ResponseEntity<ApiResponse<TaskResponse>> updateTask(
             @PathVariable String taskId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -100,6 +110,23 @@ public class TaskController {
     ) {
         TaskResponse response = taskService.updateTask(userId, taskId, request);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PatchMapping("/api/v1/tasks/{taskId}/pricing")
+    @Operation(summary = "Sửa giá task — giá khách theo đơn vị tiền của khách (quy đổi theo tỉ giá hiện hành) và thù lao editor (VND) (yêu cầu ADMIN+)")
+    public ResponseEntity<ApiResponse<TaskResponse>> updatePricing(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody xyz.hustlytasker.task.dto.request.UpdateTaskPricingRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskService.updatePricing(userId, taskId, request)));
+    }
+
+    @GetMapping("/api/v1/exchange-rates")
+    @Operation(summary = "Tỉ giá quy đổi sang VND của các đơn vị tiền tính giá cho khách (cache 30 phút)")
+    public ResponseEntity<ApiResponse<xyz.hustlytasker.task.dto.response.ExchangeRatesResponse>> exchangeRates() {
+        return ResponseEntity.ok(ApiResponse.success(
+                xyz.hustlytasker.task.dto.response.ExchangeRatesResponse.from(fxRateService.current())));
     }
 
     @PatchMapping("/api/v1/tasks/{taskId}/assignee")
@@ -127,7 +154,9 @@ public class TaskController {
     }
 
     @PatchMapping("/api/v1/tasks/{taskId}/status")
-    @Operation(summary = "Cập nhật trạng thái Task (yêu cầu quyền phù hợp theo vai trò)")
+    @Operation(summary = "Cập nhật trạng thái Task — menu hoặc kéo thả (via = MENU | DRAG). Admin chuyển tự do (trừ mở lại task "
+            + "đã đóng ngoài thao tác trên chính task, và vào A5-A7 khi chưa có link khách); editor chỉ chuyển task của mình giữa "
+            + "Sản xuất và Duyệt nội bộ, và không chuyển được khi agency bật khoá T4")
     public ResponseEntity<ApiResponse<TaskResponse>> updateTaskStatus(
             @PathVariable String taskId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -135,6 +164,40 @@ public class TaskController {
     ) {
         TaskResponse response = taskService.updateTaskStatus(userId, taskId, request);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    // Spec v2 §10 guided buttons (W4): the editor's way forward that switch T4 never locks. Each one IS its move — the
+    // client sends only the version (and, for Submit, the link) — so it can't be used to go anywhere else.
+    @PostMapping("/api/v1/tasks/{taskId}/start")
+    @Operation(summary = "Bắt đầu — Nhận task → Đang thực hiện (chỉ người được giao; chạy cả khi bật khoá T4)")
+    public ResponseEntity<ApiResponse<TaskResponse>> startTask(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody xyz.hustlytasker.task.dto.request.GuidedTaskRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskService.startTask(userId, taskId, request.getVersion())));
+    }
+
+    @PostMapping("/api/v1/tasks/{taskId}/submit")
+    @Operation(summary = "Nộp bài — Đang thực hiện / Revision / Đã sửa feedback (nội bộ) → Đã nộp video (nội bộ), kèm productLink "
+            + "tuỳ chọn (người được giao hoặc admin; không từ Nhận task hay Quá hạn; chạy cả khi bật khoá T4)")
+    public ResponseEntity<ApiResponse<TaskResponse>> submitTask(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody xyz.hustlytasker.task.dto.request.SubmitTaskRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskService.submitTask(userId, taskId, request)));
+    }
+
+    @PostMapping("/api/v1/tasks/{taskId}/confirm-fix")
+    @Operation(summary = "Xác nhận đã sửa cho task tài liệu — A3 → A4, A6 → A7, đóng các ghi chú còn mở, báo quản lý (người được "
+            + "giao hoặc admin; task video xác nhận trên trang review)")
+    public ResponseEntity<ApiResponse<TaskResponse>> confirmDocumentFix(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody xyz.hustlytasker.task.dto.request.GuidedTaskRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(taskService.confirmDocumentFix(userId, taskId, request.getVersion())));
     }
 
     // E3 khôi phục task đã huỷ. Không có body: status đích không do client chọn mà suy từ assignee

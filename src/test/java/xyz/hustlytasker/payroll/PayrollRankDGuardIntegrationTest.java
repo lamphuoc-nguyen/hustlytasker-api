@@ -2,20 +2,13 @@ package xyz.hustlytasker.payroll;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -38,6 +31,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * F13 Giai đoạn D — first test in the repo covering {@code TASK_ASSIGNEE_RANK_BLOCKED} against a
@@ -48,28 +42,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code PayrollBonusServiceImpl.calculate} writes to) is actually read back by BOTH guard call sites —
  * {@code TaskServiceImpl.assignTask} (F04 C1) and {@code TaskMarketplaceServiceImpl.claim} (F05 A8).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class PayrollRankDGuardIntegrationTest {
+class PayrollRankDGuardIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -79,9 +56,16 @@ class PayrollRankDGuardIntegrationTest {
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
+    @Autowired private PayrollPeriodRepository payrollPeriodRepository;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    }
+
+    /** Payroll period round A: a rank row belongs to a period; latestRankFor reads the newest LOCKED/CLOSED one. */
+    private PayrollPeriod lockedPeriod(Workspace ws) {
+        return payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(ws.getId()).profileId(ws.getProfileId())
+                .name("July 2026").status(PayrollPeriodStatus.LOCKED).lockedAt(java.time.LocalDateTime.now()).build());
     }
 
     @Test
@@ -104,7 +88,7 @@ class PayrollRankDGuardIntegrationTest {
         // Written through the REAL payroll repository — same one PayrollBonusServiceImpl.calculate uses,
         // just skipping the calculate() call itself since D8 shadow mode never writes a real letter yet.
         monthlyRankRepository.save(MonthlyRank.builder()
-                .userId(editor.getId()).workspaceId(ws.getId()).month(7).year(2026)
+                .userId(editor.getId()).workspaceId(ws.getId()).payrollPeriodId(lockedPeriod(ws).getId())
                 .rank("D").totalTasks(5).totalPenalty(10).errorRate(25.0).build());
 
         Task task = taskRepository.save(Task.builder()
@@ -135,7 +119,7 @@ class PayrollRankDGuardIntegrationTest {
                 .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
 
         monthlyRankRepository.save(MonthlyRank.builder()
-                .userId(editor.getId()).workspaceId(ws.getId()).month(7).year(2026)
+                .userId(editor.getId()).workspaceId(ws.getId()).payrollPeriodId(lockedPeriod(ws).getId())
                 .rank("D").totalTasks(5).totalPenalty(10).errorRate(25.0).build());
 
         Task task = taskRepository.save(Task.builder()

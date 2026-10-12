@@ -5,8 +5,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.auth.service.EmailService;
-import xyz.hustlytasker.auth.service.MailBrand;
 import xyz.hustlytasker.billing.service.AgencyBrandService;
+import xyz.hustlytasker.clientchannel.api.ClientRecipient;
+import xyz.hustlytasker.clientchannel.api.ClientRecipientDirectory;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.config.ReviewProperties;
@@ -30,7 +31,14 @@ import xyz.hustlytasker.review.util.GuestTokenGenerator;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -59,6 +67,11 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
     private final ReviewProperties reviewProperties;
     private final Clock clock;
     private final AgencyBrandService agencyBrandService;
+    /**
+     * W7 fix — an address that opted out of the agency's client emails (the contact unsubscribe link, V74) gets none from
+     * {@code /r/} either: no PIN, no update, no confirmation — also once it is no longer a live contact of the task.
+     */
+    private final ClientRecipientDirectory clientRecipientDirectory;
 
     // ================================================================================ D1
 
@@ -70,6 +83,12 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
             return;
         }
         try {
+            if (clientRecipientDirectory.emailOptedOut(share.getWorkspaceId(), email)) {
+                // W7: the address said "no more emails from this team" — no pending row, so no PIN either.
+                AUDIT_LOG.info("event=REVIEW_GUEST_SUBSCRIPTION_SKIPPED_OPTED_OUT shareLinkId={} assetId={} guestSessionId={}",
+                        share.getId(), assetId, guest.getId());
+                return;
+            }
             // ON CONFLICT DO NOTHING làm cả ba việc cùng lúc — xem javadoc repository. Giá trị trả về
             // là thứ quyết định có phát PIN hay không, và đó là điểm mấu chốt: 0 nghĩa là đã có dòng
             // (pending / đã verify / đã huỷ) nên KHÔNG có email nào được gửi. Không có nhánh này thì
@@ -107,6 +126,12 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
         String normalized = normalizeEmail(email);
         if (normalized == null) {
             throw new AppException(ErrorCode.BAD_REQUEST);
+        }
+        if (clientRecipientDirectory.emailOptedOut(share.getWorkspaceId(), normalized)) {
+            // W7: an opted-out address gets no email from this team, a code included. Answered like a sent code: the
+            // response must not tell a stranger which addresses opted out.
+            AUDIT_LOG.info("event=REVIEW_GUEST_PIN_SKIPPED_OPTED_OUT shareLinkId={}", share.getId());
+            return;
         }
         issuePin(share, normalized, requestIp);
     }
@@ -192,9 +217,10 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
                 // thành lỗi chỉ tạo ra một màn hình đỏ vô nghĩa.
                 .status(affected > 0 ? "VERIFIED" : "NONE")
                 .affected(affected)
+                // Client copy: English only (owner rule 2026-10-04, spec §12).
                 .message(affected > 0
-                        ? "Đã xác minh email. Bạn sẽ nhận thông báo khi có bản mới."
-                        : "Email đã được xác minh trước đó.")
+                        ? "Your email is verified. We'll email you when there's a new version."
+                        : "This email was already verified.")
                 .build();
     }
 
@@ -215,27 +241,41 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
     @Transactional
     public GuestSubscriptionResponse unsubscribeGuestByToken(String token) {
         GuestSubscription subscription = requireSubscription(token);
+        LocalDateTime now = LocalDateTime.now(clock);
 
-        if (subscription.getUnsubscribedAt() != null) {
+        int affected = 0;
+        if (subscription.getUnsubscribedAt() == null) {
+            subscription.setUnsubscribedAt(now);
+            subscriptionRepository.saveAndFlush(subscription);
+            affected = 1;
+        }
+        // W5 review fix: a client message speaks for the whole TASK — subscribersOf merges a person's subscriptions on all
+        // its cuts into one recipient carrying the first row's token — so its Unsubscribe link must stop them all, or the
+        // next message simply arrives under the next cut's token. Also run when this row was already closed: an old link
+        // clicked again still means "stop". A cut of no task stays per (email, cut), as D3 always was.
+        ReviewAsset asset = assetRepository.findById(subscription.getAssetId()).orElse(null);
+        if (asset != null && asset.getTaskId() != null) {
+            affected += subscriptionRepository.unsubscribeEveryCutOfTask(subscription.getEmail(), asset.getTaskId(),
+                    asset.getWorkspaceId(), now);
+        }
+
+        if (affected == 0) {
             // "single-use-ish" của D3: bấm lại link cũ trong hộp thư là chuyện bình thường, không phải
             // lỗi. Trả về đúng trạng thái đang có và không ghi gì thêm.
             return GuestSubscriptionResponse.builder()
                     .status("UNSUBSCRIBED")
                     .affected(0)
-                    .message("Bạn đã huỷ nhận thông báo cho nội dung này từ trước.")
+                    .message("You had already unsubscribed from updates for this item.")
                     .build();
         }
 
-        subscription.setUnsubscribedAt(LocalDateTime.now(clock));
-        subscriptionRepository.saveAndFlush(subscription);
-
-        AUDIT_LOG.info("event=REVIEW_GUEST_UNSUBSCRIBED subscriptionId={} assetId={}",
-                subscription.getId(), subscription.getAssetId());
+        AUDIT_LOG.info("event=REVIEW_GUEST_UNSUBSCRIBED subscriptionId={} assetId={} affected={}",
+                subscription.getId(), subscription.getAssetId(), affected);
 
         return GuestSubscriptionResponse.builder()
                 .status("UNSUBSCRIBED")
-                .affected(1)
-                .message("Đã huỷ nhận thông báo cho nội dung này.")
+                .affected(affected)
+                .message("You have unsubscribed from updates for this item.")
                 .build();
     }
 
@@ -247,46 +287,76 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
                 .orElseThrow(() -> new AppException(ErrorCode.GUEST_UNSUBSCRIBE_TOKEN_INVALID));
     }
 
-    // ================================================================================ D4
+    // ================================================================================ D4 (W5-D)
 
     @Override
     @Transactional(readOnly = true)
-    public void notifyGuestsOfAsset(String assetId, String shareSlug) {
-        List<GuestSubscription> recipients = subscriptionRepository.findActiveRecipients(assetId);
-        if (recipients.isEmpty()) {
-            // Trạng thái BÌNH THƯỜNG, không phải cảnh báo: A11 nói rõ chỉ người đã xác minh mới nhận
-            // thư, nên một asset chưa ai xác minh thì đúng là không có ai để gửi.
-            log.debug("F08 D4: assetId={} chưa có người nhận đã xác minh — không gửi thư", assetId);
-            return;
+    public List<ClientRecipient> subscribersOf(Collection<String> assetIds, String reviewLink) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return List.of();
         }
-
-        String assetName = assetName(assetId);
-        // OC F1 (BG6): một lần cho cả lượt — mọi người nhận cùng một asset nên cùng một agency.
-        MailBrand brand = assetRepository.findById(assetId)
-                .map(a -> agencyBrandService.forWorkspace(a.getWorkspaceId()).toMailBrand())
-                .orElse(MailBrand.product());
-        String reviewUrl = reviewProperties.getClientPortalBaseUrl() + "/r/" + shareSlug;
-
-        for (GuestSubscription recipient : recipients) {
-            try {
-                emailService.sendGuestAssetReadyEmail(
-                        recipient.getEmail(),
-                        assetName,
-                        reviewUrl,
-                        // Trang xác nhận của portal, KHÔNG phải endpoint API — quyết định của user
-                        // 2026-08-26: GET chỉ xem trước, POST mới huỷ, nên link trong thư phải trỏ
-                        // tới chỗ có nút bấm.
-                        reviewProperties.getClientPortalBaseUrl() + "/r/unsubscribe?token=" + recipient.getUnsubscribeToken(),
-                        brand);
-            } catch (Exception e) {
-                // Một người nhận hỏng không được chặn những người còn lại. (Đường bình thường thì
-                // EmailService là @Async nên đến đây đã return ngay; try/catch này chỉ có tác dụng
-                // khi ai đó gọi impl trực tiếp — test — hoặc khi bản thân việc dispatch async hỏng.)
-                log.error("F08 D4: không gửi được thư cho một người nhận của assetId={}", assetId, e);
+        // §11 "one message per person per event": the first subscription (in the cuts' order) gives the unsubscribe link,
+        // exactly as the old multi-cut email did — unsubscribing stays per (email, cut), A11/D3 unchanged.
+        Map<String, GuestSubscription> firstByEmail = new LinkedHashMap<>();
+        Map<String, Boolean> optedOut = new HashMap<>();
+        for (String assetId : new LinkedHashSet<>(assetIds)) {
+            if (assetId == null) {
+                continue;
+            }
+            String workspaceId = workspaceOf(assetId);
+            for (GuestSubscription subscription : subscriptionRepository.findActiveRecipients(assetId)) {
+                String email = normalizeEmail(subscription.getEmail());
+                if (email != null && !firstByEmail.containsKey(email) && !optedOut.computeIfAbsent(email,
+                        e -> clientRecipientDirectory.emailOptedOut(workspaceId, e))) {
+                    firstByEmail.put(email, subscription);
+                }
             }
         }
+        List<ClientRecipient> out = new ArrayList<>(firstByEmail.size());
+        firstByEmail.forEach((email, subscription) -> out.add(ClientRecipient.emailOnly(null, email, reviewLink,
+                unsubscribeUrl(subscription))));
+        return out;
+    }
 
-        AUDIT_LOG.info("event=REVIEW_GUEST_ASSET_NOTIFIED assetId={} recipients={}", assetId, recipients.size());
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<ClientRecipient> decisionConfirmationRecipient(String email, Collection<String> assetIds,
+                                                                   String reviewLink) {
+        String normalized = normalizeEmail(email);
+        if (normalized == null || assetIds == null || assetIds.isEmpty()) {
+            return Optional.empty();
+        }
+        String workspaceId = assetIds.stream().filter(java.util.Objects::nonNull).findFirst().map(this::workspaceOf)
+                .orElse(null);
+        if (clientRecipientDirectory.emailOptedOut(workspaceId, normalized)) {
+            return Optional.empty(); // opted out of the agency's client emails (W7): not even the confirmation
+        }
+        GuestSubscription first = null;
+        for (String assetId : new LinkedHashSet<>(assetIds)) {
+            if (assetId == null) {
+                continue;
+            }
+            Optional<GuestSubscription> row = subscriptionRepository.findByEmailAndAssetId(normalized, assetId);
+            if (row.isEmpty()) {
+                continue;
+            }
+            if (row.get().getUnsubscribedAt() != null) {
+                return Optional.empty(); // said no on this task: no mail of any kind (invariant 3)
+            }
+            if (first == null) {
+                first = row.get();
+            }
+        }
+        return first == null ? Optional.empty()
+                : Optional.of(ClientRecipient.emailOnly(null, normalized, reviewLink, unsubscribeUrl(first)));
+    }
+
+    /**
+     * The portal's confirmation page, NOT the API endpoint (user decision 2026-08-26): GET only previews, POST
+     * unsubscribes, so the link in the email must land where the button is.
+     */
+    private String unsubscribeUrl(GuestSubscription subscription) {
+        return reviewProperties.getClientPortalBaseUrl() + "/r/unsubscribe?token=" + subscription.getUnsubscribeToken();
     }
 
     // ================================================================================ Chung
@@ -298,13 +368,20 @@ public class GuestSubscriptionServiceImpl implements GuestSubscriptionService {
      */
     private static String shareDisplayName(ShareLink share) {
         String name = share.getName();
-        return (name == null || name.isBlank()) ? "link chia sẻ" : name;
+        // The task's client link carries the internal name CLIENT_BOARD — never shown to a client.
+        return (name == null || name.isBlank() || SharesServiceImpl.PRIMARY_SHARE_NAME.equals(name))
+                ? "the review link" : name;
+    }
+
+    /** The workspace of a cut — the agency whose email opt-outs apply ({@code null} for an unknown cut). */
+    private String workspaceOf(String assetId) {
+        return assetRepository.findById(assetId).map(ReviewAsset::getWorkspaceId).orElse(null);
     }
 
     private String assetName(String assetId) {
         return assetRepository.findById(assetId)
                 .map(ReviewAsset::getName)
-                .orElse("nội dung được chia sẻ");
+                .orElse("the shared item");
     }
 
     /** Cùng chuẩn hoá với {@code AuthServiceImpl}: lowercase + trim, để UNIQUE (email, assetId) không bị qua mặt bằng chữ hoa. */

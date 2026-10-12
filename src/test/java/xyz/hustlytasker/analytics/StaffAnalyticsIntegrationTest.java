@@ -2,19 +2,9 @@ package xyz.hustlytasker.analytics;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.entity.ClientTier;
@@ -23,6 +13,7 @@ import xyz.hustlytasker.crm.entity.Project;
 import xyz.hustlytasker.crm.repository.ProjectRepository;
 import xyz.hustlytasker.payroll.entity.ErrorLog;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -57,27 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * fixture của nó vì thế khác hẳn D (phải dựng {@code Client} + {@code Project} thật để có tên hiển
  * thị). Gộp vào lớp cũ sẽ làm mọi test của D phải mang theo hai bảng chúng không quan tâm.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class StaffAnalyticsIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
+class StaffAnalyticsIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -164,12 +135,12 @@ class StaffAnalyticsIntegrationTest {
     // ────────────────────────────────────────────── E1/E3 · performance
 
     /**
-     * {@code E1}/{@code E3} — {@code taskCount} đếm {@code COMPLETED} + {@code REVISION} (KHÔNG mượn
-     * {@code SALARY_COMPLETED}, {@code P4-12}), {@code totalPenalty} là tổng thô. Không trường nào
+     * {@code E1}/{@code E3} — {@code taskCount} đếm CHỈ {@code COMPLETED} (spec v2 R10; trước W1-B đếm cả
+     * {@code REVISION}), {@code totalPenalty} là tổng thô. Không trường nào
      * khác: {@code Q-P4-1} = (a) nên KHÔNG {@code errorRate}, KHÔNG {@code rank}.
      */
     @Test
-    void performance_countsCompletedAndRevision_sumsPenalty_andCarriesNoRankFields() throws Exception {
+    void performance_countsOnlyCompleted_R10_sumsPenalty_andCarriesNoRankFields() throws Exception {
         Workspace ws = newWorkspace("perf");
         User admin = newMember(ws, "perf_admin", WorkspaceRole.ADMIN);
         User staff = newMember(ws, "perf_staff", WorkspaceRole.MEMBER);
@@ -185,7 +156,7 @@ class StaffAnalyticsIntegrationTest {
         mockMvc.perform(get(performanceUrl(ws.getId(), staff.getId()))
                         .header("Authorization", bearerFor(admin)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.taskCount").value(2))
+                .andExpect(jsonPath("$.data.taskCount").value(1))
                 .andExpect(jsonPath("$.data.totalPenalty").value(12))
                 .andExpect(jsonPath("$.data.errorRate").doesNotExist())
                 .andExpect(jsonPath("$.data.rank").doesNotExist());

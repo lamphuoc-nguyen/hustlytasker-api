@@ -43,7 +43,7 @@ public class AnalyticsController {
             summary = "D3/D5: bảng phân tích hiệu suất — số task hoàn tất + tổng điểm phạt, guard ADMIN",
             description = """
                     Mỗi hàng: `id`, `username` (displayName → nickname → username), `completedTasks`
-                    (status `Hoàn tất` + `Revision`), `totalPenalty` (tổng `ErrorLog.calculatedScore`).
+                    (status `Hoàn tất`), `totalPenalty` (tổng `ErrorLog.calculatedScore`).
 
                     KHÔNG có `errorRate` và KHÔNG có hạng S/A/B/C/D — hệ cũ đã gỡ cả hai ngày
                     2026-07-31 theo quyết định của chủ dự án (`Q-P4-1` = a), dù diagram vẫn vẽ chúng.
@@ -103,7 +103,7 @@ public class AnalyticsController {
     @Operation(
             summary = "E1/E3: hai con số đầu trang hồ sơ nhân sự — guard ADMIN HOẶC chính người đó",
             description = """
-                    `taskCount` (status `Hoàn tất` + `Revision`) + `totalPenalty` (tổng
+                    `taskCount` (status `Hoàn tất`) + `totalPenalty` (tổng
                     `ErrorLog.calculatedScore`). KHÔNG có `errorRate`, KHÔNG có hạng S/A/B/C/D —
                     `Q-P4-1` = (a), hệ cũ đã gỡ cả hai ngày 2026-07-31.
 

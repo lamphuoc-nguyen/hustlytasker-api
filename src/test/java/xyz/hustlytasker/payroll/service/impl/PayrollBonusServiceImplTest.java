@@ -11,338 +11,357 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.payroll.dto.response.MonthlyBonusResponse;
-import xyz.hustlytasker.payroll.dto.response.PayrollLockStatusResponse;
-import xyz.hustlytasker.payroll.entity.BonusConfig;
+import xyz.hustlytasker.payroll.dto.response.PayrollPeriodLockResponse;
+import xyz.hustlytasker.payroll.entity.BonusTier;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
-import xyz.hustlytasker.payroll.repository.BonusConfigRepository;
+import xyz.hustlytasker.payroll.entity.PayoutCurrency;
+import xyz.hustlytasker.payroll.entity.Payroll;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
+import xyz.hustlytasker.payroll.repository.BonusTierRepository;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
-import xyz.hustlytasker.payroll.util.PayrollCycleResolver;
+import xyz.hustlytasker.payroll.util.PayrollAccessGuard;
+import xyz.hustlytasker.payroll.util.PayrollFolderPaths;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
-import xyz.hustlytasker.tenant.entity.WorkspaceRole;
-import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
-import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
- * F13 Giai đoạn D — pure Mockito, no Docker. Covers every {@code alt} branch in
- * {@code F13_PAYROLL_CHECKLIST.md} §3 cluster 2/5 that {@link PayrollBonusServiceImpl} owns: msg#11
- * (workspace guard), msg#15 (fast pre-check lock), msg#19 (no completed tasks), msg#22 (authoritative
- * re-check race), D10's create-order, D8's shadow-mode write, and D9's "missing config still locks"
- * judgment call. The real advisory lock itself (msg#21) can't be exercised here — Mockito has no
- * Postgres — see {@code PayrollBonusCalculationRaceIntegrationTest} for that.
+ * Payroll period round A — Lock / Unlock of one period (plan §4.5), pure Mockito: the advisory lock is taken before the
+ * period is read, every refusal writes nothing, the snapshot/ranks/bonuses carry the right figures, and the Unlock audit
+ * stays bare (a failed audit rolls the Unlock back). The real-database behaviour (concurrency, FKs, folder names) is in
+ * {@code PayrollPeriodLifecycleIntegrationTest}.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class PayrollBonusServiceImplTest {
 
-    private static final String WORKSPACE_ID = "ws-1";
-    private static final String ADMIN_ID = "admin-1";
-    private static final String EDITOR_1 = "editor-1";
-    private static final String EDITOR_2 = "editor-2";
+    private static final String WS = "ws-1";
+    private static final String PROFILE = "profile-1";
+    private static final String CALLER = "admin-1";
+    private static final String PERIOD = "period-1";
 
-    @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private PayrollCycleResolver payrollCycleResolver;
+    @Mock private PayrollAccessGuard accessGuard;
+    @Mock private PayrollPeriodRepository payrollPeriodRepository;
+    @Mock private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Mock private TaskRepository taskRepository;
     @Mock private ErrorLogRepository errorLogRepository;
-    @Mock private BonusConfigRepository bonusConfigRepository;
+    @Mock private BonusTierRepository bonusTierRepository;
     @Mock private MonthlyRankRepository monthlyRankRepository;
     @Mock private MonthlyBonusRepository monthlyBonusRepository;
-    @Mock private PayrollLockRepository payrollLockRepository;
-    @Mock private AuditLogService auditLogService;
     @Mock private PayrollRepository payrollRepository;
+    @Mock private PayoutCurrencyRepository payoutCurrencyRepository;
+    @Mock private PayrollFolderPaths payrollFolderPaths;
+    @Mock private AuditLogService auditLogService;
 
+    private final Clock clock = Clock.fixed(Instant.parse("2026-10-12T03:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     private PayrollBonusServiceImpl service;
-    private Workspace workspace;
-    private PayrollCycleResolver.Cycle cycle;
+    private PayrollPeriod period;
+
+    record Row(String getId, String getAssigneeId, BigDecimal getValue, String getEditorCurrency, BigDecimal getEditorAmount,
+               String getTitle, Integer getClientId, String getProjectFolderId, LocalDateTime getCompletedAt)
+            implements TaskRepository.PayrollSnapshotRow {
+    }
+
+    record Penalty(String getUserId, Integer getTotalPenalty) implements ErrorLogRepository.UserPenaltyProjection {
+    }
 
     @BeforeEach
     void setUp() {
-        Clock clock = Clock.fixed(Instant.parse("2026-08-30T10:00:00Z"), ZoneId.systemDefault());
-        service = new PayrollBonusServiceImpl(workspaceAccessService, payrollCycleResolver, taskRepository,
-                errorLogRepository, bonusConfigRepository, monthlyRankRepository, monthlyBonusRepository,
-                payrollLockRepository, auditLogService, clock,
-                // F17 E: gate gói — mock no-op
-                org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
-                // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
-                org.mockito.Mockito.mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class),
-                payrollRepository);
-
-        workspace = Workspace.builder().id(WORKSPACE_ID).name("Tháng 8/2026").profileId("profile-1")
-                .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build();
-        cycle = new PayrollCycleResolver.Cycle(8, 2026);
-
-        when(payrollCycleResolver.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(workspace);
-        when(payrollCycleResolver.resolveCycle(workspace)).thenReturn(cycle);
-        when(payrollCycleResolver.resolveProfileId(workspace)).thenReturn("profile-1");
-        when(monthlyRankRepository.save(any(MonthlyRank.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(monthlyBonusRepository.save(any(MonthlyBonus.class))).thenAnswer(inv -> {
-            MonthlyBonus b = inv.getArgument(0);
-            if (b.getId() == null) b.setId("bonus-" + b.getUserId());
-            return b;
-        });
-        when(payrollLockRepository.save(any(PayrollLock.class))).thenAnswer(inv -> {
-            PayrollLock l = inv.getArgument(0);
-            if (l.getId() == null) l.setId("lock-1");
-            return l;
-        });
+        service = new PayrollBonusServiceImpl(accessGuard, payrollPeriodRepository, payrollPeriodItemRepository, taskRepository,
+                errorLogRepository, bonusTierRepository, monthlyRankRepository, monthlyBonusRepository, payrollRepository,
+                payoutCurrencyRepository, payrollFolderPaths, auditLogService, clock);
+        when(accessGuard.requireWriter(CALLER, WS)).thenReturn(Workspace.builder().id(WS).profileId(PROFILE).build());
+        period = PayrollPeriod.builder().id(PERIOD).workspaceId(WS).profileId(PROFILE).name("October 2026")
+                .status(PayrollPeriodStatus.OPEN).version(3).build();
+        when(accessGuard.loadPeriod(WS, PERIOD)).thenReturn(period);
+        when(payrollPeriodRepository.findById(PERIOD)).thenReturn(Optional.of(period));
+        when(payrollPeriodRepository.casLock(eq(PERIOD), any(), eq(CALLER), eq(3))).thenReturn(1);
+        when(payrollPeriodRepository.casUnlock(eq(PERIOD), any(), eq(3))).thenReturn(1);
+        when(payrollPeriodItemRepository.findTaskIdsHoldingTaskItem(anyCollection())).thenReturn(List.of());
+        PayrollFolderPaths.Resolver resolver = mock(PayrollFolderPaths.Resolver.class);
+        when(resolver.of(any(), any())).thenAnswer(inv -> new PayrollFolderPaths.Path(inv.getArgument(0), "Project X", "Brand Y",
+                "Project X", inv.getArgument(1), inv.getArgument(1) != null ? "Edit" : null));
+        when(payrollFolderPaths.forTasks(eq(WS), anyCollection(), anyCollection())).thenReturn(resolver);
+        when(payrollPeriodItemRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        when(monthlyRankRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        when(monthlyBonusRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
     }
 
-    private TaskRepository.AssigneeRevenueProjection projection(String assigneeId, BigDecimal total, long count) {
-        return new TaskRepository.AssigneeRevenueProjection() {
-            public String getAssigneeId() { return assigneeId; }
-            public BigDecimal getTotalValue() { return total; }
-            public Long getTaskCount() { return count; }
-        };
+    private void rows(Row... rows) {
+        when(taskRepository.findPayrollSnapshotRows(WS, PERIOD, TaskStatusCatalog.SALARY_COMPLETED)).thenReturn(List.of(rows));
     }
 
-    // msg#11 — WorkspaceRole.ADMIN guard fails -> propagates, nothing else runs.
+    private static Row row(String id, String assignee, String value, String folder) {
+        return new Row(id, assignee, new BigDecimal(value), "USD", new BigDecimal("4"), "Title " + id, 7, folder,
+                LocalDateTime.of(2026, 10, 1, 9, 0));
+    }
+
+    // ---- Lock ---------------------------------------------------------------------------------------------------
+
     @Test
-    void calculate_notWorkspaceAdmin_throwsAndTouchesNothingElse() {
-        doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
-                .when(workspaceAccessService).verifyAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN);
+    void lock_takesThePeriodLockBeforeReadingIt_thenSnapshotsAndLocksLast() {
+        rows(row("t1", "ed-a", "100", "f1"));
 
-        AppException ex = assertThrows(AppException.class, () -> service.calculate(ADMIN_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, ex.getErrorCode());
-        verifyNoInteractions(payrollLockRepository, monthlyRankRepository, monthlyBonusRepository, auditLogService);
+        service.lock(CALLER, WS, PERIOD);
+
+        InOrder order = inOrder(accessGuard, taskRepository, payrollPeriodItemRepository, payrollPeriodRepository);
+        order.verify(accessGuard).requireWriter(CALLER, WS);
+        order.verify(accessGuard).lockPeriod(PERIOD);
+        order.verify(accessGuard).loadPeriod(WS, PERIOD);
+        order.verify(taskRepository).findPayrollSnapshotRows(WS, PERIOD, TaskStatusCatalog.SALARY_COMPLETED);
+        order.verify(payrollPeriodItemRepository).saveAll(anyList());
+        order.verify(payrollPeriodRepository).casLock(eq(PERIOD), any(), eq(CALLER), eq(3));
+        verify(auditLogService).record(WS, PROFILE, CALLER, "payroll.bonus_calculated", "PayrollPeriod", PERIOD);
     }
 
-    // msg#14-15 — fast pre-check sees an already-locked cycle, fails BEFORE the advisory lock is taken.
     @Test
-    void calculate_cycleAlreadyLocked_fastPreCheckBlocksBeforeAdvisoryLock() {
-        PayrollLock existingLock = PayrollLock.builder().id("lock-0").isLocked(true).build();
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.of(existingLock));
+    void lock_snapshot_ranks_andTieredBonuses() {
+        rows(row("t1", "ed-a", "100", "f1"), row("t2", "ed-a", "50", null), row("t3", "ed-b", "150", "f1"),
+                row("t4", "ed-c", "20", null));
+        when(errorLogRepository.sumCalculatedScoreByUserIdForPeriod(WS, PERIOD))
+                .thenReturn(List.of(new Penalty("ed-a", 3), new Penalty("ed-z", 2)));
+        when(payoutCurrencyRepository.findByWorkspaceId(WS))
+                .thenReturn(List.of(PayoutCurrency.builder().workspaceId(WS).userId("ed-b").currency("USD").build()));
+        when(bonusTierRepository.findByProfileIdOrderByRankAsc(PROFILE)).thenReturn(List.of(
+                BonusTier.builder().profileId(PROFILE).rank(1).enabled(true).percent(new BigDecimal("10")).build(),
+                BonusTier.builder().profileId(PROFILE).rank(2).enabled(false).percent(new BigDecimal("50")).build(),
+                BonusTier.builder().profileId(PROFILE).rank(3).enabled(true).percent(new BigDecimal("5")).build()));
 
-        AppException ex = assertThrows(AppException.class, () -> service.calculate(ADMIN_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.PAYROLL_CYCLE_LOCKED, ex.getErrorCode());
-        verify(payrollLockRepository, never()).acquireAdvisoryLock(anyString());
+        PayrollPeriodLockResponse response = service.lock(CALLER, WS, PERIOD);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PayrollPeriodItem>> items = ArgumentCaptor.forClass(List.class);
+        verify(payrollPeriodItemRepository).saveAll(items.capture());
+        assertEquals(4, items.getValue().size());
+        PayrollPeriodItem first = items.getValue().get(0);
+        assertEquals(PayrollPeriodItemKind.TASK, first.getKind());
+        assertEquals("t1", first.getTaskId());
+        assertEquals(WS, first.getWorkspaceId());
+        assertEquals(PERIOD, first.getPayrollPeriodId());
+        assertEquals("ed-a", first.getAssigneeId());
+        assertEquals(0, new BigDecimal("100").compareTo(first.getValueVnd()));
+        assertEquals("USD", first.getEditorCurrency());
+        assertEquals("Brand Y", first.getBrandName());
+        assertEquals("Project X", first.getProjectName());
+        assertEquals("f1", first.getProjectFolderId());
+        assertEquals("Edit", first.getProjectFolderName());
+        assertEquals(LocalDateTime.of(2026, 10, 1, 9, 0), first.getCompletedAt());
+        assertFalse(first.getReconstructed());
+        assertEquals(CALLER, first.getCreatedById());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MonthlyRank>> ranks = ArgumentCaptor.forClass(List.class);
+        verify(monthlyRankRepository).saveAll(ranks.capture());
+        // ed-b 150 (1 task), ed-a 150 (2 tasks) -> tie on base: more tasks first -> ed-a, ed-b, ed-c; then penalty-only ed-z.
+        assertEquals(List.of("ed-a", "ed-b", "ed-c", "ed-z"), ranks.getValue().stream().map(MonthlyRank::getUserId).toList());
+        MonthlyRank a = ranks.getValue().get(0);
+        assertEquals(0, new BigDecimal("150").compareTo(a.getBaseVnd()));
+        assertEquals(2, a.getTotalTasks());
+        assertEquals(3, a.getTotalPenalty());
+        assertEquals(150.0, a.getErrorRate());
+        assertEquals("UNRANKED", a.getRank());
+        assertEquals("VND", a.getPayoutCurrency());
+        assertEquals(PERIOD, a.getPayrollPeriodId());
+        assertNull(a.getMonth(), "an app-made period has no legacy month");
+        assertEquals("USD", ranks.getValue().get(1).getPayoutCurrency());
+        MonthlyRank z = ranks.getValue().get(3);
+        assertEquals(0, BigDecimal.ZERO.compareTo(z.getBaseVnd()));
+        assertEquals(0, z.getTotalTasks());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MonthlyBonus>> bonuses = ArgumentCaptor.forClass(List.class);
+        verify(monthlyBonusRepository).saveAll(bonuses.capture());
+        assertEquals(2, bonuses.getValue().size(), "tier 2 disabled: ed-b gets nothing, tier 3 goes to ed-c");
+        assertEquals("ed-a", bonuses.getValue().get(0).getUserId());
+        assertEquals(1, bonuses.getValue().get(0).getRank());
+        assertEquals(0, new BigDecimal("15").compareTo(bonuses.getValue().get(0).getBonusAmount()));
+        assertEquals("ed-c", bonuses.getValue().get(1).getUserId());
+        assertEquals(3, bonuses.getValue().get(1).getRank());
+        assertEquals(0, new BigDecimal("1").compareTo(bonuses.getValue().get(1).getBonusAmount()));
+        assertEquals(PERIOD, bonuses.getValue().get(1).getPayrollPeriodId());
+
+        assertEquals(4, response.getSnapshotTaskCount());
+        assertEquals(1, response.getEditors().get(0).getBonusRank());
+        assertNull(response.getEditors().get(1).getBonusRank());
+        assertEquals(new BigDecimal("150"), response.getEditors().get(0).getBaseVnd());
     }
 
-    // msg#19 — no SALARY_COMPLETED revenue at all.
     @Test
-    void calculate_noCompletedTasks_throwsPayrollNoCompletedTasks() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection()))
-                .thenReturn(List.of());
-        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID)).thenReturn(List.of());
+    void lock_legacyPeriod_rowsKeepItsMonth() {
+        period.setLegacyMonth(9);
+        period.setLegacyYear(2026);
+        rows(row("t1", "ed-a", "100", null));
+        when(bonusTierRepository.findByProfileIdOrderByRankAsc(PROFILE)).thenReturn(List.of(
+                BonusTier.builder().profileId(PROFILE).rank(1).enabled(true).percent(BigDecimal.TEN).build()));
 
-        AppException ex = assertThrows(AppException.class, () -> service.calculate(ADMIN_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.PAYROLL_NO_COMPLETED_TASKS, ex.getErrorCode());
+        service.lock(CALLER, WS, PERIOD);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MonthlyBonus>> bonuses = ArgumentCaptor.forClass(List.class);
+        verify(monthlyBonusRepository).saveAll(bonuses.capture());
+        assertEquals(9, bonuses.getValue().get(0).getMonth());
+        assertEquals(2026, bonuses.getValue().get(0).getYear());
     }
 
-    // msg#22-23 — authoritative re-check INSIDE the (mocked no-op) advisory lock loses the race, even
-    // though the msg#14 fast pre-check above passed. Proves the two-layer defence is actually two calls,
-    // not one reused check.
     @Test
-    void calculate_raceLostOnAuthoritativeRecheck_throwsRaceLostNotCycleLocked() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty()) // msg#14 fast pre-check: not locked yet
-                .thenReturn(Optional.of(PayrollLock.builder().id("racer-lock").isLocked(true).build())); // msg#22
-        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection()))
-                .thenReturn(List.of(projection(EDITOR_1, BigDecimal.valueOf(1000), 3L)));
-        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID)).thenReturn(List.of());
-        when(bonusConfigRepository.findByProfileId("profile-1")).thenReturn(Optional.empty());
-
-        AppException ex = assertThrows(AppException.class, () -> service.calculate(ADMIN_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.PAYROLL_CALCULATION_RACE_LOST, ex.getErrorCode());
-        verify(payrollLockRepository).acquireAdvisoryLock("payroll:cycle:" + WORKSPACE_ID + ":2026:8");
-        // Nothing was written after losing the race.
-        verify(monthlyRankRepository, never()).save(any());
-        verify(payrollLockRepository, never()).save(any());
+    void lock_lockedOrClosed_is1197_andWritesNothing() {
+        for (PayrollPeriodStatus status : List.of(PayrollPeriodStatus.LOCKED, PayrollPeriodStatus.CLOSED)) {
+            period.setStatus(status);
+            assertCode(ErrorCode.PAYROLL_CYCLE_LOCKED, () -> service.lock(CALLER, WS, PERIOD));
+        }
+        assertNothingWritten();
     }
 
-    // D9 promoted finding — missing BonusConfig produces zero MonthlyBonus rows but the cycle still locks.
     @Test
-    void calculate_missingBonusConfig_locksCycleWithZeroBonusRows() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection()))
-                .thenReturn(List.of(projection(EDITOR_1, BigDecimal.valueOf(1000), 3L)));
-        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID)).thenReturn(List.of());
-        when(bonusConfigRepository.findByProfileId("profile-1")).thenReturn(Optional.empty());
-
-        List<MonthlyBonusResponse> result = service.calculate(ADMIN_ID, WORKSPACE_ID);
-
-        assertTrue(result.isEmpty());
-        verify(monthlyBonusRepository, never()).save(any());
-        verify(payrollLockRepository).save(argThat(l -> Boolean.TRUE.equals(l.getIsLocked())));
-        verify(auditLogService).record(eq(WORKSPACE_ID), eq("profile-1"), eq(ADMIN_ID), eq("payroll.bonus_calculated"),
-                eq("PayrollLock"), anyString());
+    void lock_paidRowInThePeriod_is1357() {
+        when(payrollRepository.existsByWorkspaceIdAndPayrollPeriodIdAndStatus(WS, PERIOD, Payroll.STATUS_PAID)).thenReturn(true);
+        assertCode(ErrorCode.PAYROLL_HAS_PAYMENTS, () -> service.lock(CALLER, WS, PERIOD));
+        assertNothingWritten();
     }
 
-    // D8 shadow mode — every MonthlyRank row created writes rank="UNRANKED", never a real letter, even
-    // when the union of completed+penalized editors would clearly grade differently.
     @Test
-    void calculate_alwaysWritesUnrankedRegardlessOfComputedGrade() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection()))
-                .thenReturn(List.of(projection(EDITOR_1, BigDecimal.valueOf(1000), 10L)));
-        // Heavy penalty relative to task count -> RankGrader would say "D" if it were live.
-        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID))
-                .thenReturn(List.of(new ErrorLogRepository.UserPenaltyProjection() {
-                    public String getUserId() { return EDITOR_1; }
-                    public Integer getTotalPenalty() { return 50; }
-                }));
-        when(bonusConfigRepository.findByProfileId("profile-1")).thenReturn(Optional.empty());
-
-        service.calculate(ADMIN_ID, WORKSPACE_ID);
-
-        ArgumentCaptor<MonthlyRank> captor = ArgumentCaptor.forClass(MonthlyRank.class);
-        verify(monthlyRankRepository).save(captor.capture());
-        MonthlyRank saved = captor.getValue();
-        assertEquals("UNRANKED", saved.getRank(), "D8 shadow mode — a real letter must never be written yet");
-        assertNull(saved.getPayrollLockId(), "D10 — payrollLockId is NULL at createMany time");
-        assertEquals(10, saved.getTotalTasks());
-        assertEquals(50, saved.getTotalPenalty());
+    void lock_noCompletedTask_is1199() {
+        rows();
+        assertCode(ErrorCode.PAYROLL_NO_COMPLETED_TASKS, () -> service.lock(CALLER, WS, PERIOD));
+        assertNothingWritten();
     }
 
-    // D10 — exact create order: deleteMany -> createMany rank (payrollLockId null) -> create bonus ->
-    // upsert lock LAST -> backfill payrollLockId -> audit. A test that only checks "ranks exist" would
-    // pass under option (a) (leave payrollLockId null forever) too — this checks the ORDER, not just
-    // the end state.
     @Test
-    void calculate_ordersWritesPerD10_lockSavedAfterRankAndBonusThenBackfillThenAudit() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection()))
-                .thenReturn(List.of(projection(EDITOR_1, BigDecimal.valueOf(1000), 3L)));
-        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID)).thenReturn(List.of());
-        BonusConfig config = BonusConfig.builder().id("cfg-1").profileId("profile-1")
-                .top1Enabled(true).top1Percent(BigDecimal.TEN).build();
-        when(bonusConfigRepository.findByProfileId("profile-1")).thenReturn(Optional.of(config));
-
-        service.calculate(ADMIN_ID, WORKSPACE_ID);
-
-        InOrder inOrder = inOrder(monthlyBonusRepository, monthlyRankRepository, payrollLockRepository, auditLogService);
-        inOrder.verify(monthlyBonusRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
-        inOrder.verify(monthlyRankRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
-        inOrder.verify(monthlyRankRepository).save(any(MonthlyRank.class));
-        inOrder.verify(monthlyBonusRepository).save(any(MonthlyBonus.class));
-        inOrder.verify(payrollLockRepository).save(argThat(l -> Boolean.TRUE.equals(l.getIsLocked())));
-        inOrder.verify(monthlyRankRepository).backfillPayrollLockId(WORKSPACE_ID, 8, 2026, "lock-1");
-        inOrder.verify(auditLogService).record(eq(WORKSPACE_ID), eq("profile-1"), eq(ADMIN_ID), eq("payroll.bonus_calculated"),
-                eq("PayrollLock"), eq("lock-1"));
+    void lock_aTaskAlreadyInAnotherSnapshot_isRefused_notA500() {
+        rows(row("t1", "ed-a", "100", null), row("t2", "ed-b", "100", null));
+        when(payrollPeriodItemRepository.findTaskIdsHoldingTaskItem(anyCollection())).thenReturn(List.of("t2"));
+        assertCode(ErrorCode.TASK_ASSIGNEE_ALREADY_PAID, () -> service.lock(CALLER, WS, PERIOD));
+        assertNothingWritten();
     }
 
-    // P7 F1 — bonus_calculated is recoverable (revert() undoes it), so its audit write is best-effort:
-    // a failure here must not roll back the lock/rank/bonus rows that already saved.
     @Test
-    void calculate_auditWriteThrows_stillLocksCycle() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-        when(taskRepository.sumValueByAssigneeIdForStatuses(eq(WORKSPACE_ID), anyCollection()))
-                .thenReturn(List.of(projection(EDITOR_1, BigDecimal.valueOf(1000), 3L)));
-        when(errorLogRepository.sumCalculatedScoreByUserIdForWorkspace(WORKSPACE_ID)).thenReturn(List.of());
-        when(bonusConfigRepository.findByProfileId("profile-1")).thenReturn(Optional.empty());
-        doThrow(new RuntimeException("audit down")).when(auditLogService)
+    void lock_casLostDespiteTheLock_isRaceLost() {
+        rows(row("t1", "ed-a", "100", null));
+        when(payrollPeriodRepository.casLock(eq(PERIOD), any(), eq(CALLER), eq(3))).thenReturn(0);
+        assertCode(ErrorCode.PAYROLL_CALCULATION_RACE_LOST, () -> service.lock(CALLER, WS, PERIOD));
+    }
+
+    @Test
+    void lock_auditFailure_doesNotUndoTheLock() {
+        rows(row("t1", "ed-a", "100", null));
+        doThrow(new IllegalStateException("audit down")).when(auditLogService)
                 .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
-
-        assertDoesNotThrow(() -> service.calculate(ADMIN_ID, WORKSPACE_ID));
-
-        verify(payrollLockRepository).save(argThat(l -> Boolean.TRUE.equals(l.getIsLocked())));
+        assertEquals(1, service.lock(CALLER, WS, PERIOD).getSnapshotTaskCount());
     }
 
-    // Cluster 5 — revert deletes bonus+rank+lock (lock deletion IS the unlock) and audits.
     @Test
-    void revert_deletesBonusRankAndLock_thenAudits() {
-        service.revert(ADMIN_ID, WORKSPACE_ID);
-
-        InOrder inOrder = inOrder(monthlyBonusRepository, monthlyRankRepository, payrollLockRepository, auditLogService);
-        inOrder.verify(monthlyBonusRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
-        inOrder.verify(monthlyRankRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
-        inOrder.verify(payrollLockRepository).deleteByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
-        inOrder.verify(auditLogService).record(WORKSPACE_ID, "profile-1", ADMIN_ID, "payroll.bonus_reverted", "Workspace", WORKSPACE_ID);
+    void lock_guardRefusal_stopsBeforeTheLock() {
+        when(accessGuard.requireWriter(CALLER, WS)).thenThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
+        assertCode(ErrorCode.WORKSPACE_ACCESS_DENIED, () -> service.lock(CALLER, WS, PERIOD));
+        verify(accessGuard, never()).lockPeriod(anyString());
     }
 
-    // P7 F1 — revert() ném khi audit hỏng, calculate() ngay trên thì KHÔNG. Cặp này ghim rằng ranh giới
-    // đi qua GIỮA hai method của cùng một service. Luật ở javadoc AuditLogService: revert xoá cứng ba
-    // bảng (bonus + rank + lock) nên chu kỳ trở lại trông y hệt chưa từng tính — mất vết — và nó nằm
-    // trong @Transactional ⇒ cả hai vế đúng ⇒ để ném. Đổi từ best-effort ngày 2026-09-03.
+    // ---- Unlock -------------------------------------------------------------------------------------------------
+
     @Test
-    void revert_auditWriteThrows_propagatesSoTheThreeDeletesRollBack() {
-        doThrow(new RuntimeException("audit down")).when(auditLogService)
+    void unlock_deletesTheTaskSnapshotBonusesRanks_thenOpens_auditBare() {
+        period.setStatus(PayrollPeriodStatus.LOCKED);
+
+        service.unlock(CALLER, WS, PERIOD);
+
+        InOrder order = inOrder(accessGuard, payrollPeriodItemRepository, monthlyBonusRepository, monthlyRankRepository,
+                payrollPeriodRepository, auditLogService);
+        order.verify(accessGuard).lockPeriod(PERIOD);
+        order.verify(accessGuard).loadPeriod(WS, PERIOD);
+        order.verify(payrollPeriodItemRepository).deleteByWorkspaceIdAndPayrollPeriodIdAndKind(WS, PERIOD, PayrollPeriodItemKind.TASK);
+        order.verify(monthlyBonusRepository).deleteByWorkspaceIdAndPayrollPeriodId(WS, PERIOD);
+        order.verify(monthlyRankRepository).deleteByWorkspaceIdAndPayrollPeriodId(WS, PERIOD);
+        order.verify(payrollPeriodRepository).casUnlock(eq(PERIOD), any(), eq(3));
+        order.verify(auditLogService).record(WS, PROFILE, CALLER, "payroll.bonus_reverted", "PayrollPeriod", PERIOD);
+        verify(payrollPeriodItemRepository, never())
+                .deleteByWorkspaceIdAndPayrollPeriodIdAndKind(WS, PERIOD, PayrollPeriodItemKind.ADJUSTMENT);
+    }
+
+    @Test
+    void unlock_auditFailure_propagates_soTheTransactionRollsBack() {
+        period.setStatus(PayrollPeriodStatus.LOCKED);
+        doThrow(new IllegalStateException("audit down")).when(auditLogService)
                 .record(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
-
-        assertThrows(RuntimeException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID));
-
-        // Cả ba lệnh xoá vẫn chạy trước khi audit ném — transaction là thứ hoàn tác chúng, không phải
-        // luồng điều khiển. Ghim cả ba: nếu ai đó chuyển một trong ba ra ngoài @Transactional sau này,
-        // hai cái còn lại rollback và cái đó thì không.
-        verify(monthlyBonusRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
-        verify(monthlyRankRepository).deleteByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
-        verify(payrollLockRepository).deleteByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
+        assertThrows(IllegalStateException.class, () -> service.unlock(CALLER, WS, PERIOD));
     }
 
-    // Payments recorded in an open cycle predate "lock, then pay" — locking over them would leave PAID rows whose
-    // bonus disagrees with the one about to be calculated. Refused before the advisory lock or any write.
     @Test
-    void calculate_paymentsAlreadyRecorded_throwsPayrollHasPaymentsBeforeAnyWrite() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID)).thenReturn(Optional.empty());
-        when(payrollRepository.existsByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(true);
+    void unlock_refusals() {
+        period.setStatus(PayrollPeriodStatus.OPEN);
+        assertCode(ErrorCode.PAYROLL_CYCLE_NOT_LOCKED, () -> service.unlock(CALLER, WS, PERIOD));
+        period.setStatus(PayrollPeriodStatus.CLOSED);
+        assertCode(ErrorCode.PAYROLL_CYCLE_LOCKED, () -> service.unlock(CALLER, WS, PERIOD));
 
-        AppException ex = assertThrows(AppException.class, () -> service.calculate(ADMIN_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.PAYROLL_HAS_PAYMENTS, ex.getErrorCode());
-        verify(payrollLockRepository, never()).acquireAdvisoryLock(anyString());
-        verify(monthlyRankRepository, never()).save(any());
-        verify(payrollLockRepository, never()).save(any());
+        period.setStatus(PayrollPeriodStatus.LOCKED);
+        when(payrollRepository.existsByWorkspaceIdAndPayrollPeriodIdAndStatus(WS, PERIOD, Payroll.STATUS_PAID)).thenReturn(true);
+        assertCode(ErrorCode.PAYROLL_HAS_PAYMENTS, () -> service.unlock(CALLER, WS, PERIOD));
+
+        when(payrollRepository.existsByWorkspaceIdAndPayrollPeriodIdAndStatus(WS, PERIOD, Payroll.STATUS_PAID)).thenReturn(false);
+        when(payrollPeriodItemRepository.existsAdjustmentAgainstPeriod(WS, PERIOD)).thenReturn(true);
+        assertCode(ErrorCode.PAYROLL_HAS_PAYMENTS, () -> service.unlock(CALLER, WS, PERIOD));
+
+        verify(payrollPeriodItemRepository, never()).deleteByWorkspaceIdAndPayrollPeriodIdAndKind(any(), any(), any());
+        verify(payrollPeriodRepository, never()).casUnlock(any(), any(), anyInt());
     }
 
-    // Unlocking under recorded payments would delete the bonus those rows paid out — revert them first.
+    /** Review fix (ka-final): if the source-item FK still refuses the snapshot's delete, the answer is 1357 — never a 500. */
     @Test
-    void revert_paymentsExist_throwsPayrollHasPaymentsAndDeletesNothing() {
-        when(payrollRepository.existsByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026)).thenReturn(true);
+    void unlock_sourceItemForeignKeyRefusal_is1357_notA500() {
+        period.setStatus(PayrollPeriodStatus.LOCKED);
+        when(payrollPeriodItemRepository.deleteByWorkspaceIdAndPayrollPeriodIdAndKind(WS, PERIOD, PayrollPeriodItemKind.TASK))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("PayrollPeriodItem_sourceItemId_fkey"));
 
-        AppException ex = assertThrows(AppException.class, () -> service.revert(ADMIN_ID, WORKSPACE_ID));
-        assertEquals(ErrorCode.PAYROLL_HAS_PAYMENTS, ex.getErrorCode());
-        verify(monthlyBonusRepository, never()).deleteByWorkspaceIdAndMonthAndYear(anyString(), anyInt(), anyInt());
-        verify(monthlyRankRepository, never()).deleteByWorkspaceIdAndMonthAndYear(anyString(), anyInt(), anyInt());
-        verify(payrollLockRepository, never()).deleteByMonthAndYearAndWorkspaceId(anyInt(), anyInt(), anyString());
-        verifyNoInteractions(auditLogService);
+        assertCode(ErrorCode.PAYROLL_HAS_PAYMENTS, () -> service.unlock(CALLER, WS, PERIOD));
+        verify(payrollPeriodRepository, never()).casUnlock(any(), any(), anyInt());
     }
 
-    // The payments check runs under the same per-cycle advisory lock confirmPayment takes, so no payment can land
-    // between the check and the unlock.
-    @Test
-    void revert_takesCycleAdvisoryLockBeforeCheckingPayments() {
-        service.revert(ADMIN_ID, WORKSPACE_ID);
+    // ---------------------------------------------------------------------------------------------------------------
 
-        InOrder inOrder = inOrder(payrollLockRepository, payrollRepository);
-        inOrder.verify(payrollLockRepository).acquireAdvisoryLock("payroll:cycle:" + WORKSPACE_ID + ":2026:8");
-        inOrder.verify(payrollRepository).existsByWorkspaceIdAndMonthAndYear(WORKSPACE_ID, 8, 2026);
-        inOrder.verify(payrollLockRepository).deleteByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID);
+    private void assertNothingWritten() {
+        verify(payrollPeriodItemRepository, never()).saveAll(anyList());
+        verify(monthlyRankRepository, never()).saveAll(anyList());
+        verify(monthlyBonusRepository, never()).saveAll(anyList());
+        verify(payrollPeriodRepository, never()).casLock(any(), any(), any(), anyInt());
     }
 
-    // getLockStatus — no PayrollLock row for the cycle yet -> "unlocked" default shape, not an error.
-    @Test
-    void getLockStatus_noLockRow_returnsUnlockedDefault() {
-        when(payrollLockRepository.findByMonthAndYearAndWorkspaceId(8, 2026, WORKSPACE_ID))
-                .thenReturn(Optional.empty());
-
-        PayrollLockStatusResponse response = service.getLockStatus(ADMIN_ID, WORKSPACE_ID);
-
-        assertFalse(response.isLocked());
-        assertEquals(8, response.getMonth());
-        assertEquals(2026, response.getYear());
+    private static void assertCode(ErrorCode expected, org.junit.jupiter.api.function.Executable call) {
+        AppException e = assertThrows(AppException.class, call);
+        assertEquals(expected, e.getErrorCode());
     }
 }

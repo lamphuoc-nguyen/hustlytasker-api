@@ -1,24 +1,21 @@
 package xyz.hustlytasker.payroll;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.test.web.servlet.MvcResult;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
+import xyz.hustlytasker.payroll.entity.Payroll;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -34,43 +31,25 @@ import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
- * F13 Giai đoạn D — msg#37 (D4) money validation: bean-level {@code @DecimalMin("0")} catches negative amounts
- * before the service even runs, the service's cross-field check ({@code totalAmount == baseSalary + bonus}) is
- * the constraint no annotation can express, and (since 2026-09-14) the bonus must equal the cycle's calculated
- * {@code MonthlyBonus}. Boundary at exactly zero must succeed — {@code @DecimalMin("0")} is inclusive and
- * 0 == 0+0. Every fixture cycle is locked, the only state a payment can be recorded in.
+ * F13 Giai đoạn D — money validation of a payment, carried over to payroll periods (round A, Q1=B). The client no longer sends
+ * base, bonus or total: the base is the snapshot's (an override needs a reason — 1607 — and is never negative), the bonus is
+ * the Lock's {@code MonthlyBonus} (whatever a client puts in a {@code bonus} field is ignored, so it can never pick its own
+ * bonus — what {@code PAYROLL_BONUS_MISMATCH} used to guard), and total = base + bonus exactly, scale differences included.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class PayrollMoneyValidationIntegrationTest {
+class PayrollMoneyValidationIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -79,124 +58,124 @@ class PayrollMoneyValidationIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private PayrollRepository payrollRepository;
-    @Autowired private PayrollLockRepository payrollLockRepository;
+    @Autowired private PayrollPeriodRepository payrollPeriodRepository;
+    @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private MonthlyBonusRepository monthlyBonusRepository;
     @Autowired private xyz.hustlytasker.tenant.repository.ProfileAccessRepository profileAccessRepository;
     @Autowired private ObjectMapper objectMapper;
 
-    private String bearerFor(User user) {
-        return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
+    private record Fixture(String workspaceId, String profileId, String periodId, String adminBearer, String editorId) {
     }
 
-    private record Fixture(String workspaceId, String profileId, String adminBearer, String editorId) {
-    }
-
-    private Fixture newFixture() throws Exception {
+    /** A LOCKED period whose snapshot owes the editor {@code base} dong. */
+    private Fixture newFixture(String base) {
         Profile profile = profileRepository.save(Profile.builder().name("F13MoneyProfile_" + UUID.randomUUID()).build());
         Workspace ws = workspaceRepository.save(Workspace.builder()
-                .name("Tháng 8/2026 F13Money_" + UUID.randomUUID()).profileId(profile.getId())
-                .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
+                .name("F13Money_" + UUID.randomUUID()).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder()
-                .username("f13_money_admin_" + UUID.randomUUID()).email("f13money@example.com")
+                .username("f13_money_admin_" + UUID.randomUUID()).email("f13money_" + UUID.randomUUID() + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
-        User editor = userRepository.save(User.builder()
-                .username("f13_money_editor_" + UUID.randomUUID()).email("f13moneyeditor@example.com")
-                .role(UserRole.USER).sessionVersion(0).build());
-        // AF B5 (OPEN_ITEMS N46): confirm nay đòi (a) Profile ADMIN và (3) người nhận là thành viên workspace. Fixture cũ chỉ cấp
-        // Workspace ADMIN và trả lương cho một user ngoài workspace — cả hai là thứ luật cũ cho qua. Luật mới ghim ở
-        // ProfileLevelWriteRoleIntegrationTest; lớp này vẫn chỉ đo kiểm tiền.
         profileAccessRepository.save(xyz.hustlytasker.tenant.entity.ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(xyz.hustlytasker.tenant.entity.ProfileRole.ADMIN).build());
+        User editor = userRepository.save(User.builder()
+                .username("f13_money_editor_" + UUID.randomUUID()).email("f13moneyeditor_" + UUID.randomUUID() + "@example.com")
+                .role(UserRole.USER).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
-        payrollLockRepository.save(PayrollLock.builder()
-                .month(8).year(2026).workspaceId(ws.getId()).profileId(profile.getId())
-                .isLocked(true).lockedBy(admin.getId()).lockedAt(LocalDateTime.now()).build());
-        return new Fixture(ws.getId(), profile.getId(), bearerFor(admin), editor.getId());
+        PayrollPeriod period = payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(ws.getId())
+                .profileId(profile.getId()).name("August 2026").status(PayrollPeriodStatus.LOCKED)
+                .lockedAt(LocalDateTime.now()).build());
+        payrollPeriodItemRepository.save(PayrollPeriodItem.builder().payrollPeriodId(period.getId()).workspaceId(ws.getId())
+                .kind(PayrollPeriodItemKind.TASK).taskId(UUID.randomUUID().toString()).assigneeId(editor.getId())
+                .valueVnd(new BigDecimal(base)).build());
+        String bearer = "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion());
+        return new Fixture(ws.getId(), profile.getId(), period.getId(), bearer, editor.getId());
     }
 
     private void givenCalculatedBonus(Fixture f, BigDecimal amount) {
         monthlyBonusRepository.save(MonthlyBonus.builder()
-                .userId(f.editorId()).month(8).year(2026)
+                .userId(f.editorId()).payrollPeriodId(f.periodId())
                 .workspaceId(f.workspaceId()).profileId(f.profileId())
                 .rank(1).revenue(BigDecimal.valueOf(100)).bonusAmount(amount)
                 .bonusPercent(BigDecimal.TEN).executionTimeHours(0d)
                 .calculatedAt(LocalDateTime.now()).build());
     }
 
-    private String body(Fixture f, Object base, Object bonus, Object total) {
-        return objectMapper.writeValueAsString(Map.of(
-                "userId", f.editorId(), "baseSalary", base, "bonus", bonus, "totalAmount", total));
-    }
-
-    @Test
-    void confirmPayment_negativeBaseSalary_rejectedByBeanValidation() throws Exception {
-        Fixture f = newFixture();
-        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
+    private MvcResult pay(Fixture f, String json) throws Exception {
+        return mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/periods/" + f.periodId() + "/payments")
                         .with(csrf()).header("Authorization", f.adminBearer())
-                        .contentType("application/json").content(body(f, -100, 0, -100)))
-                .andExpect(status().isBadRequest());
-        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(f.editorId(), 8, 2026, f.workspaceId()).isEmpty());
+                        .contentType("application/json").content(json))
+                .andReturn();
+    }
+
+    private boolean noPayment(Fixture f) {
+        return payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(f.periodId(), f.editorId(), Payroll.STATUS_PAID)
+                .isEmpty();
+    }
+
+    private static void assertStatusAndCode(MvcResult result, int status, int code) throws Exception {
+        String content = result.getResponse().getContentAsString();
+        assertEquals(status, result.getResponse().getStatus(), content);
+        assertTrue(content.contains("\"code\":" + code), content);
     }
 
     @Test
-    void confirmPayment_negativeBonus_rejectedByBeanValidation() throws Exception {
-        Fixture f = newFixture();
-        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
-                        .with(csrf()).header("Authorization", f.adminBearer())
-                        .contentType("application/json").content(body(f, 100, -50, 50)))
-                .andExpect(status().isBadRequest());
+    void negativeBaseOverride_rejectedByBeanValidation() throws Exception {
+        Fixture f = newFixture("100");
+        assertStatusAndCode(pay(f, "{\"userId\":\"" + f.editorId() + "\",\"baseOverride\":-100,\"overrideReason\":\"x\"}"),
+                400, 400);
+        assertTrue(noPayment(f));
     }
 
-    // msg#37 (D4) — the cross-field check bean validation cannot express.
     @Test
-    void confirmPayment_totalDoesNotEqualBasePlusBonus_throwsPayrollAmountInvalid() throws Exception {
-        Fixture f = newFixture();
-        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
-                        .with(csrf()).header("Authorization", f.adminBearer())
-                        .contentType("application/json").content(body(f, 100, 20, 999)))
-                .andExpect(status().isBadRequest())
-                .andExpect(content -> assertTrue(content.getResponse().getContentAsString().contains("\"code\":1200")));
-        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(f.editorId(), 8, 2026, f.workspaceId()).isEmpty());
+    void missingUserId_rejectedByBeanValidation() throws Exception {
+        Fixture f = newFixture("100");
+        assertStatusAndCode(pay(f, "{\"baseOverride\":100}"), 400, 400);
+        assertTrue(noPayment(f));
     }
 
-    // The bonus must equal this cycle's calculated MonthlyBonus — a consistent but bigger bonus is still refused.
+    // Q1=B — another base than the server's needs a reason (the cross-field rule no annotation can express).
     @Test
-    void confirmPayment_bonusDiffersFromCalculatedBonus_throwsPayrollBonusMismatch() throws Exception {
-        Fixture f = newFixture();
+    void overrideDifferentFromTheComputedBaseWithoutAReason_isPayrollBaseOverrideNeedsReason() throws Exception {
+        Fixture f = newFixture("100");
+        assertStatusAndCode(pay(f, "{\"userId\":\"" + f.editorId() + "\",\"baseOverride\":120}"), 400, 1607);
+        assertTrue(noPayment(f));
+    }
+
+    // The bonus is not the client's to choose: a bonus field in the body is ignored, the Lock's MonthlyBonus is paid.
+    @Test
+    void aBonusSentByTheClientIsIgnored_theCalculatedBonusIsPaid() throws Exception {
+        Fixture f = newFixture("100");
         givenCalculatedBonus(f, BigDecimal.valueOf(20));
-        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
-                        .with(csrf()).header("Authorization", f.adminBearer())
-                        .contentType("application/json").content(body(f, 100, 50, 150)))
-                .andExpect(status().isBadRequest())
-                .andExpect(content -> assertTrue(content.getResponse().getContentAsString().contains("\"code\":1356")));
-        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(f.editorId(), 8, 2026, f.workspaceId()).isEmpty());
+        MvcResult result = pay(f, "{\"userId\":\"" + f.editorId() + "\",\"bonus\":50,\"totalAmount\":150}");
+        assertEquals(200, result.getResponse().getStatus(), result.getResponse().getContentAsString());
+        JsonNode paid = objectMapper.readTree(result.getResponse().getContentAsString()).get("data");
+        assertEquals(0, new BigDecimal("20").compareTo(paid.get("bonus").decimalValue()));
+        assertEquals(0, new BigDecimal("120").compareTo(paid.get("totalAmount").decimalValue()));
     }
 
-    // Boundary — exactly zero on all three fields must succeed: @DecimalMin("0") is inclusive, and
-    // 0 == 0 + 0 passes the cross-field check.
+    // Boundary — a snapshot worth exactly zero is a payment of zero (total 0 = 0 + 0).
     @Test
-    void confirmPayment_allZero_succeeds() throws Exception {
-        Fixture f = newFixture();
-        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
-                        .with(csrf()).header("Authorization", f.adminBearer())
-                        .contentType("application/json").content(body(f, 0, 0, 0)))
-                .andExpect(status().isOk());
-        assertTrue(payrollRepository.findByUserIdAndMonthAndYearAndWorkspaceId(f.editorId(), 8, 2026, f.workspaceId()).isPresent());
+    void allZero_succeeds() throws Exception {
+        Fixture f = newFixture("0");
+        MvcResult result = pay(f, "{\"userId\":\"" + f.editorId() + "\"}");
+        assertEquals(200, result.getResponse().getStatus(), result.getResponse().getContentAsString());
+        assertTrue(!noPayment(f));
     }
 
-    // Boundary — fractional cents must still satisfy the cross-field check exactly (BigDecimal scale
-    // differences, e.g. "120.00" vs "120", must not make an otherwise-correct sum look invalid).
+    // Boundary — fractional amounts add up exactly (scale differences, "120.00" vs "120", never make a sum look wrong).
     @Test
-    void confirmPayment_fractionalAmountsSummingExactly_succeeds() throws Exception {
-        Fixture f = newFixture();
+    void fractionalAmountsSummingExactly_succeeds() throws Exception {
+        Fixture f = newFixture("100.25");
         givenCalculatedBonus(f, new BigDecimal("19.75"));
-        String requestBody = "{\"userId\":\"" + f.editorId() + "\",\"baseSalary\":100.25,\"bonus\":19.75,\"totalAmount\":120.00}";
-        mockMvc.perform(post("/api/v1/workspaces/" + f.workspaceId() + "/payroll/payments")
-                        .with(csrf()).header("Authorization", f.adminBearer())
-                        .contentType("application/json").content(requestBody))
-                .andExpect(status().isOk());
+        MvcResult result = pay(f, "{\"userId\":\"" + f.editorId() + "\"}");
+        assertEquals(200, result.getResponse().getStatus(), result.getResponse().getContentAsString());
+        Payroll row = payrollRepository.findFirstByPayrollPeriodIdAndUserIdAndStatus(f.periodId(), f.editorId(),
+                Payroll.STATUS_PAID).orElseThrow();
+        assertEquals(0, new BigDecimal("120.00").compareTo(row.getTotalAmount()));
+        // The same figures again is a retry, not a different payment.
+        assertEquals(200, pay(f, "{\"userId\":\"" + f.editorId() + "\",\"baseOverride\":100.250}").getResponse().getStatus());
     }
 }

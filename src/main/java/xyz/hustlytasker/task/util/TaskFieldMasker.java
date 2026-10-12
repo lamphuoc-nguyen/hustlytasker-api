@@ -24,25 +24,47 @@ public class TaskFieldMasker {
         if (!isAdmin) {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
+            res.setClientPrice(null);
+            // The VND per dollar the client's price was converted at — the agency's figure, like the price itself.
+            res.setExchangeRate(null);
         }
         if (!isAdmin && !isOwner) {
             res.setFramePassword(null);
             res.setFrameUsername(null);
             res.setWageVND(null);
+            res.setEditorAmount(null);
+            // `value` is the editor's pay too (payroll counts it; wageVND falls back to it) — it leaked another
+            // editor's pay through GET /tasks/{id} while wageVND was hidden.
+            res.setValue(null);
         }
         return res;
     }
 
     /**
-     * Overload for TaskListItemResponse list items.
+     * Overload for TaskListItemResponse list items, when the caller isn't known: a non-admin sees no money at all.
      */
     public static TaskListItemResponse mask(TaskListItemResponse res, boolean isAdmin) {
+        return mask(res, isAdmin, null);
+    }
+
+    /**
+     * List items, same rule as the detail: client price and profit are admin-only; the editor's pay is shown to an
+     * admin and to the task's own assignee (their pay), never to another member.
+     */
+    public static TaskListItemResponse mask(TaskListItemResponse res, boolean isAdmin, String callerUserId) {
         if (res == null) {
             return null;
         }
         if (!isAdmin) {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
+            res.setClientPrice(null);
+            res.setExchangeRate(null);
+            boolean isOwner = callerUserId != null && callerUserId.equals(res.getAssigneeId());
+            if (!isOwner) {
+                res.setWageVND(null);
+            res.setEditorAmount(null);
+            }
         }
         return res;
     }

@@ -19,6 +19,7 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.repository.ShareLinkUnlockRepository;
+import xyz.hustlytasker.review.service.ClientFeedbackReopenService;
 import xyz.hustlytasker.review.service.GuestShareGateService;
 import xyz.hustlytasker.review.util.GuestTokenGenerator;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -27,7 +28,9 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.review.entity.ReviewState;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -59,6 +62,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     private final ReviewProperties reviewProperties;
     private final Clock clock;
     private final AgencyBrandService agencyBrandService;
+    private final ClientFeedbackReopenService clientFeedbackReopenService;
 
     /**
      * <b>KHÔNG có {@code @Transactional} — cố ý</b> (F08-2, vòng review 5). Đây là đường phục vụ một
@@ -188,12 +192,22 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
                         .map(Task::getClientId).filter(Objects::nonNull).distinct().toList()).stream()
                 .collect(Collectors.toMap(Client::getId, Client::getName));
 
+        // Spec v2 §7.2 T2 step 4: when the task's waiting notes reach the team — the job's own window, read once. Only on
+        // the task's own client link: a staff-made link of the same cut (a director, a subcontractor) is not the client, and
+        // must not be told their notes reopen the task (step 6).
+        Map<String, Instant> reopensAt = SharesServiceImpl.isTaskClientLink(share)
+                ? clientFeedbackReopenService.reopensAt(List.of(share.getTaskId()))
+                : Map.of();
+
         List<ShareContentResponse.Asset> payload = assets.stream()
                 .map(asset -> {
                     Task task = asset.getTaskId() == null ? null : tasks.get(asset.getTaskId());
-                    return ShareContentResponse.Asset.fromEntity(asset, visibleVersions(share, asset),
+                    ShareContentResponse.Asset item = ShareContentResponse.Asset.fromEntity(asset,
+                            visibleVersions(share, asset),
                             task == null ? null : task.getTitle(),
                             task == null || task.getClientId() == null ? null : projectNames.get(task.getClientId()));
+                    item.setReopensAt(task == null ? null : reopensAt.get(task.getId()));
+                    return item;
                 })
                 .toList();
 
@@ -205,6 +219,8 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
                 .downloadRule(downloadRule)
                 .showAllVersions(share.isShowAllVersions())
                 .assets(payload)
+                .reopensAt(payload.stream().map(ShareContentResponse.Asset::getReopensAt).filter(Objects::nonNull)
+                        .min(Comparator.naturalOrder()).orElse(null))
                 .brand(new ShareContentResponse.Brand(agency.agencyName(), agency.logoUrl(), agency.accent(),
                         agency.showAgencyBranding(), agency.whiteLabel()))
                 .build();

@@ -48,7 +48,7 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
         // "version không tồn tại" và "version của workspace khác" trả cùng một lỗi — nếu khác nhau,
         // endpoint này thành máy dò versionId có thật.
-        accessGuard.requireVersionAccess(userId, version.getWorkspaceId());
+        accessGuard.requireVersionAccess(userId, version);
 
         if (version.getPipelineStatus() != ReviewPipelineStatus.READY || version.getMuxPlaybackId() == null) {
             // Chưa có gì để xem. 409 chứ không 404: tài nguyên tồn tại, chỉ là chưa tới lúc.
@@ -111,7 +111,7 @@ public class ReviewPlaybackServiceImpl implements ReviewPlaybackService {
     public SignedUrlResponse issueViewUrl(String userId, String versionId) {
         ReviewVersion version = versionRepository.findByIdAndDeletedAtIsNull(versionId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
-        accessGuard.requireVersionAccess(userId, version.getWorkspaceId());
+        accessGuard.requireVersionAccess(userId, version);
         SignedUrlResponse response = signedImageUrl(version);
         AUDIT_LOG.info("event=REVIEW_VIEW_URL userId={} workspaceId={} versionId={}", userId, version.getWorkspaceId(), versionId);
         return response;

@@ -67,6 +67,8 @@ class TaskAuditLogTest {
     private static final String TASK_ID = "task-1";
 
     @Mock private TaskRepository taskRepository;
+
+    @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
     @Mock private UserRepository userRepository;
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
@@ -89,9 +91,27 @@ class TaskAuditLogTest {
 
     // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
+    // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
+    @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
+    // Spec v2 W4: updateTaskStatus reads T4 for an editor's move — an @InjectMocks field left null would NPE there.
+    @Mock private xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
+    // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
+    // W4 (§9.4/R5): an admin's manual move into A5–A7 asks the review module for a live client link — none by default.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
+    // QA VQ-16 ([ADD-11] a): every create asks whether the creator can be the task's Manager — a null field would NPE.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
+    // Payroll period round A: every create asks for the workspace's default period — a null field would NPE.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
 
     @InjectMocks
     private TaskServiceImpl taskService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void deadlineFlagsPassThrough() {
+        org.mockito.Mockito.lenient().when(taskDeadlineFlags.apply(org.mockito.ArgumentMatchers.any(
+                xyz.hustlytasker.task.dto.response.TaskResponse.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
 
     private ch.qos.logback.classic.Logger auditLogger;
     private ListAppender<ILoggingEvent> auditAppender;
@@ -116,6 +136,8 @@ class TaskAuditLogTest {
             return t;
         });
         when(taskRepository.casAssign(anyString(), any(), anyString(), any(), any(), any(), anyInt())).thenReturn(1);
+        // R3'/R4 (W1-B): thu hồi đi qua casUnassign (gỡ người nhận + xoá hạn chót trong một câu), không còn casAssign(null).
+        when(taskRepository.casUnassign(anyString(), anyString(), any(), anyInt())).thenReturn(1);
         when(taskRepository.casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt())).thenReturn(1);
 
         auditLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("AUTH_AUDIT");
@@ -157,6 +179,19 @@ class TaskAuditLogTest {
         assertTrue(audit.contains("event=TASK_BATCH_CREATE"), audit);
         assertTrue(audit.contains("count=2"), audit);
         assertEquals(1, auditAppender.list.size(), "một lượt batch phải ghi ĐÚNG một dòng audit, không phải một dòng mỗi row");
+    }
+
+    @Test
+    void aBatchRowKeepsItsNoteAndCollectFilesLink() {
+        taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID, CreateTaskBatchRequest.builder()
+                .rows(List.of(CreateTaskBatchRequest.Row.builder().title("Row A")
+                        .notesEn("<p>Cut to 30s</p>").collectFilesLink("https://drive.example.com/sample").build()))
+                .build());
+
+        org.mockito.ArgumentCaptor<Task> saved = org.mockito.ArgumentCaptor.forClass(Task.class);
+        org.mockito.Mockito.verify(taskRepository).save(saved.capture());
+        assertEquals("<p>Cut to 30s</p>", saved.getValue().getNotesEn());
+        assertEquals("https://drive.example.com/sample", saved.getValue().getCollectFilesLink());
     }
 
     @Test

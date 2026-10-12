@@ -133,6 +133,10 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     /** H7 manifest — 12 lượt / 10 phút theo người gọi + workspace. */
     private final RateLimitService rateLimitService;
     private final Clock clock;
+    // Editors (workspace MEMBER) read the folders of their own projects and tasks; every write here is admin-only.
+    private final xyz.hustlytasker.review.util.EditorFileScope editorFileScope;
+    // Spec v2 R5 / V7: a stacked-in head the client has not seen kills the links that would show it, in this transaction.
+    private final xyz.hustlytasker.review.util.ClientLinkRevoker clientLinkRevoker;
 
     /** H3 download-url — cùng 900s của view-url / guest download-url. */
     static final Duration DOWNLOAD_URL_TTL = Duration.ofSeconds(900);
@@ -150,6 +154,11 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         if (rows.size() > TREE_CAP) {
             throw new AppException(ErrorCode.REVIEW_TREE_TOO_LARGE);
         }
+        // Editor scope: an editor's tree is the way down to their projects' and tasks' folders.
+        Optional<xyz.hustlytasker.review.util.EditorFileScope.Scope> scope = editorFileScope.of(callerUserId, workspaceId);
+        if (scope.isPresent()) {
+            rows = rows.stream().filter(scope.get()::canNavigate).toList();
+        }
         Set<String> parents = new HashSet<>();
         rows.forEach(f -> {
             if (f.getParentId() != null) {
@@ -160,7 +169,8 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                 .folders(rows.stream()
                         .map(f -> ReviewTreeResponse.Node.builder()
                                 .id(f.getId()).parentId(f.getParentId()).name(f.getName())
-                                .hasChildren(parents.contains(f.getId())).build())
+                                .hasChildren(parents.contains(f.getId()))
+                                .writable(scope.map(sc -> sc.canOpen(f)).orElse(true)).build())
                         .toList())
                 .build();
     }
@@ -171,6 +181,11 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     @Transactional
     public ReviewFolderResponse createFolder(String callerUserId, CreateReviewFolderRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        // Editors add folders only inside the ones they can open (their tasks' and projects'), never at the root.
+        Optional<xyz.hustlytasker.review.util.EditorFileScope.Scope> scope = editorFileScope.of(callerUserId, workspace.getId());
+        if (scope.isPresent() && isBlank(request.getParentId())) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         String name = normalizeName(request.getName());
         String workspaceId = workspace.getId();
@@ -181,6 +196,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                 : request.getParentId();
         lockTree(workspaceId);
         ReviewFolder parent = requireLiveFolder(workspaceId, parentId);
+        editorFileScope.requireOpen(scope, parent);
         if (parent.getDepth() + 1 > MAX_DEPTH) {
             throw new AppException(ErrorCode.REVIEW_FOLDER_MAX_DEPTH);
         }
@@ -203,6 +219,13 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     @Transactional
     public ReviewFolderResponse ensureProjectFolder(String callerUserId, EnsureProjectFolderRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        // Editor scope: the project page's "Raw files & Assets" opens this folder for an editor too, but only for a
+        // project they have a task in — the same "not found" as an unknown folder otherwise.
+        Optional<xyz.hustlytasker.review.util.EditorFileScope.Scope> scope =
+                editorFileScope.of(callerUserId, workspace.getId());
+        if (scope.isPresent() && !scope.get().hasProject(request.getClientId())) {
+            throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
+        }
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         // Client names may contain "/", folder names can't.
         String name = normalizeName(request.getName() == null ? null : request.getName().replace('/', '-'));
@@ -221,6 +244,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     @Transactional(readOnly = true)
     public ReviewFolderDetailResponse getFolder(String callerUserId, String folderId) {
         ReviewFolder folder = loadLiveFolderForMember(callerUserId, folderId);
+        editorFileScope.requireNavigable(editorFileScope.of(callerUserId, folder.getWorkspaceId()), folder);
         FolderLookup lookup = new FolderLookup(folder.getWorkspaceId(), List.of(folder));
         List<ReviewFolderDetailResponse.Crumb> crumbs = new ArrayList<>();
         String current = folder.getParentId();
@@ -249,6 +273,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         ReviewFolder loaded = loadLiveFolderForMember(callerUserId, folderId);
         String workspaceId = loaded.getWorkspaceId();
         Workspace workspace = accessGuard.requireActiveWorkspace(workspaceId);
+        editorFileScope.requireWriter(callerUserId, workspaceId); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         if (isSystem(loaded)) {
             throw new AppException(ErrorCode.REVIEW_FOLDER_SYSTEM);
@@ -310,6 +335,13 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
             container = loadLiveFolderForMember(callerUserId, folderId);
         }
         String ws = container.getWorkspaceId();
+        // Editor scope: an editor lists a folder on the way down to theirs (seeing only that way) or one of theirs
+        // (seeing all of it). `partial` = a folder above theirs, whose other children stay hidden.
+        Optional<xyz.hustlytasker.review.util.EditorFileScope.Scope> scope = editorFileScope.of(callerUserId, ws);
+        if (!ROOT_ALIAS.equals(folderId)) {
+            editorFileScope.requireNavigable(scope, container);
+        }
+        boolean partial = scope.isPresent() && !scope.get().canOpen(container);
         ReviewChildrenSort sort = ReviewChildrenSort.fromParam(sortParam);
         boolean ascending = "asc".equals(dirParam);
         int pageSize = limit <= 0 ? DEFAULT_PAGE_SIZE : Math.min(limit, MAX_PAGE_SIZE);
@@ -322,6 +354,9 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
             if (sort == ReviewChildrenSort.NAME && !ascending) {
                 Collections.reverse(children);
             }
+            if (partial) {
+                children.removeIf(child -> !scope.get().canNavigate(child));
+            }
             folders = toFolderResponses(ws, children, true);
         }
 
@@ -333,8 +368,26 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
             ReviewAssetChildrenQuery.Row last = page.get(page.size() - 1);
             nextCursor = ReviewChildrenCursor.encode(sort, ascending, last.sortValue(), last.asset().getId());
         }
+        if (partial) {
+            // Only an editor's own task files show in a folder above theirs. The cursor still walks the full list, so
+            // a page can come back short — never with someone else's file.
+            page = page.stream().filter(row -> scope.get().canSee(row.asset())).toList();
+        }
 
         List<String> containerIds = List.of(container.getId());
+        if (partial) {
+            // The folder's real totals would count what this editor can't see — give them what they can.
+            return ReviewFolderChildrenResponse.builder()
+                    .folders(folders)
+                    .assets(toAssetResponses(ws, page))
+                    .summary(ReviewFolderChildrenResponse.Summary.builder()
+                            .folderCount((long) folders.size())
+                            .assetCount((long) page.size())
+                            .totalBytes(0L)
+                            .build())
+                    .nextCursor(nextCursor)
+                    .build();
+        }
         return ReviewFolderChildrenResponse.builder()
                 .folders(folders)
                 .assets(toAssetResponses(ws, page))
@@ -355,6 +408,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     @Transactional
     public ReviewExplorerMutationResponses.Move moveItems(String callerUserId, MoveReviewItemsRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        editorFileScope.requireWriter(callerUserId, workspace.getId()); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         String workspaceId = workspace.getId();
         String targetId = isBlank(request.getTargetFolderId())
@@ -476,6 +530,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     @Transactional
     public ReviewExplorerMutationResponses.Group groupItems(String callerUserId, GroupReviewItemsRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        editorFileScope.requireWriter(callerUserId, workspace.getId()); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         String workspaceId = workspace.getId();
         String name = normalizeName(request.getName());
@@ -529,7 +584,9 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         String workspaceId = loaded.getWorkspaceId();
         WorkspaceMember member = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND));
-        if (!callerUserId.equals(loaded.getCreatedById()) && !TaskAccessGuard.isAdmin(member.getRole())) {
+        // Editor scope (2026-10): the explorer is read-only for editors, so ungrouping is admin-only now — the
+        // creator exception predates it.
+        if (!TaskAccessGuard.isAdmin(member.getRole())) {
             throw new AppException(ErrorCode.REVIEW_UNGROUP_FORBIDDEN);
         }
         if (isSystem(loaded) || loaded.getParentId() == null) {
@@ -582,6 +639,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         ReviewAsset loaded = loadLiveAssetForMember(callerUserId, assetId);
         String workspaceId = loaded.getWorkspaceId();
         Workspace workspace = accessGuard.requireActiveWorkspace(workspaceId);
+        editorFileScope.requireWriter(callerUserId, workspaceId); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         String name = normalizeName(request.getName());
 
@@ -630,9 +688,10 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND));
         requireMemberOrNotFound(callerUserId, version.getWorkspaceId());
         // Version sống trong một asset đã vào thùng rác đi theo asset (P6) — không tải được qua đường nhân viên.
-        if (assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty()) {
-            throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
-        }
+        ReviewAsset owner = assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND));
+        // Editor scope: only a file of their own projects and tasks downloads.
+        editorFileScope.requireVisible(editorFileScope.of(callerUserId, version.getWorkspaceId()), owner);
         if (version.getPipelineStatus() != ReviewPipelineStatus.READY || version.getR2Key() == null) {
             throw new AppException(ErrorCode.REVIEW_VERSION_NOT_READY);
         }
@@ -652,6 +711,8 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         ReviewAsset asset = assetRepository.findByIdAndDeletedAtIsNull(assetId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND));
         requireMemberOrNotFound(callerUserId, asset.getWorkspaceId());
+        // Editor scope: another project's file answers like a missing one.
+        editorFileScope.requireVisible(editorFileScope.of(callerUserId, asset.getWorkspaceId()), asset);
         return asset;
     }
 
@@ -705,6 +766,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         requireMemberOrNotFound(callerUserId, version.getWorkspaceId());
         String workspaceId = version.getWorkspaceId();
         Workspace workspace = accessGuard.requireActiveWorkspace(workspaceId);
+        editorFileScope.requireWriter(callerUserId, workspaceId); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
         lockTree(workspaceId);
@@ -739,15 +801,30 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         boolean wasHead = version.getId().equals(source.getCurrentVersionId());
         boolean ready = version.getPipelineStatus() == ReviewPipelineStatus.READY;
         versionRepository.moveToAsset(version.getId(), detached.getId(), version.getVersionNumber());
+        ReviewVersionReadyEvent reverted = null;
         if (wasHead) {
             // TRƯỚC khi trỏ head asset mới: currentVersionId là UNIQUE (quan hệ 1-1 của schema) — nguồn còn giữ id này thì
-            // setCurrentVersion bên dưới vỡ ràng buộc. Head nguồn LÙI về bản đã từng hiện ra ⇒ không bridge (quy ước 2 của H).
-            headPointer.repoint(workspaceId, source.getId());
+            // setCurrentVersion bên dưới vỡ ràng buộc. Head nguồn LÙI về bản đã từng hiện ra ⇒ không bridge (quy ước 2 của H)
+            // — except while the task is with the client (R5, W3 fix): the cut they were sent left this asset, and an older
+            // one, maybe never sent, would be on their link. V7: links revoked here, the listener takes the task back.
+            ReviewAssetHeadPointer.HeadChange change = headPointer.repoint(workspaceId, source.getId());
+            if (change.changed()) {
+                xyz.hustlytasker.review.util.ClientLinkRevoker.MovedBack movedBack =
+                        clientLinkRevoker.revokeForMovedBackHead(workspaceId, source.getId());
+                if (movedBack.taskWithTheClient()) {
+                    reverted = new ReviewVersionReadyEvent(workspaceId, source.getId(), change.toVersionId(), callerUserId,
+                            ReviewVersionReadyEvent.Cause.HEAD_REVERTED, movedBack.linksRevoked());
+                }
+            }
         }
         if (ready) {
             assetRepository.setCurrentVersion(detached.getId(), version.getId());
         }
         folderRepository.addToCounters(source.getFolderId(), 1, 0);
+        if (reverted != null) {
+            // After every @Modifying (F17-1).
+            eventPublisher.publishEvent(reverted);
+        }
 
         AUDIT_LOG.info("event=REVIEW_VERSION_DETACHED userId={} workspaceId={} versionId={} fromAssetId={} toAssetId={}",
                 callerUserId, workspaceId, versionId, source.getId(), detached.getId());
@@ -765,6 +842,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         String workspaceId = loadedTarget.getWorkspaceId();
         requireLiveAsset(workspaceId, request.getSourceAssetId());
         Workspace workspace = accessGuard.requireActiveWorkspace(workspaceId);
+        editorFileScope.requireWriter(callerUserId, workspaceId); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         if (targetAssetId.equals(request.getSourceAssetId())) {
             throw new AppException(ErrorCode.REVIEW_STACK_INVALID);
@@ -821,8 +899,11 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         // Head đích tiến lên bản nguồn ⇒ nội dung khách chưa thấy qua link của đích ⇒ bridge Q-RV-20. Phát SAU mọi @Modifying.
         ReviewAssetHeadPointer.HeadChange change = headPointer.repoint(workspaceId, target.getId());
         if (change.forward()) {
+            // §9.2: a stack is the admin's act, not the editor's submission — the listener runs V7 only.
+            int linksRevoked = clientLinkRevoker.revokeForNewHead(workspaceId, target.getId());
             eventPublisher.publishEvent(new ReviewVersionReadyEvent(
-                    workspaceId, target.getId(), change.toVersionId(), change.toUploaderId()));
+                    workspaceId, target.getId(), change.toVersionId(), change.toUploaderId(),
+                    ReviewVersionReadyEvent.Cause.STACKED, linksRevoked));
         }
 
         AUDIT_LOG.info("event=REVIEW_ASSETS_STACKED userId={} workspaceId={} targetAssetId={} sourceAssetId={} versions={} bridged={}",
@@ -892,6 +973,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     @Transactional
     public ReviewExplorerMutationResponses.Copy copyItems(String callerUserId, CopyReviewItemsRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        editorFileScope.requireWriter(callerUserId, workspace.getId()); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         String workspaceId = workspace.getId();
         String targetId = isBlank(request.getTargetFolderId())
@@ -1141,6 +1223,12 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
             container = loadLiveFolderForMember(callerUserId, folderId);
             ws = container.getWorkspaceId();
         }
+        // Editor scope: an editor downloads a whole folder only when all of it is theirs — never the root, never a
+        // folder above theirs (which holds other projects).
+        Optional<xyz.hustlytasker.review.util.EditorFileScope.Scope> scope = editorFileScope.of(callerUserId, ws);
+        if (scope.isPresent() && (container == null || !scope.get().canOpen(container))) {
+            throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
+        }
         // SAU kiểm quyền: người ngoài không đốt được lượt của ai, và 404 vẫn trả lời như id bịa.
         if (!rateLimitService.isReviewManifestAllowed(callerUserId, ws)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
@@ -1261,6 +1349,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     public ReviewExplorerMutationResponses.FolderBatch createFolderBatch(String callerUserId,
                                                                          CreateReviewFolderBatchRequest request) {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(callerUserId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        editorFileScope.requireWriter(callerUserId, workspace.getId()); // editors read the explorer, never write it
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         String workspaceId = workspace.getId();
         List<String> rawPaths = request.getPaths() == null ? List.of() : request.getPaths();

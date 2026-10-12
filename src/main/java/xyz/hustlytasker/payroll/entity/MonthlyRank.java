@@ -5,6 +5,8 @@ import lombok.*;
 import xyz.hustlytasker.common.entity.BaseEntity;
 import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 
+import java.math.BigDecimal;
+
 /**
  * F13 · Payroll — bản đồ đầy đủ 14 cột ({@code V1__baseline.sql:907}). Dời từ
  * {@code task.rank.entity.MonthlyRank} (stopgap A7 của F04, chỉ map 6/14 cột, TODO(F13) "di dời sang
@@ -42,14 +44,31 @@ public class MonthlyRank extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"userId\"", nullable = false, columnDefinition = "text")
     private String userId;
 
-    @Column(name = "month", nullable = false)
+    /**
+     * Payroll period round A (V81) — unique (payrollPeriodId, userId): this row is the editor's summary taken at the period's
+     * Lock. {@code MonthlyRankQuery.latestRankFor} reads the row of the workspace's newest LOCKED/CLOSED period.
+     */
+    @Column(name = "\"payrollPeriodId\"", columnDefinition = "text")
+    private String payrollPeriodId;
+
+    /** Legacy cycle month (V81: null on rows of app-made periods). */
+    @Column(name = "month")
     private Integer month;
 
-    @Column(name = "year", nullable = false)
+    /** Legacy cycle year (V81: null on rows of app-made periods). */
+    @Column(name = "year")
     private Integer year;
 
     @Column(name = "\"workspaceId\"", nullable = false, columnDefinition = "text")
     private String workspaceId;
+
+    /** V81 — the editor's completed pay in the snapshot (sum of TASK items), in dong. V82 filled legacy LOCKED periods. */
+    @Column(name = "\"baseVnd\"", precision = 65, scale = 30)
+    private BigDecimal baseVnd;
+
+    /** V81 — the member's payout currency at Lock (a {@code common.fx.BillingCurrency} code). */
+    @Column(name = "\"payoutCurrency\"", columnDefinition = "text")
+    private String payoutCurrency;
 
     @Builder.Default
     @Column(name = "\"totalTasks\"", nullable = false)

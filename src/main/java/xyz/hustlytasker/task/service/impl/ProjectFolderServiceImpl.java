@@ -18,6 +18,7 @@ import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.time.LocalDateTime;
@@ -40,6 +41,7 @@ public class ProjectFolderServiceImpl implements ProjectFolderService {
     private final ClientRepository clientRepository;
     private final ProjectFolderRepository folderRepository;
     private final TaskRepository taskRepository;
+    private final WorkspaceMemberRepository workspaceMemberRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -48,17 +50,37 @@ public class ProjectFolderServiceImpl implements ProjectFolderService {
         List<ProjectFolder> folders = clientId == null
                 ? folderRepository.findByWorkspaceIdOrderBySortOrderAscNameAsc(workspaceId)
                 : folderRepository.findByWorkspaceIdAndClientIdOrderBySortOrderAscNameAsc(workspaceId, clientId);
+        // Editor scope: a MEMBER sees the folders that hold one of their tasks, counted by their tasks alone.
+        String editorId = isAdmin(callerUserId, workspaceId) ? null : callerUserId;
+        if (editorId != null) {
+            java.util.Set<String> mine = new java.util.HashSet<>(
+                    taskRepository.findAssignedProjectFolderIds(workspaceId, editorId));
+            folders = folders.stream().filter(folder -> mine.contains(folder.getId())).toList();
+        }
         if (folders.isEmpty()) {
             return List.of();
         }
-        return withStats(workspaceId, folders);
+        return withStats(workspaceId, folders, editorId);
     }
 
-    /** Each folder with its live-task count and latest task change — one grouped query for the lot. */
-    private List<ProjectFolderResponse> withStats(String workspaceId, List<ProjectFolder> folders) {
+    private boolean isAdmin(String callerUserId, String workspaceId) {
+        return workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
+                .map(member -> TaskAccessGuard.isAdmin(member.getRole()))
+                .orElse(false);
+    }
+
+    /**
+     * Each folder with its live-task count and latest task change — one grouped query for the lot. With
+     * {@code editorId}, only that editor's tasks are counted.
+     */
+    private List<ProjectFolderResponse> withStats(String workspaceId, List<ProjectFolder> folders, String editorId) {
         Map<String, Object[]> stats = new HashMap<>();
-        for (Object[] row : taskRepository.projectFolderStats(workspaceId,
-                folders.stream().map(ProjectFolder::getId).toList(), TaskStatusCatalog.CANCELLED_ANY)) {
+        List<String> folderIds = folders.stream().map(ProjectFolder::getId).toList();
+        List<Object[]> rows = editorId == null
+                ? taskRepository.projectFolderStats(workspaceId, folderIds, TaskStatusCatalog.CANCELLED_ANY)
+                : taskRepository.projectFolderStatsForAssignee(workspaceId, editorId, folderIds,
+                        TaskStatusCatalog.CANCELLED_ANY);
+        for (Object[] row : rows) {
             stats.put((String) row[0], row);
         }
         return folders.stream().map(folder -> {
@@ -110,7 +132,7 @@ public class ProjectFolderServiceImpl implements ProjectFolderService {
         folder.setName(name);
         ProjectFolder saved = saveUniquelyNamed(folder);
         audit("PROJECT_FOLDER_RENAMED", callerUserId, workspaceId, folderId);
-        return withStats(workspaceId, List.of(saved)).get(0);
+        return withStats(workspaceId, List.of(saved), null).get(0);
     }
 
     /**

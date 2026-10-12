@@ -93,46 +93,24 @@ public final class TaskStatusCatalog {
     public static final Set<String> CLIENT_FACING = Set.of(COMPLETED, REVIEW_A5);
 
     // Hợp đồng với F13 · Payroll (E1) — D2 (2026-08-30, AskUserQuestion), thay cho Set.of(COMPLETED) ban
-    // đầu. SALARY_COMPLETED (msg#16, "đã kiếm được") và SALARY_PENDING (msg#17, "đang chờ") là HAI tập
-    // khác nhau lần đầu tiên: trước D2 cả hai đều trỏ về cùng Set.of(COMPLETED) nên hai aggregate query
-    // của payroll trông như trùng nhau, dù ý nghĩa hoàn toàn khác. Không đổi tuỳ tiện — đổi CÙNG D2.
+    // đầu. SALARY_COMPLETED (msg#16, "đã kiếm được") và tập "đang chờ" (msg#17 — nay là PENDING_PAY, spec v2 §4) là HAI
+    // tập khác nhau: trước D2 cả hai đều trỏ về cùng Set.of(COMPLETED) nên hai aggregate query của payroll trông như trùng
+    // nhau, dù ý nghĩa hoàn toàn khác. Không đổi tuỳ tiện.
     public static final Set<String> SALARY_COMPLETED = Set.of(COMPLETED);
 
-    // P4 Giai đoạn C2 — hợp đồng RIÊNG với bảng vàng leaderboard, KHÔNG dùng chung SALARY_COMPLETED.
-    // `P4-12` (rà soát 2026-09-05): leaderboard và `calculateMonthlyBonus` (F13) chỉ chung BỘ SO SÁNH
-    // (doanh thu ↓ → số task ↓ → tên ↑), KHÔNG chung TẬP TRẠNG THÁI — bảng vàng hệ cũ tính doanh thu
-    // trên CẢ HAI status {@code COMPLETED} và {@code REVISION}, còn bảng thưởng chỉ tính
-    // {@code COMPLETED}. Mượn {@code SALARY_COMPLETED} ở đây sẽ âm thầm làm rơi mất doanh thu của mọi
-    // task đang ở {@code REVISION} khỏi bảng vàng.
-    public static final Set<String> LEADERBOARD_REVENUE_STATUSES = Set.of(COMPLETED, REVISION);
+    // P4 Giai đoạn C2 — hợp đồng RIÊNG với bảng vàng leaderboard (P4-12: chung BỘ SO SÁNH với bảng thưởng F13, không chung
+    // tập). Spec v2 R10 (W1): Hoàn tất là điểm chốt DUY NHẤT — Revision (hệ cũ đếm cả nó) là việc đang sửa, không phải doanh
+    // thu đã kiếm; đếm nó thì một yêu cầu sửa của khách, một cú kéo vào cột Revision làm phồng bảng vàng, và tentativeRevenue
+    // (= revenue + pending) đếm Revision HAI lần vì Revision cũng là lương chờ. Giá trị nay trùng SALARY_COMPLETED nhưng vẫn
+    // là hằng số riêng: ba con số (thưởng, bảng vàng, phân tích) là ba hợp đồng, đổi một cái phải là quyết định có tên.
+    public static final Set<String> LEADERBOARD_REVENUE_STATUSES = Set.of(COMPLETED);
 
-    // P4 Giai đoạn D3/D5 — hợp đồng RIÊNG với cụm màn hình phân tích (`getAnalyticsData` và, ở Giai
-    // đoạn E, `getUserPerformanceScore`). Giá trị hôm nay TRÙNG KHÍT LEADERBOARD_REVENUE_STATUSES một
-    // dòng trên, và đó KHÔNG phải lý do để gộp: hệ cũ viết `['Hoàn tất', 'Revision']` ở BA chỗ rời
-    // nhau (Leaderboard.tsx, getAnalyticsData, getUserPerformanceScore) — ba hợp đồng độc lập tình cờ
-    // đồng ý với nhau, không phải một hằng số dùng chung. Đây đúng hình dạng cặp SALARY_COMPLETED /
-    // LEADERBOARD_REVENUE_STATUSES: gộp lại thì ngày ai đó đổi tập trạng thái tính doanh thu của bảng
-    // vàng, bảng phân tích sẽ đổi theo mà không một dòng nào nói ra, và đó chính là `P4-12` lặp lại.
+    // P4 Giai đoạn D3/D5 — hợp đồng RIÊNG với cụm màn hình phân tích (`getAnalyticsData`, `getUserPerformanceScore`).
+    // Cùng quyết định R10 ở trên: "task đã hoàn tất" là Hoàn tất, không còn Revision. Không gộp với
+    // LEADERBOARD_REVENUE_STATUSES — xem lý lẽ P4-12 ở trên.
     //
     // ⚠️ Ở ĐÂY tập này đếm SỐ TASK (`_count.id`), không cộng tiền — cùng tập trạng thái, khác phép đo.
-    public static final Set<String> ANALYTICS_COMPLETED_STATUSES = Set.of(COMPLETED, REVISION);
-
-    // D2's "mười trạng thái tái dựng": VALID (15) trừ 3 trạng thái kết thúc (COMPLETED/CANCELLED/
-    // CANCELLED_LEGACY), trừ WAITING_FOR_ASSIGN (chưa có assignee, không ai để nợ lương), trừ
-    // ASSIGNED_LEGACY (chính tả chết, statusForAssignee không bao giờ trả về) — còn lại đúng 10 trạng
-    // thái nghĩa là "đã giao việc, chưa xong". Xem F13_PAYROLL_CHECKLIST.md §1 D2 cho lý lẽ đầy đủ.
-    public static final Set<String> SALARY_PENDING = Set.of(
-            ASSIGNED,
-            IN_PROGRESS,
-            REVISION,
-            OVERDUE,
-            REVIEW_A2,
-            REVIEW_A3,
-            REVIEW_A4,
-            REVIEW_A5,
-            REVIEW_A6,
-            REVIEW_A7
-    );
+    public static final Set<String> ANALYTICS_COMPLETED_STATUSES = Set.of(COMPLETED);
 
     // C4: 3 status mà ý nghĩa của chúng bị RÀNG BUỘC với việc task có assignee hay không — không được
     // set trực tiếp từ request, luôn phải suy ra bằng statusForAssignee(). Mọi status khác thì caller
@@ -152,32 +130,164 @@ public final class TaskStatusCatalog {
         return assigneeId != null ? ASSIGNED : WAITING_FOR_ASSIGN;
     }
 
-    // E5: whitelist hàng rào an toàn cho cron — chỉ status trong tập này mới bị đánh "Quá hạn", để cron
-    // của module task không ghi đè trạng thái do Review module (F06/F07/F08) sở hữu.
-    public static final Set<String> OVERDUE_ELIGIBLE = Set.of(IN_PROGRESS);
+    // Spec v2 §9.6 D1 + §9.2 E2 (W2): nhóm Sản xuất CÓ người nhận — cron đánh "Quá hạn" khi qua hạn chót và nhắc 24h/1h trước
+    // hạn. Thêm Nhận task / Đã nhận task (E2: hết hạn mà chưa bấm Bắt đầu; hệ cũ vốn quét cả hai, Velox từng thu hẹp còn
+    // Đang thực hiện). Vẫn là hàng rào: nhóm Duyệt (Revision, A2–A7) KHÔNG BAO GIỜ bị ghi đè status — D2 chỉ gắn cờ + báo.
+    public static final Set<String> OVERDUE_ELIGIBLE = Set.of(ASSIGNED, ASSIGNED_LEGACY, IN_PROGRESS);
+
+    // Spec v2 §9.6 D2: task nhóm Duyệt đang chờ EDITOR (sửa nội bộ A3, sửa theo khách A6, Revision cũ) — quá hạn thì báo thêm
+    // editor; các status còn lại của nhóm Duyệt chờ quản lý/khách nên chỉ quản lý được báo (người chậm không phải editor).
+    public static final Set<String> WAITING_ON_EDITOR = Set.of(REVISION, REVIEW_A3, REVIEW_A6);
 
     public static boolean isValidStatus(String status) {
         return status != null && VALID.contains(status);
     }
 
-    // D2: vào Revision (#48) và Hoàn tất (#56) đều phải null hoá deadline — nếu không, cron E5 quét
-    // theo deadline sẽ đánh "Quá hạn" cho cả task đã nộp/đã xong.
-    // RV (2026-09-10): chủ dự án chốt GIỮ đúng hai status này — các status Review A2–A7 giữ deadline.
+    /**
+     * Spec v2 R3' (Q5) — một status ghi vào task có buộc xoá hạn chót không: CHỈ {@code Hoàn tất}. Revision và A2–A7 GIỮ hạn
+     * (thay D2 cũ và RV 2026-09-10, vốn xoá ở Revision): quá hạn của nhóm duyệt tính từ chính hạn đó (§9.6). Áp cho MỌI đường
+     * ghi status — menu, kéo thả, hàng loạt, MCP, portal, cú lật của review.
+     *
+     * <p>Vế còn lại của R3' — {@code Đang đợi giao} không mang hạn — KHÔNG nằm ở đây: hạn bị xoá đúng lúc người nhận bị gỡ
+     * (thu hồi, trả về chợ: {@code TaskRepository.casUnassign}/{@code casReturn}), vì chỉ ở đó "không còn người nhận" mới là
+     * sự thật. Task tạo mới chưa giao vẫn được mang hạn (hạn của phiên chợ).
+     */
     public static boolean requiresNullDeadline(String status) {
-        return COMPLETED.equals(status) || REVISION.equals(status);
+        return COMPLETED.equals(status);
     }
 
     /**
-     * RV Giai đoạn B — guard tiền nhiệm cho các cú lật Task do SỰ KIỆN review gây ra (không có người bấm).
-     *
-     * <p>Chỉ khai cạnh mà một sự kiện hệ thống thật sự đi: <b>A2 ← Mux READY</b>. Bốn tiền nhiệm là bốn cạnh
-     * vào A2 của state diagram F07 — {@code Đang thực hiện} ("F7 Mux READY"), {@code Revision} ("nộp lại bản
-     * sửa"), {@code A4} ("re-upload trong vòng nội bộ"), {@code A5} ("revokeClientExposureOnNewVersion").
-     * Các cạnh do người bấm (F8/F9/F10) có guard riêng trong service của chúng; đừng dồn vào đây.
-     *
-     * <p>Không có trong bảng ⇒ không guard tiền nhiệm (vẫn chịu guard terminal/archived của caller).
+     * Spec v2 G4 (§6) + R3'/R4 + §4 ("Đang đợi giao: hạn chót xoá khi trả về hàng đợi, người nhận cũng bị gỡ") — QA VQ-31:
+     * a move INTO "Đang đợi giao" out of work (the production or review group) is the return to the queue, whatever the
+     * task's editor field says (an account deleted under it leaves "assigneeId" null — ON DELETE SET NULL — while the task
+     * is still In progress with that editor's deadline). Not a return: staying in the queue (a fresh marketplace task keeps
+     * the deadline it was created with) or leaving a closed status (reopening a cancelled task keeps its deadline, as the
+     * restore does — §4 "Đã hủy: Giữ"). An admin's pick of the queue on a task that HAS an editor is a return whatever its
+     * status — {@code TaskServiceImpl.updateTaskStatus} checks that itself.
      */
-    public static final java.util.Map<String, Set<String>> REVIEW_EVENT_PREDECESSORS = java.util.Map.of(
-            REVIEW_A2, Set.of(IN_PROGRESS, REVISION, REVIEW_A4, REVIEW_A5)
+    public static boolean returnsToQueue(String from, String to) {
+        return WAITING_FOR_ASSIGN.equals(to) && from != null && !WAITING_FOR_ASSIGN.equals(from)
+                && (PRODUCTION_GROUP.contains(from) || REVIEW_GROUP.contains(from));
+    }
+
+    // (REVIEW_EVENT_PREDECESSORS — the RV-B "A2 ← Mux READY" guard — was removed in status automation v2 W1: the ready-cut
+    // table, V1/E1/E1b/V7 with their predecessors, lives in review's TaskSyncServiceImpl, its only user.)
+
+    // ==================================================================== Spec v2 §4 — nhóm, nhãn khách, lương chờ
+    // W0 (automation trạng thái, spec v2 §3/§4/§12): MỘT bảng nhóm dùng chung thay cho việc backend set,
+    // analytics stage và cột board FE mỗi nơi tự gộp status theo kiểu riêng. W0 chỉ khai báo; W1 nối lương chờ
+    // (PENDING_PAY thay SALARY_PENDING) và R3' (requiresNullDeadline chỉ còn Hoàn tất); W2 nối OVERDUE_ELIGIBLE (D1/E2) và
+    // REVIEW_GROUP (cờ D2, TaskDeadlines). CLIENT_FACING vẫn mang nghĩa cũ — các wave sau.
+
+    /** Nhóm trạng thái theo cột "Nhóm" của spec v2 §4. Mỗi status trong {@link #VALID} thuộc đúng một nhóm. */
+    public enum StatusGroup {
+        PRODUCTION,
+        INTERNAL_REVIEW,
+        CLIENT_REVIEW,
+        CLOSED
+    }
+
+    // Revision là "Duyệt nội bộ (cũ)" và Quá hạn là "Sản xuất (hệ thống đặt)" theo đúng bảng §4 — đừng dời
+    // Quá hạn sang nhóm Duyệt: cờ quá hạn của nhóm Duyệt (D2) là cờ, KHÔNG phải status.
+    private static final java.util.Map<String, StatusGroup> GROUP_BY_STATUS = java.util.Map.ofEntries(
+            java.util.Map.entry(WAITING_FOR_ASSIGN, StatusGroup.PRODUCTION),
+            java.util.Map.entry(ASSIGNED, StatusGroup.PRODUCTION),
+            java.util.Map.entry(ASSIGNED_LEGACY, StatusGroup.PRODUCTION),
+            java.util.Map.entry(IN_PROGRESS, StatusGroup.PRODUCTION),
+            java.util.Map.entry(OVERDUE, StatusGroup.PRODUCTION),
+            java.util.Map.entry(REVISION, StatusGroup.INTERNAL_REVIEW),
+            java.util.Map.entry(REVIEW_A2, StatusGroup.INTERNAL_REVIEW),
+            java.util.Map.entry(REVIEW_A3, StatusGroup.INTERNAL_REVIEW),
+            java.util.Map.entry(REVIEW_A4, StatusGroup.INTERNAL_REVIEW),
+            java.util.Map.entry(REVIEW_A5, StatusGroup.CLIENT_REVIEW),
+            java.util.Map.entry(REVIEW_A6, StatusGroup.CLIENT_REVIEW),
+            java.util.Map.entry(REVIEW_A7, StatusGroup.CLIENT_REVIEW),
+            java.util.Map.entry(COMPLETED, StatusGroup.CLOSED),
+            java.util.Map.entry(CANCELLED, StatusGroup.CLOSED),
+            java.util.Map.entry(CANCELLED_LEGACY, StatusGroup.CLOSED)
     );
+
+    /** Nhóm của một status; {@code null} khi status null hoặc không thuộc {@link #VALID} (vd. row 'HIDDEN', G5). */
+    public static StatusGroup groupOf(String status) {
+        return status == null ? null : GROUP_BY_STATUS.get(status);
+    }
+
+    // Các tập nhóm SUY RA từ GROUP_BY_STATUS, không gõ tay lần hai — thêm một status mới chỉ cần sửa một bảng.
+    public static final Set<String> PRODUCTION_GROUP = statusesIn(StatusGroup.PRODUCTION);
+    public static final Set<String> INTERNAL_REVIEW_GROUP = statusesIn(StatusGroup.INTERNAL_REVIEW);
+    public static final Set<String> CLIENT_REVIEW_GROUP = statusesIn(StatusGroup.CLIENT_REVIEW);
+    // "Nhóm Duyệt" của spec (§9.6 cờ quá hạn, §18 kéo thả) = duyệt nội bộ + khách duyệt.
+    public static final Set<String> REVIEW_GROUP = statusesIn(StatusGroup.INTERNAL_REVIEW, StatusGroup.CLIENT_REVIEW);
+
+    private static Set<String> statusesIn(StatusGroup... groups) {
+        Set<StatusGroup> wanted = Set.of(groups);
+        return Set.copyOf(GROUP_BY_STATUS.entrySet().stream()
+                .filter(e -> wanted.contains(e.getValue()))
+                .map(java.util.Map.Entry::getKey)
+                .toList());
+    }
+
+    // ---- Nhãn tiếng Anh khách thấy (§4 cột "Khách thấy nhãn", §12) ----
+    public static final String CLIENT_LABEL_IN_PRODUCTION = "In production";
+    public static final String CLIENT_LABEL_RECEIVED = "Received";
+    public static final String CLIENT_LABEL_IN_PROGRESS = "In progress";
+    public static final String CLIENT_LABEL_IN_REVISION = "In revision";
+    public static final String CLIENT_LABEL_READY_FOR_REVIEW = "Ready for your review";
+    public static final String CLIENT_LABEL_REVISING = "Revising";
+    public static final String CLIENT_LABEL_IN_REVIEW = "In review";
+    public static final String CLIENT_LABEL_COMPLETED = "Completed";
+    public static final String CLIENT_LABEL_CLOSED = "Closed";
+
+    // §12: A2/A3/A4 gộp chung "In progress" — khách không được đoán ra vòng duyệt nội bộ đang ở bước nào.
+    // Quá hạn cũng hiện "In progress" (§13: khách không thấy cờ/status quá hạn).
+    private static final java.util.Map<String, String> CLIENT_LABEL_BY_STATUS = java.util.Map.ofEntries(
+            java.util.Map.entry(WAITING_FOR_ASSIGN, CLIENT_LABEL_IN_PRODUCTION),
+            java.util.Map.entry(ASSIGNED, CLIENT_LABEL_RECEIVED),
+            java.util.Map.entry(ASSIGNED_LEGACY, CLIENT_LABEL_RECEIVED),
+            java.util.Map.entry(IN_PROGRESS, CLIENT_LABEL_IN_PROGRESS),
+            java.util.Map.entry(OVERDUE, CLIENT_LABEL_IN_PROGRESS),
+            java.util.Map.entry(REVISION, CLIENT_LABEL_IN_REVISION),
+            java.util.Map.entry(REVIEW_A2, CLIENT_LABEL_IN_PROGRESS),
+            java.util.Map.entry(REVIEW_A3, CLIENT_LABEL_IN_PROGRESS),
+            java.util.Map.entry(REVIEW_A4, CLIENT_LABEL_IN_PROGRESS),
+            java.util.Map.entry(REVIEW_A5, CLIENT_LABEL_READY_FOR_REVIEW),
+            java.util.Map.entry(REVIEW_A6, CLIENT_LABEL_REVISING),
+            java.util.Map.entry(REVIEW_A7, CLIENT_LABEL_IN_REVIEW),
+            java.util.Map.entry(COMPLETED, CLIENT_LABEL_COMPLETED),
+            java.util.Map.entry(CANCELLED, CLIENT_LABEL_CLOSED),
+            java.util.Map.entry(CANCELLED_LEGACY, CLIENT_LABEL_CLOSED)
+    );
+
+    /**
+     * Nhãn tiếng Anh cho khách (§4/§12); {@code null} khi status không nhận diện được. Caller KHÔNG được
+     * fallback về chính chuỗi status — khách không bao giờ được thấy tên status tiếng Việt nội bộ (§11/§12).
+     */
+    public static String clientLabel(String status) {
+        return status == null ? null : CLIENT_LABEL_BY_STATUS.get(status);
+    }
+
+    /**
+     * §4 cột "Lương chờ" (Q4, R10) — MỘT tập cho mọi phép tính "lương chờ": bảng lương (pending pay, theo từng tiền tệ), bảng
+     * vàng (pendingRevenue) và cờ {@code pendingPay} trên task. Thay SALARY_PENDING (D2 2026-08-30, vốn tính cả Quá hạn).
+     * Quá hạn và chính tả cũ "Đã nhận task" KHÔNG tính — cố ý (Q4): bài chưa được quản lý đưa lại vào luồng thì chưa là lương
+     * chờ, và editor phải THẤY điều đó (cờ trên task). Hoàn tất là điểm chốt (đã thành lương, không còn "chờ"); Đã huỷ không
+     * tính. Hàng đợi ghi "Có" theo bảng; các tổng theo người nhận vốn lọc {@code assigneeId IS NOT NULL} nên nó không cộng gì.
+     */
+    public static final Set<String> PENDING_PAY = Set.of(
+            WAITING_FOR_ASSIGN,
+            ASSIGNED,
+            IN_PROGRESS,
+            REVISION,
+            REVIEW_A2,
+            REVIEW_A3,
+            REVIEW_A4,
+            REVIEW_A5,
+            REVIEW_A6,
+            REVIEW_A7
+    );
+
+    /** {@code true} nếu status tính vào "lương chờ" theo spec v2 §4 — cùng tập {@link #PENDING_PAY} mà payroll cộng. */
+    public static boolean pendingPay(String status) {
+        return status != null && PENDING_PAY.contains(status);
+    }
 }

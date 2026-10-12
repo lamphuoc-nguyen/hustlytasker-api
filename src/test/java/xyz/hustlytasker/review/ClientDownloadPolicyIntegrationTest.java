@@ -2,18 +2,8 @@ package xyz.hustlytasker.review;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewFolder;
@@ -28,6 +18,7 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -47,6 +38,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -60,27 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * team to open the task. A staff-made link (no task behind it) keeps its own flags, which is the only thing they still
  * decide.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ClientDownloadPolicyIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
+class ClientDownloadPolicyIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -181,12 +153,20 @@ class ClientDownloadPolicyIntegrationTest {
                 .andExpect(jsonPath("$.data.allowDownload").value(false))
                 .andExpect(jsonPath("$.data.downloadRule").value("OFF"));
 
+        Integer versionBefore = jdbc.queryForObject("SELECT version FROM \"Task\" WHERE id = ?", Integer.class, s.task().getId());
+        String statusBefore = jdbc.queryForObject("SELECT status FROM \"Task\" WHERE id = ?", String.class, s.task().getId());
         mockMvc.perform(post("/api/v1/review/tasks/" + s.task().getId() + "/client-download")
                         .with(csrf()).header("Authorization", auth(s.admin()))
                         .contentType("application/json").content("{\"granted\":true}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.granted").value(true))
                 .andExpect(jsonPath("$.data.policy").value("MANUAL"));
+        // R7 (W1 fix): the grant is a targeted write that bumps the task's version — never a full-row entity save that
+        // could write back a status read before a concurrent move.
+        assertEquals(versionBefore + 1, jdbc.queryForObject("SELECT version FROM \"Task\" WHERE id = ?", Integer.class,
+                s.task().getId()));
+        assertEquals(statusBefore, jdbc.queryForObject("SELECT status FROM \"Task\" WHERE id = ?", String.class,
+                s.task().getId()));
         download(s).andExpect(status().isOk());
         mockMvc.perform(get(GUEST + s.share().getSlug() + "/content").header("X-Forwarded-For", guestIp()))
                 .andExpect(jsonPath("$.data.downloadRule").value("GRANTED"));

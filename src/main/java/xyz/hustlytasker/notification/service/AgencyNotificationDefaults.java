@@ -13,7 +13,8 @@ public interface AgencyNotificationDefaults {
 
     /**
      * Should this agency's {@code event} go out on {@code channel}? True unless the agency switched it off (no row =
-     * on). A channel with no send behind it answers false; an unknown agency ({@code null}) answers true.
+     * on). A channel with no send behind it answers false; an unknown agency ({@code null}) answers true; a locked event
+     * ({@link AgencyNotificationEvent#locked()}) answers true on every channel it supports, whatever is stored.
      */
     boolean allows(String profileId, AgencyNotificationEvent event, AgencyNotificationChannel channel);
 
@@ -31,10 +32,14 @@ public interface AgencyNotificationDefaults {
 
     List<Cell> matrix(String profileId);
 
-    /** Only cells that have a send can change; anything else is refused by the caller's validation. */
+    /** Only switchable cells can change; anything else (no send, a locked row) is refused by the caller's validation. */
     List<Cell> save(String profileId, String userId, Map<AgencyNotificationEvent, Map<AgencyNotificationChannel, Boolean>> changes);
 
-    /** {@code available}: a send exists for this cell (else it's shown greyed and can't change). */
-    record Cell(AgencyNotificationEvent event, AgencyNotificationChannel channel, boolean available, boolean enabled) {
+    /**
+     * {@code available}: a send exists for this cell (else it's shown greyed and can't change). {@code locked}: the row is
+     * always on (a failed cut, V7 revoke, E1/E1b, overdue, deadline and T5 idle reminders) — shown, never switched.
+     */
+    record Cell(AgencyNotificationEvent event, AgencyNotificationChannel channel, boolean available, boolean enabled,
+                boolean locked) {
     }
 }

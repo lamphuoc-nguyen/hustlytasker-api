@@ -62,8 +62,10 @@ public class MobileAuthController {
     ) {
         String refreshToken = request != null ? request.getRefreshToken() : null;
         String userId = userDetails != null ? userDetails.getId() : null;
+        // QA VQ-08: the bearer token's own sign-in (claim `sid`) is ended too.
+        String accessSessionId = userDetails != null ? userDetails.getSessionId() : null;
 
-        authService.logout(refreshToken, userId);
+        authService.logout(refreshToken, userId, accessSessionId);
 
         return ResponseEntity.ok(ApiResponse.<Void>builder()
                 .code(200)

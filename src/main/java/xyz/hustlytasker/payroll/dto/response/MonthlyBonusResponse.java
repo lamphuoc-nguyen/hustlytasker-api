@@ -19,9 +19,11 @@ public class MonthlyBonusResponse {
 
     private String id;
     private String userId;
+    /** Payroll period round A — the period the bonus was calculated for (month/year: legacy periods only). */
+    private String payrollPeriodId;
     private Integer month;
     private Integer year;
-    // Vị trí top-N (1/2/3) — KHÔNG PHẢI chữ cái rank, xem javadoc MonthlyBonus.
+    // Vị trí top-N (1/2/3; round A: tier 1..10) — KHÔNG PHẢI chữ cái rank, xem javadoc MonthlyBonus.
     private Integer rank;
     private BigDecimal revenue;
     private BigDecimal bonusPercent;
@@ -32,6 +34,7 @@ public class MonthlyBonusResponse {
         return MonthlyBonusResponse.builder()
                 .id(b.getId())
                 .userId(b.getUserId())
+                .payrollPeriodId(b.getPayrollPeriodId())
                 .month(b.getMonth())
                 .year(b.getYear())
                 .rank(b.getRank())

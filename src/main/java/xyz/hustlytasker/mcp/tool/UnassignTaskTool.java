@@ -27,8 +27,8 @@ public class UnassignTaskTool implements McpTool {
     @Override
     public String description() {
         return "Removes a task's assignee (workspace admins only) and resets its status to '"
-                + TaskStatusCatalog.WAITING_FOR_ASSIGN + "' whatever it was, discarding progress. Needs the task's current "
-                + "version. " + McpArgs.RETURNS_TASK;
+                + TaskStatusCatalog.WAITING_FOR_ASSIGN + "', discarding progress and clearing its deadline. Refused on a '"
+                + TaskStatusCatalog.COMPLETED + "' or cancelled task. Needs the task's current version. " + McpArgs.RETURNS_TASK;
     }
 
     @Override

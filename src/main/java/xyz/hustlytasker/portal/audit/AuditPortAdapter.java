@@ -21,4 +21,11 @@ public class AuditPortAdapter implements AuditPort {
                        String action, String targetType, String targetId) {
         auditLogService.record(workspaceId, profileId, actorUserId, action, targetType, targetId);
     }
+
+    @Override
+    public void record(String workspaceId, String profileId, String actorUserId,
+                       String action, String targetType, String targetId,
+                       java.util.Map<String, Object> beforeData, java.util.Map<String, Object> afterData) {
+        auditLogService.record(workspaceId, profileId, actorUserId, action, targetType, targetId, beforeData, afterData);
+    }
 }

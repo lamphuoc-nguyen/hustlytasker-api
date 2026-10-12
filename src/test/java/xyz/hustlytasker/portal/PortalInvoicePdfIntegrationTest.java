@@ -7,21 +7,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -42,28 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Phủ cả hai nửa: quyết định "ai được tải hoá đơn nào" (nửa mà một lỗi gây hậu quả tài chính) và
  * nhánh dựng PDF thật bằng OpenPDF.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class PortalInvoicePdfIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class PortalInvoicePdfIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ClientShareLinkRepository shareLinkRepository;
@@ -193,6 +163,11 @@ class PortalInvoicePdfIntegrationTest {
         Fixture f = fixture();
         String agencyName = profileRepository.findById(f.profileId()).orElseThrow().getName();
         String id = newInvoice(f.clientId(), f.workspaceId(), "SENT", null);
+        // QA R3 VQ-07: the issuer is read from the snapshot frozen at issue (createInvoiceRecord writes it; V79 wrote it into
+        // invoices issued before), never from the live agency profile — this raw-SQL invoice carries it like a real one.
+        // Renaming the agency after issue: FinanceInvoicePdfVoidAndIssuerIntegrationTest.
+        jdbc.update("UPDATE \"Invoice\" SET \"billingSnapshot\" = jsonb_build_object('issuerName', ?::text) WHERE id = ?",
+                agencyName, id);
 
         byte[] pdf = mockMvc.perform(get(BASE + f.token() + "/invoices/" + id + "/pdf")
                         .header("X-Forwarded-For", isolatedIp()))

@@ -27,6 +27,7 @@ import xyz.hustlytasker.finance.entity.InvoiceStatus;
 import xyz.hustlytasker.finance.repository.BillingProfileRepository;
 import xyz.hustlytasker.finance.repository.InvoiceItemRepository;
 import xyz.hustlytasker.finance.repository.InvoiceRepository;
+import xyz.hustlytasker.finance.repository.PaymentRepository;
 import xyz.hustlytasker.finance.util.FinanceProfileResolver;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
@@ -49,8 +50,9 @@ import static org.mockito.Mockito.*;
  * F14 Giai đoạn D/E — pure Mockito, no Docker. Covers every {@code alt}/D-decision branch
  * {@link InvoiceServiceImpl} owns per {@code F14_FINANCE_INVOICE_CHECKLIST.md} §3 cụm 1/2, §4 (state
  * diagram) and D3-D6: msg#3/#16/#31 workspace guard, msg#7-8 family gather (D6), msg#19-20 pre-check,
- * msg#22 (D4 always SENT, never DRAFT), msg#26-27 (D5 clamp write-back, C's "totalDue = subtotal always"
- * finding), the fast pre-check + advisory-lock shape of {@code voidInvoice} (§4). D3 was chốt lại at Giai
+ * msg#22 (D4 always SENT, never DRAFT), msg#26-27 (D5 clamp write-back; since QA R1 VQ-01 totalDue = subtotal minus
+ * the deposit ACTUALLY deducted, request capped at the subtotal, same formula in the preview — replacing C's
+ * "totalDue = subtotal always"), the fast pre-check + advisory-lock shape of {@code voidInvoice} (§4). D3 was chốt lại at Giai
  * đoạn E (2026-09-01): voidInvoice now BLOCKS an already-PAID invoice (product decision, not the diagram's
  * own default) — checked at both the fast pre-check and the post-lock re-check. D8 rule×path finding #4
  * was chốt lại the same pass: createInvoiceRecord now rejects taskIds outside the request clientId's family.
@@ -79,6 +81,8 @@ class InvoiceServiceImplTest {
     @Mock private EmailService emailService;
     @Mock private EntityManager entityManager;
     @Mock private xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
+    // QA R1 review: voidInvoice reads the payments recorded against the invoice (mock default null = none).
+    @Mock private PaymentRepository paymentRepository;
 
     private InvoiceServiceImpl service;
 
@@ -91,7 +95,7 @@ class InvoiceServiceImplTest {
                 // F17 E: gate gói/quota — mock no-op
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class),
                 // OC F1 (BG6): thương hiệu thư gửi khách — mock trả null được thay bằng giá trị thật ở test email
-                agencyBrandService);
+                agencyBrandService, paymentRepository);
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(agencyBrandService.forProfile(PROFILE_ID)).thenReturn(BRAND);
@@ -153,9 +157,12 @@ class InvoiceServiceImplTest {
 
     // ---- calculateInvoicePreview -------------------------------------------------------------------
 
-    // D8 — preview must match what createInvoiceRecord will commit: totalDue = subtotal, no clamp applied.
+    // D8 — preview must match what createInvoiceRecord will commit. QA R1 VQ-01 replaced the old pin
+    // "totalDue = subtotal, no clamp applied": the preview now applies the SAME clamp create applies, against the
+    // current balance — min(requested 500, balance 50, subtotal 300) = 50 -> total due 250 — without touching
+    // ClientBillingService (no lock, no write).
     @Test
-    void calculateInvoicePreview_totalDueIsSubtotal_noClampApplied() {
+    void calculateInvoicePreview_appliesCreateClampWithCurrentBalance_totalDueNetOfExpectedDeposit() {
         when(taskRepository.countByIdInAndInvoiceStatus(List.of("t1"), InvoiceTaskStatus.INVOICED)).thenReturn(0L);
         when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID)).thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(300))));
         when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(
@@ -166,11 +173,31 @@ class InvoiceServiceImplTest {
 
         InvoicePreviewResponse preview = service.calculateInvoicePreview(ADMIN_ID, WORKSPACE_ID, req);
 
-        assertEquals(0, BigDecimal.valueOf(300).compareTo(preview.getTotalDue()),
-                "totalDue must equal subtotal, never subtotal minus a clamp that hasn't happened yet");
+        assertEquals(0, BigDecimal.valueOf(50).compareTo(preview.getExpectedDepositDeduction()),
+                "expected deduction = min(requested, current balance, subtotal)");
+        assertEquals(0, BigDecimal.valueOf(250).compareTo(preview.getTotalDue()),
+                "totalDue = subtotal - expected deduction, the figure create will save");
         assertEquals(0, BigDecimal.valueOf(300).compareTo(preview.getSubtotalAmount()));
+        assertEquals(0, BigDecimal.valueOf(500).compareTo(preview.getRequestedDepositDeduction()));
         assertEquals(0, BigDecimal.valueOf(50).compareTo(preview.getCurrentDepositBalance()));
         verifyNoInteractions(clientBillingService, invoiceRepository, invoiceItemRepository);
+    }
+
+    // QA R1 VQ-01 — a request above the subtotal is capped at the subtotal: the preview never shows more deposit used
+    // than the invoice is worth, and never a negative total.
+    @Test
+    void calculateInvoicePreview_requestAboveSubtotal_cappedAtSubtotal_totalDueZero() {
+        when(taskRepository.countByIdInAndInvoiceStatus(List.of("t1"), InvoiceTaskStatus.INVOICED)).thenReturn(0L);
+        when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID)).thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(300))));
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(
+                Client.builder().id(1).name("C").status("ACTIVE").depositBalance(BigDecimal.valueOf(1000)).build()));
+
+        InvoicePreviewResponse preview = service.calculateInvoicePreview(ADMIN_ID, WORKSPACE_ID,
+                CreateInvoiceRequest.builder().clientId(1).taskIds(List.of("t1")).billingProfileId("bp-1")
+                        .requestedDepositDeduction(BigDecimal.valueOf(500)).build());
+
+        assertEquals(0, BigDecimal.valueOf(300).compareTo(preview.getExpectedDepositDeduction()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(preview.getTotalDue()));
     }
 
     // msg#19-20 via calculateInvoicePreview — already-invoiced tasks reject before any computation.
@@ -335,10 +362,10 @@ class InvoiceServiceImplTest {
         verify(invoiceRepository, never()).save(any());
     }
 
-    // msg#22/D4 — status is always SENT (never left to the column's own DRAFT default). C's own finding —
-    // totalDue = subtotalAmount always, msg#27 never rewrites it even though the deposit clamp changes.
+    // msg#22/D4 — status is always SENT (never left to the column's own DRAFT default). QA R1 VQ-01 replaced C's old
+    // pin "totalDue = subtotalAmount always": totalDue is now subtotal minus the deposit ACTUALLY deducted (300 - 50).
     @Test
-    void createInvoiceRecord_happyPath_statusSentAndTotalDueIsSubtotalNotNetOfDeposit() {
+    void createInvoiceRecord_happyPath_statusSentAndTotalDueIsSubtotalMinusActualDeposit() {
         givenClientOneIsInItsOwnFamily();
         when(taskRepository.countByIdInAndInvoiceStatus(anyList(), eq(InvoiceTaskStatus.INVOICED))).thenReturn(0L);
         when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
@@ -352,9 +379,10 @@ class InvoiceServiceImplTest {
                 baseCreateRequest().clientEmail(null).build());
 
         assertEquals("SENT", response.getStatus());
-        assertEquals(0, BigDecimal.valueOf(300).compareTo(response.getTotalDue()));
+        assertEquals(0, BigDecimal.valueOf(250).compareTo(response.getTotalDue()));
         assertEquals(0, BigDecimal.valueOf(300).compareTo(response.getSubtotalAmount()));
         assertEquals(0, BigDecimal.valueOf(50).compareTo(response.getClientDepositDeducted()));
+        assertEquals(0, BigDecimal.valueOf(50).compareTo(response.getDepositDeducted()));
         assertTrue(response.getInvoiceNumber().startsWith("INV-2026-"));
         verify(invoiceItemRepository).saveAll(argThat(items -> {
             var list = (List<?>) items;
@@ -364,14 +392,16 @@ class InvoiceServiceImplTest {
     }
 
     // msg#26-27 — deposit clamp: the ACTUAL deducted amount (possibly less than requested) is what gets
-    // written to clientDepositDeducted, not the raw request.
+    // written to clientDepositDeducted, not the raw request. QA R1 VQ-01: subtotal raised from 20 to 200 so the
+    // request (50) stays below it — with the old 20 the new cap-at-subtotal rule would (correctly) send 20, not 50 —
+    // and totalDue must be net of the ACTUAL 12, not of the requested 50.
     @Test
     void createInvoiceRecord_depositClamp_writesActualDeductedNotRequested() {
         givenClientOneIsInItsOwnFamily();
         when(taskRepository.countByIdInAndInvoiceStatus(anyList(), eq(InvoiceTaskStatus.INVOICED))).thenReturn(0L);
         when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
         when(taskRepository.findAllById(List.of("t1", "t2")))
-                .thenReturn(List.of(task("t1", 1, BigDecimal.TEN), task("t2", 1, BigDecimal.TEN)));
+                .thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(100)), task("t2", 1, BigDecimal.valueOf(100))));
         when(taskRepository.claimUnbilledTasksForInvoice(eq(List.of("t1", "t2")), eq(WORKSPACE_ID), anyString()))
                 .thenReturn(2);
         // requested 50, but the clamp inside ClientBillingService only had 12 available.
@@ -381,6 +411,176 @@ class InvoiceServiceImplTest {
 
         assertEquals(0, BigDecimal.valueOf(12).compareTo(response.getClientDepositDeducted()),
                 "clientDepositDeducted must be the actual clamped amount, not the raw requestedDepositDeduction");
+        assertEquals(0, BigDecimal.valueOf(50).compareTo(response.getDepositDeducted()),
+                "depositDeducted keeps the requested figure");
+        assertEquals(0, BigDecimal.valueOf(188).compareTo(response.getTotalDue()),
+                "totalDue = 200 - 12 actually deducted, never 200 - 50 requested");
+    }
+
+    // ---- QA R1 VQ-01: deposit formula, cap at subtotal, preview == create, email, void refund ----------------------
+
+    private void givenCreatableInvoiceOf(BigDecimal... prices) {
+        givenClientOneIsInItsOwnFamily();
+        when(taskRepository.countByIdInAndInvoiceStatus(anyList(), eq(InvoiceTaskStatus.INVOICED))).thenReturn(0L);
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+        when(taskRepository.findAllById(List.of("t1", "t2")))
+                .thenReturn(List.of(task("t1", 1, prices[0]), task("t2", 1, prices[1])));
+        when(taskRepository.claimUnbilledTasksForInvoice(eq(List.of("t1", "t2")), eq(WORKSPACE_ID), anyString()))
+                .thenReturn(2);
+    }
+
+    @Test
+    void depositFormula_requestBelowBalance_takesTheRequest() {
+        BigDecimal applied = InvoiceServiceImpl.expectedDepositDeduction(
+                BigDecimal.valueOf(50), BigDecimal.valueOf(80), BigDecimal.valueOf(300));
+        assertEquals(0, BigDecimal.valueOf(50).compareTo(applied));
+        assertEquals(0, BigDecimal.valueOf(250).compareTo(InvoiceServiceImpl.totalDueAfterDeposit(BigDecimal.valueOf(300), applied)));
+    }
+
+    @Test
+    void depositFormula_requestAboveBalance_clampedToBalance() {
+        BigDecimal applied = InvoiceServiceImpl.expectedDepositDeduction(
+                BigDecimal.valueOf(100), BigDecimal.valueOf(30), BigDecimal.valueOf(300));
+        assertEquals(0, BigDecimal.valueOf(30).compareTo(applied));
+        assertEquals(0, BigDecimal.valueOf(270).compareTo(InvoiceServiceImpl.totalDueAfterDeposit(BigDecimal.valueOf(300), applied)));
+    }
+
+    @Test
+    void depositFormula_requestAboveSubtotal_cappedAtSubtotal_totalDueNeverNegative() {
+        BigDecimal applied = InvoiceServiceImpl.expectedDepositDeduction(
+                BigDecimal.valueOf(500), BigDecimal.valueOf(1000), BigDecimal.valueOf(300));
+        assertEquals(0, BigDecimal.valueOf(300).compareTo(applied));
+        assertEquals(0, BigDecimal.ZERO.compareTo(InvoiceServiceImpl.totalDueAfterDeposit(BigDecimal.valueOf(300), applied)));
+        assertEquals(0, BigDecimal.ZERO.compareTo(
+                InvoiceServiceImpl.totalDueAfterDeposit(BigDecimal.valueOf(300), BigDecimal.valueOf(301))),
+                "totalDue is floored at zero");
+    }
+
+    @Test
+    void depositFormula_zeroOrNullRequest_orEmptyBalance_appliesNothing() {
+        assertEquals(0, BigDecimal.ZERO.compareTo(InvoiceServiceImpl.expectedDepositDeduction(
+                BigDecimal.ZERO, BigDecimal.valueOf(80), BigDecimal.valueOf(300))));
+        assertEquals(0, BigDecimal.ZERO.compareTo(InvoiceServiceImpl.expectedDepositDeduction(
+                null, BigDecimal.valueOf(80), BigDecimal.valueOf(300))));
+        assertEquals(0, BigDecimal.ZERO.compareTo(InvoiceServiceImpl.expectedDepositDeduction(
+                BigDecimal.valueOf(50), BigDecimal.ZERO, BigDecimal.valueOf(300))));
+        assertEquals(0, BigDecimal.ZERO.compareTo(InvoiceServiceImpl.expectedDepositDeduction(
+                BigDecimal.valueOf(50), BigDecimal.valueOf(-5), BigDecimal.valueOf(300))),
+                "a (corrupt) negative balance never turns into a negative deduction");
+        assertEquals(0, BigDecimal.valueOf(300).compareTo(
+                InvoiceServiceImpl.totalDueAfterDeposit(BigDecimal.valueOf(300), BigDecimal.ZERO)));
+    }
+
+    // Request above the subtotal: create asks ClientBillingService for the SUBTOTAL, never for more — no deposit is taken
+    // beyond what the invoice is worth — and the invoice is fully covered (total due 0). depositDeducted keeps the request.
+    @Test
+    void createInvoiceRecord_requestAboveSubtotal_deductsAtMostTheSubtotal() {
+        givenCreatableInvoiceOf(BigDecimal.valueOf(100), BigDecimal.valueOf(200));
+        when(clientBillingService.deductForInvoice(eq(1), any())).thenAnswer(inv -> inv.getArgument(1));
+
+        InvoiceResponse response = service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID,
+                baseCreateRequest().requestedDepositDeduction(BigDecimal.valueOf(500)).build());
+
+        ArgumentCaptor<BigDecimal> requested = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(clientBillingService).deductForInvoice(eq(1), requested.capture());
+        assertEquals(0, BigDecimal.valueOf(300).compareTo(requested.getValue()),
+                "the request sent to the deposit clamp is capped at the subtotal");
+        assertEquals(0, BigDecimal.valueOf(300).compareTo(response.getClientDepositDeducted()));
+        assertEquals(0, BigDecimal.valueOf(500).compareTo(response.getDepositDeducted()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(response.getTotalDue()));
+    }
+
+    @Test
+    void createInvoiceRecord_zeroDeposit_totalDueIsSubtotal() {
+        givenCreatableInvoiceOf(BigDecimal.valueOf(100), BigDecimal.valueOf(200));
+        when(clientBillingService.deductForInvoice(1, BigDecimal.ZERO)).thenReturn(BigDecimal.ZERO);
+
+        InvoiceResponse response = service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID,
+                baseCreateRequest().requestedDepositDeduction(BigDecimal.ZERO).build());
+
+        assertEquals(0, BigDecimal.ZERO.compareTo(response.getClientDepositDeducted()));
+        assertEquals(0, BigDecimal.valueOf(300).compareTo(response.getTotalDue()));
+    }
+
+    // The saved row (not just the response) carries the net total — portal list/detail and the PDF read Invoice.totalDue.
+    @Test
+    void createInvoiceRecord_savedInvoiceRowCarriesNetTotalDue() {
+        givenCreatableInvoiceOf(BigDecimal.valueOf(100), BigDecimal.valueOf(200));
+        when(clientBillingService.deductForInvoice(1, BigDecimal.valueOf(50))).thenReturn(BigDecimal.valueOf(50));
+
+        service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, baseCreateRequest().build());
+
+        ArgumentCaptor<Invoice> saved = ArgumentCaptor.forClass(Invoice.class);
+        verify(invoiceRepository, atLeastOnce()).save(saved.capture());
+        Invoice last = saved.getAllValues().get(saved.getAllValues().size() - 1);
+        assertEquals(0, BigDecimal.valueOf(250).compareTo(last.getTotalDue()));
+        assertEquals(0, BigDecimal.valueOf(50).compareTo(last.getClientDepositDeducted()));
+        assertEquals(0, BigDecimal.valueOf(300).compareTo(last.getSubtotalAmount()));
+    }
+
+    // The invoice-created email states the amount the client owes: net of the deposit actually used.
+    @Test
+    void createInvoiceRecord_emailCarriesTotalDueNetOfActualDeposit() {
+        givenCreatableInvoiceOf(BigDecimal.valueOf(100), BigDecimal.valueOf(200));
+        when(clientBillingService.deductForInvoice(1, BigDecimal.valueOf(50))).thenReturn(BigDecimal.valueOf(50));
+
+        service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, baseCreateRequest().clientEmail("client@example.com").build());
+
+        ArgumentCaptor<BigDecimal> amount = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(emailService).sendInvoiceCreatedEmail(eq("client@example.com"), anyString(), amount.capture(),
+                eq("USD"), eq(BRAND.toMailBrand()));
+        assertEquals(0, BigDecimal.valueOf(250).compareTo(amount.getValue()));
+    }
+
+    // preview == create: the SAME request against the SAME balance gives the same deposit and the same total, with the
+    // REAL ClientBillingServiceImpl clamp (only its repository is mocked) — one formula, not two that happen to agree.
+    @Test
+    void previewEqualsCreate_forEveryDepositShape() {
+        record Shape(String name, BigDecimal requested, BigDecimal balance) { }
+        List<Shape> shapes = List.of(
+                new Shape("below balance", BigDecimal.valueOf(50), BigDecimal.valueOf(80)),
+                new Shape("above balance", BigDecimal.valueOf(100), BigDecimal.valueOf(30)),
+                new Shape("above subtotal", BigDecimal.valueOf(500), BigDecimal.valueOf(1000)),
+                new Shape("zero request", BigDecimal.ZERO, BigDecimal.valueOf(80)),
+                new Shape("empty balance", BigDecimal.valueOf(40), BigDecimal.ZERO));
+        for (Shape shape : shapes) {
+            ClientRepository clients = mock(ClientRepository.class);
+            when(clients.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(
+                    Client.builder().id(1).name("C").status("ACTIVE").depositBalance(shape.balance()).build()));
+            when(clients.findPortalScope(1, PROFILE_ID)).thenReturn(
+                    List.of(Client.builder().id(1).name("C").status("ACTIVE").profileId(PROFILE_ID).build()));
+            when(clients.lockDepositBalanceForUpdate(1)).thenReturn(shape.balance());
+            InvoiceServiceImpl realClamp = new InvoiceServiceImpl(workspaceAccessService, financeProfileResolver, clients,
+                    new xyz.hustlytasker.client.service.impl.ClientBillingServiceImpl(clients), taskRepository,
+                    invoiceRepository, invoiceItemRepository, billingProfileRepository, emailService, new ObjectMapper(),
+                    Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneId.systemDefault()), entityManager,
+                    mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
+                    mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository);
+            when(taskRepository.countByIdInAndInvoiceStatus(anyList(), eq(InvoiceTaskStatus.INVOICED))).thenReturn(0L);
+            when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1", "t2"), WORKSPACE_ID))
+                    .thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(100)), task("t2", 1, BigDecimal.valueOf(200))));
+            when(taskRepository.findAllById(List.of("t1", "t2")))
+                    .thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(100)), task("t2", 1, BigDecimal.valueOf(200))));
+            when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+            when(taskRepository.claimUnbilledTasksForInvoice(eq(List.of("t1", "t2")), eq(WORKSPACE_ID), anyString()))
+                    .thenReturn(2);
+            CreateInvoiceRequest req = baseCreateRequest().requestedDepositDeduction(shape.requested()).build();
+
+            InvoicePreviewResponse preview = realClamp.calculateInvoicePreview(ADMIN_ID, WORKSPACE_ID, req);
+            InvoiceResponse created = realClamp.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, req);
+
+            assertEquals(0, preview.getExpectedDepositDeduction().compareTo(created.getClientDepositDeducted()),
+                    shape.name() + ": preview deposit must equal the deposit create deducts");
+            assertEquals(0, preview.getTotalDue().compareTo(created.getTotalDue()),
+                    shape.name() + ": preview total must equal the total create saves");
+            assertEquals(0, created.getSubtotalAmount().subtract(created.getClientDepositDeducted())
+                    .compareTo(created.getTotalDue()), shape.name() + ": subtotal - deposit line = total due");
+            if (created.getClientDepositDeducted().signum() > 0) {
+                verify(clients).decrementDepositBalance(1, created.getClientDepositDeducted());
+            } else {
+                verify(clients, never()).decrementDepositBalance(anyInt(), any());
+            }
+        }
     }
 
     // msg#29 — email is best-effort, only sent when an address was actually supplied.
@@ -491,8 +691,8 @@ class InvoiceServiceImplTest {
         verifyNoInteractions(taskRepository, clientBillingService);
     }
 
-    // Race variant: passes the fast pre-check (still SENT), but recordPayment's best-effort flip to PAID
-    // (msg#52) lands between the fast pre-check and this thread acquiring the advisory lock -> the
+    // Race variant: passes the fast pre-check (still SENT), but recordPayment's flip to PAID (made under this same
+    // lock since QA R1 VQ-02) lands between the fast pre-check and this thread acquiring the advisory lock -> the
     // post-lock re-check must catch it too, not just the fast pre-check.
     @Test
     void voidInvoice_flippedToPaidBetweenFastCheckAndLock_throwsOnPostLockRecheck() {
@@ -541,6 +741,21 @@ class InvoiceServiceImplTest {
         inOrder.verify(invoiceRepository).save(argThat(i -> i.getStatus() == InvoiceStatus.VOID));
     }
 
+    // QA R1 VQ-01 — void refunds exactly the deposit ACTUALLY deducted (clientDepositDeducted 30), never the requested
+    // figure (depositDeducted 80): refunding the request would mint deposit the client never had.
+    @Test
+    void voidInvoice_refundsActualDeductedNotRequested() {
+        Invoice inv = invoice("inv-1", InvoiceStatus.SENT, BigDecimal.valueOf(30));
+        inv.setDepositDeducted(BigDecimal.valueOf(80));
+        when(invoiceRepository.findByIdAndWorkspaceId("inv-1", WORKSPACE_ID)).thenReturn(Optional.of(inv));
+        when(invoiceRepository.save(any(Invoice.class))).thenAnswer(a -> a.getArgument(0));
+
+        service.voidInvoice(ADMIN_ID, WORKSPACE_ID, "inv-1");
+
+        verify(clientBillingService).refund(1, BigDecimal.valueOf(30));
+        verify(clientBillingService, never()).refund(anyInt(), eq(BigDecimal.valueOf(80)));
+    }
+
     // Regression pin for the real Hibernate-identity-map bug FinanceVoidInvoiceRaceIntegrationTest caught
     // (Giai đoạn D, real Postgres): without entityManager.clear() between the advisory lock and the
     // re-read, Hibernate's first-level cache returns the SAME stale managed Invoice instance from the fast
@@ -555,5 +770,161 @@ class InvoiceServiceImplTest {
         service.voidInvoice(ADMIN_ID, WORKSPACE_ID, "inv-1");
 
         verify(entityManager).clear();
+    }
+
+    // ---- QA R1 review (2026-10-09): void vs payments, legacy rows, amount owed -----------------------------------------
+
+    // Since VQ-02 a part-paid invoice stays SENT, so D3's PAID check alone let it be voided: deposit refunded, tasks back
+    // to UNBILLED, the 400 payment left pointing at a VOID invoice. The sum is read UNDER the lock recordPayment holds.
+    @Test
+    void voidInvoice_partPaidInvoice_refusedUnderLock_nothingReversedOrRefunded() {
+        when(invoiceRepository.findByIdAndWorkspaceId("inv-1", WORKSPACE_ID))
+                .thenReturn(Optional.of(invoice("inv-1", InvoiceStatus.SENT, BigDecimal.TEN)));
+        when(paymentRepository.sumAmountByWorkspaceIdAndInvoiceId(WORKSPACE_ID, "inv-1"))
+                .thenReturn(BigDecimal.valueOf(400));
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.voidInvoice(ADMIN_ID, WORKSPACE_ID, "inv-1"));
+
+        assertEquals(ErrorCode.FINANCE_INVOICE_ALREADY_PAID, ex.getErrorCode());
+        InOrder inOrder = inOrder(invoiceRepository, paymentRepository);
+        inOrder.verify(invoiceRepository).acquireAdvisoryLock("finance:invoice:inv-1");
+        inOrder.verify(paymentRepository).sumAmountByWorkspaceIdAndInvoiceId(WORKSPACE_ID, "inv-1");
+        verifyNoInteractions(taskRepository, clientBillingService);
+        verify(invoiceRepository, never()).save(any(Invoice.class));
+    }
+
+    @Test
+    void voidInvoice_noPaymentRecorded_sumZero_voidsAndRefunds() {
+        when(invoiceRepository.findByIdAndWorkspaceId("inv-1", WORKSPACE_ID))
+                .thenReturn(Optional.of(invoice("inv-1", InvoiceStatus.SENT, BigDecimal.TEN)));
+        when(paymentRepository.sumAmountByWorkspaceIdAndInvoiceId(WORKSPACE_ID, "inv-1")).thenReturn(BigDecimal.ZERO);
+        when(invoiceRepository.save(any(Invoice.class))).thenAnswer(a -> a.getArgument(0));
+
+        InvoiceResponse voided = service.voidInvoice(ADMIN_ID, WORKSPACE_ID, "inv-1");
+
+        assertEquals("VOID", voided.getStatus());
+        verify(taskRepository).reverseInvoicedTasksForInvoice("inv-1", WORKSPACE_ID);
+        verify(clientBillingService).refund(1, BigDecimal.TEN);
+    }
+
+    // Legacy row left by the old VQ-02 bug: voided once (tasks released, deposit refunded), then flipped to PAID by a
+    // payment; deleting that payment used to reopen it. A second void must put it back to VOID WITHOUT refunding again.
+    @Test
+    void voidInvoice_tasksAlreadyReleasedByAnEarlierVoid_setsVoidWithoutASecondRefund() {
+        when(invoiceRepository.findByIdAndWorkspaceId("inv-1", WORKSPACE_ID))
+                .thenReturn(Optional.of(invoice("inv-1", InvoiceStatus.SENT, BigDecimal.valueOf(40))));
+        when(invoiceRepository.tasksReleasedByEarlierVoid("inv-1")).thenReturn(true);
+        when(invoiceRepository.save(any(Invoice.class))).thenAnswer(a -> a.getArgument(0));
+
+        InvoiceResponse voided = service.voidInvoice(ADMIN_ID, WORKSPACE_ID, "inv-1");
+
+        assertEquals("VOID", voided.getStatus());
+        verify(clientBillingService, never()).refund(anyInt(), any());
+        InOrder inOrder = inOrder(invoiceRepository, taskRepository);
+        inOrder.verify(invoiceRepository).tasksReleasedByEarlierVoid("inv-1"); // read BEFORE the reversal empties it
+        inOrder.verify(taskRepository).reverseInvoicedTasksForInvoice("inv-1", WORKSPACE_ID);
+    }
+
+    private static Invoice figures(String subtotal, String tax, String totalDue, String clientDeducted) {
+        return Invoice.builder().id("inv-x").subtotalAmount(new BigDecimal(subtotal)).taxAmount(new BigDecimal(tax))
+                .totalDue(new BigDecimal(totalDue))
+                .clientDepositDeducted(clientDeducted == null ? null : new BigDecimal(clientDeducted)).build();
+    }
+
+    @Test
+    void amountOwed_newRow_isTheSavedTotalDue() {
+        assertEquals(0, new BigDecimal("250").compareTo(InvoiceServiceImpl.amountOwed(figures("300", "0", "250", "50"))));
+        assertEquals(0, BigDecimal.ZERO.compareTo(InvoiceServiceImpl.amountOwed(figures("120", "0", "0", "120"))));
+        assertEquals(0, new BigDecimal("60").compareTo(InvoiceServiceImpl.amountOwed(figures("60", "0", "60", "0"))));
+    }
+
+    // Issued before VQ-01: totalDue = subtotal although 50 of deposit was taken -> the client owes 250, not 300.
+    @Test
+    void amountOwed_preVq01Row_isTheSubtotalNetOfTheDepositActuallyTaken() {
+        assertEquals(0, new BigDecimal("250").compareTo(InvoiceServiceImpl.amountOwed(figures("300", "0", "300", "50"))));
+    }
+
+    // Legacy app rows: totalDue = subtotal + tax - requested deduction (prepaid included) is never above the net figure,
+    // so the stored total is kept; a null clientDepositDeducted (pre-column rows) changes nothing.
+    @Test
+    void amountOwed_legacyAppRows_keepTheStoredTotal() {
+        assertEquals(0, new BigDecimal("80").compareTo(InvoiceServiceImpl.amountOwed(figures("100", "10", "80", "20"))));
+        assertEquals(0, new BigDecimal("300").compareTo(InvoiceServiceImpl.amountOwed(figures("300", "0", "300", null))));
+    }
+
+    // ---- QA R3 VQ-06: a cancelled or archived task is never billed -----------------------------------------------------
+
+    @Test
+    void vq06_preview_refusesWhenAnySelectedTaskIsNotBillable() {
+        when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID))
+                .thenReturn(List.of(task("t1", 1, BigDecimal.TEN)));
+        when(taskRepository.countNotBillableByIdInAndWorkspaceId(List.of("t1"), WORKSPACE_ID)).thenReturn(1L);
+
+        AppException ex = assertThrows(AppException.class, () -> service.calculateInvoicePreview(ADMIN_ID, WORKSPACE_ID,
+                CreateInvoiceRequest.builder().clientId(1).taskIds(List.of("t1")).billingProfileId("bp-1")
+                        .requestedDepositDeduction(BigDecimal.ZERO).build()));
+
+        assertEquals(ErrorCode.FINANCE_TASK_NOT_BILLABLE, ex.getErrorCode());
+        assertEquals(1602, ErrorCode.FINANCE_TASK_NOT_BILLABLE.getCode());
+    }
+
+    @Test
+    void vq06_create_refusesBeforeAnythingIsLoadedOrWritten() {
+        when(taskRepository.countNotBillableByIdInAndWorkspaceId(List.of("t1", "t2"), WORKSPACE_ID)).thenReturn(1L);
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, baseCreateRequest().build()));
+
+        assertEquals(ErrorCode.FINANCE_TASK_NOT_BILLABLE, ex.getErrorCode());
+        verifyNoInteractions(billingProfileRepository, invoiceRepository, clientBillingService, invoiceItemRepository);
+        verify(taskRepository, never()).claimUnbilledTasksForInvoice(anyCollection(), anyString(), anyString());
+    }
+
+    /** Cancelled/archived between the pre-check and the claim: the claim's own predicate skips it, and it is named. */
+    @Test
+    void vq06_claimShortBecauseATaskStoppedBeingBillable_saysNotBillable_notConcurrent() {
+        givenClientOneIsInItsOwnFamily();
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+        when(taskRepository.findAllById(List.of("t1", "t2")))
+                .thenReturn(List.of(task("t1", 1, BigDecimal.TEN), task("t2", 1, BigDecimal.TEN)));
+        when(taskRepository.claimUnbilledTasksForInvoice(eq(List.of("t1", "t2")), eq(WORKSPACE_ID), anyString()))
+                .thenReturn(1);
+        when(taskRepository.countNotBillableByIdInAndWorkspaceId(List.of("t1", "t2"), WORKSPACE_ID))
+                .thenReturn(0L, 1L); // billable at the pre-check, not any more after the claim
+
+        AppException ex = assertThrows(AppException.class,
+                () -> service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, baseCreateRequest().build()));
+
+        assertEquals(ErrorCode.FINANCE_TASK_NOT_BILLABLE, ex.getErrorCode());
+        verifyNoInteractions(clientBillingService, invoiceItemRepository);
+    }
+
+    // ---- QA R3 VQ-07: the issuer is frozen in the snapshot at issue -----------------------------------------------------
+
+    @Test
+    void vq07_create_freezesTheIssuingAgencyInTheBillingSnapshot() throws Exception {
+        givenClientOneIsInItsOwnFamily();
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+        when(taskRepository.findAllById(List.of("t1", "t2")))
+                .thenReturn(List.of(task("t1", 1, BigDecimal.TEN), task("t2", 1, BigDecimal.TEN)));
+        when(taskRepository.claimUnbilledTasksForInvoice(eq(List.of("t1", "t2")), eq(WORKSPACE_ID), anyString()))
+                .thenReturn(2);
+
+        service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, baseCreateRequest().build());
+
+        ArgumentCaptor<Invoice> saved = ArgumentCaptor.forClass(Invoice.class);
+        verify(invoiceRepository, atLeastOnce()).save(saved.capture());
+        tools.jackson.databind.JsonNode snapshot = new ObjectMapper().readTree(saved.getValue().getBillingSnapshot());
+        assertEquals("Studio Một", snapshot.get("issuerName").asString());
+        assertEquals("ABC", snapshot.get("beneficiaryName").asString());
+        assertEquals("123", snapshot.get("accountNumber").asString());
+    }
+
+    // Task prices have no scale limit but payments are entered in cents: owed is rounded to cents (HALF_UP).
+    @Test
+    void amountOwed_isRoundedToCents() {
+        assertEquals(new BigDecimal("33.33"), InvoiceServiceImpl.amountOwed(figures("33.334", "0", "33.334", "0")));
+        assertEquals(new BigDecimal("33.34"), InvoiceServiceImpl.amountOwed(figures("33.335", "0", "33.335", "0")));
     }
 }

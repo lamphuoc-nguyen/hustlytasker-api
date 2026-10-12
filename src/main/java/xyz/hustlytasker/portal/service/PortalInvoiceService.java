@@ -48,8 +48,11 @@ public interface PortalInvoiceService {
      *
      * <p>F14 Giai đoạn C (2026-09-01): kiểu trả về đổi sang {@link xyz.hustlytasker.portal.pdf.InvoicePdfData}
      * (7 trường renderer thật sự đọc, xem {@code portal.pdf.package-info}) thay vì
-     * {@code PortalSnapshotResponse.PortalInvoice} — impl vẫn gọi {@link #toPortalInvoice} y hệt trước rồi
-     * ánh xạ xuống, KHÔNG đổi phép whitelist.
+     * {@code PortalSnapshotResponse.PortalInvoice}.
+     *
+     * <p>QA R3 VQ-07 (2026-10-09): impl dùng {@code portal.pdf.IssuedInvoicePdf.of} — phép ánh xạ hoá đơn đã lưu → PDF DUY
+     * NHẤT, chung với đường admin — đọc snapshot qua cùng whitelist {@code IssuedInvoiceSnapshot} mà {@link #toPortalInvoice}
+     * dùng; issuer lấy từ snapshot lúc phát hành, VOID lấy từ status.
      */
     xyz.hustlytasker.portal.pdf.InvoicePdfData loadForPdf(InvoicePortalQuery.InvoiceView invoice);
 

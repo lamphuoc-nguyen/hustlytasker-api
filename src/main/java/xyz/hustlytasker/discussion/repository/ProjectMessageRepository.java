@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.discussion.entity.ProjectMessage;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -23,8 +24,18 @@ public interface ProjectMessageRepository extends JpaRepository<ProjectMessage, 
     String IN_CHANNEL = "m.profileId = :profileId AND m.deletedAt IS NULL AND ("
             + "(:dm = false AND m.clientId = :clientId AND m.audience = :audience) OR (:dm = true AND m.dmKey = :dmKey))";
 
+    /** Every project/client channel, the agency's Global channel (dmKey 'global'), and the caller's own DMs. */
     String VISIBLE = "m.profileId = :profileId AND m.deletedAt IS NULL AND ("
-            + "m.clientId IS NOT NULL OR m.dmKey LIKE :meFirst OR m.dmKey LIKE :meLast)";
+            + "m.clientId IS NOT NULL OR m.dmKey = 'global' OR m.dmKey LIKE :meFirst OR m.dmKey LIKE :meLast)";
+
+    /**
+     * Editor scope on top of {@link #VISIBLE}, for the feeds: an admin ({@code allChannels}) keeps every channel; an
+     * editor keeps Global and their DMs (dmKey set) and only the team channels of {@code projectIds} — never a client
+     * conversation. In the query, not after it, so a page is always a full page of what the caller may read.
+     * {@code projectIds} is never empty: callers add the -1 sentinel (no project has that id).
+     */
+    String IN_SCOPE = "(:allChannels = true OR m.dmKey IS NOT NULL "
+            + "OR (m.audience <> 'CLIENT' AND m.clientId IN :projectIds))";
 
     /** Newest first, older than {@code before} — a page of history (the caller reverses it for display). */
     @Query("SELECT m FROM ProjectMessage m WHERE " + IN_CHANNEL
@@ -75,32 +86,42 @@ public interface ProjectMessageRepository extends JpaRepository<ProjectMessage, 
                                 @Param("meLast") String meLast);
 
     /** Newest first across every channel the caller can see — the Activity feed. */
-    @Query("SELECT m FROM ProjectMessage m WHERE " + VISIBLE + " AND m.createdAt < :before "
+    @Query("SELECT m FROM ProjectMessage m WHERE " + VISIBLE + " AND " + IN_SCOPE + " AND m.createdAt < :before "
             + "ORDER BY m.createdAt DESC, m.id DESC")
     List<ProjectMessage> findActivity(@Param("profileId") String profileId,
                                       @Param("meFirst") String meFirst,
                                       @Param("meLast") String meLast,
+                                      @Param("allChannels") boolean allChannels,
+                                      @Param("projectIds") Collection<Integer> projectIds,
                                       @Param("before") LocalDateTime before,
                                       Pageable pageable);
 
     /** Text search across what the caller can see; {@code pattern} is a lower-cased LIKE pattern with '!' escaping. */
-    @Query("SELECT m FROM ProjectMessage m WHERE " + VISIBLE + " AND LOWER(m.body) LIKE :pattern ESCAPE '!' "
-            + "ORDER BY m.createdAt DESC, m.id DESC")
+    @Query("SELECT m FROM ProjectMessage m WHERE " + VISIBLE + " AND " + IN_SCOPE
+            + " AND LOWER(m.body) LIKE :pattern ESCAPE '!' ORDER BY m.createdAt DESC, m.id DESC")
     List<ProjectMessage> search(@Param("profileId") String profileId,
                                 @Param("meFirst") String meFirst,
                                 @Param("meLast") String meLast,
+                                @Param("allChannels") boolean allChannels,
+                                @Param("projectIds") Collection<Integer> projectIds,
                                 @Param("pattern") String pattern,
                                 Pageable pageable);
 
     /** Messages that @mention {@code meJson} (a one-element JSON array), newest first — the Threads feed. */
     @Query(value = "SELECT * FROM \"ProjectMessage\" m WHERE m.\"profileId\" = :profileId AND m.\"deletedAt\" IS NULL "
             + "AND m.mentions @> CAST(:meJson AS jsonb) AND m.\"createdAt\" < :before "
-            + "AND (m.\"clientId\" IS NOT NULL OR m.\"dmKey\" LIKE :meFirst OR m.\"dmKey\" LIKE :meLast) "
+            + "AND (m.\"clientId\" IS NOT NULL OR m.\"dmKey\" = 'global' OR m.\"dmKey\" LIKE :meFirst "
+            + "OR m.\"dmKey\" LIKE :meLast) "
+            // IN_SCOPE, in SQL.
+            + "AND (:allChannels = true OR m.\"dmKey\" IS NOT NULL "
+            + "OR (m.audience <> 'CLIENT' AND m.\"clientId\" IN (:projectIds))) "
             + "ORDER BY m.\"createdAt\" DESC, m.id DESC LIMIT :limit", nativeQuery = true)
     List<ProjectMessage> findMentions(@Param("profileId") String profileId,
                                       @Param("meJson") String meJson,
                                       @Param("meFirst") String meFirst,
                                       @Param("meLast") String meLast,
+                                      @Param("allChannels") boolean allChannels,
+                                      @Param("projectIds") Collection<Integer> projectIds,
                                       @Param("before") LocalDateTime before,
                                       @Param("limit") int limit);
 }

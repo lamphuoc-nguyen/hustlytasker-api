@@ -15,7 +15,6 @@ import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
 import xyz.hustlytasker.tenant.dto.response.MyWorkspaceResponse;
-import xyz.hustlytasker.tenant.dto.response.RolloverResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceMemberResponse;
 import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
@@ -32,12 +31,9 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceService;
-import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
-import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
 import xyz.hustlytasker.tenant.util.WorkspaceMemberGuard;
 
 import java.time.LocalDateTime;
-import java.time.YearMonth;
 import java.util.Comparator;
 import java.util.List;
 
@@ -58,7 +54,6 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final WorkspaceAccessService workspaceAccessService;
     private final ProfileAccessService profileAccessService;
     private final WorkspaceMemberGuard workspaceMemberGuard;
-    private final WorkspaceLimitGuard workspaceLimitGuard;
     private final RateLimitService rateLimitService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     /** F16 D7 - cong ghi AuditLog. Port, khong phai portal::audit truc tiep: xem javadoc TenantAuditPort. */
@@ -71,6 +66,17 @@ public class WorkspaceServiceImpl implements WorkspaceService {
     private final java.time.Clock clock;
     /** OC E1c (N19) — xoá + audit của MỘT workspace trong một transaction REQUIRES_NEW; xem javadoc lớp đó. */
     private final WorkspaceHardDeleteWorker hardDeleteWorker;
+    /**
+     * Payroll period round A (plan §5, H2) — what a member being removed has not been paid yet; implemented by payroll
+     * ({@code MemberUnpaidPayQueryAdapter}). A warning only. Null in @InjectMocks unit tests that do not mock it ⇒ no warning.
+     */
+    private final xyz.hustlytasker.tenant.service.MemberUnpaidPayQuery memberUnpaidPayQuery;
+    /**
+     * Payroll period round A (plan §4.4) — modules that may keep a workspace from the hard delete (payroll: PAID history);
+     * asked before the cleanup event, see {@link #hardDeleteExpiredWorkspaces}. Null in unit tests that build this class
+     * without it ⇒ nobody objects.
+     */
+    private final java.util.List<xyz.hustlytasker.tenant.service.WorkspaceHardDeleteGuard> hardDeleteGuards;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -213,105 +219,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         AUDIT_LOG.info("event=WORKSPACE_RESTORE userId={} workspaceId={}", userId, workspaceId);
     }
 
-    @Override
-    @Transactional(timeout = 30)
-    public RolloverResponse rollover(String userId, String workspaceId) {
-        // E1: yêu cầu tối thiểu ADMIN (không phải OWNER) theo đúng diagram.
-        workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
-
-        Workspace source = workspaceRepository.findById(workspaceId)
-                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
-
-        // F02-2: verifyAccess chỉ query WorkspaceMember, không bao giờ load Workspace — và
-        // WorkspaceMember vẫn tồn tại nguyên vẹn sau soft-delete, nên nếu không check ở đây thì
-        // rollover được từ chính thùng rác: sinh dữ liệu ACTIVE mới từ một nguồn đã bị xoá. B2
-        // invite (F03) đã vá đúng gap này, rollover là call site còn lại thực sự TẠO dữ liệu mới.
-        if (source.getStatus() != WorkspaceStatus.ACTIVE) {
-            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
-        }
-        // AF A2.3 (OPEN_ITEMS N44 (3)): rollover TẠO workspace mới — đường ghi nặng nhất của module mà chưa qua khoá ghi;
-        // createWorkspace đã gate từ F17 E, rollover thì không. Đứng sau kiểm quyền/ACTIVE, trước mọi ghi.
-        profileQuotaPort.assertWriteAllowed(source.getProfileId());
-
-        // E2 fix: nguồn sự thật là cột cycleMonth/cycleYear có cấu trúc (V4 migration), không parse lại
-        // tên hiển thị ở đây nữa — D1/migration đã chịu trách nhiệm ghi 2 cột này khi tên khớp pattern.
-        if (source.getCycleMonth() == null || source.getCycleYear() == null) {
-            throw new AppException(ErrorCode.WORKSPACE_ROLLOVER_INVALID_CYCLE);
-        }
-        YearMonth nextCycle = YearMonth.of(source.getCycleYear(), source.getCycleMonth()).plusMonths(1);
-        String newName = WorkspaceCycleParser.displayName(nextCycle.getMonthValue(), nextCycle.getYear());
-
-        // E3: trùng tên trong cùng Profile -> lỗi nghiệp vụ rõ ràng, không phải oracle bảo mật.
-        boolean nameTaken = workspaceRepository.findByProfileIdAndStatus(source.getProfileId(), WorkspaceStatus.ACTIVE).stream()
-                .anyMatch(w -> w.getName().equals(newName));
-        if (nameTaken) {
-            throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
-        }
-
-        // E4 + AF B3 (OPEN_ITEMS N46 (4), D-AF-5): workspace mới nhận MỌI OWNER của nguồn, người gọi giữ đúng role nguồn của mình.
-        // Trước bản vá người gọi (tối thiểu ADMIN) thành OWNER DUY NHẤT — OWNER cũ mất quyền sở hữu tháng sau, một đường chiếm quyền
-        // vòng qua yêu cầu Profile ADMIN của createWorkspace. Trần 10 workspace sở hữu (F02-3, WorkspaceLimitGuard) kiểm cho TỪNG
-        // OWNER sẽ được chép; ADMIN không tính vào trần.
-        WorkspaceRole callerRole = workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId)
-                .map(WorkspaceMember::getRole)
-                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
-        List<String> ownerIds = workspaceMemberRepository.findByWorkspaceIdAndRoleIn(workspaceId, List.of(WorkspaceRole.OWNER)).stream()
-                .map(WorkspaceMember::getUserId)
-                .distinct()
-                .sorted()
-                .toList();
-        for (String ownerId : ownerIds) {
-            workspaceLimitGuard.ensureCanOwnAnother(ownerId, source.getProfileId());
-        }
-
-        Workspace newWorkspace;
-        try {
-            // saveAndFlush: buộc INSERT thực thi ngay để bắt được vi phạm unique index đồng bộ ở đây.
-            newWorkspace = workspaceRepository.saveAndFlush(Workspace.builder()
-                    .name(newName)
-                    .description(source.getDescription())
-                    .profileId(source.getProfileId())
-                    .status(WorkspaceStatus.ACTIVE)
-                    .cycleMonth(nextCycle.getMonthValue())
-                    .cycleYear(nextCycle.getYear())
-                    .build());
-        } catch (DataIntegrityViolationException e) {
-            // #4 fix: partial unique index (profileId, name) WHERE status=ACTIVE (V4) là backstop DB-level
-            // cho race condition double-submit rollover — E3 check ở trên không atomic với insert.
-            throw new AppException(ErrorCode.WORKSPACE_ALREADY_EXISTS);
-        }
-
-        for (String ownerId : ownerIds) {
-            workspaceMemberRepository.save(WorkspaceMember.builder()
-                    .userId(ownerId)
-                    .workspaceId(newWorkspace.getId())
-                    .role(WorkspaceRole.OWNER)
-                    .build());
-        }
-        if (!ownerIds.contains(userId)) {
-            workspaceMemberRepository.save(WorkspaceMember.builder()
-                    .userId(userId)
-                    .workspaceId(newWorkspace.getId())
-                    .role(callerRole)
-                    .build());
-        }
-
-        // E5: copy Task chưa hoàn tất phụ thuộc F04 (Task lifecycle) bằng cách publish WorkspaceRolledOverEvent
-        xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent event = new xyz.hustlytasker.tenant.event.WorkspaceRolledOverEvent(source.getId(), newWorkspace.getId(), userId);
-        eventPublisher.publishEvent(event);
-        int tasksCopied = event.getTasksCopied();
-
-        // E7: audit log sự kiện rollover.
-        AUDIT_LOG.info("event=WORKSPACE_ROLLOVER userId={} sourceWorkspaceId={} newWorkspaceId={} tasksCopied={}",
-                userId, source.getId(), newWorkspace.getId(), tasksCopied);
-
-        return RolloverResponse.builder()
-                .sourceWorkspaceId(source.getId())
-                .newWorkspaceId(newWorkspace.getId())
-                .newWorkspaceName(newWorkspace.getName())
-                .tasksCopied(tasksCopied)
-                .build();
-    }
+    // (rollover — POST /workspaces/{id}/rollover, which created next month's workspace and copied its live tasks — was removed in
+    // payroll period round A, KE-HOACH-KY-LUONG §2.7 / Q7: a month is now a payroll period inside the workspace.)
 
     @Override
     @Transactional
@@ -390,6 +299,28 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         int deletedCount = 0;
         for (Workspace workspace : expired) {
+            // Payroll period round A (plan §4.4): a module may keep the workspace (payroll: PAID history). Asked BEFORE the
+            // cleanup event, so a refused workspace loses nothing; it stays SOFT_DELETED and is asked again next night.
+            String refusal = null;
+            if (hardDeleteGuards != null) {
+                for (xyz.hustlytasker.tenant.service.WorkspaceHardDeleteGuard guard : hardDeleteGuards) {
+                    try {
+                        refusal = guard.hardDeleteRefusal(workspace.getId()).orElse(null);
+                    } catch (RuntimeException e) {
+                        // Cannot tell whether it may go: keep it (an irreversible delete waits one more night).
+                        log.error("Hard-delete guard failed for workspace id={}", workspace.getId(), e);
+                        refusal = "guard check failed";
+                    }
+                    if (refusal != null) {
+                        break;
+                    }
+                }
+            }
+            if (refusal != null) {
+                log.warn("Hard-delete skipped for workspace id={} — {}", workspace.getId(), refusal);
+                continue;
+            }
+
             int memberCount = workspaceMemberRepository.findByWorkspaceId(workspace.getId()).size();
 
             // F3: log đầy đủ TRƯỚC khi xoá — đây là thao tác không thể hoàn tác.
@@ -456,7 +387,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
     @Override
     @Transactional
-    public void removeMember(String callerId, String workspaceId, String targetUserId) {
+    public xyz.hustlytasker.tenant.dto.response.RemoveMemberResponse removeMember(String callerId, String workspaceId,
+                                                                                String targetUserId) {
         // D2: ADMIN+, hard-delete WorkspaceMember (khác soft-delete/trash của Workspace ở F02).
         // AF A3: gỡ/rời thành viên là "giải phóng" — cố ý để mở kể cả khi LOCKED (cùng luật với khoá ghi, bảng rule × path F17).
         workspaceAccessService.verifyAccessIgnoringLock(callerId, workspaceId, WorkspaceRole.ADMIN);
@@ -468,9 +400,34 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         workspaceMemberGuard.ensureCanActOn(loadCallerMember(callerId, workspaceId), target);
         workspaceMemberGuard.ensureNotLastOwner(target);
 
+        // Payroll period round A (plan §5, H2): read before the removal — never a refusal, the editor is paid from the snapshot.
+        xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse unpaid = unpaidPayOf(workspaceId, targetUserId);
+
         workspaceMemberRepository.delete(target);
 
-        AUDIT_LOG.info("event=MEMBER_REMOVED userId={} workspaceId={} by callerId={}", targetUserId, workspaceId, callerId);
+        AUDIT_LOG.info("event=MEMBER_REMOVED userId={} workspaceId={} by callerId={} unpaidTasks={}", targetUserId, workspaceId,
+                callerId, unpaid.getTaskCount());
+        return xyz.hustlytasker.tenant.dto.response.RemoveMemberResponse.builder()
+                .userId(targetUserId)
+                .removed(true)
+                .unpaidPay(unpaid)
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse memberUnpaidPay(String callerId, String workspaceId,
+                                                                                       String targetUserId) {
+        // Same door as removeMember (the pre-check of that button): ADMIN+, allowed while LOCKED, the target a member (1117).
+        workspaceAccessService.verifyAccessIgnoringLock(callerId, workspaceId, WorkspaceRole.ADMIN);
+        workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
+        return unpaidPayOf(workspaceId, targetUserId);
+    }
+
+    private xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse unpaidPayOf(String workspaceId, String userId) {
+        return xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse.of(userId,
+                memberUnpaidPayQuery == null ? null : memberUnpaidPayQuery.unpaidPayOf(workspaceId, userId));
     }
 
     // verifyAccess đã chứng minh caller là member; đọc lại hàng để có role cho guard hạng (verifyAccess trả void).

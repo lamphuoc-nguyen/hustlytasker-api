@@ -4,15 +4,6 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.review.entity.GuestSession;
 import xyz.hustlytasker.review.entity.GuestSubscription;
 import xyz.hustlytasker.review.entity.ReviewAsset;
@@ -46,6 +37,7 @@ import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.review.service.ReviewTrashPurgeService.PurgeReport;
 import xyz.hustlytasker.review.service.impl.ReviewTrashPurgeWorker;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -93,33 +85,13 @@ import static org.mockito.ArgumentMatchers.any;
  * vào {@code assetId} — mà asset thì D9.3 GIỮ LẠI. Test dưới đây ghim cả hai nửa, vì "cái gì sống sót"
  * là một nửa của phạm vi cascade, không phải phần thừa. Xem F16-3 trong {@code HISTORY_CODE_REVIEWS.md}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class ReviewTrashPurgeIntegrationTest {
+class ReviewTrashPurgeIntegrationTest extends AbstractClockIntegrationTest {
 
     /** Khớp {@code app.review.purge.trash-retention-days} mặc định (class diagram vẽ "30 ngày"). */
     private static final int TRASH_RETENTION_DAYS = 30;
 
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 9, 2, 20, 0);
     private static final LocalDateTime LONG_AGO = NOW.minusDays(TRASH_RETENTION_DAYS + 1);
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private Clock clock;
 
     @Autowired private ReviewTrashPurgeService purgeService;
     @Autowired private ReviewTrashPurgeJanitor janitor;

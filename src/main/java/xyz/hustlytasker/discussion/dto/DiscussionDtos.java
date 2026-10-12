@@ -15,9 +15,9 @@ public final class DiscussionDtos {
     /**
      * What a channel is. PROJECT: the team's talk about a project ("project:{clientId}"). CLIENT: a brand's
      * conversation its client also sees on the portal ("client:{clientId}"). DIRECT: two teammates ("dm:{userId}" —
-     * the other person, as the caller sees it).
+     * the other person, as the caller sees it). GLOBAL: the whole agency team's channel ("global").
      */
-    public enum ChannelKind { PROJECT, CLIENT, DIRECT }
+    public enum ChannelKind { PROJECT, CLIENT, DIRECT, GLOBAL }
 
     /** A new message: text plus the teammates it @mentions and what it references with '#'. */
     public record PostMessageRequest(

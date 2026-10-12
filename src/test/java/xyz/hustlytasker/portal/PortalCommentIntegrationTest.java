@@ -7,23 +7,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
 import xyz.hustlytasker.portal.sharelink.ClientShareLinkAdminService;
 import xyz.hustlytasker.portal.repository.ClientShareLinkRepository;
 import xyz.hustlytasker.portal.util.PortalTokenHasher;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -42,28 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** F09 C5 — bình luận/reaction cấp Task trên portal. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class PortalCommentIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class PortalCommentIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ClientShareLinkRepository shareLinkRepository;
@@ -326,5 +296,107 @@ class PortalCommentIntegrationTest {
         mockMvc.perform(post(comments).header("X-Forwarded-For", isolatedIp())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"body\":\"Looks good\"}"))
                 .andExpect(status().isOk());
+    }
+
+    // ---- Catalogue [ADD-11] b (QA VQ-16 review): a client's comment reaches the staff responsible for the task ------------
+
+    @Autowired private xyz.hustlytasker.user.repository.UserRepository userRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
+    @Autowired private xyz.hustlytasker.notification.repository.NotificationRepository notificationRepository;
+
+    private String staff(Workspace ws, String tag, xyz.hustlytasker.tenant.entity.WorkspaceRole role) {
+        String name = tag + "_" + UUID.randomUUID().toString().substring(0, 8);
+        String id = userRepository.save(xyz.hustlytasker.user.entity.User.builder().username(name).email(name + "@example.com")
+                .role(xyz.hustlytasker.user.entity.UserRole.USER).sessionVersion(0).emailVerified(true).build()).getId();
+        workspaceMemberRepository.save(xyz.hustlytasker.tenant.entity.WorkspaceMember.builder()
+                .userId(id).workspaceId(ws.getId()).role(role).build());
+        return id;
+    }
+
+    /** Who got a TASK_COMMENT notice on this task, by user id. */
+    private java.util.Map<String, xyz.hustlytasker.notification.entity.Notification> commentNotices(String taskId) {
+        return notificationRepository.findAll().stream()
+                .filter(n -> xyz.hustlytasker.notification.entity.NotificationType.TASK_COMMENT.equals(n.getType())
+                        && taskId.equals(n.getTaskId()))
+                .collect(java.util.stream.Collectors.toMap(
+                        xyz.hustlytasker.notification.entity.Notification::getUserId, n -> n));
+    }
+
+    private void comment(Fixture f, String body) throws Exception {
+        mockMvc.perform(post(BASE + f.token() + "/tasks/" + f.task().getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"" + body + "\"}"))
+                .andExpect(status().isOk());
+    }
+
+    /** No Manager, no assigner: the editor and every active OWNER/ADMIN hear it — never nobody (legacy TSK-U13). */
+    @Test
+    void aClientCommentOnATaskWithNoManagerReachesTheEditorAndEveryAdmin() throws Exception {
+        Fixture f = newFixture();
+        String owner = staff(f.workspace(), "c_owner", xyz.hustlytasker.tenant.entity.WorkspaceRole.OWNER);
+        String admin = staff(f.workspace(), "c_admin", xyz.hustlytasker.tenant.entity.WorkspaceRole.ADMIN);
+        String editor = staff(f.workspace(), "c_editor", xyz.hustlytasker.tenant.entity.WorkspaceRole.MEMBER);
+        String other = staff(f.workspace(), "c_member", xyz.hustlytasker.tenant.entity.WorkspaceRole.MEMBER);
+        Task task = f.task();
+        task.setAssigneeId(editor);
+        taskRepository.save(task);
+
+        comment(f, "Can the logo be bigger?");
+
+        java.util.Map<String, xyz.hustlytasker.notification.entity.Notification> told = commentNotices(task.getId());
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Set.of(editor, owner, admin), told.keySet(),
+                "the editor and every admin — another member is not told");
+        org.junit.jupiter.api.Assertions.assertFalse(told.containsKey(other));
+        xyz.hustlytasker.notification.entity.Notification notice = told.get(admin);
+        String client = jdbc.queryForObject("SELECT name FROM \"Client\" WHERE id = ?", String.class, f.client());
+        org.junit.jupiter.api.Assertions.assertEquals(client + " left a comment", notice.getTitle());
+        org.junit.jupiter.api.Assertions.assertEquals(client + " commented on \"" + task.getTitle()
+                + "\" in the client portal: \"Can the logo be bigger?\"", notice.getBody());
+        org.junit.jupiter.api.Assertions.assertNull(notice.getActorId(), "the client is not a staff user");
+    }
+
+    /** With a Manager: the editor and the Manager — not every admin. A reply says so. */
+    @Test
+    void aClientCommentOnATaskWithAManagerReachesTheManagerAndTheEditor() throws Exception {
+        Fixture f = newFixture();
+        String owner = staff(f.workspace(), "m_owner", xyz.hustlytasker.tenant.entity.WorkspaceRole.OWNER);
+        String manager = staff(f.workspace(), "m_manager", xyz.hustlytasker.tenant.entity.WorkspaceRole.ADMIN);
+        String editor = staff(f.workspace(), "m_editor", xyz.hustlytasker.tenant.entity.WorkspaceRole.MEMBER);
+        Task task = f.task();
+        task.setAssigneeId(editor);
+        task.setManagerId(manager);
+        task.setAssignedById(owner);
+        taskRepository.save(task);
+        String parent = jdbc.queryForObject(
+                "INSERT INTO \"TaskComment\" (id, \"taskId\", \"authorType\", visibility, body, "
+                        + "\"isDeleted\", \"createdAt\") VALUES (?, ?, 'STAFF', 'CLIENT', ?, false, now()) RETURNING id",
+                String.class, UUID.randomUUID().toString(), task.getId(), "Here is v2");
+
+        mockMvc.perform(post(BASE + f.token() + "/tasks/" + task.getId() + "/comments")
+                        .header("X-Forwarded-For", isolatedIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"Thanks, approved soon\",\"parentId\":\"" + parent + "\"}"))
+                .andExpect(status().isOk());
+
+        java.util.Map<String, xyz.hustlytasker.notification.entity.Notification> told = commentNotices(task.getId());
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Set.of(editor, manager), told.keySet(),
+                "the Manager comes before the assigner and the other admins");
+        org.junit.jupiter.api.Assertions.assertTrue(told.get(manager).getTitle().endsWith(" replied to a comment"),
+                told.get(manager).getTitle());
+    }
+
+    /** A long comment is cut to one short line in the notice; the thread keeps all of it. */
+    @Test
+    void aLongClientCommentIsShortenedInTheNotice() throws Exception {
+        Fixture f = newFixture();
+        String admin = staff(f.workspace(), "l_admin", xyz.hustlytasker.tenant.entity.WorkspaceRole.ADMIN);
+        String longBody = "word ".repeat(80).trim();
+
+        comment(f, longBody);
+
+        String body = commentNotices(f.task().getId()).get(admin).getBody();
+        org.junit.jupiter.api.Assertions.assertTrue(body.endsWith("…\""), body);
+        org.junit.jupiter.api.Assertions.assertTrue(body.length() < longBody.length(), body);
     }
 }

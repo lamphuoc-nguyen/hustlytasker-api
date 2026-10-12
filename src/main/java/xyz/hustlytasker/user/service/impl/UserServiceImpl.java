@@ -202,6 +202,46 @@ public class UserServiceImpl implements UserService {
         return userRepository.save(user);
     }
 
+    /** {@inheritDoc} */
+    @Override
+    @Transactional
+    public User createUser(User user) {
+        user.setEmail(User.normalizeEmail(user.getEmail()));
+        if (user.getEmail() != null && userRepository.findByEmail(user.getEmail()).isPresent()) {
+            throw new AppException(ErrorCode.USER_ALREADY_EXISTS);
+        }
+        try {
+            return userRepository.saveAndFlush(user);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            if (violatesAccountUniqueness(e)) {
+                log.info("user.create_refused_duplicate reason=unique_index");
+                throw new AppException(ErrorCode.USER_ALREADY_EXISTS);
+            }
+            throw e;
+        }
+    }
+
+    /** The unique indexes that make two accounts "the same": e-mail (V78), username and Google id (V1 baseline). */
+    private static final java.util.Set<String> ACCOUNT_UNIQUE_INDEXES =
+            java.util.Set.of("user_email_lower_key", "user_username_key", "user_googleid_key");
+
+    private static boolean violatesAccountUniqueness(org.springframework.dao.DataIntegrityViolationException e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof org.hibernate.exception.ConstraintViolationException cve && cve.getConstraintName() != null
+                    && ACCOUNT_UNIQUE_INDEXES.contains(cve.getConstraintName().replace("\"", "").toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+            String message = t.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(java.util.Locale.ROOT);
+                if (ACCOUNT_UNIQUE_INDEXES.stream().anyMatch(lower::contains)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @Override
     @Transactional(readOnly = true)
     public Page<User> searchForAdmin(String likePattern, UserRole role, Pageable pageable) {

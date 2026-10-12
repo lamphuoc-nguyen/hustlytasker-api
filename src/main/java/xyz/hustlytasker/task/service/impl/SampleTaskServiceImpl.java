@@ -48,6 +48,8 @@ public class SampleTaskServiceImpl implements SampleTaskService {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final ProjectFolderRepository folderRepository;
     private final TaskRepository taskRepository;
+    // Payroll period round A (§4.4): sample tasks are tasks too — born in the workspace's newest OPEN period, like every create path.
+    private final xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
@@ -62,6 +64,7 @@ public class SampleTaskServiceImpl implements SampleTaskService {
 
         String assignee = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId).isPresent()
                 ? callerUserId : null;
+        String payrollPeriodId = taskPayrollPeriods.defaultFor(workspaceId);
         Sample[] samples = {
                 new Sample("Campaign main video", TaskKind.PARENT, "Long form", TaskStatusCatalog.ASSIGNED, null,
                         "Main deliverable with three outputs: the 16:9 master, a 9:16 vertical cut and a 1:1 square cut. "
@@ -84,6 +87,7 @@ public class SampleTaskServiceImpl implements SampleTaskService {
                     .projectFolderId(s.folderId())
                     .workspaceId(workspaceId)
                     .profileId(profileId)
+                    .payrollPeriodId(payrollPeriodId)
                     .notesEn(s.notes())
                     .assigneeId(assignee)
                     // C4: no assignee means waiting, whatever the example would show.

@@ -38,6 +38,29 @@ public class ReviewAccessGuard {
     private final WorkspaceAccessService workspaceAccessService;
     private final WorkspaceRepository workspaceRepository;
     private final EntitlementsService entitlementsService;
+    private final EditorFileScope editorFileScope;
+    private final xyz.hustlytasker.review.repository.ReviewAssetRepository assetRepository;
+
+    /**
+     * {@link #requireVersionAccess} for one file: a member of its workspace who may also see it — an editor only the
+     * files of their own tasks and projects. Someone else's file answers like a missing one (REVIEW_ACCESS_DENIED).
+     */
+    public void requireAssetAccess(String userId, xyz.hustlytasker.review.entity.ReviewAsset asset) {
+        requireVersionAccess(userId, asset.getWorkspaceId());
+        if (!editorFileScope.canSee(userId, asset.getWorkspaceId(), asset)) {
+            throw new AppException(ErrorCode.REVIEW_ACCESS_DENIED);
+        }
+    }
+
+    /** {@link #requireAssetAccess} reached through one of the file's versions. */
+    public void requireVersionAccess(String userId, xyz.hustlytasker.review.entity.ReviewVersion version) {
+        requireVersionAccess(userId, version.getWorkspaceId());
+        xyz.hustlytasker.review.entity.ReviewAsset asset = assetRepository.findById(version.getAssetId())
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
+        if (!editorFileScope.canSee(userId, version.getWorkspaceId(), asset)) {
+            throw new AppException(ErrorCode.REVIEW_ACCESS_DENIED);
+        }
+    }
 
     /** Đường vào theo workspaceId — dùng cho initiate. */
     public Workspace requireActiveWorkspaceAccess(String userId, String workspaceId, WorkspaceRole minRole) {

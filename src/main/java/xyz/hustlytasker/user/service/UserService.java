@@ -57,10 +57,20 @@ public interface UserService {
                          String bankName, String accountNum);
 
     Optional<User> findById(String id);
+
+    /** QA VQ-35 — ignores case and surrounding spaces; deterministic (oldest account) if a database still holds duplicates. */
     Optional<User> findByEmail(String email);
     Optional<User> findByUsername(String username);
     Optional<User> findByGoogleId(String googleId);
     User save(User user);
+
+    /**
+     * QA VQ-35 — inserts a NEW account (signup, Google sign-in): the e-mail is stored normalised, and an address already used by
+     * another account in any case, or a taken username / Google id, is refused with {@code USER_ALREADY_EXISTS} (1002) —
+     * including the race two concurrent writers lose at the database (V78 unique index), which is flushed here so it surfaces as
+     * that business error instead of a constraint violation at commit.
+     */
+    User createUser(User user);
 
     // ---- AF Giai đoạn E — chỉ {@code SystemAdminGuard}-gated callers ({@code auth.UserAdminServiceImpl}) ------------------
     // Module `auth` không được phụ thuộc `user::repository` (auth/package-info.java), nên các lệnh dưới lộ qua service.

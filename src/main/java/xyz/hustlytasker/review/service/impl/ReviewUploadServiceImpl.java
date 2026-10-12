@@ -35,6 +35,7 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.UploadSessionRepository;
 import xyz.hustlytasker.review.service.ReviewUploadService;
 import xyz.hustlytasker.review.storage.R2Storage;
+import xyz.hustlytasker.review.util.EditorFileScope;
 import xyz.hustlytasker.review.util.ReviewAccessGuard;
 import xyz.hustlytasker.review.util.ReviewAssetHeadPointer;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
@@ -97,6 +98,12 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final QuotaService quotaService;
     private final WorkspaceRepository workspaceRepository;
     private final ReviewImagePreviewGenerator previewGenerator;
+    private final EditorFileScope editorFileScope;
+    // Spec v2 §9.1: an image/PDF READY is a READY like a video's — V7's revoke in this transaction, the trashed row (§14).
+    private final xyz.hustlytasker.review.util.ClientLinkRevoker clientLinkRevoker;
+    private final xyz.hustlytasker.review.service.TaskSyncService taskSyncService;
+    // W7 (spec v2 §7.2 T2): the staff review page shows the server's reopen time — the same reading as the job and /r/.
+    private final xyz.hustlytasker.review.service.ClientFeedbackReopenService clientFeedbackReopenService;
 
     // ================================================================================ C1 / C2
 
@@ -121,6 +128,11 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
         }
 
         accessGuard.requireActiveWorkspaceAccess(userId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
+        // Editor scope: besides their task's own deliverable (the handoff path), an editor uploads into Storage only inside
+        // the folders they can open — their tasks' and projects' folders. Admins: no scope.
+        Optional<EditorFileScope.Scope> editorScope = taskHandoff
+                ? Optional.empty()
+                : editorFileScope.of(userId, request.getWorkspaceId());
 
         if (!rateLimitService.isReviewUploadInitiateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
@@ -145,14 +157,29 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
             requireTaskInWorkspace(request);
         }
 
+        if (explicitTarget == UploadTarget.NONE && editorScope.isPresent()) {
+            // No folder named: the workspace root (admins only), or the task's folder — which must be one of theirs.
+            if (isBlank(request.getTaskId())) {
+                throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+            }
+            if (!editorScope.get().taskIds().contains(request.getTaskId())) {
+                throw new AppException(ErrorCode.TASK_NOT_FOUND);
+            }
+        }
+
         AssetTarget target = switch (explicitTarget) {
             case FOLDER -> {
                 ReviewFolder folder = requireLiveTargetFolder(request);
+                editorFileScope.requireOpen(editorScope, folder);
                 // Thả vào thư mục task vẫn đồng bộ task: asset mới mang taskId của thư mục.
                 yield resolveAssetTarget(folder, ReviewExplorerServiceImpl.normalizeName(request.getFileName()),
                         folder.getTaskId(), request, userId, mediaKind);
             }
-            case ASSET -> new AssetTarget(lockLiveTargetAsset(request, mediaKind), false);
+            case ASSET -> {
+                ReviewAsset asset = lockLiveTargetAsset(request, mediaKind);
+                editorFileScope.requireVisible(editorScope, asset);
+                yield new AssetTarget(asset, false);
+            }
             case NONE -> resolveAssetTarget(resolveFolder(request, userId, taskHandoff), request.getFileName(),
                     request.getTaskId(), request, userId, mediaKind);
         };
@@ -759,14 +786,20 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 || assetRepository.findByIdAndDeletedAtIsNull(version.getAssetId()).isEmpty();
         if (trashed) {
             log.warn("RV H2: ảnh {} READY khi nó hoặc asset của nó đang ở thùng rác — không đồng bộ Task", version.getId());
+            // §9.1 step 3 / §14 "ghi cả khi KHÔNG đổi": the same VERSION_TRASHED row as the video path (never throws).
+            taskSyncService.recordReadyOnTrashedVersion(
+                    version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId());
             return;
         }
         if (!headPointer.repoint(version.getWorkspaceId(), version.getAssetId()).forward()) {
             log.info("OC C4: ảnh {} READY nhưng không phải head (đã có bản số lớn hơn READY) — không bridge", version.getId());
             return;
         }
+        // R5 / §9.1 step 4: the links that would now show this unapproved head die with the head move, not after commit.
+        int linksRevoked = clientLinkRevoker.revokeForNewHead(version.getWorkspaceId(), version.getAssetId());
         eventPublisher.publishEvent(new ReviewVersionReadyEvent(
-                version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId()));
+                version.getWorkspaceId(), version.getAssetId(), version.getId(), version.getUploaderId(),
+                ReviewVersionReadyEvent.Cause.PIPELINE_READY, linksRevoked));
     }
 
     // ================================================================================ D2 / D3
@@ -874,6 +907,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                         : headVersionId.equals(version.getId()) ? version.getVersionNumber()
                         : versionRepository.findVersionNumber(headVersionId))
                 .callerCanSendToClient(reviewSendPolicy.maySendToClient(userId, context.isAdmin(), context.task()))
+                .reopensAt(clientFeedbackReopenService.reopensAt(List.of(taskId)).get(taskId))
                 .build();
     }
 

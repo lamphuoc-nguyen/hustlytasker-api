@@ -20,7 +20,8 @@ import java.util.Set;
  * {@link NotificationType#TASK_OVERDUE} và {@link NotificationType#TASK_DEADLINE_APPROACHING} là hai
  * loại duy nhất mà giá trị của lá thư nằm ở chỗ nó tới ĐÚNG LÚC: một cảnh báo "sắp tới hạn" đọc được
  * sau khi đã quá hạn thì không còn là cảnh báo. Mọi loại còn lại (giao task, đổi trạng thái, mời
- * workspace, bình luận, quyết định của khách…) đi theo đúng preference.
+ * workspace, bình luận, quyết định của khách…) đi theo đúng preference. Status automation v2 W2 (2026-10-04) thêm loại
+ * thứ ba cùng lý do: {@link NotificationType#TASK_DEADLINE_IMMINENT}, nhắc 1 giờ trước hạn.
  *
  * <p><b>Cái bảng này KHÔNG vượt qua được:</b> {@code emailEnabled = false} và
  * {@code emailDigestMode = OFF}. Đó là msg#11, một nhánh {@code alt} riêng đứng TRƯỚC hai nhánh có
@@ -47,8 +48,10 @@ public final class NotificationBypassConfig {
     static {
         // F17 D9 (2026-09-09): hai loại thanh toán vượt CẢ HAI — "thẻ của bạn bị từ chối" bị giữ tới 8h sáng hay
         // gộp vào digest cuối ngày là đúng loại lỗi "một quy tắc áp ở đường này, hở ở đường kia".
+        // Status automation v2 W2 (2026-10-04): the 1h reminder (TASK_DEADLINE_IMMINENT) joins the two deadline types — same
+        // reason, even more so: a "1 hour left" email held until 8am or folded into a digest is no reminder at all.
         for (NotificationType type : Set.of(NotificationType.TASK_OVERDUE,
-                NotificationType.TASK_DEADLINE_APPROACHING,
+                NotificationType.TASK_DEADLINE_APPROACHING, NotificationType.TASK_DEADLINE_IMMINENT,
                 NotificationType.BILLING_TRIAL_ENDING, NotificationType.BILLING_PAYMENT_FAILED)) {
             TABLE.put(type, Bypass.BOTH);
         }

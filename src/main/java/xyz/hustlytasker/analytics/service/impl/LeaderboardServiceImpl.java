@@ -124,7 +124,8 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         List<TaskRepository.AssigneeRevenueProjection> completed = taskRepository
                 .sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES);
         List<TaskRepository.AssigneeRevenueProjection> pending = taskRepository
-                .sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.SALARY_PENDING);
+                // Spec v2 R10: the same pending-pay set payroll sums (no Quá hạn), disjoint from the revenue set above.
+                .sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.PENDING_PAY);
         Set<String> errorLogUserIds = leaderboardErrorLogQuery.userIdsWithErrorLogs(workspaceId);
 
         Map<String, TaskRepository.AssigneeRevenueProjection> completedByUserId = completed.stream()

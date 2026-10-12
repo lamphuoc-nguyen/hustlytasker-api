@@ -21,6 +21,16 @@ import xyz.hustlytasker.review.entity.ReviewState;
  * Đây là rủi ro số 1 của F08 trong §6 checklist; đừng "đơn giản hoá" bằng cách đọc lại tất cả.
  *
  * <p>{@code taskId} có thể null (asset chưa gắn Task) — listener bỏ qua bước đồng bộ Task, không lỗi.
+ *
+ * <p><b>Spec v2 (2026-10-03), hai trường mới ở cuối</b> — một sự kiện cũ còn nằm trong {@code event_publication} thì
+ * thiếu chúng và được đọc ra {@code null} (hành vi cũ):
+ * <ul>
+ *   <li>{@code decisionKey}: danh tính của quyết định (id dòng {@code ReviewActivity} của nó) — khoá R8 của dòng lịch sử
+ *       "bỏ qua", để đường đồng bộ và listener backup không ghi hai lần.</li>
+ *   <li>{@code taskStatus}: status của Task NGAY TRƯỚC khi đường đồng bộ chạy. Task đã rời status đó thì đường đồng bộ
+ *       đã làm xong (hoặc người khác đã đổi task) — backup không được kéo nó thêm lần nữa, kể cả khi quyết định chưa bị
+ *       vượt qua ở mức version (Revision fallback giờ rộng hơn, AC12).</li>
+ * </ul>
  */
 public record GuestDecisionRecordedEvent(
         String workspaceId,
@@ -31,6 +41,16 @@ public record GuestDecisionRecordedEvent(
         String guestSessionId,
         GuestDecision decision,
         ReviewState decidedState,
-        boolean head
+        boolean head,
+        String decisionKey,
+        String taskStatus
 ) {
+
+    /** The pre-v2 shape (no decision key, no task status): the backup then behaves as before. */
+    public GuestDecisionRecordedEvent(String workspaceId, String shareLinkId, String assetId, String versionId,
+                                      String taskId, String guestSessionId, GuestDecision decision,
+                                      ReviewState decidedState, boolean head) {
+        this(workspaceId, shareLinkId, assetId, versionId, taskId, guestSessionId, decision, decidedState, head,
+                null, null);
+    }
 }

@@ -38,6 +38,8 @@ class TaskFieldMaskerTest {
                 .id("t1")
                 .jobPriceUSD(new BigDecimal("120.00"))
                 .profitVND(new BigDecimal("1500000"))
+                .wageVND(new BigDecimal("500000"))
+                .assigneeId("editor-1")
                 .build();
     }
 
@@ -102,6 +104,24 @@ class TaskFieldMaskerTest {
         // Editor đang thật sự làm task này vẫn phải thấy mình được trả bao nhiêu.
         TaskResponse masked = TaskFieldMasker.mask(detail(), false, true);
         assertEquals(new BigDecimal("800000"), masked.getWageVND());
+    }
+
+    @Test
+    void listItemPricingIsAdminOnlyExceptTheEditorsOwnPay() {
+        TaskListItemResponse admin = TaskFieldMasker.mask(listItem(), true, "someone");
+        assertEquals(new BigDecimal("120.00"), admin.getJobPriceUSD());
+        assertEquals(new BigDecimal("500000"), admin.getWageVND());
+
+        TaskListItemResponse ownEditor = TaskFieldMasker.mask(listItem(), false, "editor-1");
+        assertNull(ownEditor.getJobPriceUSD());
+        assertNull(ownEditor.getProfitVND());
+        assertEquals(new BigDecimal("500000"), ownEditor.getWageVND());
+
+        TaskListItemResponse otherMember = TaskFieldMasker.mask(listItem(), false, "editor-2");
+        assertNull(otherMember.getWageVND());
+
+        // Caller unknown (two-argument overload): a non-admin sees no money at all.
+        assertNull(TaskFieldMasker.mask(listItem(), false).getWageVND());
     }
 
     @Test

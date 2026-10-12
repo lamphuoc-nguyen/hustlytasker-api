@@ -20,8 +20,8 @@ import xyz.hustlytasker.tenant.service.WorkspaceSettingsService;
  * own {@code allowDownload} / {@code downloadOnlyWhenApproved} flags, which is the only thing those flags still decide.
  *
  * <p>"Approved" means the client said so on either surface: the version's own {@code reviewState} (a decision on the
- * {@code /r/} link) or the task's {@code clientReview} (a decision in the portal). The two are written by different
- * paths and never synced, so both count.
+ * {@code /r/} link) or the task's {@code clientReview} (a decision in the portal) — the latter only for the cuts that were
+ * ready when the client approved (see {@link #approved}). The two are written by different paths and never synced.
  */
 @Component
 @RequiredArgsConstructor
@@ -77,8 +77,22 @@ public class ClientDownloadRule {
         }
     }
 
-    private static boolean approved(Task task, ReviewVersion version) {
-        return approvedVersion(version) || (task != null && CLIENT_REVIEW_APPROVED.equals(task.getClientReview()));
+    /**
+     * Approval is of a cut, never of "everything on the task" (principle 3, R5). The version's own decision on
+     * {@code /r/} counts as is. The task's mark counts only for what existed when the client gave it: a portal approval
+     * ({@code clientReviewedAt}) covers the cuts ready by then — not a cut uploaded afterwards (V7 keeps APPROVED on a
+     * closed task, R1), and not a mark from {@code /r/} (no timestamp: there the version's own state is the approval, so
+     * a sibling output the client never approved stays locked).
+     */
+    static boolean approved(Task task, ReviewVersion version) {
+        if (approvedVersion(version)) {
+            return true;
+        }
+        if (task == null || version == null || !CLIENT_REVIEW_APPROVED.equals(task.getClientReview())
+                || task.getClientReviewedAt() == null || version.getReadyAt() == null) {
+            return false;
+        }
+        return !version.getReadyAt().isAfter(task.getClientReviewedAt());
     }
 
     private static boolean approvedVersion(ReviewVersion version) {

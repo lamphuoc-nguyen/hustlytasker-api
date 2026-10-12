@@ -44,10 +44,11 @@ public class ClientDownloadGrantServiceImpl implements ClientDownloadGrantServic
             throw new AppException(ErrorCode.REVIEW_CLIENT_LINK_NOT_ALLOWED);
         }
 
-        task.setClientDownloadGranted(granted);
-        task.setClientDownloadGrantedAt(granted ? LocalDateTime.now(clock) : null);
-        task.setClientDownloadGrantedById(granted ? callerUserId : null);
-        Task saved = taskRepository.saveAndFlush(task);
+        // One targeted UPDATE, not saveAndFlush(task): an entity save rewrites every column from this read, so a status
+        // move committed in between (V7's A5 → A2, a manual move) would silently come back undone, with no history row.
+        taskRepository.setClientDownloadGrant(task.getId(), granted,
+                granted ? LocalDateTime.now(clock) : null, granted ? callerUserId : null);
+        Task saved = taskRepository.findById(taskId).orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
 
         AUDIT_LOG.info("event=CLIENT_DOWNLOAD_GRANT userId={} workspaceId={} taskId={} granted={}",
                 callerUserId, task.getWorkspaceId(), taskId, granted);

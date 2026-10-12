@@ -18,7 +18,7 @@ import xyz.hustlytasker.tenant.service.WorkspaceSettingsService;
 
 @RestController
 @RequiredArgsConstructor
-@Tag(name = "Workspace Settings API", description = "Velox — chính sách review của workspace (quyền editor, duyệt nội bộ mỗi vòng)")
+@Tag(name = "Workspace Settings API", description = "Velox — chính sách review và công tắc automation của workspace (quyền editor, duyệt nội bộ mỗi vòng, C1-C3, T1-T5)")
 public class WorkspaceSettingsController {
 
     private final WorkspaceSettingsService workspaceSettingsService;
@@ -33,7 +33,7 @@ public class WorkspaceSettingsController {
     }
 
     @PatchMapping("/api/v1/workspaces/{workspaceId}/settings")
-    @Operation(summary = "Đổi chính sách review (ADMIN+, workspace ACTIVE, khoá ghi theo gói). Field null = giữ nguyên")
+    @Operation(summary = "Đổi chính sách review / công tắc automation (ADMIN+, workspace ACTIVE, khoá ghi theo gói). Field null = giữ nguyên; mỗi field đổi ghi một dòng nhật ký admin; số ngày nhắc T5 phải 1..30")
     public ResponseEntity<ApiResponse<WorkspaceSettingsResponse>> update(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,

@@ -4,21 +4,18 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import xyz.hustlytasker.auth.service.MailBrand;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.clientchannel.api.ClientChannel;
+import xyz.hustlytasker.clientchannel.api.ClientMessage;
+import xyz.hustlytasker.clientchannel.api.ClientMessageKind;
+import xyz.hustlytasker.clientchannel.api.ClientMessenger;
+import xyz.hustlytasker.clientchannel.api.ClientRecipient;
 import xyz.hustlytasker.review.entity.GuestDecision;
 import xyz.hustlytasker.review.entity.GuestEmailVerification;
 import xyz.hustlytasker.review.entity.GuestSubscription;
@@ -37,6 +34,7 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.service.GuestSubscriptionService;
+import xyz.hustlytasker.support.AbstractEmailServiceIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -60,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -73,7 +72,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * F08 Giai đoạn D — đăng ký nhận thư của khách: D1 (pending khi có quyết định), D2 (PIN), D3 (huỷ),
- * D4 (gửi thư cho đúng tập A11). Cùng khuôn MockMvc/Testcontainers với
+ * D4 (gửi thư cho đúng tập A11 — từ W5-D là tập người nhận của các tin nhắn cho khách). Cùng khuôn MockMvc/Testcontainers với
  * {@code GuestDecisionIntegrationTest}, và cũng không có một dòng JWT nào.
  *
  * <p><b>{@code EmailService} là {@code @MockitoBean}, và đó là cách duy nhất đọc được mã PIN.</b>
@@ -85,32 +84,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code GuestDecisionIntegrationTest}: mọi limiter của cụm này key theo IP hoặc email, và cả file
  * dùng chung một Redis.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class GuestSubscriptionIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTest {
 
     /** Xem javadoc class — đây là cửa duy nhất để test đọc được mã PIN. */
-    @MockitoBean
-    private EmailService emailService;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
@@ -126,6 +102,7 @@ class GuestSubscriptionIntegrationTest {
     @Autowired private GuestSubscriptionRepository subscriptionRepository;
     @Autowired private GuestEmailVerificationRepository verificationRepository;
     @Autowired private GuestSubscriptionService guestSubscriptionService;
+    @Autowired private ClientMessenger clientMessenger;
 
     private static final String BASE = "/api/v1/review/share/";
 
@@ -384,23 +361,26 @@ class GuestSubscriptionIntegrationTest {
                         .content(objectMapper.writeValueAsString(java.util.Map.of("token", token))))
                 .andExpect(status().isOk());
 
-        guestSubscriptionService.notifyGuestsOfAsset(scene.asset().getId(), scene.share().getSlug());
+        // W5-D: the A11 set is now the client-message audience (READY_FOR_REVIEW and the rest) — email only, with the
+        // subscription's own unsubscribe link, nobody pending and nobody unsubscribed.
+        String link = "http://localhost:3000/r/" + scene.share().getSlug();
+        List<ClientRecipient> recipients = guestSubscriptionService.subscribersOf(List.of(scene.asset().getId()), link);
 
-        verify(emailService, times(1))
-                .sendGuestAssetReadyEmail(eq(verified), anyString(), anyString(), anyString(), any());
-        verify(emailService, never())
-                .sendGuestAssetReadyEmail(eq(pending), anyString(), anyString(), anyString(), any());
-        verify(emailService, never())
-                .sendGuestAssetReadyEmail(eq(unsubscribed), anyString(), anyString(), anyString(), any());
+        assertEquals(List.of(verified), recipients.stream().map(ClientRecipient::email).toList());
+        ClientRecipient only = recipients.get(0);
+        assertEquals(java.util.Set.of(ClientChannel.EMAIL), only.channels());
+        assertNull(only.contactId());
+        assertEquals(link, only.personalLink());
+        assertTrue(only.unsubscribeUrl().endsWith("/r/unsubscribe?token="
+                + subscriptionOf(verified, scene).getUnsubscribeToken()), only.unsubscribeUrl());
     }
 
     @Test
-    void anAssetWithNoVerifiedSubscriberSendsNothingAndIsNotAnError() {
+    void anAssetWithNoVerifiedSubscriberHasNoRecipientsAndIsNotAnError() {
         Scene scene = newScene();
 
-        guestSubscriptionService.notifyGuestsOfAsset(scene.asset().getId(), scene.share().getSlug());
-
-        verify(emailService, never()).sendGuestAssetReadyEmail(anyString(), anyString(), anyString(), anyString(), any());
+        assertTrue(guestSubscriptionService.subscribersOf(List.of(scene.asset().getId()), null).isEmpty());
+        assertTrue(guestSubscriptionService.subscribersOf(List.of(), null).isEmpty());
     }
 
     // ================================================================================ D3
@@ -446,6 +426,84 @@ class GuestSubscriptionIntegrationTest {
                 .andExpect(jsonPath("$.data.status").value("UNSUBSCRIBED"))
                 .andExpect(jsonPath("$.data.affected").value(0));
         assertEquals(firstStamp, subscriptionOf(email, scene).getUnsubscribedAt());
+    }
+
+    /**
+     * W5 review fix — one client message speaks for the whole task: a person verified on all three outputs of a parent is
+     * ONE recipient carrying the first output's unsubscribe token. Clicking that link closes every subscription of theirs on
+     * the task, so the next message (COMPLETED, REVISED... — all built from {@code subscribersOf} over the live cuts)
+     * reaches nobody. Before, only output A was closed and the next message came under B's token. Another task's
+     * subscription of the same person is not touched.
+     */
+    @Test
+    void unsubscribingFromATaskMessageStopsEveryOutputOfThatTask() throws Exception {
+        Scene scene = newScene();
+        ReviewAsset b = extraOutput(scene, "Output B");
+        ReviewAsset c = extraOutput(scene, "Output C");
+        Scene other = newScene();
+        String email = guestEmail();
+        for (ReviewAsset cut : List.of(scene.asset(), b, c, other.asset())) {
+            subscriptionRepository.save(GuestSubscription.builder().email(email).assetId(cut.getId())
+                    .shareLinkId(scene.share().getId()).verifiedAt(LocalDateTime.now())
+                    .unsubscribeToken(UUID.randomUUID().toString()).build());
+        }
+        List<String> cuts = List.of(scene.asset().getId(), b.getId(), c.getId());
+        List<ClientRecipient> before = guestSubscriptionService.subscribersOf(cuts, null);
+        assertEquals(1, before.size(), "one person, one message");
+        String token = before.get(0).unsubscribeUrl().substring(before.get(0).unsubscribeUrl().indexOf("token=") + 6);
+        assertEquals(subscriptionOf(email, scene).getUnsubscribeToken(), token, "the first output's token");
+
+        mockMvc.perform(post(BASE + "unsubscribe").with(csrf()).header("X-Forwarded-For", guestIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("token", token))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("UNSUBSCRIBED"))
+                .andExpect(jsonPath("$.data.affected").value(3))
+                .andExpect(jsonPath("$.data.message").value("You have unsubscribed from updates for this item."));
+
+        assertTrue(guestSubscriptionService.subscribersOf(cuts, null).isEmpty(), "the next task message reaches nobody");
+        assertTrue(guestSubscriptionService.decisionConfirmationRecipient(email, cuts, null).isEmpty(),
+                "not even the confirmation of a later decision");
+        assertEquals(1, guestSubscriptionService.subscribersOf(List.of(other.asset().getId()), null).size(),
+                "another task's subscription is that task's business");
+    }
+
+    /**
+     * W5 review fix (§11 client column, AC31) — the transactional confirmation of a typed-name guest's own decision: at the
+     * address the decision subscribed (pending), with that row's unsubscribe link; nothing without a row; nothing once any
+     * row of the address on the task's cuts is unsubscribed.
+     */
+    @Test
+    void theDecisionConfirmationGoesToThePendingAddressButNeverAnUnsubscribedOne() throws Exception {
+        Scene scene = newScene();
+        String email = guestEmail();
+        List<String> cuts = List.of(scene.asset().getId());
+        assertTrue(guestSubscriptionService.decisionConfirmationRecipient(email, cuts, null).isEmpty(), "no row: nobody");
+
+        mockMvc.perform(decision(scene, guestIp(), email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        GuestSubscription pending = subscriptionOf(email, scene);
+        assertNull(pending.getVerifiedAt());
+        assertTrue(guestSubscriptionService.subscribersOf(cuts, null).isEmpty(), "pending is no consent to updates (A12)");
+
+        ClientRecipient confirm = guestSubscriptionService
+                .decisionConfirmationRecipient(email.toUpperCase(), cuts, "https://x/r/slug").orElseThrow();
+        assertEquals(email, confirm.email());
+        assertEquals(java.util.Set.of(ClientChannel.EMAIL), confirm.channels());
+        assertTrue(confirm.unsubscribeUrl().endsWith("/r/unsubscribe?token=" + pending.getUnsubscribeToken()));
+
+        mockMvc.perform(post(BASE + "unsubscribe").with(csrf()).header("X-Forwarded-For", guestIp())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("token", pending.getUnsubscribeToken()))))
+                .andExpect(status().isOk());
+        assertTrue(guestSubscriptionService.decisionConfirmationRecipient(email, cuts, null).isEmpty(),
+                "unsubscribed is unsubscribed");
+    }
+
+    /** A second output of the scene's task (a parent with several cuts). */
+    private ReviewAsset extraOutput(Scene scene, String name) {
+        return assetRepository.save(ReviewAsset.builder()
+                .folderId(scene.asset().getFolderId()).workspaceId(scene.workspace().getId()).taskId(scene.task().getId())
+                .name(name).mediaKind(ReviewMediaKind.VIDEO).createdById(scene.staff().getId()).build());
     }
 
     /**
@@ -572,7 +630,18 @@ class GuestSubscriptionIntegrationTest {
         verify(emailService).sendGuestSubscriptionPin(eq(email), anyString(), any(), eq(expected));
 
         mockMvc.perform(verifyPin(scene, guestIp(), email, capturePin(email))).andExpect(status().isOk());
-        guestSubscriptionService.notifyGuestsOfAsset(scene.asset().getId(), scene.share().getSlug());
-        verify(emailService).sendGuestAssetReadyEmail(eq(email), anyString(), anyString(), anyString(), eq(expected));
+        // W5-D: "ready for review" is a client message now — same subscribers, same agency sender.
+        clientMessenger.send(ClientMessage.builder()
+                        .kind(ClientMessageKind.READY_FOR_REVIEW)
+                        .workspaceId(scene.workspace().getId())
+                        .taskId(scene.task().getId())
+                        .taskTitle(scene.task().getTitle())
+                        .eventKey("ready:" + scene.task().getId() + ":brand-test")
+                        .build(),
+                guestSubscriptionService.subscribersOf(List.of(scene.asset().getId()),
+                        "http://localhost:3000/r/" + scene.share().getSlug()));
+        verify(emailService).sendClientMessageEmail(eq(email),
+                org.mockito.ArgumentMatchers.argThat(subject -> subject.endsWith("is ready for your review")), anyList(),
+                any(), any(), any(), anyString(), eq(expected));
     }
 }

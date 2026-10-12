@@ -43,6 +43,11 @@ import java.util.List;
  * input từ {@code PortalSnapshotResponse.PortalInvoice} sang {@link InvoicePdfData} — LOGIC RENDER KHÔNG
  * ĐỔI, chỉ đổi tên kiểu tham số (7 field renderer thật sự đọc, giống hệt trước). Cho phép {@code finance}
  * (msg#31-40) tái sử dụng đúng bean này qua {@code NamedInterface("pdf")} thay vì dựng OpenPDF lần hai.
+ *
+ * <p><b>QA R3 VQ-07 (2026-10-09) — a voided invoice</b> ({@link InvoicePdfData#voided()}): the title reads INVOICE / VOID
+ * (red), a light "VOID" watermark crosses every page under the content, the totals keep the Subtotal for reference but end
+ * with "Voided — nothing is due" instead of Total Due (no deposit line: void refunded it), and there is no PAYMENT
+ * INFORMATION block. Every other invoice renders exactly as before.
  */
 @Slf4j
 @Component
@@ -55,20 +60,33 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     private static final Font BODY = FontFactory.getFont(FontFactory.HELVETICA, 10, Color.BLACK);
     private static final Font BODY_BOLD = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10, Color.BLACK);
     private static final Font TOTAL = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, Color.BLACK);
+    // QA R3 VQ-07 — a voided invoice.
+    private static final Color VOID_RED = new Color(190, 30, 45);
+    private static final Font H1_VOID = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 22, VOID_RED);
+    private static final Font WATERMARK = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 140, VOID_RED);
+    private static final Font TOTAL_VOID = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, VOID_RED);
+    static final String VOID = "VOID";
+    /** What a voided invoice says where the amount due was — no figure at all. */
+    static final String NOTHING_DUE = "Voided — nothing is due";
 
     @Override
     public byte[] render(InvoicePdfData inv) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document doc = new Document(PageSize.LETTER, 54, 54, 54, 54);
         try {
-            PdfWriter.getInstance(doc, out);
+            PdfWriter writer = PdfWriter.getInstance(doc, out);
+            if (inv.voided()) {
+                // QA R3 VQ-07: a VOID stamp across every page, under the content — set before open() so page 1 gets it.
+                writer.setPageEvent(new VoidWatermark());
+            }
             doc.open();
 
             doc.add(header(inv));
             doc.add(billTo(inv));
             doc.add(itemsTable(inv));
             doc.add(totals(inv));
-            if (inv.billing() != null) {
+            // QA R3 VQ-07: nothing is due on a voided invoice, so no payment instructions either.
+            if (inv.billing() != null && !inv.voided()) {
                 doc.add(paymentInformation(inv.billing()));
             }
             doc.close();
@@ -95,9 +113,40 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     private PdfPTable header(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{1f, 1f});
         t.addCell(borderless(new Phrase(issuer(inv), BODY_BOLD), Element.ALIGN_LEFT));
-        t.addCell(borderless(new Phrase("INVOICE", H1), Element.ALIGN_RIGHT));
+        if (inv.voided()) {
+            // QA R3 VQ-07: the title itself says the invoice is void — not only the watermark, which a printer may drop.
+            Paragraph title = new Paragraph();
+            title.add(new Phrase("INVOICE\n", H1));
+            title.add(new Phrase(VOID, H1_VOID));
+            title.setAlignment(Element.ALIGN_RIGHT);
+            PdfPCell cell = new PdfPCell();
+            cell.addElement(title);
+            cell.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
+            t.addCell(cell);
+        } else {
+            t.addCell(borderless(new Phrase("INVOICE", H1), Element.ALIGN_RIGHT));
+        }
         t.setSpacingAfter(18f);
         return t;
+    }
+
+    /**
+     * QA R3 VQ-07 — "VOID" diagonally across the page, light red, UNDER the content (so every figure stays readable). Drawn
+     * at the end of each page so a long invoice is stamped on every page.
+     */
+    private static final class VoidWatermark extends com.lowagie.text.pdf.PdfPageEventHelper {
+        @Override
+        public void onEndPage(PdfWriter writer, Document document) {
+            com.lowagie.text.pdf.PdfContentByte under = writer.getDirectContentUnder();
+            under.saveState();
+            com.lowagie.text.pdf.PdfGState translucent = new com.lowagie.text.pdf.PdfGState();
+            translucent.setFillOpacity(0.18f);
+            under.setGState(translucent);
+            com.lowagie.text.Rectangle page = document.getPageSize();
+            com.lowagie.text.pdf.ColumnText.showTextAligned(under, Element.ALIGN_CENTER, new Phrase(VOID, WATERMARK),
+                    (page.getLeft() + page.getRight()) / 2, (page.getBottom() + page.getTop()) / 2, 45f);
+            under.restoreState();
+        }
     }
 
     /**
@@ -172,6 +221,11 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
      * cộng lại và render ra "Subtotal 0.00" ngay cạnh "Total Due 45.00" cho một hoá đơn chưa có dòng nào
      * — một mâu thuẫn mà khách nhìn là thấy. Hoá đơn là chứng từ: số trên đó phải là số đã chốt, không
      * phải số tính lại tại thời điểm in.
+     *
+     * <p><b>Dòng "Less Deposit"</b> (QA R1 review, 2026-10-09): từ VQ-01, {@code totalDue} lưu là subtotal trừ cọc thực trừ,
+     * nên Subtotal 300 ngay trên Total Due 250 lại là đúng loại mâu thuẫn nói ở trên. Khi {@link #depositApplied} > 0, in
+     * thêm "Less Deposit -X" giữa hai dòng — đúng dòng mà tờ hoá đơn của app cũ in ({@code invoice-generator.ts}: "Less
+     * Deposit", chỉ khi có cọc), nên không phải thêm thứ bản gốc không có. Không có cọc ⇒ không có dòng, bố cục như cũ.
      */
     private PdfPTable totals(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{5f, 2f, 1.6f});
@@ -180,10 +234,39 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         t.addCell(borderless(new Phrase("Subtotal", BODY), Element.ALIGN_RIGHT));
         t.addCell(borderless(new Phrase(amount(inv.currency(), inv.subtotal()), BODY), Element.ALIGN_RIGHT));
 
+        if (inv.voided()) {
+            // QA R3 VQ-07: no Total Due and no deposit line (void refunded the deposit) — one line saying nothing is due.
+            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
+            PdfPCell nothingDue = borderless(new Phrase(NOTHING_DUE, TOTAL_VOID), Element.ALIGN_RIGHT);
+            nothingDue.setColspan(2);
+            t.addCell(nothingDue);
+            return t;
+        }
+
+        BigDecimal deposit = depositApplied(inv.subtotal(), inv.totalDue());
+        if (deposit.signum() > 0) {
+            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
+            t.addCell(borderless(new Phrase("Less Deposit", BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(new Phrase("-" + amount(inv.currency(), deposit), BODY), Element.ALIGN_RIGHT));
+        }
+
         t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
         t.addCell(borderless(new Phrase("Total Due", TOTAL), Element.ALIGN_RIGHT));
         t.addCell(borderless(new Phrase(amount(inv.currency(), inv.totalDue()), TOTAL), Element.ALIGN_RIGHT));
         return t;
+    }
+
+    /**
+     * Phần cọc đã trừ, suy từ chính hai số đã in: {@code subtotal − totalDue} (không thuế — A13), làm tròn cent như
+     * {@link #amount}. Không cần trường mới: hoá đơn sau VQ-01 lưu {@code totalDue = subtotal − cọc thực trừ}; hoá đơn cũ
+     * lưu {@code totalDue = subtotal} ra 0 ⇒ không có dòng. Thiếu số ⇒ 0.
+     */
+    static BigDecimal depositApplied(BigDecimal subtotal, BigDecimal totalDue) {
+        if (subtotal == null || totalDue == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal deposit = subtotal.subtract(totalDue).setScale(2, java.math.RoundingMode.HALF_UP);
+        return deposit.signum() > 0 ? deposit : BigDecimal.ZERO;
     }
 
     private Paragraph paymentInformation(PortalBillingInfo b) {

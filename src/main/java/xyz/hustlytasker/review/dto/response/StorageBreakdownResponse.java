@@ -13,7 +13,9 @@ package xyz.hustlytasker.review.dto.response;
  *   <li>{@code hqFilesBytes} — files on HQ items;</li>
  *   <li>{@code trashBytes} — deleted, restorable for {@code trashRetentionDays}, then purged.</li>
  * </ul>
- * {@code countedBytes} is what this agency adds to the plan's storage: everything but the trash.
+ * {@code countedBytes} is what this agency adds to the plan's storage: everything but the trash. {@code byBrand} is the
+ * live review bytes per brand (a project's files count towards its brand), biggest first; a null {@code clientId} is
+ * the files on no client.
  */
 public record StorageBreakdownResponse(
         long deliverablesBytes,
@@ -24,6 +26,9 @@ public record StorageBreakdownResponse(
         long hqFilesBytes,
         long trashBytes,
         long countedBytes,
-        int trashRetentionDays
+        int trashRetentionDays,
+        java.util.List<BrandUsage> byBrand
 ) {
+    public record BrandUsage(String clientId, String name, long bytes, long files) {
+    }
 }

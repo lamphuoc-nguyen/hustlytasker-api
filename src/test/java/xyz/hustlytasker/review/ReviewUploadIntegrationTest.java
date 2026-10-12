@@ -3,18 +3,9 @@ package xyz.hustlytasker.review;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -30,6 +21,7 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.UploadSessionRepository;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
 import xyz.hustlytasker.review.util.ReviewFolderPathResolver;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -71,28 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>Nửa Mux (webhook, phát vé) nằm ở {@link ReviewPipelineIntegrationTest}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ReviewUploadIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class ReviewUploadIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
@@ -133,6 +104,11 @@ class ReviewUploadIntegrationTest {
                 .status(status).marketplaceOpen(true).build());
     }
 
+    // Editor scope: an editor (WorkspaceRole.MEMBER) may upload / make folders only inside the Storage folders they can
+    // open (tagged with one of their tasks or projects); at the root or anywhere else it's refused. The task handoff
+    // (/review/task-upload/initiate) stays open to the task's assignee. Tests of role-agnostic upload mechanics upload to
+    // the root or to untagged folders, so they upload as a workspace ADMIN; the ones about who may touch whose upload use
+    // the handoff for the member's side.
     private void addMember(Workspace workspace, User user, WorkspaceRole role) {
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(user.getId()).workspaceId(workspace.getId()).role(role).build());
@@ -153,6 +129,21 @@ class ReviewUploadIntegrationTest {
                         .header("Idempotency-Key", idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+    }
+
+    /** C2 — the task handoff: the only upload an editor (the task's assignee) still opens. */
+    private JsonNode initiateHandoff(User user, Task task, Map<String, Object> body) throws Exception {
+        Map<String, Object> withTask = new HashMap<>(body);
+        withTask.put("taskId", task.getId());
+        MvcResult result = mockMvc.perform(post("/api/v1/review/task-upload/initiate")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(user))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(withTask)))
                 .andExpect(status().isCreated())
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
@@ -186,7 +177,7 @@ class ReviewUploadIntegrationTest {
     void initiateCreatesTheWholeChainAndHandsBackPresignedUrls() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("c1");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         JsonNode data = initiate(editor, initiateBody(workspace, "final_cut.mp4", "video/mp4", 1024L),
                 UUID.randomUUID().toString());
@@ -212,8 +203,8 @@ class ReviewUploadIntegrationTest {
         Workspace first = newWorkspace(WorkspaceStatus.ACTIVE);
         Workspace second = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("root");
-        addMember(first, editor, WorkspaceRole.MEMBER);
-        addMember(second, editor, WorkspaceRole.MEMBER);
+        addMember(first, editor, WorkspaceRole.ADMIN);
+        addMember(second, editor, WorkspaceRole.ADMIN);
 
         initiate(editor, initiateBody(first, "a.mp4", "video/mp4", 1024L), UUID.randomUUID().toString());
         initiate(editor, initiateBody(second, "a.mp4", "video/mp4", 1024L), UUID.randomUUID().toString());
@@ -232,7 +223,7 @@ class ReviewUploadIntegrationTest {
     void uploadingTheSameFileNameAgainBecomesVersionTwoOfTheSameAsset() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("v2");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         JsonNode first = initiate(editor, initiateBody(workspace, "cut.mp4", "video/mp4", 1024L),
                 UUID.randomUUID().toString());
@@ -250,7 +241,7 @@ class ReviewUploadIntegrationTest {
     void folderCountersFollowAssetsNotVersions() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("counter");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         initiate(editor, initiateBody(workspace, "one.mp4", "video/mp4", 1000L), UUID.randomUUID().toString());
         initiate(editor, initiateBody(workspace, "one.mp4", "video/mp4", 2000L), UUID.randomUUID().toString());
@@ -285,7 +276,7 @@ class ReviewUploadIntegrationTest {
     void reusingTheIdempotencyKeyResignsTheSameSessionInsteadOfOpeningANewOne() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("idem");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         String key = UUID.randomUUID().toString();
 
         JsonNode first = initiate(editor, initiateBody(workspace, "retry.mp4", "video/mp4", 1024L), key);
@@ -305,8 +296,8 @@ class ReviewUploadIntegrationTest {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User alice = newUser("alice");
         User bob = newUser("bob");
-        addMember(workspace, alice, WorkspaceRole.MEMBER);
-        addMember(workspace, bob, WorkspaceRole.MEMBER);
+        addMember(workspace, alice, WorkspaceRole.ADMIN);
+        addMember(workspace, bob, WorkspaceRole.ADMIN);
         String sharedKey = "upload-1";
 
         JsonNode aliceUpload = initiate(alice, initiateBody(workspace, "alice.mp4", "video/mp4", 1024L), sharedKey);
@@ -320,7 +311,7 @@ class ReviewUploadIntegrationTest {
     void aFileThatIsNotVideoImageOrPdfIsRejectedBeforeAnythingIsCreated() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("mime");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
@@ -413,8 +404,11 @@ class ReviewUploadIntegrationTest {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User assignee = newUser("assignee");
         addMember(workspace, assignee, WorkspaceRole.MEMBER);
+        User admin = newUser("squatter_admin");
+        addMember(workspace, admin, WorkspaceRole.ADMIN);
         Task task = newTask(workspace, assignee);
-        String squatter = createFolder(assignee, workspace, task.getId());
+        // Editor scope: an editor can't make a folder at the root — the squatting folder is made by an admin.
+        String squatter = createFolder(admin, workspace, task.getId());
 
         Map<String, Object> body = Map.of(
                 "workspaceId", workspace.getId(),
@@ -589,7 +583,7 @@ class ReviewUploadIntegrationTest {
     void droppingIntoAFolderCreatesTheAssetThereAndTheSameNameAgainBecomesVersionTwo() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("h2folder");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         String folderId = createFolder(editor, workspace, "Khách A");
 
         JsonNode first = initiate(editor, withField(initiateBody(workspace, "Logo.png", "image/png", 700L),
@@ -612,7 +606,7 @@ class ReviewUploadIntegrationTest {
     void uploadingOntoAnAssetAddsAVersionWithoutLookingAtTheFileName() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("h2asset");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         String assetId = initiate(editor, initiateBody(workspace, "clip.mp4", "video/mp4", 1000L),
                 UUID.randomUUID().toString()).path("assetId").asString();
 
@@ -633,7 +627,7 @@ class ReviewUploadIntegrationTest {
     void anImageCannotBecomeAVersionOfAVideoAsset() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("h2kind");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         String assetId = initiate(editor, initiateBody(workspace, "cut.mp4", "video/mp4", 1000L),
                 UUID.randomUUID().toString()).path("assetId").asString();
 
@@ -648,7 +642,7 @@ class ReviewUploadIntegrationTest {
     void aTargetMustBeExactlyOneOnC1AndNeverComesWithATask() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("h2shape");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         String folderId = createFolder(editor, workspace, "F");
         String assetId = initiate(editor, initiateBody(workspace, "a.mp4", "video/mp4", 10L),
                 UUID.randomUUID().toString()).path("assetId").asString();
@@ -670,8 +664,8 @@ class ReviewUploadIntegrationTest {
         Workspace theirs = newWorkspace(WorkspaceStatus.ACTIVE);
         User me = newUser("h2me");
         User them = newUser("h2them");
-        addMember(mine, me, WorkspaceRole.MEMBER);
-        addMember(theirs, them, WorkspaceRole.MEMBER);
+        addMember(mine, me, WorkspaceRole.ADMIN);
+        addMember(theirs, them, WorkspaceRole.ADMIN);
         String theirFolder = createFolder(them, theirs, "Bí mật");
         String theirAsset = initiate(them, initiateBody(theirs, "secret.mp4", "video/mp4", 10L),
                 UUID.randomUUID().toString()).path("assetId").asString();
@@ -694,7 +688,7 @@ class ReviewUploadIntegrationTest {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         Workspace foreign = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("h2task");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         Task foreignTask = newTask(foreign, editor);
         String url = "/api/v1/review/uploads/initiate";
 
@@ -716,7 +710,7 @@ class ReviewUploadIntegrationTest {
     void folderBatchBuildsEveryPrefixOnceAndReusesLiveFoldersRegardlessOfCase() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("h2batch");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         String footage = createFolder(editor, workspace, "Footage");
 
         JsonNode data = folderBatch(editor, workspace,
@@ -744,7 +738,7 @@ class ReviewUploadIntegrationTest {
     void folderBatchRejectsTooManyPathsTooDeepTreesAndBadSegmentsWithoutCreatingAnything() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("h2batchbad");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         List<String> tooManyPaths = IntStream.rangeClosed(1, 251).mapToObj(i -> "p" + i).toList();
         assertEquals(1329, folderBatch(editor, workspace, tooManyPaths, 400).path("code").asInt());
@@ -816,7 +810,7 @@ class ReviewUploadIntegrationTest {
     void anImageGoesStraightToReadyWithoutTouchingMux() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("image");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         JsonNode data = initiate(editor, initiateBody(workspace, "thumb.png", "image/png", (long) pngBytes().length),
                 UUID.randomUUID().toString());
@@ -845,7 +839,7 @@ class ReviewUploadIntegrationTest {
     void completingTwiceOnlyWorksOnce() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("dup");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         JsonNode data = initiate(editor, initiateBody(workspace, "once.png", "image/png", (long) pngBytes().length),
                 UUID.randomUUID().toString());
@@ -875,7 +869,7 @@ class ReviewUploadIntegrationTest {
         // thử lại (claim chỉ chạy từ UPLOADING) và không đường code nào finalize lại được.
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("edge2");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         // 40MB với part 32MB ⇒ 2 part ⇒ đi đường multipart thật.
         JsonNode data = initiate(editor, initiateBody(workspace, "big.mp4", "video/mp4", 40L * 1024 * 1024),
@@ -943,7 +937,7 @@ class ReviewUploadIntegrationTest {
         // nổ NoSuchUpload ⇒ 502 vĩnh viễn, version kẹt tới khi janitor đánh FAILED.
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("n50a");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         JsonNode data = initiateMultipart(editor, workspace);
         String versionId = data.path("versionId").asString();
         var session = uploadSessionRepository.findByVersionId(versionId).orElseThrow();
@@ -964,7 +958,7 @@ class ReviewUploadIntegrationTest {
         // Biến thể muộn hơn: lượt trước ghép + copy sang key cuối + xoá staging rồi mới lỗi ⇒ staging không còn, key cuối có.
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("n50b");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         JsonNode data = initiateMultipart(editor, workspace);
         String versionId = data.path("versionId").asString();
         var session = uploadSessionRepository.findByVersionId(versionId).orElseThrow();
@@ -987,7 +981,7 @@ class ReviewUploadIntegrationTest {
         // Đường thử lại không được là cửa lách AF A1.1: object đã ghép vẫn phải đúng số byte khai.
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("n50c");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         JsonNode data = initiateMultipart(editor, workspace);
         String versionId = data.path("versionId").asString();
         var session = uploadSessionRepository.findByVersionId(versionId).orElseThrow();
@@ -1003,7 +997,7 @@ class ReviewUploadIntegrationTest {
     void abortingLeavesTheVersionFailedAndRemovesTheObject() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("abort");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         JsonNode data = initiate(editor, initiateBody(workspace, "cancel.mp4", "video/mp4", 1024L),
                 UUID.randomUUID().toString());
@@ -1030,7 +1024,7 @@ class ReviewUploadIntegrationTest {
         // SignatureDoesNotMatch không kèm CORS ⇒ lỗi CORS giả. requiredHeaders là nguồn duy nhất đúng của header đó.
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("c5single");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
@@ -1048,7 +1042,7 @@ class ReviewUploadIntegrationTest {
         // Part multipart chỉ ký host ⇒ không header nào bắt buộc; map rỗng chứ không vắng mặt, để FE đọc một kiểu duy nhất.
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("c5multi");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
@@ -1068,7 +1062,7 @@ class ReviewUploadIntegrationTest {
         // OC C6 (N39(5)): @Valid chuyển từ List sang phần tử (HV000271) — ràng buộc của từng Part vẫn phải chạy.
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("c6valid");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         JsonNode data = initiate(editor, initiateBody(workspace, "bad.mp4", "video/mp4", 40L * 1024 * 1024),
                 UUID.randomUUID().toString());
 
@@ -1101,7 +1095,7 @@ class ReviewUploadIntegrationTest {
     void abortingTheFirstUploadOfAFileGivesBackTheFolderCountersAndLeavesNoEmptyAsset() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("c3new");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         JsonNode data = initiate(editor, initiateBody(workspace, "gone.mp4", "video/mp4", 4096L),
                 UUID.randomUUID().toString());
         String assetId = data.path("assetId").asString();
@@ -1122,7 +1116,7 @@ class ReviewUploadIntegrationTest {
     void abortingANewVersionOfAnExistingFileKeepsTheFileAndOnlyGivesBackItsBytes() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("c3ver");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         JsonNode first = initiate(editor, initiateBody(workspace, "keep.mp4", "video/mp4", 1000L),
                 UUID.randomUUID().toString());
         String assetId = first.path("assetId").asString();
@@ -1178,7 +1172,7 @@ class ReviewUploadIntegrationTest {
     void completeRejectsAnObjectWhoseRealSizeDiffersFromTheDeclaredOne() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User cheater = newUser("size");
-        addMember(workspace, cheater, WorkspaceRole.MEMBER);
+        addMember(workspace, cheater, WorkspaceRole.ADMIN);
 
         // Khai 1 byte (qua cổng quota), PUT 64 byte.
         JsonNode data = initiate(cheater, initiateBody(workspace, "cheat.png", "image/png", 1L),
@@ -1218,7 +1212,7 @@ class ReviewUploadIntegrationTest {
     void multipartCompleteChecksTheAssembledSizeAgainstTheDeclarationToo() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("mpsize");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         JsonNode data = initiate(editor, initiateBody(workspace, "big.mp4", "video/mp4", 40L * 1024 * 1024),
                 UUID.randomUUID().toString());
@@ -1248,7 +1242,7 @@ class ReviewUploadIntegrationTest {
     void afterCompleteTheServedObjectLivesOnAFinalKeyTheUploadUrlCannotReach() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("finalkey");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         JsonNode data = initiate(editor, initiateBody(workspace, "shot.png", "image/png", (long) pngBytes().length),
                 UUID.randomUUID().toString());
@@ -1304,7 +1298,7 @@ class ReviewUploadIntegrationTest {
     void initiateAcceptsOnlyRasterImageTypesTheSnifferKnows() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("allow");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
 
         for (String mime : List.of("image/svg+xml", "image/x-icon", "image/vnd.adobe.photoshop")) {
             initiateRaw(editor, initiateBody(workspace, "x-" + UUID.randomUUID() + ".img", mime, 64L))
@@ -1327,7 +1321,7 @@ class ReviewUploadIntegrationTest {
     void completeRejectsAnImageWhoseBytesAreNotARasterImage() throws Exception {
         Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
         User editor = newUser("sniff");
-        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        addMember(workspace, editor, WorkspaceRole.ADMIN);
         byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(document.domain)</script></svg>"
                 .getBytes(StandardCharsets.UTF_8);
 
@@ -1365,8 +1359,9 @@ class ReviewUploadIntegrationTest {
         addMember(workspace, uploader, WorkspaceRole.MEMBER);
         addMember(workspace, colleague, WorkspaceRole.MEMBER);
 
-        JsonNode data = initiate(uploader, initiateBody(workspace, "mine.png", "image/png", (long) pngBytes().length),
-                UUID.randomUUID().toString());
+        // Editor scope: an editor can't upload at the root — they hand over work through their task.
+        JsonNode data = initiateHandoff(uploader, newTask(workspace, uploader),
+                initiateBody(workspace, "mine.png", "image/png", (long) pngBytes().length));
         String sessionId = data.path("uploadSessionId").asString();
         String versionId = data.path("versionId").asString();
         browserUploads(versionId, pngBytes());
@@ -1396,7 +1391,9 @@ class ReviewUploadIntegrationTest {
         addMember(workspace, uploader, WorkspaceRole.MEMBER);
         addMember(workspace, admin, WorkspaceRole.ADMIN);
 
-        JsonNode data = initiate(uploader, initiateBody(workspace, "stuck.mp4", "video/mp4", 1024L), UUID.randomUUID().toString());
+        // Editor scope: the member can't upload at the root — their upload is their task handoff.
+        JsonNode data = initiateHandoff(uploader, newTask(workspace, uploader),
+                initiateBody(workspace, "stuck.mp4", "video/mp4", 1024L));
         String sessionId = data.path("uploadSessionId").asString();
 
         mockMvc.perform(get("/api/v1/review/uploads/" + sessionId).header("Authorization", bearerFor(admin)))
@@ -1408,6 +1405,52 @@ class ReviewUploadIntegrationTest {
                 .andExpect(jsonPath("$.data.pipelineStatus").value("FAILED"));
     }
 
+    /**
+     * Editor scope: an editor (MEMBER) can't drop files at the workspace root (WORKSPACE_ACCESS_DENIED) nor into, or make a
+     * folder inside, a folder that isn't theirs (REVIEW_FOLDER_NOT_FOUND, like a missing folder) — nothing is created —
+     * but still hands over work for their own task.
+     */
+    @Test
+    void anEditorCannotUploadAtTheRootOrIntoAFolderOutsideTheirScopeButStillHandsOverTheirTask() throws Exception {
+        Workspace workspace = newWorkspace(WorkspaceStatus.ACTIVE);
+        User editor = newUser("scope_editor");
+        addMember(workspace, editor, WorkspaceRole.MEMBER);
+        User admin = newUser("scope_admin");
+        addMember(workspace, admin, WorkspaceRole.ADMIN);
+        String library = createFolder(admin, workspace, "Library");
+        Task own = newTask(workspace, editor);
+        long versionsBefore = versionRepository.count();
+        long foldersBefore = folderRepository.count();
+
+        expectInitiateError("/api/v1/review/uploads/initiate", editor,
+                initiateBody(workspace, "root.mp4", "video/mp4", 1024L), 403, 1103);
+        expectInitiateError("/api/v1/review/uploads/initiate", editor,
+                withField(initiateBody(workspace, "library.mp4", "video/mp4", 1024L), "folderId", library), 404, 1314);
+        Map<String, Object> subfolder = new HashMap<>();
+        subfolder.put("workspaceId", workspace.getId());
+        subfolder.put("parentId", library);
+        subfolder.put("name", "Mine");
+        mockMvc.perform(post("/api/v1/review/folders")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(subfolder)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1314));
+        // A folder at the root is not theirs to make either.
+        mockMvc.perform(post("/api/v1/review/folders")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(editor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("workspaceId", workspace.getId(), "name", "AtRoot"))))
+                .andExpect(status().is4xxClientError());
+        assertEquals(versionsBefore, versionRepository.count(), "nothing was created");
+        assertEquals(foldersBefore, folderRepository.count(), "nothing was created");
+
+        JsonNode handoff = initiateHandoff(editor, own, initiateBody(workspace, "deliverable.mp4", "video/mp4", 1024L));
+        assertEquals(own.getId(), assetRepository.findById(handoff.path("assetId").asString()).orElseThrow().getTaskId());
+    }
+
     // ---- IDOR ------------------------------------------------------------------------------------
 
     @Test
@@ -1416,8 +1459,8 @@ class ReviewUploadIntegrationTest {
         Workspace theirs = newWorkspace(WorkspaceStatus.ACTIVE);
         User me = newUser("me");
         User them = newUser("them");
-        addMember(mine, me, WorkspaceRole.MEMBER);
-        addMember(theirs, them, WorkspaceRole.MEMBER);
+        addMember(mine, me, WorkspaceRole.ADMIN);
+        addMember(theirs, them, WorkspaceRole.ADMIN);
 
         JsonNode theirUpload = initiate(them, initiateBody(theirs, "secret.mp4", "video/mp4", 1024L),
                 UUID.randomUUID().toString());
@@ -1445,8 +1488,8 @@ class ReviewUploadIntegrationTest {
         Workspace theirs = newWorkspace(WorkspaceStatus.ACTIVE);
         User me = newUser("me2");
         User them = newUser("them2");
-        addMember(mine, me, WorkspaceRole.MEMBER);
-        addMember(theirs, them, WorkspaceRole.MEMBER);
+        addMember(mine, me, WorkspaceRole.ADMIN);
+        addMember(theirs, them, WorkspaceRole.ADMIN);
 
         JsonNode theirUpload = initiate(them, initiateBody(theirs, "secret2.mp4", "video/mp4", 1024L),
                 UUID.randomUUID().toString());

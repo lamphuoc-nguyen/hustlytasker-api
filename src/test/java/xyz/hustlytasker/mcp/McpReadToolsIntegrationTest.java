@@ -4,18 +4,8 @@ import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.json.JsonMapper;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.mcp.entity.McpAccessToken;
@@ -56,38 +46,22 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractMcpIntegrationTest;
 
 /**
  * BG7 D — tool đọc của {@code /api/mcp}: mỗi tool một ca chạy đúng, che tiền như app (B5), rào profile qua MỌI tool nhận id
  * (D-BG7-6, BG7-F1), trần phân trang (D-BG7-7), lỗi validation/quyền là tool error có mã (D-BG7-8), {@code %}/{@code _} trong
  * search là chữ thường. Chỉ nói JSON-RPC qua HTTP ⇒ lượt đỏ chạy được trên main cũ (tool chưa có ⇒ lỗi "unknown tool").
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class McpReadToolsIntegrationTest {
+class McpReadToolsIntegrationTest extends AbstractMcpIntegrationTest {
 
     static final List<String> READ_TOOLS = List.of("whoami", "list_my_workspaces", "list_tasks", "search_tasks", "get_task",
             "get_task_activity", "list_members", "list_marketplace_tasks", "list_task_statuses", "get_my_performance",
-            "get_leaderboard", "get_production_analytics");
+            "get_leaderboard", "get_production_analytics", "list_payroll_periods");
 
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-        registry.add("app.mcp.calls-per-minute", () -> 1000);
-    }
 
-    @MockitoBean JavaMailSender javaMailSender;
 
     @Autowired MockMvc mockMvc;
     @Autowired JsonMapper jsonMapper;
@@ -187,10 +161,18 @@ class McpReadToolsIntegrationTest {
         assertNull(mineOnly.get(0).get("jobPriceUSD"));
         assertNull(mineOnly.get(0).get("profitVND"));
 
-        assertEquals(List.of(open.getId()), ids(items(ok(memberToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "UNASSIGNED")))));
-        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(memberToken, "list_tasks",
+        // Editor scope: a member's list is their own tasks — another assignee (or the pool) asked for is ignored, and a
+        // status filter only narrows their own.
+        assertEquals(List.of(mine.getId()), ids(items(ok(memberToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "UNASSIGNED")))));
+        assertEquals(List.of(mine.getId()), ids(items(ok(memberToken, "list_tasks",
+                Map.of("workspaceId", wsA.getId(), "assignee", admin.getId())))));
+        assertTrue(items(ok(memberToken, "list_tasks",
+                Map.of("workspaceId", wsA.getId(), "status", TaskStatusCatalog.WAITING_FOR_ASSIGN))).isEmpty());
+        // The assignee and status filters themselves, through an admin (no scope applies).
+        assertEquals(List.of(open.getId()), ids(items(ok(adminToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "UNASSIGNED")))));
+        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(adminToken, "list_tasks",
                 Map.of("workspaceId", wsA.getId(), "assignee", admin.getId()))))));
-        assertEquals(Set.of(open.getId()), new HashSet<>(ids(items(ok(memberToken, "list_tasks",
+        assertEquals(Set.of(open.getId()), new HashSet<>(ids(items(ok(adminToken, "list_tasks",
                 Map.of("workspaceId", wsA.getId(), "status", TaskStatusCatalog.WAITING_FOR_ASSIGN))))));
 
         List<Map<String, Object>> asAdmin = items(ok(adminToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "assignee", "me")));
@@ -199,7 +181,8 @@ class McpReadToolsIntegrationTest {
 
     @Test
     void listTasksPagesAreCappedAtFifty() throws Exception {
-        Map<String, Object> page = ok(memberToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "size", 2, "sort", "title", "direction", "asc"));
+        // Paging over the 4 tasks of wsA needs someone who sees them all — an admin (a member's list is their own task).
+        Map<String, Object> page = ok(adminToken, "list_tasks", Map.of("workspaceId", wsA.getId(), "size", 2, "sort", "title", "direction", "asc"));
         assertEquals(2, items(page).size());
         assertEquals(2, page.get("size"));
         assertEquals(true, page.get("hasNext"));
@@ -212,12 +195,17 @@ class McpReadToolsIntegrationTest {
 
     @Test
     void searchTasksMatchesTheTitleAndTreatsPercentAndUnderscoreAsPlainText() throws Exception {
-        assertEquals(List.of(percent.getId()), ids(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "50%")))));
-        assertEquals(List.of(percent.getId()), ids(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "%_OFF")))));
-        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(memberToken, "search_tasks",
+        // The matching itself, over the admin's tasks — through an admin, who searches the whole workspace.
+        assertEquals(List.of(percent.getId()), ids(items(ok(adminToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "50%")))));
+        assertEquals(List.of(percent.getId()), ids(items(ok(adminToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "%_OFF")))));
+        assertEquals(Set.of(percent.getId(), plain.getId()), new HashSet<>(ids(items(ok(adminToken, "search_tasks",
                 Map.of("workspaceId", wsA.getId(), "query", "sale"))))));
-        assertTrue(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "nothing-like-this"))).isEmpty());
-        assertNull(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "sale"))).get(0).get("jobPriceUSD"));
+        assertTrue(items(ok(adminToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "nothing-like-this"))).isEmpty());
+        // Editor scope: a member searches their own tasks only ("Open video" sits in the pool, not with them), without money.
+        assertTrue(items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "sale"))).isEmpty());
+        List<Map<String, Object>> video = items(ok(memberToken, "search_tasks", Map.of("workspaceId", wsA.getId(), "query", "video")));
+        assertEquals(List.of(mine.getId()), ids(video));
+        assertNull(video.get(0).get("jobPriceUSD"));
     }
 
     @Test
@@ -229,7 +217,10 @@ class McpReadToolsIntegrationTest {
         assertNull(own.get("profitVND"));
         assertNotNull(own.get("wageVND"), "người nhận thấy lương của mình");
 
-        Map<String, Object> other = ok(memberToken, "get_task", Map.of("taskId", percent.getId()));
+        // Editor scope: another person's task is the same TASK_NOT_FOUND as a missing one...
+        assertEquals(ErrorCode.TASK_NOT_FOUND.getCode(), toolError(memberToken, "get_task", Map.of("taskId", percent.getId())).get("code"));
+        // ...so "not the assignee" is a task still in the pool: visible, but its wage is masked.
+        Map<String, Object> other = ok(memberToken, "get_task", Map.of("taskId", open.getId()));
         assertNull(other.get("wageVND"), "không phải người nhận ⇒ không thấy lương");
         assertNull(other.get("jobPriceUSD"));
 
@@ -281,9 +272,22 @@ class McpReadToolsIntegrationTest {
         assertEquals(false, canSet.get(TaskStatusCatalog.COMPLETED), "terminal");
         assertEquals(false, canSet.get(TaskStatusCatalog.CANCELLED), "terminal");
         assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A5), "khách thấy");
+        // Spec v2 W4 (R6, V2): the whole client round and closing a feedback round are the admin's — never shown as settable.
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A6), "R6");
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A7), "R6");
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A3), "V2");
+        // A4 is Confirm fix done's, from A3 — never a free target for an editor, not even by a detour (W4 review).
+        assertEquals(false, canSet.get(TaskStatusCatalog.REVIEW_A4), "V3");
+        assertEquals(true, canSet.get(TaskStatusCatalog.REVIEW_A2));
+        assertEquals(false, asMember.get("statusLockedForYou"), "T4 off by default");
+        Map<String, Object> a2 = statuses.stream().filter(s -> TaskStatusCatalog.REVIEW_A2.equals(s.get("status"))).findFirst().orElseThrow();
+        assertTrue(String.valueOf(a2.get("onlyWhen")).contains(TaskStatusCatalog.ASSIGNED), "A2 waits for Start: " + a2);
 
         List<Map<String, Object>> asAdmin = castList(ok(adminToken, "list_task_statuses", Map.of("workspaceId", wsA.getId())).get("statuses"));
         assertTrue(asAdmin.stream().allMatch(s -> Boolean.TRUE.equals(s.get("youCanSet"))));
+        // An admin's client round is conditional on a live client link — said, not hidden.
+        assertTrue(asAdmin.stream().filter(s -> TaskStatusCatalog.CLIENT_REVIEW_GROUP.contains((String) s.get("status")))
+                .allMatch(s -> s.get("onlyWhen") != null), asAdmin.toString());
     }
 
     @Test

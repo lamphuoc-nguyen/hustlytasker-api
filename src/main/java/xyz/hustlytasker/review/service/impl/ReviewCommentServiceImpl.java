@@ -36,6 +36,7 @@ import xyz.hustlytasker.review.service.GuestSessionService;
 import xyz.hustlytasker.review.service.GuestShareGateService;
 import xyz.hustlytasker.review.service.ReviewCommentService;
 import xyz.hustlytasker.review.storage.R2Storage;
+import xyz.hustlytasker.review.storage.ReviewMediaTypes;
 import xyz.hustlytasker.review.util.GuestShareVersionResolver;
 import xyz.hustlytasker.review.util.GuestWriteContextResolver;
 import xyz.hustlytasker.review.util.MagicByteSniffer;
@@ -546,7 +547,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
 
     /**
      * Thứ tự: comment sống → thành viên workspace của version (cùng một mã cho "không có" và "không phải của bạn") →
-     * workspace ACTIVE + khoá ghi theo gói. Vai trò trả về cho luật admin của D4.
+     * editor thấy được file (cùng mã đó) → workspace ACTIVE + khoá ghi theo gói. Vai trò trả về cho luật admin của D4.
      */
     private CommentContext loadCommentForWrite(String userId, String commentId) {
         ReviewComment comment = commentRepository.findByIdAndDeletedAtIsNull(commentId)
@@ -556,6 +557,9 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         WorkspaceMember member = workspaceMemberRepository
                 .findByUserIdAndWorkspaceId(userId, version.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
+        // Editor scope: cùng kiểm tra của loadVersionForCaller (đường đọc) — file không thuộc task/thư mục của editor thì
+        // comment trên nó cũng như không có, kể cả comment do chính họ viết lúc còn được giao task.
+        accessGuard.requireVersionAccess(userId, version);
         Workspace workspace = accessGuard.requireActiveWorkspace(version.getWorkspaceId());
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         return new CommentContext(comment, version, member.getRole());
@@ -564,7 +568,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     private ReviewVersion loadVersionForCaller(String userId, String versionId) {
         ReviewVersion version = versionRepository.findByIdAndDeletedAtIsNull(versionId)
                 .orElseThrow(() -> new AppException(ErrorCode.REVIEW_ACCESS_DENIED));
-        accessGuard.requireVersionAccess(userId, version.getWorkspaceId());
+        accessGuard.requireVersionAccess(userId, version);
         return version;
     }
 
@@ -724,7 +728,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     /** D6/E2 — kiểm mime + kích thước khai, phát {@code attachmentId} và vé PUT dưới key của {@code ownerSegment}. */
     private InitiateCommentAttachmentResponse presignAttachment(String workspaceId, String ownerSegment, String fileName,
                                                                 String mimeType, long sizeBytes) {
-        String mime = canonicalImageMime(mimeType);
+        String mime = canonicalAttachmentMime(mimeType);
         if (mime == null) {
             throw new AppException(ErrorCode.REVIEW_ATTACHMENT_NOT_IMAGE);
         }
@@ -765,7 +769,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
             if (!UUID_PATTERN.matcher(attachmentId).matches()) {
                 throw new AppException(ErrorCode.REVIEW_ATTACHMENT_NOT_UPLOADED);
             }
-            String mime = canonicalImageMime(input.getMimeType());
+            String mime = canonicalAttachmentMime(input.getMimeType());
             if (mime == null) {
                 throw new AppException(ErrorCode.REVIEW_ATTACHMENT_NOT_IMAGE);
             }
@@ -783,7 +787,11 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
             if (quotaProfileId != null) {
                 quotaService.assertCanStore(quotaProfileId, stored.sizeBytes());
             }
-            if (!MagicByteSniffer.looksLike(r2Storage.readHead(key, MagicByteSniffer.BYTES_NEEDED), ReviewMediaKind.IMAGE)) {
+            byte[] head = r2Storage.readHead(key, MagicByteSniffer.BYTES_NEEDED);
+            boolean looksRight = mime.startsWith("audio/")
+                    ? MagicByteSniffer.looksLikeAudio(head)
+                    : MagicByteSniffer.looksLike(head, ReviewMediaKind.IMAGE);
+            if (!looksRight) {
                 throw new AppException(ErrorCode.REVIEW_ATTACHMENT_NOT_IMAGE);
             }
             // AF A1.4 (D-AF-2, OPEN_ITEMS N43 (1)): vé PUT sống 1 giờ — PUT lại lên key staging sau khi gắn là tráo ảnh mọi người
@@ -835,6 +843,12 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
             safe = safe.substring(0, 120);
         }
         return ATTACHMENT_KEY_PREFIX + workspaceId + "/" + ownerSegment + "/" + attachmentId + "/" + safe;
+    }
+
+    /** An image from the allowlist, or a voice note (Timeliner's mic) — canonical mime, else {@code null}. */
+    static String canonicalAttachmentMime(String mimeType) {
+        String image = canonicalImageMime(mimeType);
+        return image != null ? image : ReviewMediaTypes.canonicalAudioMime(mimeType);
     }
 
     static String canonicalImageMime(String mimeType) {

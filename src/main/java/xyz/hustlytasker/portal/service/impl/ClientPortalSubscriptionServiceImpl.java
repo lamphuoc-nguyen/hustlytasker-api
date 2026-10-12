@@ -106,7 +106,8 @@ public class ClientPortalSubscriptionServiceImpl implements ClientPortalSubscrip
         AUDIT_LOG.info("event=PORTAL_NOTIFY_PIN_VERIFIED shareLinkId={}", scope.shareLinkId());
         return PortalNotifySubscriptionResponse.builder()
                 .status("VERIFIED")
-                .message("Đã xác minh email. Bạn sẽ nhận thông báo qua email này.")
+                // Client copy: English only (owner rule 2026-10-04, spec §12).
+                .message("Your email is verified. You'll get updates at this address.")
                 .build();
     }
 
@@ -129,7 +130,7 @@ public class ClientPortalSubscriptionServiceImpl implements ClientPortalSubscrip
             // Bấm lại link cũ trong hộp thư là chuyện bình thường, không phải lỗi — cùng F08 D3.
             return PortalNotifySubscriptionResponse.builder()
                     .status("UNSUBSCRIBED")
-                    .message("Bạn đã huỷ nhận thông báo cho nội dung này từ trước.")
+                    .message("You had already unsubscribed from updates for this item.")
                     .build();
         }
 
@@ -138,7 +139,7 @@ public class ClientPortalSubscriptionServiceImpl implements ClientPortalSubscrip
 
         return PortalNotifySubscriptionResponse.builder()
                 .status("UNSUBSCRIBED")
-                .message("Đã huỷ nhận thông báo cho nội dung này.")
+                .message("You have unsubscribed from updates for this item.")
                 .build();
     }
 

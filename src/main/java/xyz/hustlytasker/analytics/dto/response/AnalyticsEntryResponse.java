@@ -37,7 +37,7 @@ public class AnalyticsEntryResponse {
     /** Tên hiển thị đã áp luật {@code displayName → nickname → username}. */
     private String username;
 
-    /** Số task {@code COMPLETED} + {@code REVISION} được giao cho người này trong workspace. */
+    /** Số task {@code COMPLETED} (Hoàn tất — spec v2 R10) được giao cho người này trong workspace. */
     private long completedTasks;
 
     /** {@code SUM(ErrorLog.calculatedScore)} trong workspace — tổng số lỗi thô. */

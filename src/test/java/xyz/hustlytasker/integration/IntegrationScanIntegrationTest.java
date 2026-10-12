@@ -2,21 +2,12 @@ package xyz.hustlytasker.integration;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.integration.scan.CloudScanner;
 import xyz.hustlytasker.integration.scan.FakeCloudScanner;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -59,27 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * — một adapter giả ngẫu nhiên sẽ buộc test phải khẳng định mơ hồ, và khẳng định mơ hồ không bao
  * giờ đỏ khi pipeline hỏng.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class IntegrationScanIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
+class IntegrationScanIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -151,6 +122,10 @@ class IntegrationScanIntegrationTest {
         List<String> titles = taskRepository.findAll().stream().map(t -> t.getTitle()).toList();
         assertTrue(titles.contains("shot_001.mp4"), titles.toString());
         assertTrue(titles.contains("brief.pdf"), titles.toString());
+        // QA VQ-16, catalogue [ADD-11] a: every scanned task is managed by the admin who ran the scan.
+        List<String> managers = taskRepository.findAll().stream().filter(t -> ws.getId().equals(t.getWorkspaceId()))
+                .map(t -> t.getManagerId()).toList();
+        assertEquals(List.of(member.getId(), member.getId(), member.getId()), managers);
     }
 
     @Test

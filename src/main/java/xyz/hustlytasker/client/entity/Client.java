@@ -197,6 +197,14 @@ public class Client implements xyz.hustlytasker.common.entity.ProfileScopedEntit
     @Column(name = "\"endDate\"")
     private java.time.LocalDate endDate;
 
+    /**
+     * V60 — the project's stage on the Project Level View: IN_PROGRESS, IN_REVISIONS, CLIENT_APPROVAL, DONE or
+     * ARCHIVED. {@code null} = not set by hand (the board reads it from the tasks). Write path is
+     * {@code ClientAdminService#setProjectStage}.
+     */
+    @Column(name = "\"projectStage\"", columnDefinition = "text")
+    private String projectStage;
+
     @Column(name = "brief", columnDefinition = "text")
     private String brief;
 

@@ -3,19 +3,9 @@ package xyz.hustlytasker.review;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -31,6 +21,7 @@ import xyz.hustlytasker.review.repository.UploadSessionRepository;
 import xyz.hustlytasker.review.scheduler.ReviewUploadJanitor;
 import xyz.hustlytasker.review.media.FakeMuxService;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -72,10 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * R2 có được huỷ không</b> — đó là phần tính tiền hằng tháng nếu bỏ quên, và là phần một bài test cẩu
  * thả sẽ không bao giờ chạm tới.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ReviewUploadJanitorIntegrationTest {
+class ReviewUploadJanitorIntegrationTest extends AbstractClockIntegrationTest {
 
     /**
      * Mốc đứng yên của test, lấy từ đồng hồ thật lúc bắt đầu thay vì một hằng viết cứng.
@@ -88,27 +76,6 @@ class ReviewUploadJanitorIntegrationTest {
      * để đảm bảo điều đó mà không phải đổi cấu hình auditing toàn cục (việc sẽ chạm tới F01-F05).
      */
     private LocalDateTime fixedNow;
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
-
-    @MockitoBean
-    private Clock clock;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
@@ -158,8 +125,10 @@ class ReviewUploadJanitorIntegrationTest {
 
     /** Mở một phiên upload nhiều part (multipart thật trên R2) rồi bỏ đó — đúng như người dùng đóng tab. */
     private JsonNode openAbandonedMultipartUpload(User editor, Workspace workspace) throws Exception {
+        // Editor scope: an editor (MEMBER) can't upload at the workspace root; this upload mechanic is role-agnostic,
+        // so the uploader is a workspace ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
 
         MvcResult result = mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
@@ -208,8 +177,10 @@ class ReviewUploadJanitorIntegrationTest {
     void aCompletedSessionIsNeverTouchedByTheJanitor() throws Exception {
         User editor = newUser("done");
         Workspace workspace = newWorkspace();
+        // Editor scope: an editor (MEMBER) can't upload at the workspace root; this upload mechanic is role-agnostic,
+        // so the uploader is a workspace ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
 
         MvcResult initiated = mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
@@ -536,8 +507,10 @@ class ReviewUploadJanitorIntegrationTest {
         // Single-part: trình duyệt có thể đã PUT xong mà không gọi complete. Trước C3 janitor chỉ abort multipart ⇒ object nằm lại.
         User editor = newUser("c3single");
         Workspace workspace = newWorkspace();
+        // Editor scope: an editor (MEMBER) can't upload at the workspace root; this upload mechanic is role-agnostic,
+        // so the uploader is a workspace ADMIN.
         workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.MEMBER).build());
+                .userId(editor.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
         MvcResult result = mockMvc.perform(post("/api/v1/review/uploads/initiate")
                         .with(csrf())
                         .header("Authorization", bearerFor(editor))

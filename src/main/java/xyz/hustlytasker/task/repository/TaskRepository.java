@@ -43,6 +43,29 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND lower(t.title) LIKE :pattern ESCAPE '\\'")
     Page<Task> searchByTitle(@Param("workspaceId") String workspaceId, @Param("pattern") String pattern, Pageable pageable);
 
+    /** {@link #searchByTitle} for an editor: only the tasks assigned to them. */
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND t.assigneeId = :assigneeId AND lower(t.title) LIKE :pattern ESCAPE '\\'")
+    Page<Task> searchByTitleForAssignee(@Param("workspaceId") String workspaceId, @Param("assigneeId") String assigneeId,
+                                        @Param("pattern") String pattern, Pageable pageable);
+
+    /**
+     * Editor scope — the projects an editor works in: the {@code clientId} of every live task assigned to them. Their
+     * parent brands are added by the caller (the CRM module walks the tree).
+     */
+    @Query("SELECT DISTINCT t.clientId FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND t.assigneeId = :assigneeId AND t.clientId IS NOT NULL")
+    List<Integer> findAssignedClientIds(@Param("workspaceId") String workspaceId, @Param("assigneeId") String assigneeId);
+
+    /** Editor scope — the task-grouping folders that hold a live task assigned to the editor. */
+    @Query("SELECT DISTINCT t.projectFolderId FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND t.assigneeId = :assigneeId AND t.projectFolderId IS NOT NULL")
+    List<String> findAssignedProjectFolderIds(@Param("workspaceId") String workspaceId, @Param("assigneeId") String assigneeId);
+
+    /** Editor scope — the ids of every task assigned to the editor (archived included: their history stays theirs). */
+    @Query("SELECT t.id FROM Task t WHERE t.workspaceId = :workspaceId AND t.assigneeId = :assigneeId")
+    List<String> findAssignedTaskIds(@Param("workspaceId") String workspaceId, @Param("assigneeId") String assigneeId);
+
     /** VX-E10 — every live task of a project (a brand plus its campaigns), for its progress figure. */
     List<Task> findByWorkspaceIdAndIsArchivedFalseAndClientIdIn(String workspaceId, Collection<Integer> clientIds);
 
@@ -65,7 +88,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND (:status IS NULL OR t.status = :status) " +
             "AND (:anyClient = true OR t.clientId IN :clientIds) " +
             "AND (:anyAssignee = true OR t.assigneeId IN :assigneeIds OR (:unassigned = true AND t.assigneeId IS NULL)) " +
-            "AND (:anyKind = true OR t.kind IN :kinds)")
+            "AND (:anyKind = true OR t.kind IN :kinds) " +
+            // Payroll period round A (§4.4): one period ("" = no id: the sentinel never matches), or the tasks without one.
+            "AND (:anyPeriod = true OR (:withoutPeriod = true AND t.payrollPeriodId IS NULL) OR t.payrollPeriodId = :periodId)")
     Page<Task> findForTaskList(@Param("workspaceId") String workspaceId,
                                @Param("status") String status,
                                @Param("anyClient") boolean anyClient,
@@ -75,6 +100,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                @Param("unassigned") boolean unassigned,
                                @Param("anyKind") boolean anyKind,
                                @Param("kinds") Collection<TaskKind> kinds,
+                               @Param("anyPeriod") boolean anyPeriod,
+                               @Param("withoutPeriod") boolean withoutPeriod,
+                               @Param("periodId") String periodId,
                                Pageable pageable);
 
     // D4 getCancelledTasks — KHÔNG lọc isArchived=false như trên, vì task đã huỷ luôn có
@@ -91,26 +119,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
     long countByWorkspaceIdAndStatusIn(String workspaceId, Collection<String> statuses);
 
-    // E5 cron: whitelist OVERDUE_ELIGIBLE lọc ở service sau khi load, không lọc trong query này —
-    // để tránh cron biết trước tập trạng thái Review (A2-A7) thuộc module khác.
-    @CrossWorkspaceQuery("E5 cron quét task quá hạn trên TOÀN hệ thống, không phải 1 workspace — " +
-            "job nội bộ, không có caller ngoài để rò dữ liệu cho.")
-    List<Task> findByStatusAndDeadlineBefore(String status, LocalDateTime now);
-
-    /**
-     * F12 msg#4 — cửa sổ "sắp tới hạn": deadline nằm giữa BÂY GIỜ và ngưỡng cảnh báo.
-     *
-     * <p>Cận dưới là {@code now} chứ không phải mở: task đã quá hạn thuộc về
-     * {@link #findByStatusAndDeadlineBefore} ngay phía trên, và lượt quét quá hạn chạy TRƯỚC trong cùng
-     * một method {@code @Scheduled} nên chúng đã rời khỏi {@code IN_PROGRESS} trước khi câu này chạy.
-     * Không có dedup ở tầng query — nó nằm ở {@code existsByUserIdAndTaskIdAndType} của
-     * {@code NotificationRepository}, vì thứ cần dedup là THÔNG BÁO, không phải TASK.
-     */
-    @CrossWorkspaceQuery("F12 cron quét task SẮP tới hạn trên TOÀN hệ thống, cùng lý do và cùng khuôn " +
-            "findByStatusAndDeadlineBefore ngay trên: một lượt quét theo lịch không có 'workspace hiện " +
-            "tại' nào để lọc, và kết quả không đi ra ngoài qua response nào — nó chỉ sinh thông báo cho " +
-            "đúng assignee của từng task.")
-    List<Task> findByStatusAndDeadlineBetween(String status, LocalDateTime from, LocalDateTime to);
+    // (findByStatusAndDeadlineBefore / findByStatusAndDeadlineBetween — the F04 E5 / F12 deadline finders, IN_PROGRESS only —
+    // were replaced in status automation v2 W2 by TaskDeadlineSweepRepository: D1/E2, D2 and the 24h/1h reminders, gated by
+    // switch C3 and claimed once per deadline in "TaskDeadlineMark".)
 
     // F1 rollover copy: task còn "sống" của workspace nguồn.
     List<Task> findByWorkspaceIdAndStatusNotInAndIsArchivedFalse(String workspaceId, Collection<String> excludedStatuses);
@@ -144,8 +155,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // trước, còn cron thì mỗi task 1 transaction riêng — đúng khuôn per-item của WorkspaceHardDeleteScheduler.
 
     // D1 (đổi status) / E1 (hoàn tất) / E2 (huỷ) / E3 (khôi phục) / E4 (reopen) — deadline/isArchived
-    // là giá trị ĐÍCH tường minh do service tính theo TaskStatusCatalog (D2: null hoá deadline khi
-    // vào Revision/Hoàn tất), không phải "giữ nguyên nếu null" — luôn truyền đủ, kể cả khi không đổi.
+    // là giá trị ĐÍCH tường minh do service tính theo TaskStatusCatalog (R3': null hoá deadline chỉ khi
+    // vào Hoàn tất), không phải "giữ nguyên nếu null" — luôn truyền đủ, kể cả khi không đổi.
     // productLink cùng quy tắc: D1 (Bước 8 bước 4) là nơi editor "nộp bài" — service tính giá trị đích
     // (request nếu có, giữ nguyên task.getProductLink() nếu không) rồi luôn truyền đủ ở MỌI caller
     // (E3 khôi phục, cron E5) chứ không chỉ D1, đúng khuôn deadline/isArchived ở trên.
@@ -179,6 +190,22 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                   @Param("claimedAt") LocalDateTime claimedAt,
                   @Param("assignedById") String assignedById,
                   @Param("expectedVersion") int expectedVersion);
+
+    // C2 (unassignTask) — spec v2 R3'/R4: trả về hàng đợi là gỡ người nhận VÀ xoá hạn chót trong CÙNG câu ("Đang đợi giao"
+    // không mang hạn: hạn là lời hứa của người vừa bị gỡ). Tách khỏi casAssign vì đích của thu hồi là bất biến — assignee,
+    // claimedAt, assignedById, deadline đều null — cùng kiểu casReturn ghi cứng. isArchived trong WHERE: task đã huỷ giữ
+    // người nhận để khôi phục; thu hồi nó sẽ để lại một row lưu trữ mà status không còn là "Đã huỷ", không đường nào chạm tới
+    // (service chặn trước bằng TASK_ARCHIVED, đây là lớp thứ hai cho một lần huỷ chen ngang).
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, t.deadline = null, " +
+            "t.claimSource = :claimSource, t.claimedAt = null, t.assignedById = null, " +
+            "t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false")
+    int casUnassign(@Param("id") String id,
+                    @Param("status") String status,
+                    @Param("claimSource") ClaimSource claimSource,
+                    @Param("expectedVersion") int expectedVersion);
 
     // F05 A2 (claimTask, message #31 + loopText của alt ngay dưới nó): 5 điều kiện trong WHERE, không
     // phải 2 — version (CAS chuẩn) + assigneeId IS NULL + isArchived=false + status=Đang đợi giao +
@@ -233,9 +260,10 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // chặn trước khi tới câu này — mở rộng ở đây chỉ thêm bề mặt chứ không cứu được row nào.
     // assigneeId/claimedAt/assignedById ghi cứng null: giá trị đích của return là bất biến, không có
     // biến thể nào để service tính — cùng kiểu casClaim ghi cứng assignedById = null.
+    // deadline cũng ghi cứng null (spec v2 R3', như casUnassign): task về hàng đợi không mang hạn của người vừa trả.
     @Transactional
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, " +
+    @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, t.deadline = null, " +
             "t.claimSource = :claimSource, t.claimedAt = null, t.assignedById = null, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.assigneeId = :expectedAssigneeId " +
@@ -256,6 +284,75 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                             @Param("folderId") String folderId,
                             @Param("expectedVersion") Integer expectedVersion);
 
+    // ---- V80 · payroll period round A (KE-HOACH-KY-LUONG §4.4). "payrollPeriodId" is updatable=false on the entity: these
+    // JPQL updates (and the INSERT at creation) are its only writers. ----
+
+    /**
+     * Move a task to another period — same CAS as {@link #casSetProjectFolder}. The caller (TaskServiceImpl.setPayrollPeriod)
+     * has checked: ADMIN, workspace ACTIVE, write allowed, target OPEN in the task's workspace (1603/1604), source OPEN or
+     * null (1604). Never clears the period (no {@code null} target once a task has one).
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.payrollPeriodId = :periodId, t.updatedAt = CURRENT_TIMESTAMP, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion")
+    int casSetPayrollPeriod(@Param("id") String id,
+                            @Param("periodId") String periodId,
+                            @Param("expectedVersion") Integer expectedVersion);
+
+    // (Close's relabel of the unfinished tasks lives with the payroll side — PayrollPeriodItemRepository.moveTasksAtClose —
+    // since what it keeps depends on the period's snapshot items.)
+
+    /**
+     * WorkspaceHardDeletedEvent (PayrollWorkspaceEventListener) — the tasks of a workspace being hard-deleted let go of their
+     * periods so the periods can be deleted (FK RESTRICT): covers the tasks TaskEventListener could not delete (Rating FK)
+     * and either listener order. Bookkeeping of a deletion, not an edit: no version bump.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.payrollPeriodId = null WHERE t.workspaceId = :workspaceId AND t.payrollPeriodId IS NOT NULL")
+    int detachPayrollPeriodsByWorkspaceId(@Param("workspaceId") String workspaceId);
+
+    /**
+     * {@code pg_advisory_xact_lock_shared(hashtext(key))} — the task side of the period lock ({@code TaskPayrollPeriods}, key
+     * {@code "payroll:period:" + id}): a task's period move or a status move into/out of Completed holds it in shared mode, so
+     * it never interleaves with the exclusive lock of Lock/Unlock/Close ({@code PayrollPeriodRepository.acquireAdvisoryLock})
+     * yet never waits on another task write. Released at commit/rollback.
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock_shared(hashtext(:key))", nativeQuery = true)
+    void holdPayrollPeriodLockShared(@Param("key") String key);
+
+    /** Delete period (1609): the period still holds a task (archived ones included). */
+    boolean existsByWorkspaceIdAndPayrollPeriodId(String workspaceId, String payrollPeriodId);
+
+    /** "Tasks without a period" banner of the Salary page: how many tasks of the workspace have none (archived excluded). */
+    long countByWorkspaceIdAndPayrollPeriodIdIsNullAndIsArchivedFalse(String workspaceId);
+
+    /** The tasks of a workspace without a period (archived excluded), newest first — for the bulk "assign period" list. */
+    List<Task> findByWorkspaceIdAndPayrollPeriodIdIsNullAndIsArchivedFalseOrderByCreatedAtDescIdDesc(String workspaceId);
+
+    /**
+     * Payroll period list (round A, payroll's PayrollPeriodServiceImpl): per period of the workspace — its tasks (archived
+     * included), those in {@code completed} (pass {@code TaskStatusCatalog.SALARY_COMPLETED}) and their value. One GROUP BY for
+     * the whole list; a period without tasks has no row.
+     */
+    @Query("SELECT t.payrollPeriodId AS payrollPeriodId, COUNT(t) AS taskCount, " +
+            "SUM(CASE WHEN t.status IN :completed THEN 1 ELSE 0 END) AS completedCount, " +
+            "COALESCE(SUM(CASE WHEN t.status IN :completed THEN t.value ELSE 0 END), 0) AS completedValue " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.payrollPeriodId IS NOT NULL GROUP BY t.payrollPeriodId")
+    List<PeriodTaskStats> payrollPeriodTaskStats(@Param("workspaceId") String workspaceId,
+                                                 @Param("completed") Collection<String> completed);
+
+    interface PeriodTaskStats {
+        String getPayrollPeriodId();
+
+        Long getTaskCount();
+
+        Long getCompletedCount();
+
+        BigDecimal getCompletedValue();
+    }
+
     // V32 — per folder: live tasks (not archived, not cancelled in either spelling) and the latest change among them.
     // Rows are [projectFolderId, count, max(updatedAt)]; an empty folder has no row.
     @Query("SELECT t.projectFolderId, count(t), max(t.updatedAt) FROM Task t " +
@@ -265,8 +362,18 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                       @Param("folderIds") java.util.Collection<String> folderIds,
                                       @Param("cancelled") java.util.Collection<String> cancelled);
 
+    /** {@link #projectFolderStats} for an editor: counts and dates of their own tasks only. */
+    @Query("SELECT t.projectFolderId, count(t), max(t.updatedAt) FROM Task t " +
+            "WHERE t.workspaceId = :workspaceId AND t.isArchived = false AND t.status NOT IN :cancelled " +
+            "AND t.assigneeId = :assigneeId AND t.projectFolderId IN :folderIds GROUP BY t.projectFolderId")
+    List<Object[]> projectFolderStatsForAssignee(@Param("workspaceId") String workspaceId,
+                                                 @Param("assigneeId") String assigneeId,
+                                                 @Param("folderIds") java.util.Collection<String> folderIds,
+                                                 @Param("cancelled") java.util.Collection<String> cancelled);
+
     // Sửa thông tin task (UpdateTaskRequest) — KHÔNG đụng status/assignee, 2 việc đó có CAS riêng ở
-    // trên với guard riêng (D1/C1/C2).
+    // trên với guard riêng (D1/C1/C2). V76 (QA VQ-16): managerId — the picked Manager — is written HERE and only here after
+    // create; the assignment CAS above (assign/unassign/claim/return) never name it, so they can't move it.
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.title = :title, t.deadline = :deadline, t.type = :type, " +
@@ -274,7 +381,15 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "t.exchangeRate = :exchangeRate, t.profitVND = :profitVND, t.references = :references, " +
             "t.resources = :resources, " +
             "t.notesVi = :notesVi, t.notesEn = :notesEn, t.fileLink = :fileLink, " +
-            "t.collectFilesLink = :collectFilesLink, t.version = t.version + 1 " +
+            "t.collectFilesLink = :collectFilesLink, t.managerId = :managerId, " +
+            // V63: a dollar price set through this generic path replaces a price quoted in another currency. SET
+            // reads the row's old values, so an unchanged jobPriceUSD keeps whatever currency the price was quoted in.
+            "t.clientCurrency = CASE WHEN t.jobPriceUSD = :jobPriceUSD THEN t.clientCurrency ELSE 'USD' END, " +
+            "t.clientPrice = CASE WHEN t.jobPriceUSD = :jobPriceUSD THEN t.clientPrice ELSE :jobPriceUSD END, " +
+            // V64: likewise a dong wage set here replaces a pay agreed in another currency.
+            "t.editorCurrency = CASE WHEN t.wageVND = :wageVND THEN t.editorCurrency ELSE 'VND' END, " +
+            "t.editorAmount = CASE WHEN t.wageVND = :wageVND THEN t.editorAmount ELSE :wageVND END, " +
+            "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion")
     int casUpdateDetails(@Param("id") String id,
                           @Param("title") String title,
@@ -291,25 +406,57 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                           @Param("notesEn") String notesEn,
                           @Param("fileLink") String fileLink,
                           @Param("collectFilesLink") String collectFilesLink,
+                          @Param("managerId") String managerId,
                           @Param("expectedVersion") int expectedVersion);
 
-    // F07 C2 bridge (#30): ghi clientReview/productLink SAU KHI flip A5 đã commit ở transaction khác
-    // (xem TaskSyncServiceImpl.onTaskSentToClient) — CAS riêng, KHÔNG gộp vào casUpdateStatus, vì 2
-    // câu này chạy ở 2 transaction khác nhau với version đọc lại mỗi lần. 0 dòng ⇒ task đã đổi dưới
-    // chân bridge (vd version conflict) — bridge chỉ log, KHÔNG throw (#32, best-effort).
+    // Task Pricing (V63): the client price in its own currency, its US-dollar equivalent, the VND rate it was converted at,
+    // and the editor's pay — value and wageVND both, since payroll counts value. Same CAS contract as casUpdateDetails.
     @Transactional
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.productLink = :productLink, " +
-            "t.version = t.version + 1 WHERE t.id = :id AND t.version = :expectedVersion")
-    int casUpdateClientReview(@Param("id") String id,
-                               @Param("clientReview") String clientReview,
-                               @Param("productLink") String productLink,
-                               @Param("expectedVersion") int expectedVersion);
+    @Query("UPDATE Task t SET t.clientCurrency = :clientCurrency, t.clientPrice = :clientPrice, " +
+            "t.jobPriceUSD = :jobPriceUSD, t.exchangeRate = :exchangeRate, t.value = :editorVND, " +
+            "t.wageVND = :editorVND, t.editorCurrency = :editorCurrency, t.editorAmount = :editorAmount, " +
+            "t.profitVND = :profitVND, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion")
+    int casUpdatePricing(@Param("id") String id,
+                         @Param("clientCurrency") String clientCurrency,
+                         @Param("clientPrice") BigDecimal clientPrice,
+                         @Param("editorCurrency") String editorCurrency,
+                         @Param("editorAmount") BigDecimal editorAmount,
+                         @Param("jobPriceUSD") BigDecimal jobPriceUSD,
+                         @Param("exchangeRate") BigDecimal exchangeRate,
+                         @Param("editorVND") BigDecimal editorVND,
+                         @Param("profitVND") BigDecimal profitVND,
+                         @Param("expectedVersion") int expectedVersion);
+
+    // Spec v2 §9.4 (W3-A): the send itself — the client-review status, the "awaiting client" mark and the delivery link in
+    // ONE CAS, so a task never sits at A5 without its mark (the F07 after-commit bridge wrote the mark in a second,
+    // best-effort transaction, and V7's revoke keys off it). clientReviewedAt cleared: a re-send from A7 is a new round.
+    // Deadline untouched (R3'). isArchived in the WHERE: a cancelled task is never sent (R9, AC21).
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.status = :status, t.clientReview = :clientReview, t.clientReviewedAt = null, " +
+            "t.productLink = :productLink, t.productLinkSource = :productLinkSource, t.version = t.version + 1 " +
+            "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false")
+    int casSendToClient(@Param("id") String id,
+                        @Param("status") String status,
+                        @Param("clientReview") String clientReview,
+                        @Param("productLink") String productLink,
+                        @Param("productLinkSource") xyz.hustlytasker.task.entity.ProductLinkSource productLinkSource,
+                        @Param("expectedVersion") int expectedVersion);
+
+    // Spec v2 §9.4 (V69): who wrote the delivery link a status move or a guided Submit just carried — a manager's typed link
+    // survives the send, the editor's own submission does not. Called with the move, in its transaction; no version bump
+    // (the move's own CAS is the R7 guard, and a lost CAS rolls this back with it).
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.productLinkSource = :source WHERE t.id = :id")
+    int setProductLinkSource(@Param("id") String id,
+                             @Param("source") xyz.hustlytasker.task.entity.ProductLinkSource source);
 
     // F08 C6/C7 (msg#51/#54): khách quyết định trên /r/ ⇒ đóng dấu clientReview. KHÔNG dùng
-    // casUpdateClientReview ở trên: câu đó CAS theo version và ghi kèm productLink, hợp cho bridge
-    // của F07 (nó vừa mint xong share link nên có productLink mới để ghi) nhưng sai cho F08 — khách
-    // không có productLink nào để ghi, và ghi null vào đó sẽ XOÁ link sản phẩm của task.
+    // casSendToClient ở trên: câu đó CAS theo version và ghi kèm status + productLink, đúng cho lượt gửi khách
+    // nhưng sai cho F08 — khách không có productLink nào để ghi, và ghi null vào đó sẽ XOÁ link sản phẩm của task.
     //
     // Điều kiện guard nằm TRONG WHERE, đúng ngữ nghĩa `task.updateMany` của diagram (msg#54 ghi rõ
     // "guarded on isArchived + old status"): task đã lưu trữ hoặc đã kết thúc vòng đời (Hoàn tất/Đã
@@ -328,24 +475,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                  @Param("clientReview") String clientReview,
                                  @Param("terminalStatuses") java.util.Collection<String> terminalStatuses);
 
-    // RV Giai đoạn B (RV-1) — revokeClientExposureOnNewVersion: head mới trong khi khách đang cầm link sống.
-    // Hai câu tách riêng chứ không một câu CASE: câu thứ nhất là một cú LẬT status (có history, có guard status
-    // cũ đúng giá trị vừa đọc), câu thứ hai chỉ xoá tín hiệu khách. `status = :expectedStatus` thay cho CAS theo
-    // version: thua ở đây nghĩa là status vừa đổi dưới chân — caller rơi xuống câu thứ hai, không throw. Deadline
-    // giữ nguyên: A2 không thuộc requiresNullDeadline (F04 D2).
+    // Spec v2 V7 (§9.1 step 4): a new cut while the client holds the link clears the client's mark — the status move is
+    // the caller's own CAS + history row (TaskSyncServiceImpl.revokeClientLinkOnNewCut), never a bulk status write.
     // flushAutomatically: luật N22/F17-1 — bulk update có clearAutomatically phải flush trước.
-    @Transactional
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("UPDATE Task t SET t.status = :resetStatus, t.clientReview = null, t.clientReviewedAt = null, " +
-            "t.version = t.version + 1 " +
-            "WHERE t.id = :id AND t.workspaceId = :workspaceId AND t.status = :expectedStatus " +
-            "AND t.clientReview IN :liveClientReviews")
-    int revokeClientExposureAndResetStatus(@Param("id") String id,
-                                           @Param("workspaceId") String workspaceId,
-                                           @Param("expectedStatus") String expectedStatus,
-                                           @Param("resetStatus") String resetStatus,
-                                           @Param("liveClientReviews") java.util.Collection<String> liveClientReviews);
-
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("UPDATE Task t SET t.clientReview = null, t.clientReviewedAt = null, t.version = t.version + 1 " +
@@ -354,39 +486,49 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                              @Param("workspaceId") String workspaceId,
                              @Param("liveClientReviews") java.util.Collection<String> liveClientReviews);
 
-    // F09 C2 (msg#21) — khách duyệt deliverable qua portal. "task.updateMany pin status+clientReview"
-    // là MỘT câu update nguyên tử, không phải hai CAS rời (khác F07's casUpdateClientReview, vốn tách
-    // riêng vì bridge của nó chạy ở một transaction khác với productLink cần ghi kèm — ở đây không có
-    // productLink nào để ghi). `expectedStatus` luôn là REVIEW_A5: guard msg#19 (đã duyệt) đã chặn
-    // COMPLETED/APPROVED ở tầng service TRƯỚC khi tới câu này, nên phase còn lại hợp lệ duy nhất là
-    // đúng A5 — đưa điều kiện đó vào WHERE là phòng thủ ở lớp thứ hai cho đúng tinh thần casClaim của
-    // F05, không phải suy đoán thêm. deadline=null theo TaskStatusCatalog.requiresNullDeadline(COMPLETED).
+    // VX-R02 — the manual "client may download" grant: its three columns only, and a version bump (R7) so a concurrent
+    // CAS writer still sees the row moved. Never an entity save: Task has no @Version, so save() is a full-row UPDATE with
+    // no CAS that writes back a status / clientReview read before a concurrent move (V7, a manual move) — untracked.
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.clientDownloadGranted = :granted, t.clientDownloadGrantedAt = :grantedAt, " +
+            "t.clientDownloadGrantedById = :grantedById, t.version = t.version + 1 WHERE t.id = :id")
+    int setClientDownloadGrant(@Param("id") String id,
+                               @Param("granted") boolean granted,
+                               @Param("grantedAt") LocalDateTime grantedAt,
+                               @Param("grantedById") String grantedById);
+
+    // F09 C2 (msg#21) — khách duyệt deliverable qua portal. Spec v2 V8/§9.5/§16: CHỈ GHI NHẬN — status không đổi (task ở
+    // A5 chờ admin xác nhận Hoàn tất, chốt lương là việc của admin), deadline không đụng. Câu này trước 2026-10-03 đẩy
+    // thẳng A5 → Hoàn tất (khoá lương không cần admin). `expectedStatus` (A5) + isArchived trong WHERE: phòng thủ lớp thứ
+    // hai sau guard của service, cùng tinh thần casClaim của F05.
     @Transactional
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Task t SET t.status = :status, t.clientReview = :clientReview, t.deadline = null, " +
+    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.clientReviewedAt = :reviewedAt, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false " +
             "AND t.status = :expectedStatus")
     int casApproveByClient(@Param("id") String id,
-                            @Param("status") String status,
                             @Param("clientReview") String clientReview,
+                            @Param("reviewedAt") LocalDateTime reviewedAt,
                             @Param("expectedVersion") int expectedVersion,
                             @Param("expectedStatus") String expectedStatus);
 
-    // F09 C3 (msg#30) — khách yêu cầu chỉnh sửa. "qua cùng các gate như approve" (§3 cụm 3): cùng
-    // expectedStatus=REVIEW_A5 ở tầng service, cùng lý do trên. clientFeedback ghi kèm trong CÙNG câu
-    // — không tách riêng, để không có cửa sổ nào giữa "đổi status" và "ghi feedback" mà một request
-    // khác chen vào đọc thấy Revision nhưng feedback vẫn cũ.
+    // F09 C3 (msg#30) — khách yêu cầu chỉnh sửa qua portal. Spec v2 V5/§9.3: service tính MỌI giá trị đích (status đích
+    // có thể chính là status hiện tại — A6/A7, Hoàn tất, C2 tắt: chỉ lưu ghi chú), câu này chỉ ghi nguyên tử.
+    // clientFeedback ghi kèm trong CÙNG câu — không có cửa sổ nào giữa "đổi status" và "ghi feedback". Deadline KHÔNG có
+    // trong SET (R3': Revision và A6 giữ hạn; câu cũ xoá nó).
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.status = :status, t.clientReview = :clientReview, " +
-            "t.clientFeedback = :clientFeedback, t.deadline = null, t.version = t.version + 1 " +
+            "t.clientFeedback = :clientFeedback, t.clientReviewedAt = :reviewedAt, t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false " +
             "AND t.status = :expectedStatus")
     int casRequestChangesByClient(@Param("id") String id,
                                    @Param("status") String status,
                                    @Param("clientReview") String clientReview,
                                    @Param("clientFeedback") String clientFeedback,
+                                   @Param("reviewedAt") LocalDateTime reviewedAt,
                                    @Param("expectedVersion") int expectedVersion,
                                    @Param("expectedStatus") String expectedStatus);
 
@@ -434,8 +576,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     /**
      * F13 msg#16/#17 — doanh thu ({@code SUM(value)}) theo {@code assigneeId} cho một cycle, dùng lại
      * cho CẢ HAI aggregate: {@code SALARY_COMPLETED} (msg#16, gọi với {@code Set.of(COMPLETED)}) và
-     * {@code SALARY_PENDING} (msg#17, gọi với D2's mười status) — hai tập hợp thật sự khác nhau lần đầu
-     * tiên (D2), nên caller phải tự chọn tập truyền vào, câu query không mã hoá ý nghĩa "hoàn tất" hay
+     * {@code PENDING_PAY} (msg#17, cột "Lương chờ" spec v2 §4 — không còn Quá hạn) — hai tập hợp khác nhau, nên
+     * caller phải tự chọn tập truyền vào, câu query không mã hoá ý nghĩa "hoàn tất" hay
      * "đang chờ". Aggregate ĐẦU TIÊN mà repository này từng mang.
      *
      * <p>KHÔNG lọc {@code isArchived} — không message nào của F13 nhắc tới archived, và loại nó ra
@@ -450,6 +592,56 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND t.status IN :statuses GROUP BY t.assigneeId")
     List<AssigneeRevenueProjection> sumValueByAssigneeIdForStatuses(@Param("workspaceId") String workspaceId,
                                                                      @Param("statuses") Collection<String> statuses);
+
+    /**
+     * Payout currencies (V65) — the same pay as {@link #sumValueByAssigneeIdForStatuses}, split by the currency each
+     * task's pay was agreed in, so payroll can show a member paid in that currency the amounts as agreed instead of
+     * converting them through dong and back. {@code totalAmount} sums {@code editorAmount}; {@code valueWithoutAmount}
+     * is the dong value of any task that has no agreed amount, which the caller has to convert itself.
+     */
+    @Query("SELECT t.assigneeId AS assigneeId, t.editorCurrency AS editorCurrency, " +
+            "COALESCE(SUM(t.value), 0) AS totalValue, COALESCE(SUM(t.editorAmount), 0) AS totalAmount, " +
+            "COALESCE(SUM(CASE WHEN t.editorAmount IS NULL THEN t.value ELSE 0 END), 0) AS valueWithoutAmount " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.assigneeId IS NOT NULL " +
+            "AND t.status IN :statuses GROUP BY t.assigneeId, t.editorCurrency")
+    List<AssigneePayByCurrencyProjection> sumPayByAssigneeIdAndCurrencyForStatuses(
+            @Param("workspaceId") String workspaceId, @Param("statuses") Collection<String> statuses);
+
+    // ---- V80 · payroll period round A: the two aggregates above, for ONE period. The workspace-wide versions stay for
+    // analytics/leaderboard (and the pre-period payroll code) until round B gives them a period filter. ----
+
+    /** {@link #sumValueByAssigneeIdForStatuses} restricted to {@code payrollPeriodId} (live figures of an OPEN period). */
+    @Query("SELECT t.assigneeId AS assigneeId, COALESCE(SUM(t.value), 0) AS totalValue, COUNT(t) AS taskCount " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.payrollPeriodId = :payrollPeriodId " +
+            "AND t.assigneeId IS NOT NULL AND t.status IN :statuses GROUP BY t.assigneeId")
+    List<AssigneeRevenueProjection> sumValueByAssigneeIdForStatusesInPeriod(@Param("workspaceId") String workspaceId,
+                                                                           @Param("payrollPeriodId") String payrollPeriodId,
+                                                                           @Param("statuses") Collection<String> statuses);
+
+    /** {@link #sumPayByAssigneeIdAndCurrencyForStatuses} restricted to {@code payrollPeriodId}. */
+    @Query("SELECT t.assigneeId AS assigneeId, t.editorCurrency AS editorCurrency, " +
+            "COALESCE(SUM(t.value), 0) AS totalValue, COALESCE(SUM(t.editorAmount), 0) AS totalAmount, " +
+            "COALESCE(SUM(CASE WHEN t.editorAmount IS NULL THEN t.value ELSE 0 END), 0) AS valueWithoutAmount " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.payrollPeriodId = :payrollPeriodId " +
+            "AND t.assigneeId IS NOT NULL AND t.status IN :statuses GROUP BY t.assigneeId, t.editorCurrency")
+    List<AssigneePayByCurrencyProjection> sumPayByAssigneeIdAndCurrencyForStatusesInPeriod(
+            @Param("workspaceId") String workspaceId, @Param("payrollPeriodId") String payrollPeriodId,
+            @Param("statuses") Collection<String> statuses);
+
+    /**
+     * Lock (plan §4.5): the tasks to snapshot into {@code PayrollPeriodItem} — every task of the period in {@code statuses}
+     * (pass {@code TaskStatusCatalog.SALARY_COMPLETED}) with an editor, archived ones included (the set the payroll sums
+     * above count, and the set V82 rebuilt for legacy periods). Raw keys only: the payroll side resolves client and
+     * Sub-folder names itself. Ordered for a deterministic snapshot.
+     */
+    @Query("SELECT t.id AS id, t.assigneeId AS assigneeId, t.value AS value, t.editorCurrency AS editorCurrency, " +
+            "t.editorAmount AS editorAmount, t.title AS title, t.clientId AS clientId, t.projectFolderId AS projectFolderId, " +
+            "t.completedAt AS completedAt FROM Task t WHERE t.workspaceId = :workspaceId " +
+            "AND t.payrollPeriodId = :payrollPeriodId AND t.assigneeId IS NOT NULL AND t.status IN :statuses " +
+            "ORDER BY t.assigneeId, t.id")
+    List<PayrollSnapshotRow> findPayrollSnapshotRows(@Param("workspaceId") String workspaceId,
+                                                     @Param("payrollPeriodId") String payrollPeriodId,
+                                                     @Param("statuses") Collection<String> statuses);
 
     /**
      * F14 msg#8 — gom task chưa bill trên toàn client family (root + sub-client, resolved bởi
@@ -469,7 +661,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
      * đoạn C không chạy được các test Testcontainers vì Docker không sẵn sàng lúc đó nên bug này lọt qua.
      */
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.clientId IN :clientIds "
-            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED}")
+            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED} AND " + BILLABLE_TASK)
     List<Task> findUnbilledTasksByWorkspaceIdAndClientIdIn(@Param("workspaceId") String workspaceId,
                                                             @Param("clientIds") Collection<Integer> clientIds);
 
@@ -480,6 +672,27 @@ public interface TaskRepository extends JpaRepository<Task, String> {
      * khác với race guard thật (msg#23-25 ngay dưới) chạy TRONG transaction.
      */
     long countByIdInAndInvoiceStatus(Collection<String> ids, InvoiceTaskStatus status);
+
+    /**
+     * QA R3 VQ-06 — THE billable predicate, the ONE place the rule lives (JPQL over alias {@code t}): a task is billed only
+     * while it is not archived and not cancelled ({@code TaskStatusCatalog.CANCELLED}/{@code CANCELLED_LEGACY}, both
+     * spellings). Used by the unbilled list ({@link #findUnbilledTasksByWorkspaceIdAndClientIdIn}), the preview/create
+     * pre-check ({@link #countNotBillableByIdInAndWorkspaceId}) and the atomic claim ({@link #claimUnbilledTasksForInvoice}),
+     * so what the list hides, the preview refuses and the last write refuses too. Status is NOT otherwise restricted (a task
+     * In progress is billable, as before — product decision pending). A compile-time constant built from the catalogue's
+     * constants, so it can sit inside {@code @Query}.
+     */
+    String BILLABLE_TASK = "(t.isArchived = false AND t.status NOT IN ('"
+            + xyz.hustlytasker.task.util.TaskStatusCatalog.CANCELLED + "', '"
+            + xyz.hustlytasker.task.util.TaskStatusCatalog.CANCELLED_LEGACY + "'))";
+
+    /**
+     * QA R3 VQ-06 — how many of {@code ids} (in this workspace) are NOT billable ({@link #BILLABLE_TASK} negated): the
+     * preview and create refuse the whole selection when this is above 0, before anything is written.
+     */
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.id IN :ids AND t.workspaceId = :workspaceId AND NOT " + BILLABLE_TASK)
+    long countNotBillableByIdInAndWorkspaceId(@Param("ids") Collection<String> ids,
+                                              @Param("workspaceId") String workspaceId);
 
     /**
      * F14 D8 {@code calculateInvoicePreview} — load task theo {@code taskIds} admin chọn, CHỈ trong workspace của
@@ -517,7 +730,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     @Modifying(flushAutomatically = true)
     @Query("UPDATE Task t SET t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).INVOICED}, "
             + "t.invoiceId = :invoiceId WHERE t.id IN :taskIds AND t.workspaceId = :workspaceId "
-            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED}")
+            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED} AND " + BILLABLE_TASK)
     int claimUnbilledTasksForInvoice(@Param("taskIds") Collection<String> taskIds,
                                       @Param("workspaceId") String workspaceId,
                                       @Param("invoiceId") String invoiceId);
@@ -605,6 +818,39 @@ public interface TaskRepository extends JpaRepository<Task, String> {
         BigDecimal getTotalValue();
 
         Long getTaskCount();
+    }
+
+    /** V80 — {@link #findPayrollSnapshotRows}: one task as the Lock snapshot needs it. */
+    interface PayrollSnapshotRow {
+        String getId();
+
+        String getAssigneeId();
+
+        BigDecimal getValue();
+
+        String getEditorCurrency();
+
+        BigDecimal getEditorAmount();
+
+        String getTitle();
+
+        Integer getClientId();
+
+        String getProjectFolderId();
+
+        LocalDateTime getCompletedAt();
+    }
+
+    interface AssigneePayByCurrencyProjection {
+        String getAssigneeId();
+
+        String getEditorCurrency();
+
+        BigDecimal getTotalValue();
+
+        BigDecimal getTotalAmount();
+
+        BigDecimal getValueWithoutAmount();
     }
 
     /**

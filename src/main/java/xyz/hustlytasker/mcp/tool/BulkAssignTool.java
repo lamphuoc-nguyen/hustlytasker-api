@@ -31,7 +31,7 @@ public class BulkAssignTool implements McpTool {
     public String description() {
         return BulkItems.description("Assigns tasks to one member, or removes their assignee when assigneeId is omitted,")
                 + " Assigning sets '" + TaskStatusCatalog.ASSIGNED + "' and unassigning '" + TaskStatusCatalog.WAITING_FOR_ASSIGN
-                + "', whatever the current status.";
+                + "' (also clears the deadline); a '" + TaskStatusCatalog.COMPLETED + "' or cancelled task is refused.";
     }
 
     @Override

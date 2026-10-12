@@ -54,9 +54,28 @@ public class JwtUtil {
         return generateAccessToken(userId, role, sessionVersion, activeProfileId, null);
     }
 
+    /**
+     * Without {@code sid}: the shape every token had before QA VQ-08. The JWT filter accepts such a token only within one
+     * access-token lifetime from its {@code iat}. Every production issuer now uses the overload below; this one stays for
+     * test fixtures and for reading old tokens.
+     */
     public String generateAccessToken(String userId, String role, Integer sessionVersion, String activeProfileId, String impersonatorId) {
+        return generateAccessToken(userId, role, sessionVersion, activeProfileId, impersonatorId, null, null);
+    }
+
+    /**
+     * QA VQ-08/VQ-09 — {@code sessionId} is the sign-in ({@code Session.familyId}) the token belongs to, written as the claim
+     * {@value #SESSION_ID_CLAIM}: the JWT filter refuses the token as soon as that sign-in is logged out, revoked or expired.
+     * {@code notAfter} (nullable) caps the expiry, so a token never outlives the session that issued it.
+     */
+    public String generateAccessToken(String userId, String role, Integer sessionVersion, String activeProfileId,
+                                      String impersonatorId, String sessionId, java.time.Instant notAfter) {
         Date now = new Date();
-        Date expiryDate = new Date(now.getTime() + accessTokenExpirationMs);
+        long expiryMs = now.getTime() + accessTokenExpirationMs;
+        if (notAfter != null) {
+            expiryMs = Math.min(expiryMs, notAfter.toEpochMilli());
+        }
+        Date expiryDate = new Date(expiryMs);
 
         JwtBuilder builder = Jwts.builder()
                 .subject(userId)
@@ -71,8 +90,23 @@ public class JwtUtil {
         if (impersonatorId != null) {
             builder.claim("impersonatorId", impersonatorId);
         }
+        if (sessionId != null) {
+            builder.claim(SESSION_ID_CLAIM, sessionId);
+        }
 
         return builder.signWith(secretKey).compact();
+    }
+
+    /** QA VQ-08 — the claim naming the sign-in ({@code Session.familyId}) an access token belongs to. */
+    public static final String SESSION_ID_CLAIM = "sid";
+
+    /** The sign-in this token belongs to; {@code null} for a token minted before QA VQ-08. */
+    public String extractSessionId(String token) {
+        return extractClaims(token).get(SESSION_ID_CLAIM, String.class);
+    }
+
+    public Date extractIssuedAt(String token) {
+        return extractClaims(token).getIssuedAt();
     }
 
     public Claims extractClaims(String token) {

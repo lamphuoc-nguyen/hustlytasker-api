@@ -3,21 +3,12 @@ package xyz.hustlytasker.tenant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 import xyz.hustlytasker.tenant.entity.InvitationStatus;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -60,32 +51,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Đồng hồ được đóng băng ở một mốc năm 2030 và mọi mốc dữ liệu đặt cách nó đúng ±1 giây. Nhánh "−1 giây" là nhánh ĐỎ trước
  * D6: với đồng hồ thật (2026) các mốc ấy còn ở tương lai nên code cũ quyết định ngược lại. Nhánh "+1 giây" ghim biên còn lại.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ClockBoundaryIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
+class ClockBoundaryIntegrationTest extends AbstractClockIntegrationTest {
 
     private static final LocalDateTime FROZEN = LocalDateTime.of(2030, 1, 1, 0, 0, 0);
     private static final String PASSWORD = "Frozen@2030x";
     private static final AtomicInteger IP_SEQ = new AtomicInteger(1);
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private Clock clock;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;

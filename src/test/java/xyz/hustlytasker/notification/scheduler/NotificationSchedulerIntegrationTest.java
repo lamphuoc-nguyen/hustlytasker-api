@@ -8,18 +8,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.notification.entity.EmailDigestMode;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationPreference;
@@ -30,11 +20,13 @@ import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.scheduler.TaskDeadlineScheduler;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.AutomationSwitchesFixture;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
+import xyz.hustlytasker.tenant.repository.WorkspaceSettingsRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -56,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import xyz.hustlytasker.support.AbstractClockEmailServiceIntegrationTest;
 
 /**
  * F12 Giai đoạn D — hai cron: {@link TaskDeadlineScheduler} (cụm 1, msg#4-9) và
@@ -65,32 +58,15 @@ import static org.mockito.Mockito.verify;
  * kiểm nó ở mức 50 nghĩa là dựng 51 dòng cho mỗi lượt chạy. Con số nhỏ kiểm đúng cùng một nhánh code.
  *
  * <p><b>Mỗi test dựng assignee riêng</b> vì cả hai cron quét TOÀN hệ thống (không có "workspace hiện tại"
- * nào để lọc — xem {@code @CrossWorkspaceQuery} trên {@code findByStatusAndDeadlineBetween}); assert theo
+ * nào để lọc — xem {@code TaskDeadlineSweepRepository}); assert theo
  * dữ liệu của chính user đó là cách duy nhất để một test không thấy rác của test khác.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
 @TestPropertySource(properties = "app.notification.digest-batch-size=2")
-class NotificationSchedulerIntegrationTest {
+class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private EmailService emailService;
-    @MockitoBean private Clock clock;
 
     @Autowired private TaskDeadlineScheduler deadlineScheduler;
     @Autowired private NotificationDigestScheduler digestScheduler;
@@ -99,6 +75,7 @@ class NotificationSchedulerIntegrationTest {
     @Autowired private UserRepository userRepository;
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
+    @Autowired private WorkspaceSettingsRepository workspaceSettingsRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private TransactionTemplate transactionTemplate;
     @Autowired private EntityManager em;
@@ -119,21 +96,27 @@ class NotificationSchedulerIntegrationTest {
     }
 
     // ==================================================== Cron hạn chót (cụm 1)
+    //
+    // Status automation v2 W2: the deadline sweep reads "now" from the Clock (fixed above at 12:30 VN), so the deadlines here
+    // are built from that same instant, and the two scheduled entry points are called as the scheduler would: the hourly
+    // overdue sweep and the 5-minute reminder sweep (24h + 1h). Its own rules are pinned in TaskDeadlineSchedulerIntegrationTest.
+
+    /** The fixed clock's wall time — what {@code LocalDateTime.now(clock)} returns in the scheduler. */
+    private static final LocalDateTime CLOCK_NOW = LocalDateTime.of(2026, 8, 30, 12, 30);
 
     /**
-     * msg#5-6 — DEDUP, mảnh duy nhất của cụm 1 mà quyết định D1 không được phép bỏ cùng cái vỏ HTTP.
-     * {@code TASK_OVERDUE} được gác ngầm bởi CAS đổi status; "sắp tới hạn" KHÔNG có transition nào để dựa
-     * vào, nên thiếu câu {@code existsByUserIdAndTaskIdAndType} thì mỗi lượt quét hằng giờ đẻ thêm một
-     * thông báo cho cùng một task.
+     * msg#5-6 — DEDUP: "sắp tới hạn" has no status transition to ride on, so without a once-guard every 5-minute run would
+     * add a notice. Since W2 the guard is a claim per (task, editor, deadline) in "TaskDeadlineMark", not a lookup of
+     * Notification rows (which their owner can hard-delete).
      */
     @Test
-    void anApproachingDeadlineNotifiesExactlyOnceAcrossRepeatedHourlyScans() {
+    void anApproachingDeadlineNotifiesExactlyOnceAcrossRepeatedScans() {
         User editor = newUser();
-        Task task = newTask(editor, TaskStatusCatalog.IN_PROGRESS, LocalDateTime.now().plusHours(2));
+        Task task = newTask(editor, TaskStatusCatalog.IN_PROGRESS, CLOCK_NOW.plusHours(2));
 
-        deadlineScheduler.checkOverdueTasks();
-        deadlineScheduler.checkOverdueTasks();
-        deadlineScheduler.checkOverdueTasks();
+        deadlineScheduler.sendDeadlineReminders();
+        deadlineScheduler.sendDeadlineReminders();
+        deadlineScheduler.sendDeadlineReminders();
 
         assertEquals(1, countOf(editor, NotificationType.TASK_DEADLINE_APPROACHING),
                 "ba lượt quét phải cho ĐÚNG một thông báo — đây là cái dedup của msg#5-6");
@@ -145,10 +128,23 @@ class NotificationSchedulerIntegrationTest {
     @Test
     void anApproachingDeadlineAlsoGoesThroughTheEmailGate() {
         User editor = newUser();
-        newTask(editor, TaskStatusCatalog.IN_PROGRESS, LocalDateTime.now().plusHours(2));
+        newTask(editor, TaskStatusCatalog.IN_PROGRESS, CLOCK_NOW.plusHours(2));
 
-        deadlineScheduler.checkOverdueTasks();
+        deadlineScheduler.sendDeadlineReminders();
 
+        verify(emailService).sendNotificationEmail(eq(editor.getEmail()), anyString(), anyString(), anyString());
+    }
+
+    /** W2: the 1h reminder has its own type, and is emailed like the 24h one (bypass of digest + quiet hours). */
+    @Test
+    void theOneHourReminderIsItsOwnTypeAndIsEmailedToo() {
+        User editor = newUser();
+        newTask(editor, TaskStatusCatalog.IN_PROGRESS, CLOCK_NOW.plusMinutes(40));
+
+        deadlineScheduler.sendDeadlineReminders();
+
+        assertEquals(1, countOf(editor, NotificationType.TASK_DEADLINE_IMMINENT));
+        assertEquals(0, countOf(editor, NotificationType.TASK_DEADLINE_APPROACHING), "inside the last hour: only the 1h one");
         verify(emailService).sendNotificationEmail(eq(editor.getEmail()), anyString(), anyString(), anyString());
     }
 
@@ -156,9 +152,9 @@ class NotificationSchedulerIntegrationTest {
     @Test
     void aDeadlineBeyondTheWindowIsNotAnnouncedYet() {
         User editor = newUser();
-        newTask(editor, TaskStatusCatalog.IN_PROGRESS, LocalDateTime.now().plusDays(5));
+        newTask(editor, TaskStatusCatalog.IN_PROGRESS, CLOCK_NOW.plusDays(5));
 
-        deadlineScheduler.checkOverdueTasks();
+        deadlineScheduler.sendDeadlineReminders();
 
         assertEquals(0, countOf(editor, NotificationType.TASK_DEADLINE_APPROACHING));
     }
@@ -170,8 +166,9 @@ class NotificationSchedulerIntegrationTest {
      */
     @Test
     void anUnassignedTaskNearItsDeadlineNotifiesNobody() {
-        Task task = newTask(null, TaskStatusCatalog.IN_PROGRESS, LocalDateTime.now().plusHours(2));
+        Task task = newTask(null, TaskStatusCatalog.IN_PROGRESS, CLOCK_NOW.plusHours(2));
 
+        deadlineScheduler.sendDeadlineReminders();
         deadlineScheduler.checkOverdueTasks();
 
         assertTrue(notificationRepository.findAll().stream()
@@ -179,37 +176,38 @@ class NotificationSchedulerIntegrationTest {
                 "không assignee thì không sinh thông báo nào cho task này");
     }
 
-    /** Hành vi F04 E5 cũ phải còn nguyên — F12 chỉ THÊM nhánh, không đổi nhánh đang có. */
+    /** Hành vi F04 E5 cũ phải còn nguyên — đánh Quá hạn và báo editor (W2 thêm quản lý, ở đây workspace không có ai). */
     @Test
     void anOverdueTaskStillFlipsStatusAndStillNotifiesTheEditor() {
         User editor = newUser();
-        Task task = newTask(editor, TaskStatusCatalog.IN_PROGRESS, LocalDateTime.now().minusHours(1));
+        Task task = newTask(editor, TaskStatusCatalog.IN_PROGRESS, CLOCK_NOW.minusHours(1));
 
         deadlineScheduler.checkOverdueTasks();
 
         assertEquals(TaskStatusCatalog.OVERDUE,
                 taskRepository.findById(task.getId()).orElseThrow().getStatus());
         assertEquals(1, countOf(editor, NotificationType.TASK_OVERDUE));
-        // F12 thêm: taskId nay được điền (trước F12 cột đó chưa map), nên lượt sau còn thứ để dedup.
+        // F12 thêm: taskId được điền, nên chuông mở đúng task.
         assertTrue(notificationRepository.findAll().stream()
                 .anyMatch(n -> n.getType() == NotificationType.TASK_OVERDUE
                         && task.getId().equals(n.getTaskId())));
     }
 
     /**
-     * Thứ tự trong {@code checkOverdueTasks} có ý nghĩa: quét quá hạn chạy TRƯỚC, nên một task vừa bị đánh
-     * OVERDUE đã rời khỏi IN_PROGRESS và không còn lọt vào cửa sổ "sắp tới hạn" — không ai nhận hai lá thư
-     * mâu thuẫn trong cùng một phút.
+     * Một task đã quá hạn không nhận thêm "sắp tới hạn": cửa sổ nhắc chỉ gồm hạn còn ở phía trước (due &gt; now), nên hai
+     * lá thư mâu thuẫn không thể đi cùng nhau, bất kể hai lượt quét chạy theo thứ tự nào.
      */
     @Test
     void aTaskThatJustWentOverdueDoesNotAlsoGetAnApproachingNotice() {
         User editor = newUser();
-        newTask(editor, TaskStatusCatalog.IN_PROGRESS, LocalDateTime.now().minusMinutes(5));
+        newTask(editor, TaskStatusCatalog.IN_PROGRESS, CLOCK_NOW.minusMinutes(5));
 
+        deadlineScheduler.sendDeadlineReminders();
         deadlineScheduler.checkOverdueTasks();
 
         assertEquals(1, countOf(editor, NotificationType.TASK_OVERDUE));
         assertEquals(0, countOf(editor, NotificationType.TASK_DEADLINE_APPROACHING));
+        assertEquals(0, countOf(editor, NotificationType.TASK_DEADLINE_IMMINENT));
     }
 
     // ==================================================== Cron digest (cụm 4)
@@ -244,7 +242,7 @@ class NotificationSchedulerIntegrationTest {
 
         digestScheduler.sendDigest(EmailDigestMode.HOURLY);
 
-        verify(emailService, never()).sendNotificationDigestEmail(anyString(), anyString(), any(), anyString());
+        verify(emailService, never()).sendNotificationDigestEmail(eq(me.getEmail()), anyString(), any(), anyString());
         assertNull(reload(n).getEmailSentAt(), "hoãn, không phải bỏ — lượt sau phải còn nhặt được");
     }
 
@@ -261,7 +259,7 @@ class NotificationSchedulerIntegrationTest {
 
         digestScheduler.sendDigest(EmailDigestMode.HOURLY);
 
-        verify(emailService, never()).sendNotificationDigestEmail(anyString(), anyString(), any(), anyString());
+        verify(emailService, never()).sendNotificationDigestEmail(eq(me.getEmail()), anyString(), any(), anyString());
         assertNull(reload(n).getEmailSentAt());
     }
 
@@ -351,10 +349,13 @@ class NotificationSchedulerIntegrationTest {
 
         digestScheduler.sendDigest(EmailDigestMode.HOURLY);
 
-        verify(emailService, never()).sendNotificationDigestEmail(anyString(), anyString(), any(), anyString());
+        verify(emailService, never()).sendNotificationDigestEmail(eq(me.getEmail()), anyString(), any(), anyString());
         assertEquals(realtimeSentAt, reload(n).getEmailSentAt(),
                 "mốc của lần gửi đầu không được ghi đè bằng mốc muộn hơn");
     }
+
+    // N68: DB dùng chung giữa các lớp test — digest quét MỌI người có dòng chờ, nên "không gửi" chỉ khẳng định cho người
+    // dùng của chính test (eq(me.getEmail())), không cho cả bảng.
 
     // ==================================================== helpers
 
@@ -370,6 +371,8 @@ class NotificationSchedulerIntegrationTest {
         Workspace ws = workspaceRepository.save(Workspace.builder()
                 .name("WS_" + UUID.randomUUID()).profileId(profile.getId())
                 .status(WorkspaceStatus.ACTIVE).build());
+        // The 24h/1h reminders and the overdue sweep run under C3, off by default since V70 (owner decision 2026-10-04).
+        AutomationSwitchesFixture.coreOn(workspaceSettingsRepository, ws.getId());
         return taskRepository.saveAndFlush(Task.builder()
                 .title("Task " + UUID.randomUUID()).workspaceId(ws.getId()).profileId(profile.getId())
                 .assigneeId(assignee == null ? null : assignee.getId())

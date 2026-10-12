@@ -85,7 +85,8 @@ public class FinanceInvoiceController {
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/finance/invoices/{invoiceId}/void")
-    @Operation(summary = "D8 voidInvoice, xây từ state diagram §4: đảo ngược task + hoàn cọc dưới advisory lock")
+    @Operation(summary = "D8 voidInvoice, xây từ state diagram §4: đảo ngược task + hoàn cọc dưới advisory lock; "
+            + "từ chối hoá đơn đã PAID hoặc còn khoản thu (1211)")
     public ResponseEntity<ApiResponse<InvoiceResponse>> voidInvoice(
             @PathVariable String workspaceId,
             @PathVariable String invoiceId,

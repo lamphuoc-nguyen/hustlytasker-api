@@ -5,30 +5,28 @@ import xyz.hustlytasker.review.dto.request.ShareLinkStateFilter;
 import xyz.hustlytasker.review.dto.request.UpdateShareLinkRequest;
 import xyz.hustlytasker.review.dto.response.ShareLinkListResponse;
 import xyz.hustlytasker.review.dto.response.ShareLinkResponse;
-import xyz.hustlytasker.review.entity.ShareLink;
 
 /**
  * F07 C2 — "SharesService" (SH) của sequence diagram, message #27-29 — RV C5 "Copy link khách" — và RV F: CRUD link
  * {@code /r/[slug]} cho nhân viên theo class diagram F07 {@code SharesService{createShareLink, setShareRevoked}}.
  *
- * <p><b>Quyền (Java-first, RV F):</b> tạo/đọc = mọi thành viên workspace (quyền review của Java là cấp workspace, {@code Q-RV-5});
- * sửa/thu hồi = người tạo hoặc ADMIN/OWNER (cùng luật xoá comment của D4). Đường ghi đòi workspace ACTIVE +
+ * <p><b>Quyền (Java-first, RV F):</b> tạo/đọc/sửa/thu hồi link nhân viên = ADMIN/OWNER (editor scope: link thuộc trang
+ * Storage; spec v2 W1 fix: sửa/thu hồi không còn mở cho "người tạo" — xem {@code SharesServiceImpl.loadForWrite}). Link khách
+ * của task: người gửi được (ReviewSendPolicy) lấy hoặc tạo; người khác chỉ XEM link khách đang sống có sẵn cut này. Đường ghi đòi workspace ACTIVE +
  * {@code assertWriteAllowed}; đường đọc chỉ cần là thành viên (như {@code listTrash}). Không có xoá cứng — {@code revokedAt} là
  * kill-switch (ERD), và xoá cứng chính là lỗi 500 §6 của hệ cũ ({@code Q-RV-18}).
  */
 public interface SharesService {
 
     /**
-     * Lấy hoặc tạo link {@code /r/[slug]} "chính" (tên {@code CLIENT_BOARD}) của task chứa
-     * {@code assetId}, và đảm bảo asset đó có trong board của link — idempotent, an toàn dưới đua
-     * (advisory lock cho phần get-or-create-link, UNIQUE constraint cho phần thêm item).
-     */
-    ShareLink getOrCreatePrimaryShareForAsset(String workspaceId, String taskId, String assetId, String actorUserId);
-
-    /**
      * RV C5 — {@code POST /api/v1/review/assets/{assetId}/share} ("Copy link khách" của class diagram F07): link
-     * {@code CLIENT_BOARD} của task chứa asset — CÙNG link mà approve-send gửi khách — tạo nếu chưa có. Guard giống
-     * approve-send/confirm-fix trừ quyền: mọi thành viên workspace (quyền review của Java là cấp workspace).
+     * {@code CLIENT_BOARD} của task chứa asset — CÙNG link mà approve-send gửi khách.
+     *
+     * <p>Spec v2 R5 / §9.4 (W3-A): copying is READ-ONLY. It returns the task's live client link when the task is with the
+     * client (A5/A6/A7, or Hoàn tất after it) and this cut is on that link; it never mints a link nor puts another cut on
+     * one — Approve &amp; send ({@code ClientSendChain}) is the one way work reaches the client. Otherwise:
+     * {@code REVIEW_CLIENT_LINK_SEND_FIRST} for someone who may send, {@code REVIEW_CLIENT_LINK_NOT_ALLOWED} for anyone else.
+     * The method keeps its name for the controller and the billing rule × path tests.
      */
     ShareLinkResponse getOrCreateClientBoardForAsset(String callerUserId, String assetId);
 

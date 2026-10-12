@@ -2,19 +2,10 @@ package xyz.hustlytasker.review;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -49,27 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * VX-R10 — the project's access check. What it must never do is disagree with the guards: an editor's row has to change
  * when the workspace's own permissions change, and change again once the task has been with the client.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ProjectAccessIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
+class ProjectAccessIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -82,6 +53,7 @@ class ProjectAccessIntegrationTest {
     @Autowired private UserRepository userRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private TaskStatusHistoryRepository taskStatusHistoryRepository;
+    @Autowired private xyz.hustlytasker.review.repository.ShareLinkRepository shareLinkRepository;
 
     private record Scene(Workspace workspace, User admin, User editor, Integer clientId, Task task) {
     }
@@ -146,7 +118,9 @@ class ProjectAccessIntegrationTest {
                 .andExpect(jsonPath(answer(s.editor().getId(), "SEND_TO_CLIENT") + ".verdict").value("DENIED"))
                 .andExpect(jsonPath(answer(s.editor().getId(), "SEND_TO_CLIENT") + ".reason")
                         .value("EXTENDED_PERMISSIONS_OFF"))
-                .andExpect(jsonPath(answer(s.admin().getId(), "MOVE_TASK") + ".reason").value("ANY_STATUS"));
+                // W4: the same guard the move runs — with no live client link, A5–A7 go through Approve & send (1544).
+                .andExpect(jsonPath(answer(s.admin().getId(), "MOVE_TASK") + ".verdict").value("ALLOWED"))
+                .andExpect(jsonPath(answer(s.admin().getId(), "MOVE_TASK") + ".reason").value("CLIENT_STATUSES_VIA_SEND"));
 
         // Extended editor permissions on: the same person, the same task, a different answer.
         workspaceSettingsRepository.save(WorkspaceSettings.builder()
@@ -172,6 +146,49 @@ class ProjectAccessIntegrationTest {
                         .value("SUPERVISOR_EVERY_ROUND"))
                 .andExpect(jsonPath(answer(s.editor().getId(), "CLIENT_LINK") + ".verdict").value("ALLOWED"))
                 .andExpect(jsonPath(answer(s.editor().getId(), "CLIENT_LINK") + ".reason").value("ALREADY_SENT"));
+    }
+
+    /**
+     * W4 review: the move answer is the guard every manual move runs (menu, drag, bulk, MCP), not a target-only check —
+     * T4 locks the editor (AC40), a Quá hạn task is the manager's (§9.2), a task with the client is the admin's (R6), and
+     * an admin reaches A5–A7 by hand only with a live client link.
+     */
+    @Test
+    void theMoveAnswerIsTheManualMoveGuardsWithT4TheTasksStatusAndTheClientLink() throws Exception {
+        Scene s = scene();
+        String withTask = "/api/v1/workspaces/" + s.workspace().getId() + "/projects/" + s.clientId() + "/access?taskId="
+                + s.task().getId();
+
+        WorkspaceSettings locked = WorkspaceSettings.defaults(s.workspace().getId());
+        locked.setLockStatusForEditors(true);
+        workspaceSettingsRepository.save(locked);
+        mockMvc.perform(get(withTask).header("Authorization", auth(s.admin())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".verdict").value("DENIED"))
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".reason").value("LOCKED_FOR_EDITORS"))
+                .andExpect(jsonPath(answer(s.admin().getId(), "MOVE_TASK") + ".verdict").value("ALLOWED"));
+
+        locked.setLockStatusForEditors(false);
+        workspaceSettingsRepository.save(locked);
+        jdbc.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.OVERDUE, s.task().getId());
+        mockMvc.perform(get(withTask).header("Authorization", auth(s.admin())))
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".verdict").value("DENIED"))
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".reason").value("OVERDUE_MANAGER_DECIDES"));
+
+        jdbc.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.REVIEW_A5, s.task().getId());
+        mockMvc.perform(get(withTask).header("Authorization", auth(s.admin())))
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".verdict").value("DENIED"))
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".reason").value("ADMIN_ONLY_FROM_HERE"));
+
+        // A live client link: the admin's answer is the whole board again.
+        jdbc.update("UPDATE \"Task\" SET status = ? WHERE id = ?", TaskStatusCatalog.REVIEW_A2, s.task().getId());
+        shareLinkRepository.save(xyz.hustlytasker.review.entity.ShareLink.builder().slug(UUID.randomUUID().toString())
+                .workspaceId(s.workspace().getId()).taskId(s.task().getId()).name("CLIENT_BOARD")
+                .createdById(s.admin().getId()).build());
+        mockMvc.perform(get(withTask).header("Authorization", auth(s.admin())))
+                .andExpect(jsonPath(answer(s.admin().getId(), "MOVE_TASK") + ".reason").value("ANY_STATUS"))
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".verdict").value("ALLOWED"))
+                .andExpect(jsonPath(answer(s.editor().getId(), "MOVE_TASK") + ".reason").value("ASSIGNEE_INTERNAL_ONLY"));
     }
 
     @Test

@@ -161,6 +161,13 @@ public interface ClientService {
                                      xyz.hustlytasker.crm.dto.request.SetClientTimelineRequest request);
 
     /**
+     * V60 — sets (or, with {@code null}, clears) where a project stands on the Project Level View. Same guard and plan
+     * lock as {@link #setClientTimeline}.
+     */
+    ClientResponse setClientStage(String callerUserId, String workspaceId, Integer clientId,
+                                  xyz.hustlytasker.crm.dto.request.SetClientStageRequest request);
+
+    /**
      * V57 — files a brand under a folder, or takes it out of one ({@code brandFolderId == null}). Same IDOR order,
      * write entitlement and ACTIVE guard as {@link #renameClient}. A campaign is rejected with
      * {@code CRM_CLIENT_GROUP_ROOT_ONLY} — it always shows under its brand.

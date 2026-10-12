@@ -23,7 +23,7 @@ import java.util.function.Consumer;
  * </ul>
  * Sau pha này, "tắt email" trên trang cài đặt THẬT SỰ có hiệu lực với mọi email do một thông báo sinh
  * ra. Con số "~9+ call site" mà checklist Giai đoạn A ước lượng là ĐẾM THỪA: nó gộp cả
- * {@code sendGuestSubscriptionPin}/{@code sendGuestAssetReadyEmail}/{@code sendPortalNotifyPin}, ba
+ * {@code sendGuestSubscriptionPin}/{@code sendGuestAssetReadyEmail} (W5: nay là client message)/{@code sendPortalNotifyPin}, ba
  * thư gửi tới người KHÔNG có tài khoản trong hệ thống — họ không có {@code userId}, không có dòng
  * {@code NotificationPreference} nào, và đường huỷ đăng ký của họ là
  * {@code GuestSubscription.unsubscribeToken} (F08 D3) chứ không phải cổng này. Chúng KHÔNG thuộc phạm

@@ -6,6 +6,8 @@ import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
+import xyz.hustlytasker.task.util.TaskDeadlines;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -23,6 +25,25 @@ public class TaskResponse {
     private LocalDateTime deadline;
     private BigDecimal value;
     private String status;
+    /** Spec v2 §4 — {@link TaskStatusCatalog.StatusGroup} name of {@code status}; {@code null} for an unknown status. */
+    private String statusGroup;
+    /**
+     * Spec v2 §4/Q4 — whether {@code status} counts toward the editor's pending pay ({@code TaskStatusCatalog.pendingPay}, the
+     * same set payroll sums). False for Quá hạn on purpose, so the screen can say "Task quá hạn chưa tính vào lương chờ"
+     * instead of the editor noticing a smaller number.
+     */
+    private Boolean pendingPay;
+    /**
+     * Spec v2 §9.6/§13 — the task is late ({@code TaskDeadlines.isOverdue}): Quá hạn, or — while switch C3 is on — a
+     * production task with an editor or a review-group task (Revision, A2–A7: D2, a flag only, status and pay unchanged)
+     * whose due instant has passed. Staff only; the client portal never maps this response.
+     */
+    private boolean overdue;
+    /**
+     * Spec v2 §9.6/AC26 — the due instant has passed, whatever the status or switch. The FE asks for a new deadline before
+     * moving such a task back to production (otherwise the next hourly sweep marks it Quá hạn).
+     */
+    private boolean deadlinePassed;
     private String type;
     private TaskKind kind;
     private String references;
@@ -37,6 +58,12 @@ public class TaskResponse {
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
     private BigDecimal wageVND;
+    /** V63: the currency the client is billed in, and the price in it (masked like jobPriceUSD). */
+    private String clientCurrency;
+    private BigDecimal clientPrice;
+    /** V64: the currency the editor is paid in and the pay in it (masked like wageVND). */
+    private String editorCurrency;
+    private BigDecimal editorAmount;
     private Integer clientId;
     private String collectFilesLink;
     private Integer version;
@@ -52,6 +79,13 @@ public class TaskResponse {
     private LocalDateTime claimedAt;
     private String duration;
     private String assignedById;
+    /** V76 (QA VQ-16) — the Manager picked for the task; null = none (the manager rule then falls back, §3). */
+    private String managerId;
+    /**
+     * Payroll period round A (§4.4) — the payroll period the task is paid and billed in; null = "Tasks without a period". Not
+     * money: never masked. Changed by OWNER/ADMIN only (PATCH /tasks/{id} {@code payrollPeriodId}, bulk/period).
+     */
+    private String payrollPeriodId;
     private String clientFeedback;
     private String clientReview;
     private LocalDateTime clientReviewedAt;
@@ -60,13 +94,27 @@ public class TaskResponse {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    /**
+     * The flags as of now (Vietnam wall time, the deadlines' frame — {@link TaskDeadlines#now}), assuming switch C3 off
+     * (its default since V70, owner decision 2026-10-04: only Quá hạn is flagged). Paths that know the workspace re-apply
+     * them with the real switch ({@code TaskDeadlineFlags}); see {@link #fromEntity(Task, LocalDateTime, boolean)}.
+     */
     public static TaskResponse fromEntity(Task task) {
+        return fromEntity(task, TaskDeadlines.now(java.time.Clock.systemUTC()), false);
+    }
+
+    /** {@code now} and the workspace's C3 decide {@code overdue}/{@code deadlinePassed} (TaskDeadlines, the one rule). */
+    public static TaskResponse fromEntity(Task task, LocalDateTime now, boolean c3) {
         return TaskResponse.builder()
                 .id(task.getId())
                 .title(task.getTitle())
                 .deadline(task.getDeadline())
                 .value(task.getValue())
                 .status(task.getStatus())
+                .statusGroup(statusGroupOf(task.getStatus()))
+                .pendingPay(TaskStatusCatalog.pendingPay(task.getStatus()))
+                .overdue(TaskDeadlines.isOverdue(task.getStatus(), task.getDeadline(), now, c3))
+                .deadlinePassed(TaskDeadlines.deadlinePassed(task.getDeadline(), now))
                 .type(task.getType())
                 .kind(task.getKind())
                 .references(task.getReferences())
@@ -79,6 +127,10 @@ public class TaskResponse {
                 .isPenalized(task.getIsPenalized())
                 .exchangeRate(task.getExchangeRate())
                 .jobPriceUSD(task.getJobPriceUSD())
+                .clientCurrency(task.getClientCurrency())
+                .clientPrice(task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD())
+                .editorCurrency(task.getEditorCurrency())
+                .editorAmount(task.getEditorAmount() != null ? task.getEditorAmount() : task.getWageVND())
                 .profitVND(task.getProfitVND())
                 .wageVND(task.getWageVND())
                 .clientId(task.getClientId())
@@ -96,6 +148,8 @@ public class TaskResponse {
                 .claimedAt(task.getClaimedAt())
                 .duration(task.getDuration())
                 .assignedById(task.getAssignedById())
+                .managerId(task.getManagerId())
+                .payrollPeriodId(task.getPayrollPeriodId())
                 .clientFeedback(task.getClientFeedback())
                 .clientReview(task.getClientReview())
                 .clientDownloadGranted(task.isClientDownloadGranted())
@@ -103,5 +157,10 @@ public class TaskResponse {
                 .createdAt(task.getCreatedAt())
                 .updatedAt(task.getUpdatedAt())
                 .build();
+    }
+
+    static String statusGroupOf(String status) {
+        TaskStatusCatalog.StatusGroup group = TaskStatusCatalog.groupOf(status);
+        return group != null ? group.name() : null;
     }
 }

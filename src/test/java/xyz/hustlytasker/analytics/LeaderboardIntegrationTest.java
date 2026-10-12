@@ -2,23 +2,14 @@ package xyz.hustlytasker.analytics;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.payroll.entity.ErrorLog;
 import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -57,27 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * thật, cache Redis thật (khoá mang {@code workspaceId}, {@code C4}/{@code C7}), và cooldown 30 giây
  * qua {@code RateLimitService} thật. Cùng lý lẽ {@code PresenceIntegrationTest} (P4 Giai đoạn B).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class LeaderboardIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
+class LeaderboardIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
@@ -121,7 +92,7 @@ class LeaderboardIntegrationTest {
     /**
      * {@code ErrorLog} mang 3 FK thật ({@code taskId}, {@code errorId}, {@code userId}) — tạo một
      * {@code Task} trạng thái {@code CANCELLED} (NGOÀI cả {@code LEADERBOARD_REVENUE_STATUSES} lẫn
-     * {@code SALARY_PENDING}, nên không lẫn vào hai aggregate doanh thu) và một hàng
+     * {@code PENDING_PAY}, nên không lẫn vào hai aggregate doanh thu) và một hàng
      * {@code ErrorDictionary} tối thiểu chỉ để thoả FK, KHÔNG map entity (bảng đó thuộc Giai đoạn D,
      * chưa build).
      */
@@ -159,13 +130,13 @@ class LeaderboardIntegrationTest {
         User top = newMember(ws, "c2_top", UserRole.USER, WorkspaceRole.MEMBER);
         User second = newMember(ws, "c2_second", UserRole.USER, WorkspaceRole.MEMBER);
 
-        // top: COMPLETED(200) + REVISION(100) → revenue=300, taskCount=2.
-        // REVISION nằm trong CẢ HAI tập (LEADERBOARD_REVENUE_STATUSES lẫn SALARY_PENDING, đúng hệ cũ
-        // — "10 trạng thái tái dựng" của D2 coi Revision là "đã giao việc, chưa xong"), nên nó cộng
-        // vào CẢ revenue lẫn pendingRevenue: pendingRevenue = REVISION(100) + IN_PROGRESS(50) = 150.
+        // top: COMPLETED(200) → revenue=200, taskCount=1. Spec v2 R10/Q4 (W1-B): Revision is pending pay only (no longer
+        // revenue too, so tentativeRevenue counts it once), and Quá hạn is not pending at all:
+        // pendingRevenue = REVISION(100) + IN_PROGRESS(50) = 150; OVERDUE(40) counts nowhere.
         newTask(ws, top.getId(), TaskStatusCatalog.COMPLETED, new BigDecimal("200"));
         newTask(ws, top.getId(), TaskStatusCatalog.REVISION, new BigDecimal("100"));
         newTask(ws, top.getId(), TaskStatusCatalog.IN_PROGRESS, new BigDecimal("50"));
+        newTask(ws, top.getId(), TaskStatusCatalog.OVERDUE, new BigDecimal("40"));
         // second: doanh thu thấp hơn hẳn.
         newTask(ws, second.getId(), TaskStatusCatalog.COMPLETED, new BigDecimal("100"));
 
@@ -173,17 +144,20 @@ class LeaderboardIntegrationTest {
                         .header("Authorization", bearerFor(caller)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].userId").value(top.getId()))
-                .andExpect(jsonPath("$.data[0].revenue").value(300))
+                .andExpect(jsonPath("$.data[0].revenue").value(200))
                 .andExpect(jsonPath("$.data[0].pendingRevenue").value(150))
-                .andExpect(jsonPath("$.data[0].tentativeRevenue").value(450))
-                .andExpect(jsonPath("$.data[0].taskCount").value(2))
+                .andExpect(jsonPath("$.data[0].tentativeRevenue").value(350))
+                .andExpect(jsonPath("$.data[0].taskCount").value(1))
                 .andExpect(jsonPath("$.data[1].userId").value(second.getId()))
                 .andExpect(jsonPath("$.data[1].revenue").value(100));
     }
 
-    /** {@code C2b} — hai status {@code COMPLETED}+{@code REVISION}, KHÔNG chỉ {@code COMPLETED}. */
+    /**
+     * Spec v2 R10 (W1-B, replaces C2b "COMPLETED + REVISION"): a Revision task is pending pay, not revenue — the editor
+     * shows on the board with revenue 0 and the task in pendingRevenue.
+     */
     @Test
-    void leaderboard_countsRevisionStatusTowardRevenue_notOnlyCompleted() throws Exception {
+    void leaderboard_countsRevisionAsPendingNotRevenue_R10() throws Exception {
         Workspace ws = newWorkspace("revision");
         User caller = newMember(ws, "revision_caller", UserRole.USER, WorkspaceRole.ADMIN);
         User editor = newMember(ws, "revision_editor", UserRole.USER, WorkspaceRole.MEMBER);
@@ -194,7 +168,9 @@ class LeaderboardIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].userId").value(editor.getId()))
-                .andExpect(jsonPath("$.data[0].revenue").value(77));
+                .andExpect(jsonPath("$.data[0].revenue").value(0))
+                .andExpect(jsonPath("$.data[0].pendingRevenue").value(77))
+                .andExpect(jsonPath("$.data[0].taskCount").value(0));
     }
 
     /** {@code C2b} — {@code errorLog.groupBy} chỉ MỞ RỘNG tập userId, người chỉ có lỗi vẫn lên bảng với doanh thu 0. */

@@ -17,14 +17,14 @@ import xyz.hustlytasker.payroll.service.BonusConfigService;
 
 @RestController
 @RequiredArgsConstructor
-@Tag(name = "Payroll Bonus Config API", description = "F13: cấu hình % thưởng top-1/2/3, theo Profile (D9)")
+@Tag(name = "Payroll Bonus Config API", description = "Payroll period round A: bonus tiers of a Profile (up to 10 ranks, each on/off with its own %)")
 public class BonusConfigController {
 
     private final BonusConfigService bonusConfigService;
     private final RateLimitService rateLimitService;
 
     @GetMapping("/api/v1/profiles/{profileId}/bonus-config")
-    @Operation(summary = "BonusConfigActions.getBonusConfig — guard verifyProfileAdminAccess đã có sẵn (D9)")
+    @Operation(summary = "Bonus tiers of the profile, rank 1 first (Profile ADMIN; empty list = no bonus)")
     public ResponseEntity<ApiResponse<BonusConfigResponse>> getBonusConfig(
             @PathVariable String profileId,
             @AuthenticationPrincipal(expression = "id") String userId
@@ -33,7 +33,7 @@ public class BonusConfigController {
     }
 
     @PatchMapping("/api/v1/profiles/{profileId}/bonus-config")
-    @Operation(summary = "BonusConfigActions.updateBonusConfig — upsert, không có endpoint create riêng")
+    @Operation(summary = "Replace the bonus tiers: tiers[]{rank 1..10 unique, enabled, percent 0..100} (1596 otherwise)")
     public ResponseEntity<ApiResponse<BonusConfigResponse>> updateBonusConfig(
             @PathVariable String profileId,
             @AuthenticationPrincipal(expression = "id") String userId,

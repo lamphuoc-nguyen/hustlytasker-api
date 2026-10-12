@@ -90,6 +90,11 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"productLink\"", columnDefinition = "text")
     private String productLink;
 
+    /** V69 (spec v2 §9.4) — who wrote {@link #productLink}; see {@link ProductLinkSource}. Null = before V69. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "\"productLinkSource\"", columnDefinition = "text")
+    private ProductLinkSource productLinkSource;
+
     @Builder.Default
     @Column(name = "\"isPenalized\"", nullable = false)
     private Boolean isPenalized = false;
@@ -113,6 +118,24 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Builder.Default
     @Column(name = "\"wageVND\"", precision = 65, scale = 30)
     private BigDecimal wageVND = BigDecimal.ZERO;
+
+    // V63 — the currency the client is billed in (common.fx.BillingCurrency) and the price in it. jobPriceUSD stays the
+    // same price in US dollars, which is what every report reads. B5: clientPrice is masked like jobPriceUSD.
+    @Builder.Default
+    @Column(name = "\"clientCurrency\"", nullable = false)
+    private String clientCurrency = "USD";
+
+    @Column(name = "\"clientPrice\"", precision = 65, scale = 30)
+    private BigDecimal clientPrice;
+
+    // V64 — the currency the editor is paid in and the pay in it. value/wageVND stay the pay in VND (payroll counts
+    // them), converted when the pay is agreed in another currency. Masked like wageVND.
+    @Builder.Default
+    @Column(name = "\"editorCurrency\"", nullable = false)
+    private String editorCurrency = "VND";
+
+    @Column(name = "\"editorAmount\"", precision = 65, scale = 30)
+    private BigDecimal editorAmount;
 
     // A5: hoãn có chủ đích — map nhưng không set ở bất kỳ code path F04 nào (Project chưa có entity).
     @Column(name = "\"projectId\"")
@@ -192,6 +215,24 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"assignedById\"", columnDefinition = "text")
     private String assignedById;
 
+    /**
+     * V76 (QA VQ-16, catalogue [ADD-11]) — the Manager the creator picked (an OWNER/ADMIN of the workspace when picked).
+     * Not {@link #assignedById} (the assigner, rewritten by assign and cleared by claim/return/unassign): no assignment CAS
+     * touches this column; only create and the admin task update write it. Read through {@code TaskManagerResolver}.
+     */
+    @Column(name = "\"managerId\"", columnDefinition = "text")
+    private String managerId;
+
+    /**
+     * V80 (payroll period round A, KE-HOACH-KY-LUONG §2.2/§4.4) — the {@code PayrollPeriod} this task is paid (and billed) in;
+     * null = "Tasks without a period". Set on INSERT (creation default: the workspace's newest OPEN period) and afterwards
+     * ONLY by {@code TaskRepository.casSetPayrollPeriod} / the bulk period updates — {@code updatable = false}, so a stale
+     * whole-entity save can never move a task back into a period (the JPQL updates are not affected by the flag).
+     * Never part of {@code casUpdateDetails}. Not money: never masked.
+     */
+    @Column(name = "\"payrollPeriodId\"", columnDefinition = "text", updatable = false)
+    private String payrollPeriodId;
+
     @Column(name = "\"clientFeedback\"", columnDefinition = "text")
     private String clientFeedback;
 
@@ -222,6 +263,23 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
 
     @Column(name = "\"deadlineAtCompletion\"", insertable = false, updatable = false)
     private LocalDateTime deadlineAtCompletion;
+
+    /**
+     * V72 (spec v2 T5) — when the task entered its current status. Stamped by the trigger {@code Task_stamp_status_changed}
+     * on every real status change, whatever the path; never updated by the app (a stale whole-entity save must not move
+     * it). Insertable only so a rollover copy can carry its source's entry time (a new month is not a new entry); left
+     * null on insert, the trigger stamps the insert time. Read by {@code TaskIdleReminderScheduler}.
+     */
+    @Column(name = "\"statusChangedAt\"", updatable = false)
+    private LocalDateTime statusChangedAt;
+
+    /**
+     * V72 (T5f) — the {@link #statusChangedAt} of the entry already reminded about (the dedupe stamp). Written only by the
+     * reminder's conditional UPDATE ({@code TaskIdleReminderRepository.claim}); insertable for the rollover copy, like
+     * {@link #statusChangedAt}.
+     */
+    @Column(name = "\"idleRemindedForStatusAt\"", updatable = false)
+    private LocalDateTime idleRemindedForStatusAt;
 
     // A5: hoãn có chủ đích — ERD ghi rõ "legacy Stream experiment, luôn null".
     @Column(name = "\"currentVersionId\"", columnDefinition = "text")

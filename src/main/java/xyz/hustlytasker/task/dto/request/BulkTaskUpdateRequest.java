@@ -36,6 +36,7 @@ public class BulkTaskUpdateRequest {
     @DecimalMin(value = "0", message = "jobPriceUSD không được âm")
     private BigDecimal jobPriceUSD;
 
+    // QA R3 VQ-05: wageVND and value are ONE wage (TaskWageFigure) — send one (it sets both) or both equal, else 1601.
     @DecimalMin(value = "0", message = "wageVND không được âm")
     private BigDecimal wageVND;
 
@@ -55,9 +56,15 @@ public class BulkTaskUpdateRequest {
     @Valid
     private BulkTaskLinks links;
 
+    // Payroll period round A (§4.4) — move every task to this OPEN period (UpdateTaskRequest.payrollPeriodId per row: 1603/1604,
+    // and a task in a LOCKED/CLOSED period stays, 1604). The web's "Move to period" uses POST .../tasks/bulk/period; this
+    // field is for MCP bulk_update.
+    private String payrollPeriodId;
+
     /** Có ít nhất một trường thường (ngoài {@code links}) được gửi. */
     public boolean hasPlainField() {
         return deadline != null || type != null || value != null || jobPriceUSD != null || wageVND != null
-                || exchangeRate != null || notesVi != null || notesEn != null || fileLink != null || collectFilesLink != null;
+                || exchangeRate != null || notesVi != null || notesEn != null || fileLink != null || collectFilesLink != null
+                || payrollPeriodId != null;
     }
 }

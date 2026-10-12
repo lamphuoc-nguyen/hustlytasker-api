@@ -13,11 +13,16 @@ import org.springframework.security.web.authentication.WebAuthenticationDetailsS
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
+import xyz.hustlytasker.auth.repository.SessionRepository;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import org.slf4j.MDC;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.Date;
 
 @Slf4j
 @Component
@@ -27,6 +32,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtUtil jwtUtil;
     private final CookieUtil cookieUtil;
     private final CustomUserDetailsService userDetailsService;
+    private final SessionRepository sessionRepository;
+    private final Clock clock;
 
     @Override
     protected void doFilterInternal(
@@ -49,9 +56,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 // khoá có hiệu lực ngay thay vì phải đợi access token hết hạn (tối đa 15 phút).
                 if (!userDetails.isAccountNonLocked()) {
                     log.debug("Rejecting authentication for locked account {}", userId);
-                } else if (tokenSessionVersion != null && tokenSessionVersion.equals(userDetails.getSessionVersion())) {
+                } else if (tokenSessionVersion == null || !tokenSessionVersion.equals(userDetails.getSessionVersion())) {
+                    log.debug("Session version mismatch for user {}. Token version: {}, DB version: {}",
+                            userId, tokenSessionVersion, userDetails.getSessionVersion());
+                } else if (!signInIsLive(jwt, userId)) {
+                    log.debug("Rejecting access token of user {}: its sign-in is logged out, revoked or expired", userId);
+                } else {
                     userDetails.setActiveProfileId(jwtUtil.extractActiveProfileId(jwt));
                     userDetails.setImpersonatorId(jwtUtil.extractImpersonatorId(jwt));
+                    userDetails.setSessionId(jwtUtil.extractSessionId(jwt));
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                             userDetails,
                             null,
@@ -60,9 +73,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                     MDC.put("userId", userId);
-                } else {
-                    log.debug("Session version mismatch for user {}. Token version: {}, DB version: {}",
-                            userId, tokenSessionVersion, userDetails.getSessionVersion());
                 }
             }
         } catch (Exception ex) {
@@ -74,6 +84,31 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         } finally {
             MDC.clear();
         }
+    }
+
+    /**
+     * QA VQ-08 (ACC-07) — logout used to revoke only the refresh {@code Session}; a copied access token kept working for the
+     * rest of its 15 minutes because nothing tied it to that session. The token now names its sign-in (claim {@code sid} =
+     * {@code Session.familyId}) and is accepted only while that sign-in still has a live row: one indexed look-up
+     * ({@code Session_familyId_live_idx}), run only after the signature, expiry, lock and {@code sessionVersion} checks passed.
+     *
+     * <p>A token without {@code sid} was minted before this change (owner decision 2026-10-09): accepted until its natural
+     * expiry and never longer — at most one access-token lifetime after its {@code iat}, whatever {@code exp} it carries.
+     * JWT times are wall-clock ({@code JwtUtil} signs with {@code new Date()}), so this one compares with {@link Instant#now()};
+     * the session row is compared with the application {@link Clock}, like every other session decision.
+     */
+    private boolean signInIsLive(String jwt, String userId) {
+        String sessionId = jwtUtil.extractSessionId(jwt);
+        if (sessionId == null) {
+            Date issuedAt = jwtUtil.extractIssuedAt(jwt);
+            return issuedAt != null
+                    && Instant.now().isBefore(issuedAt.toInstant().plusMillis(jwtUtil.getAccessTokenExpirationMs()));
+        }
+        boolean live = sessionRepository.existsByFamilyIdAndRevokedAtIsNullAndExpiresAtAfter(sessionId, LocalDateTime.now(clock));
+        if (!live) {
+            log.debug("Access token of user {} names sign-in {} which is no longer live", userId, sessionId);
+        }
+        return live;
     }
 
     private String resolveToken(HttpServletRequest request) {

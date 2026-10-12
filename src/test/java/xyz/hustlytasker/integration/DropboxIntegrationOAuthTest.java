@@ -6,22 +6,15 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.integration.repository.IntegrationTokenRepository;
 import xyz.hustlytasker.integration.service.TokenEncryptionService;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
@@ -67,16 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code list_folder} nhận nguyên văn URL link chia sẻ làm tham số thay vì một ID trích ra bằng
  * regex — xem javadoc {@code CloudScannerImpl.scanDropboxFolder}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class DropboxIntegrationOAuthTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+class DropboxIntegrationOAuthTest extends AbstractIntegrationTest {
 
     private static HttpServer dropboxMock;
     private static final AtomicInteger revokeCallCount = new AtomicInteger(0);
@@ -151,13 +135,9 @@ class DropboxIntegrationOAuthTest {
         }
     }
 
+    /** Khoá riêng của lớp này (context riêng, có chủ đích — D-CI-8); container dùng chung ở lớp cha. */
     @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    static void classSpecificProperties(DynamicPropertyRegistry registry) {
 
         // Bắt buộc CloudScannerImpl/DropboxOAuthClientImpl thật thay vì Fake* — mặc định của
         // profile local là mock=true (xem application-local.yml), nên lớp này phải tự lật lại.
@@ -178,8 +158,6 @@ class DropboxIntegrationOAuthTest {
     private static String mockBaseUrl() {
         return "http://127.0.0.1:" + dropboxMock.getAddress().getPort();
     }
-
-    @MockitoBean private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;

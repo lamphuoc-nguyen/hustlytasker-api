@@ -28,10 +28,16 @@ public interface GuestSubscriptionService {
      *
      * <p>KHÔNG ném lỗi: đây là một tác dụng phụ của quyết định, không phải điều kiện để quyết định
      * thành công. Hỏng ở đây thì khách vẫn phải nhận 200 cho cú bấm duyệt của họ.
+     *
+     * <p>W7: never called for a personal-link session (a client contact — GuestDecisionServiceImpl), and does nothing for
+     * an address that opted out of the agency's client emails (V74 {@code ClientEmailOptOut}): no row, no PIN.
      */
     void subscribeGuestOnDecision(ShareLink share, String assetId, GuestSession guest);
 
-    /** D2 — khách tự xin lại mã (mã cũ hết hạn, thư lạc). Mọi mã còn sống của cặp này bị giết trước. */
+    /**
+     * D2 — khách tự xin lại mã (mã cũ hết hạn, thư lạc). Mọi mã còn sống của cặp này bị giết trước. W7: an opted-out
+     * address gets no code, answered exactly like a sent one.
+     */
     void requestGuestPin(String slug, String unlockToken, String email, String requestIp);
 
     /** D2 — nhập mã. Bộ đếm {@code attempts} PHẢI sống sót qua exception; xem impl. */
@@ -44,10 +50,35 @@ public interface GuestSubscriptionService {
     GuestSubscriptionResponse unsubscribeGuestByToken(String token);
 
     /**
-     * D4 — thay thế stub {@code TODO(F08)} của F07 §5.2 (msg#31 của sequence F07). Gửi cho đúng tập
-     * A11 và không ai khác.
+     * D4, status automation v2 W5-D — the A11 set as client-message recipients: the VERIFIED, not-unsubscribed subscribers
+     * of these cuts, ONE per normalised email (a person following three outputs of a parent is one person), email only,
+     * each with the unsubscribe link of their first subscription in {@code assetIds} order — the same link the old
+     * "new version" email carried. Nobody else: a typed {@code GuestSession} email or a pending PIN is not consent.
+     *
+     * <p>Replaces {@code notifyGuestsOfAsset(s)} (the Vietnamese "Có bản mới" email): what used to be mailed here is now the
+     * READY_FOR_REVIEW client message, sent through the client channels to these people together with the task's invited
+     * contacts (a contact wins over a subscriber with the same address). W7: an address that opted out of the agency's
+     * client emails (V74) is left out, verified subscription or not.
+     *
+     * @param reviewLink the {@code /r/} link the message opens for them (a subscriber has no personal link); nullable
      */
-    void notifyGuestsOfAsset(String assetId, String shareSlug);
+    java.util.List<xyz.hustlytasker.clientchannel.api.ClientRecipient> subscribersOf(java.util.Collection<String> assetIds,
+                                                                                    String reviewLink);
+
+    /**
+     * W5 review fix (spec §11 rows "Khách yêu cầu sửa" / "Khách duyệt", AC31) — the TRANSACTIONAL confirmation of a
+     * typed-name guest's own decision on {@code /r/} ("we received your feedback", "your approval is recorded", the T2
+     * "your notes were sent to the team"): ONE email to the address they typed, which already got the PIN email of
+     * {@link #subscribeGuestOnDecision} — so it reaches no address the review link has not already written to. It needs
+     * a subscription row of that address on one of {@code assetIds} (pending or verified), whose unsubscribe link it
+     * carries; and it is never sent once the address unsubscribed from any of them ("unsubscribed is unsubscribed").
+     * This is not consent to updates: {@link #subscribersOf} (new versions, completion) still needs the verified PIN.
+     *
+     * @return the recipient (email only), or empty — no row, an unsubscribed one, or an address that opted out of the
+     *         agency's client emails (W7)
+     */
+    java.util.Optional<xyz.hustlytasker.clientchannel.api.ClientRecipient> decisionConfirmationRecipient(
+            String email, java.util.Collection<String> assetIds, String reviewLink);
 
     /**
      * RV E6 — khách đang xem (phiên của {@code guestToken}, bắt buộc có sẵn ⇒ thiếu 1163) có đang nhận thư về

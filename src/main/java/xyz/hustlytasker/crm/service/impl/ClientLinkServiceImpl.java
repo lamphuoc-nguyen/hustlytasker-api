@@ -43,13 +43,16 @@ public class ClientLinkServiceImpl implements ClientLinkService {
     private final ClientRepository clientRepository;
     private final ClientLinkRepository clientLinkRepository;
     private final AuditLogService auditLogService;
+    private final EditorClientScope editorClientScope;
 
     @Override
     @Transactional(readOnly = true)
     public List<ClientLinkResponse> getLinks(String callerUserId, String workspaceId, Integer clientId) {
-        // Same order as ClientService#getClients: verifyAccess before any read of the Workspace row.
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Same order as ClientService#getClients: verifyAccess before any read of the Workspace row. An editor reads
+        // the links of a project in their scope; writing stays admin.
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = profileIdOf(workspaceId);
+        editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
         loadClient(clientId, profileId);
         return clientLinkRepository.findByProfileIdAndClientIdOrderByCreatedAtAsc(profileId, clientId).stream()
                 .map(ClientLinkResponse::fromEntity)

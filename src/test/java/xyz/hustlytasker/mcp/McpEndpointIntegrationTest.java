@@ -5,22 +5,14 @@ import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.CookieUtil;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.billing.config.BillingProperties;
@@ -39,6 +31,7 @@ import xyz.hustlytasker.mcp.repository.McpAccessTokenRepository;
 import xyz.hustlytasker.mcp.server.McpCallContext;
 import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.mcp.util.McpTokens;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -70,27 +63,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * (D-BG7-12), ánh xạ lỗi (D-BG7-8), vá BG7-F2 (cookie web không được ghi đè người gọi MCP), tool {@code whoami}.
  * Lượt đỏ: chưa có endpoint/filter ⇒ token MCP bị filter JWT từ chối (401) và route không có.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class McpEndpointIntegrationTest {
+class McpEndpointIntegrationTest extends AbstractIntegrationTest {
 
     private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
     private static final int CALLS_PER_MINUTE = 6;
 
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
+    /** Khoá riêng của lớp này (context riêng, có chủ đích — D-CI-8); container dùng chung ở lớp cha. */
     @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    static void classSpecificProperties(DynamicPropertyRegistry registry) {
         registry.add("app.mcp.calls-per-minute", () -> CALLS_PER_MINUTE);
     }
 
@@ -121,8 +101,6 @@ class McpEndpointIntegrationTest {
             };
         }
     }
-
-    @MockitoBean JavaMailSender javaMailSender;
 
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;

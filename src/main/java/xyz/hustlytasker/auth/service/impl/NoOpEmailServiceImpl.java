@@ -59,13 +59,6 @@ public class NoOpEmailServiceImpl implements EmailService {
     }
 
     @Override
-    public void sendGuestAssetReadyEmail(String toEmail, String assetName, String reviewUrl, String unsubscribeUrl,
-                                         MailBrand brand) {
-        log.warn("[DEV EMAIL - NOT SENT] Guest asset ready for {} => asset={}, review={}, unsubscribe={}, brand={}",
-                toEmail, assetName, reviewUrl, unsubscribeUrl, brand);
-    }
-
-    @Override
     public void sendPortalNotifyPin(String toEmail, String pin, String clientDisplayName, MailBrand brand) {
         log.warn("[DEV EMAIL - NOT SENT] Portal notify PIN for {} => pin={}, client={}, brand={}",
                 toEmail, pin, clientDisplayName, brand);
@@ -99,5 +92,14 @@ public class NoOpEmailServiceImpl implements EmailService {
         // Local profile only: the link is logged so a developer can open it (no mail is sent here).
         log.warn("[DEV EMAIL - NOT SENT] Project guest invitation for {} => project={}, role={}, expiresAt={}, url={}, brand={}",
                 toEmail, projectName, roleLabel, expiresAt, portalUrl, brand);
+    }
+
+    @Override
+    public void sendClientMessageEmail(String toEmail, String subject, java.util.List<String> paragraphs,
+                                       String actionLabel, String actionUrl, String footnote, String unsubscribeUrl,
+                                       MailBrand brand) {
+        // Local profile only (app.email.mock=true): the link is logged so a developer can open the personal link.
+        log.warn("[DEV EMAIL - NOT SENT] Client message for {} => subject={}, body={}, action={} {}, unsubscribe={}, brand={}",
+                toEmail, subject, paragraphs, actionLabel, actionUrl, unsubscribeUrl, brand);
     }
 }

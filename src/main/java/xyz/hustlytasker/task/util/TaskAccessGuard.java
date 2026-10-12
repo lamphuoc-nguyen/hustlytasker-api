@@ -77,7 +77,22 @@ public class TaskAccessGuard {
         if (!member.getRole().isAtLeast(minRole)) {
             throw new AppException(ErrorCode.TASK_ACCESS_DENIED);
         }
-        return new TaskContext(task, member.getRole(), isAdmin(member.getRole()));
+        boolean admin = isAdmin(member.getRole());
+        // Editor scope: a MEMBER sees the tasks assigned to them and the marketplace pool (unassigned, waiting to be
+        // claimed) — nothing else in the workspace, as on HustlyTasker. Another editor's task answers exactly like a
+        // task that doesn't exist, so its id can't be probed. Every task-scoped read and write funnels through here.
+        if (!admin && !isVisibleToMember(task, callerUserId)) {
+            throw new AppException(ErrorCode.TASK_NOT_FOUND);
+        }
+        return new TaskContext(task, member.getRole(), admin);
+    }
+
+    /** What a non-admin may see: their own task, or one still in the marketplace pool. */
+    public static boolean isVisibleToMember(Task task, String callerUserId) {
+        if (callerUserId != null && callerUserId.equals(task.getAssigneeId())) {
+            return true;
+        }
+        return task.getAssigneeId() == null && TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(task.getStatus());
     }
 
     // Workspace phải còn ACTIVE mới cho ghi — verifyAccess/WorkspaceMember không bao giờ load Workspace

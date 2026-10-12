@@ -71,9 +71,10 @@ public class ReviewSendPolicy {
     }
 
     /**
-     * VX-R01 — may this person create or be shown the task's client link? Sending a link is sending the work, so it
-     * follows {@link #maySendToClient}; once the task has been with the client the link is already out there, and
-     * whoever works on the task may see it.
+     * VX-R01 — may this person be shown the task's client link? Sending a link is sending the work, so it follows
+     * {@link #maySendToClient}; once the task has been with the client the link is already out there, and whoever works
+     * on the task may SEE it. Seeing is all the second half grants: creating a link, or putting another cut on the live
+     * one, still needs {@link #maySendToClient} (R5 — {@code SharesServiceImpl.getOrCreateClientBoardForAsset}).
      */
     public boolean mayRevealClientLink(String callerUserId, boolean callerIsAdmin, Task task) {
         return maySendToClient(callerUserId, callerIsAdmin, task) || hasBeenSentToClient(task);

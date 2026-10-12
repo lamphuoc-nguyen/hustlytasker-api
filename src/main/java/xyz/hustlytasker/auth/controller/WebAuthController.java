@@ -94,8 +94,10 @@ public class WebAuthController {
     ) {
         String refreshToken = cookieUtil.getCookieValue(httpRequest, CookieUtil.REFRESH_TOKEN_COOKIE).orElse(null);
         String userId = userDetails != null ? userDetails.getId() : null;
+        // QA VQ-08: the access token's own sign-in (claim `sid`) is ended too, even if the refresh cookie is gone.
+        String accessSessionId = userDetails != null ? userDetails.getSessionId() : null;
 
-        authService.logout(refreshToken, userId);
+        authService.logout(refreshToken, userId, accessSessionId);
 
         boolean isSecure = httpRequest.isSecure();
         cookieUtil.clearAuthCookies(httpResponse, isSecure);
@@ -113,7 +115,8 @@ public class WebAuthController {
             @AuthenticationPrincipal CustomUserDetails userDetails
     ) {
         if (userDetails != null) {
-            authService.logoutAllDevices(userDetails.getId());
+            // r3-final: during an impersonation this is refused (1252) — it would sign the victim out of every device.
+            authService.logoutAllDevices(userDetails.getId(), userDetails.getImpersonatorId());
         }
 
         boolean isSecure = httpRequest.isSecure();
@@ -189,7 +192,9 @@ public class WebAuthController {
         // đây — toàn repo chưa có một `@PreAuthorize` nào, phân quyền luôn ở service. `SecurityConfig`
         // thêm một vòng `.authenticated()` cho hai đường dẫn này vì `/api/auth/**` vốn là permitAll.
         String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(httpRequest);
-        AuthResponse authResponse = authService.impersonate(request.getTargetUserId(), userDetails.getId(), ipAddress);
+        // QA VQ-09: the admin's own sign-in (`sid`) bounds the impersonation session it starts.
+        AuthResponse authResponse = authService.impersonate(request.getTargetUserId(), userDetails.getId(), ipAddress,
+                userDetails.getSessionId());
 
         boolean isSecure = httpRequest.isSecure();
         cookieUtil.setAccessTokenCookie(response, authResponse.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), isSecure);
@@ -218,7 +223,8 @@ public class WebAuthController {
         // session đó, cùng khuôn `logout()` ngay phía trên. KHÔNG đọc SecurityContext trong service.
         String impersonationRefreshToken = cookieUtil.getCookieValue(httpRequest, CookieUtil.REFRESH_TOKEN_COOKIE).orElse(null);
         String ipAddress = xyz.hustlytasker.common.util.IpUtil.extractClientIp(httpRequest);
-        AuthResponse authResponse = authService.revertImpersonation(impersonatorId, impersonationRefreshToken, ipAddress);
+        AuthResponse authResponse = authService.revertImpersonation(impersonatorId, impersonationRefreshToken, ipAddress,
+                userDetails.getSessionId());
 
         boolean isSecure = httpRequest.isSecure();
         cookieUtil.setAccessTokenCookie(response, authResponse.getAccessToken(), jwtUtil.getAccessTokenExpirationMs(), isSecure);
