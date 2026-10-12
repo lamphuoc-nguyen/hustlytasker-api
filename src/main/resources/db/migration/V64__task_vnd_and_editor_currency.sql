@@ -10,5 +10,7 @@ ALTER TABLE "Task"
             CHECK ("editorCurrency" IN ('VND', 'USD', 'AUD', 'CAD', 'SGD', 'HKD', 'NZD', 'EUR', 'GBP', 'CNY')),
     ADD COLUMN "editorAmount" numeric(65, 30);
 
--- Every editor so far was paid in dong.
+-- Every editor so far was paid in dong. Touch trigger held off, as in V63: a backfill is not an edit.
+ALTER TABLE "Task" DISABLE TRIGGER "Task_touch_updated_at";
 UPDATE "Task" SET "editorAmount" = COALESCE("wageVND", "value") WHERE "editorAmount" IS NULL;
+ALTER TABLE "Task" ENABLE TRIGGER "Task_touch_updated_at";

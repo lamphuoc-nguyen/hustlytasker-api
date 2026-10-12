@@ -7,5 +7,8 @@ ALTER TABLE "Task"
             CHECK ("clientCurrency" IN ('USD', 'AUD', 'CAD', 'SGD', 'HKD', 'NZD', 'EUR', 'GBP', 'CNY')),
     ADD COLUMN "clientPrice" numeric(65, 30);
 
--- Every price so far was quoted in dollars.
+-- Every price so far was quoted in dollars. The touch trigger (V51) is held off: the backfill is not an edit of any task,
+-- and letting it run would set every task's "updatedAt" to the migration's time (cutover rehearsal 1, R1-1; as V72, V80).
+ALTER TABLE "Task" DISABLE TRIGGER "Task_touch_updated_at";
 UPDATE "Task" SET "clientPrice" = "jobPriceUSD" WHERE "clientPrice" IS NULL;
+ALTER TABLE "Task" ENABLE TRIGGER "Task_touch_updated_at";
