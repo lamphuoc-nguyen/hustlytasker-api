@@ -262,8 +262,21 @@ Cloudflare dashboard → R2:
 
 ### 4.3 Trên VPS: rclone + cấu hình + cron
 
+⚠️ `rclone` của apt Ubuntu 24.04 là **1.60 (2022) — R2 trả `501 NotImplemented`** cho mọi lệnh upload (gặp 2026-10-13).
+Cài bản chính thức trước (đã làm trên `hustlytasker-prod-1`, v1.75.2; apt không hạ cấp nhưng cũng không tự nâng):
+
 ```bash
-sudo rclone config create r2-backup s3 provider=Cloudflare access_key_id=<VPS_KEY_ID> secret_access_key=<VPS_SECRET> endpoint=https://<ACCOUNT_ID>.r2.cloudflarestorage.com no_check_bucket=true
+V=$(curl -fsS https://downloads.rclone.org/version.txt | awk '{print $2}')
+curl -fsSO "https://downloads.rclone.org/$V/rclone-$V-linux-amd64.deb" && curl -fsSO "https://downloads.rclone.org/$V/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS && sudo dpkg -i "rclone-$V-linux-amd64.deb"
+```
+
+Khoá R2 nhập qua prompt (không lưu lịch sử). Kiểm độ dài: Access Key ID **32**, Secret **64** (128 = dán hai lần; "Token
+value" của Cloudflare **không** phải khoá S3):
+
+```bash
+read -rp "Access Key ID: " K; read -rsp "Secret Access Key: " S; echo
+sudo rclone config create r2-backup s3 provider=Cloudflare access_key_id="$K" secret_access_key="$S" region=auto endpoint=https://<ACCOUNT_ID>.r2.cloudflarestorage.com no_check_bucket=true; unset K S
 sudo cp /opt/hustlytasker/deploy/backup/backup.env.example /etc/hustlytasker/backup.env
 sudo chmod 600 /etc/hustlytasker/backup.env && sudo nano /etc/hustlytasker/backup.env
 ```
