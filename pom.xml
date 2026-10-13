@@ -173,7 +173,7 @@
         <dependency>
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-            <version>2.8.6</version>
+            <version>3.1.1</version>
         </dependency>
 
         <!-- BG7 (OC F2) — máy chủ MCP cho AI tại /api/mcp. Dùng thẳng MCP Java SDK (stateless servlet transport),
