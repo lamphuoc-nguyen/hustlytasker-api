@@ -421,7 +421,7 @@ bộ — hai schema khác nhau), nên `.com` là **bản thử**: ghi được, 
 | Stack | `/opt/hustlytasker` (compose prod), staging **tắt** (volume giữ nguyên) | giữ |
 | Dữ liệu | `sync/neon-sync.sh` (repo `deploy/preview/`) chép Neon → DB prod, cron `0 19 * * 6` (thứ Bảy 19:00 UTC = 02:00 VN Chủ nhật); lần đầu 13/10 chạy `--use-dump` 165 s | **gỡ cron**, chạy tay lần cuối |
 | Caddy | `caddy.d/trial-mode.caddy`: chặn đăng ký / mật khẩu / link + lời mời gửi khách / ghi của khách (423). `preview-readonly.caddy.off` = bản chỉ-xem cũ | **xoá file**, `caddy reload` |
-| Web | image `hustlytasker-web:trial-2026-10-13` (banner, `NEXT_PUBLIC_TRIAL_MODE=true`) | image production (không banner, Paddle live khi có) |
+| Web | image `hustlytasker-web:trial-2026-10-13b` (banner có nút ✕ nhớ theo trình duyệt, chữ "Chủ nhật hằng tuần"; build `--build-arg NEXT_PUBLIC_TRIAL_MODE=true`, không token Paddle). Đổi `WEB_IMAGE` trong `.env` ⇒ deploy bằng `docker compose up -d --no-deps web`, không thì api bị tạo lại theo | image production (không banner, Paddle live khi có) |
 | `.env` khối đầu | `APP_SCHEDULING_ENABLED=false`, `APP_EMAIL_MOCK`/`SLACK_MOCK`/`WHATSAPP_MOCK=true`; `REVIEW_MOCK=false` (từ 13/10, Mux + R2 thật); `MEDIA_MOCK=true` | xoá khối, `SLACK_MOCK=false`, `MEDIA_MOCK=false` |
 | Video | **THẬT từ 13/10**: Mux environment Production (token/signing key riêng của `.com`, webhook `https://hustlytasker.com/api/v1/webhooks/mux` chạy song song webhook `.xyz`) + R2 `hustly-review` (CORS thêm origin `.com`). Chủ dự án chấp nhận: xoá trên `.com` xoá file thật của `.xyz`; upload trên `.com` thành rác (vẫn tính phí Mux) sau sync đêm. `.env.bak-before-mux` = bản trước khi bật | giữ |
 | Ảnh | kho giả trong RAM (`MEDIA_MOCK=true`) | thật |
@@ -429,6 +429,32 @@ bộ — hai schema khác nhau), nên `.com` là **bản thử**: ghi được, 
 Còn mở: role Neon chỉ-đọc `sync_reader` + `sync/sync.env` + cron; `backup.env` trỏ sang stack prod (sudo).
 
 ---
+
+## 6c. CD — merge vào `main` là tự deploy (từ 2026-10-13)
+
+| Repo | Kích hoạt | Image |
+|---|---|---|
+| `hustlytasker-api` | `.github/workflows/cd.yml`: CI (`CI Build & Security Check`) **xanh** trên push vào `main` | `ghcr.io/lamphuoc-nguyen/hustlytasker-api:sha-<7>` + `:main` |
+| `hustlytasker-web` | `.github/workflows/cd.yml`: push vào `main` (`next build` trong Dockerfile là bước kiểm duy nhất) | `…/hustlytasker-web:sha-<7>` + `:main`, `NEXT_PUBLIC_*` từ repo Variables |
+
+Job `deploy` (environment `production`) SSH vào `deploy@VPS` bằng key riêng `github-actions-cd`. Key này bị
+`authorized_keys` ép `restrict,command="/opt/hustlytasker/deploy.sh"` ⇒ chỉ chạy được script đó (repo: `deploy/cd/deploy.sh`):
+khoá chung với `neon-sync.sh` → pull GHCR bằng `GITHUB_TOKEN` của job (DOCKER_CONFIG tạm, VPS không giữ credential) → đổi
+`API_IMAGE`/`WEB_IMAGE` trong `.env` → `docker compose up -d --no-deps <svc>` → chờ healthy (api 600 s, web 120 s) → hỏng thì
+**tự quay về tag cũ** và job đỏ. Log: `/opt/hustlytasker/deploy.log`. Đã thử 13/10: lệnh lạ / tag xấu bị từ chối; image hỏng
+(busybox) → rollback healthy sau 31 s.
+
+- **Rollback tay**: Actions → CD → Run workflow → điền tag cũ (vd. `sha-1a2b3c4`). Chỉ đổi image: migration Flyway bản mới
+  đã chạy thì không lùi.
+- **Cài đặt GitHub (mỗi repo, chủ dự án)**: Environment `production` (thêm *Required reviewers* nếu gói GitHub cho phép —
+  khi đó mỗi lần deploy phải bấm duyệt); secret môi trường `VPS_SSH_KEY` (private key `github_actions_cd`) + `VPS_KNOWN_HOSTS`
+  (dòng `ssh-keyscan -t ed25519 165.245.191.236`); variable `VPS_HOST=165.245.191.236`. Package GHCR → *Manage Actions access*
+  → thêm repo cùng tên quyền **Write** (package tạo tay trước đây chưa gắn repo ⇒ push bằng `GITHUB_TOKEN` bị 403).
+  Repo web thêm Variables `NEXT_PUBLIC_TRIAL_MODE=true` (xoá đêm cutover), `NEXT_PUBLIC_PADDLE_ENVIRONMENT`,
+  `NEXT_PUBLIC_PADDLE_CLIENT_TOKEN`.
+- `neon-sync.sh` lấy khoá bằng `flock -n`: deploy nào đang chạy đúng 19:00 UTC thứ Bảy làm sync tuần đó **bỏ qua** (log
+  "another sync is running") — chạy tay lại nếu gặp.
+- Đêm cutover: đổi Variables web (bỏ `NEXT_PUBLIC_TRIAL_MODE`, Paddle production) rồi Run workflow CD của web.
 
 ## 7. Tập lần 3 trên VPS (dữ liệu thật, Postgres của VPS)
 
