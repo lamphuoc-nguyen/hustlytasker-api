@@ -95,7 +95,7 @@ jobs:
       # gần nhất và chỉ tải phần NVD đổi từ đó. Chỉ khôi phục ở đây; lưu ở bước riêng bên dưới.
       - name: Restore OWASP NVD Database
         id: nvd-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.nvd-data
           key: ${{ runner.os }}-owasp-nvd-${{ steps.date.outputs.value }}
@@ -118,7 +118,7 @@ jobs:
           github.event_name == 'push'
           && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
           && steps.nvd-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.nvd-data
           key: ${{ runner.os }}-owasp-nvd-${{ steps.date.outputs.value }}
