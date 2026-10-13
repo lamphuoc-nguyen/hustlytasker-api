@@ -48,8 +48,12 @@ NET="$(docker compose ps -q db | xargs docker inspect -f '{{range $k, $v := .Net
 if [ -z "$USE_DUMP" ]; then
     [ -n "$NEON_SYNC_URL" ] || { log "NEON_SYNC_URL missing in $W/sync.env"; false; }
     s=$(date +%s); rm -f "$DUMP"
-    docker run --rm -e NEON_SYNC_URL --user "$(id -u):$(id -g)" -v "$W":/out "$PG_IMAGE" \
-        sh -c 'pg_dump -Fc --no-owner --no-privileges "$NEON_SYNC_URL" -f /out/neon_sync.custom'
+    # Container chạy quyền mặc định: dưới UID của deploy, libpq dừng với "local user with ID 1000 does not exist"
+    # (image không có user đó). Dump xong trả file về cho deploy. `-e NEON_SYNC_URL` cần biến đã export.
+    export NEON_SYNC_URL
+    docker run --rm -e NEON_SYNC_URL -e OWNER="$(id -u):$(id -g)" -v "$W":/out "$PG_IMAGE" \
+        sh -c 'pg_dump -Fc --no-owner --no-privileges "$NEON_SYNC_URL" -f /out/neon_sync.custom && chown "$OWNER" /out/neon_sync.custom'
+    unset NEON_SYNC_URL
     log "dump ok $(stat -c %s "$DUMP") bytes in $(( $(date +%s)-s ))s"
 else
     cp "$USE_DUMP" "$DUMP"; log "using existing dump $USE_DUMP"
@@ -57,7 +61,7 @@ fi
 chmod 600 "$DUMP"
 
 # 2. Danh sách restore: bỏ 9 bảng hệ cũ (runbook Neon Bước 5). Lệch số mục loại ⇒ dừng, không đoán.
-docker run --rm --user "$(id -u):$(id -g)" -v "$W":/w "$PG_IMAGE" pg_restore -l /w/neon_sync.custom > "$W/full.list"
+docker run --rm -v "$W":/w "$PG_IMAGE" pg_restore -l /w/neon_sync.custom > "$W/full.list"
 EX='"?(Subscription|SubscriptionOrder|SubscriptionPayment|RedemptionCode|CodeRedemption|EntVideo|EntSubtitle|EntUploadSession|EntAccessCode)"?'
 grep -E "^[0-9]+; [0-9]+ [0-9]+ (TABLE|TABLE DATA|SEQUENCE|SEQUENCE SET|SEQUENCE OWNED BY|DEFAULT|CONSTRAINT|FK CONSTRAINT|INDEX|TRIGGER|POLICY|COMMENT) public $EX( |\$)" "$W/full.list" > "$W/excluded.list"
 grep -E " INDEX public ${EX}_" "$W/full.list" >> "$W/excluded.list" || true
@@ -70,7 +74,7 @@ n=$(wc -l < "$W/excluded.list")
 docker compose stop api
 docker compose exec -T db sh -c 'dropdb -U "$POSTGRES_USER" --if-exists --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
 s=$(date +%s)
-docker run --rm --network "$NET" -e PGPASSWORD="$POSTGRES_PASSWORD" --user "$(id -u):$(id -g)" -v "$W":/w "$PG_IMAGE" \
+docker run --rm --network "$NET" -e PGPASSWORD="$POSTGRES_PASSWORD" -v "$W":/w "$PG_IMAGE" \
     pg_restore -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --exit-on-error -L /w/restore.list /w/neon_sync.custom
 log "restore ok in $(( $(date +%s)-s ))s"
 "${PSQL[@]}" -c 'ALTER TABLE "Profile" DROP COLUMN "subscriptionId"' -c 'DROP TYPE "EntCodeRole"' \
@@ -108,7 +112,7 @@ COMMIT;
 SQL
 
 # 6. Ảnh mới trên Blob kể từ lần trước: chép những file R2 chưa có (đọc danh sách từ chính dump vừa restore — bản Neon).
-docker run --rm --user "$(id -u):$(id -g)" -v "$W":/w "$PG_IMAGE" pg_restore -a -f - /w/neon_sync.custom \
+docker run --rm -v "$W":/w "$PG_IMAGE" pg_restore -a -f - /w/neon_sync.custom \
     | grep -oE "${BLOB_PREFIX//./\\.}[A-Za-z0-9._-]+" | sort -u > "$W/blob-urls.txt" || true
 export RCLONE_CONFIG_P_TYPE=s3 RCLONE_CONFIG_P_PROVIDER=Cloudflare RCLONE_CONFIG_P_REGION=auto RCLONE_CONFIG_P_NO_CHECK_BUCKET=true
 RCLONE_CONFIG_P_ACCESS_KEY_ID="$(grep '^MEDIA_R2_ACCESS_KEY_ID=' .env | cut -d= -f2-)"; export RCLONE_CONFIG_P_ACCESS_KEY_ID
