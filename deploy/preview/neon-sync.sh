@@ -5,8 +5,9 @@
 #   -> app boot với Flyway baseline 1 -> §1.7 ReviewFolder + VALIDATE -> link ảnh Vercel Blob -> R2 -> kiểm -> ping Healthchecks.
 # Neon KHÔNG bao giờ bị ghi. Mỗi lần chạy GHI ĐÈ TOÀN BỘ DB prod — chỉ dùng trước cutover. ĐÊM CUTOVER: gỡ cron của script này.
 #
-# Cron (user deploy), 19:00 UTC = 02:00 VN, trước backup.sh 19:30 UTC:
-#   0 19 * * * /opt/hustlytasker/sync/neon-sync.sh >> /opt/hustlytasker/sync/sync.log 2>&1
+# Cron (user deploy), thứ Bảy 19:00 UTC = 02:00 VN sáng Chủ nhật, trước backup.sh 19:30 UTC. Hằng tuần từ 2026-10-13
+# (chủ dự án: dữ liệu thử phải sống quá một ngày; trước đó là hằng đêm `0 19 * * *`):
+#   0 19 * * 6 /opt/hustlytasker/sync/neon-sync.sh >> /opt/hustlytasker/sync/sync.log 2>&1
 # Chạy tay với một file dump có sẵn (bỏ qua bước dump):  neon-sync.sh --use-dump /đường/dẫn/file.custom
 #
 # Cấu hình: /opt/hustlytasker/sync/sync.env (chmod 600):

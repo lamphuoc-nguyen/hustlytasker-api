@@ -2,8 +2,9 @@
 # Copy vào /opt/hustlytasker/caddy.d/ trên VPS; Caddyfile prod import nó vào site hustlytasker.com.
 #
 # Người dùng được ghi thoải mái (tạo task, comment, đổi trạng thái, chốt lương...) — DB bị neon-sync.sh ghi đè lúc 02:00
-# VN mỗi đêm, web hiện banner báo điều đó (image web build với NEXT_PUBLIC_TRIAL_MODE=true). Kho video là bản giả
-# (REVIEW_MOCK=true), ảnh là bản giả (MEDIA_MOCK=true), mọi kênh gửi tin đều giả lập ⇒ không gì lọt ra ngoài.
+# VN sáng Chủ nhật hằng tuần (trước 13/10 là mỗi đêm), web hiện banner báo điều đó (image web build với NEXT_PUBLIC_TRIAL_MODE=true). Kho video là THẬT
+# từ 2026-10-13 (REVIEW_MOCK=false: Mux + R2 hustly-review dùng chung với .xyz — xoá trên .com xoá file thật, upload trên
+# .com thành rác sau sync đêm; chủ dự án chấp nhận), ảnh là bản giả (MEDIA_MOCK=true), mọi kênh gửi tin đều giả lập.
 # Chặn riêng những thao tác mà mất đi là gây hại hoặc gây hiểu lầm:
 #   - tạo tài khoản / đổi hay đặt lại mật khẩu (mất sau một đêm, người dùng tưởng mật khẩu đã đổi);
 #   - tạo link / lời mời gửi cho KHÁCH hoặc thành viên (khách bấm link .com, góp ý, rồi góp ý biến mất);

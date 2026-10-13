@@ -414,18 +414,19 @@ JSON lỗi của Spring (không phải trang 404 của Next, không phải 502).
 ## 6b. hustlytasker.com chạy song song trước cutover — CHẾ ĐỘ THỬ (từ 2026-10-13)
 
 Chủ dự án muốn `.com` chạy cùng `.xyz` tới ngày cutover. Đồng bộ chỉ đi được MỘT chiều (`.xyz`/Neon → `.com`, chép đè toàn
-bộ — hai schema khác nhau), nên `.com` là **bản thử**: ghi được, nhưng DB bị chép đè lúc 02:00 VN mỗi đêm.
+bộ — hai schema khác nhau), nên `.com` là **bản thử**: ghi được, nhưng DB bị chép đè lúc 02:00 VN **sáng Chủ nhật hằng tuần** (từ 13/10; trước đó mỗi đêm). Đợt kế: 18/10, 25/10; đêm cutover 31/10 chạy tay lần cuối.
 
 | Thành phần | Chế độ thử | Đêm cutover đổi thành |
 |---|---|---|
 | Stack | `/opt/hustlytasker` (compose prod), staging **tắt** (volume giữ nguyên) | giữ |
-| Dữ liệu | `sync/neon-sync.sh` (repo `deploy/preview/`) chép Neon → DB prod, cron 19:00 UTC; lần đầu 13/10 chạy `--use-dump` 165 s | **gỡ cron**, chạy tay lần cuối |
+| Dữ liệu | `sync/neon-sync.sh` (repo `deploy/preview/`) chép Neon → DB prod, cron `0 19 * * 6` (thứ Bảy 19:00 UTC = 02:00 VN Chủ nhật); lần đầu 13/10 chạy `--use-dump` 165 s | **gỡ cron**, chạy tay lần cuối |
 | Caddy | `caddy.d/trial-mode.caddy`: chặn đăng ký / mật khẩu / link + lời mời gửi khách / ghi của khách (423). `preview-readonly.caddy.off` = bản chỉ-xem cũ | **xoá file**, `caddy reload` |
 | Web | image `hustlytasker-web:trial-2026-10-13` (banner, `NEXT_PUBLIC_TRIAL_MODE=true`) | image production (không banner, Paddle live khi có) |
-| `.env` khối đầu | `APP_SCHEDULING_ENABLED=false`, `APP_EMAIL_MOCK`/`SLACK_MOCK`/`WHATSAPP_MOCK`/`REVIEW_MOCK=true`; `MEDIA_MOCK=true` | xoá khối, `SLACK_MOCK=false`, `REVIEW_MOCK=false` (Mux + R2), `MEDIA_MOCK=false` |
-| Video / ảnh | kho giả trong RAM ⇒ xoá trên `.com` không đụng bucket chung với `.xyz` | thật |
+| `.env` khối đầu | `APP_SCHEDULING_ENABLED=false`, `APP_EMAIL_MOCK`/`SLACK_MOCK`/`WHATSAPP_MOCK=true`; `REVIEW_MOCK=false` (từ 13/10, Mux + R2 thật); `MEDIA_MOCK=true` | xoá khối, `SLACK_MOCK=false`, `MEDIA_MOCK=false` |
+| Video | **THẬT từ 13/10**: Mux environment Production (token/signing key riêng của `.com`, webhook `https://hustlytasker.com/api/v1/webhooks/mux` chạy song song webhook `.xyz`) + R2 `hustly-review` (CORS thêm origin `.com`). Chủ dự án chấp nhận: xoá trên `.com` xoá file thật của `.xyz`; upload trên `.com` thành rác (vẫn tính phí Mux) sau sync đêm. `.env.bak-before-mux` = bản trước khi bật | giữ |
+| Ảnh | kho giả trong RAM (`MEDIA_MOCK=true`) | thật |
 
-Còn mở: role Neon chỉ-đọc `sync_reader` + `sync/sync.env` + cron; `backup.env` trỏ sang stack prod (sudo); Mux.
+Còn mở: role Neon chỉ-đọc `sync_reader` + `sync/sync.env` + cron; `backup.env` trỏ sang stack prod (sudo).
 
 ---
 
