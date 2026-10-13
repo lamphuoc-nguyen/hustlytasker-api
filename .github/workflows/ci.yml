@@ -109,11 +109,14 @@ jobs:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: ./mvnw -B org.owasp:dependency-check-maven:update-only -DdataDirectory="$HOME/.nvd-data"
 
-      # Chỉ lưu từ push lên dev: cache của lượt PR chỉ PR đó đọc được (tốn quota vô ích), còn cache
-      # của dev thì mọi PR vào dev đều khôi phục được. Không lưu lại khi đã trúng đúng khoá hôm nay.
+      # Chỉ lưu từ push lên dev hoặc main: cache của lượt PR chỉ PR đó đọc được (tốn quota vô ích). Một PR chỉ
+      # khôi phục được cache của nhánh ĐÍCH và nhánh MẶC ĐỊNH (main) ⇒ PR feature → dev đọc cache của dev,
+      # PR dev → main đọc cache của main (2026-10-13: dev = pre-prod, main = production).
+      # Không lưu lại khi đã trúng đúng khoá hôm nay.
       - name: Save OWASP NVD Database
         if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/dev'
+          github.event_name == 'push'
+          && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
           && steps.nvd-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
