@@ -20,7 +20,7 @@
 | Staging | `staging.hustlytasker.xyz`, khoá mật khẩu, mọi kênh gửi ra ngoài tắt |
 | D1 | Link thông báo: redirect ở web (đã làm, `FE/next.config.ts`) |
 | D2 | Image web: `FE/Dockerfile` (đã làm, đã build thử) |
-| Nhánh | PR `review-v1` → `dev` ở cả hai repo, đóng băng `dev`, build RC từ `dev` |
+| Nhánh (2026-10-13) | **`dev` = pre-prod** (staging chạy image build từ `dev`), **`main` = production** (image prod build từ tag trên `main`). Luồng: `feature/*` → PR → `dev` → PR → `main`. Đợt này: `review-v2` → `dev` → `main` (§1.4) |
 
 ### 0.2 Chi phí
 
@@ -106,7 +106,38 @@ Luật trong `.gitignore` (dòng 98): *"Script THẬT SỰ cần commit thì th�
 
 Không thêm thì `deploy/backup/*.sh|*.ps1` và tài liệu này chỉ sống trên máy này — mất máy là mất.
 
-### 1.4 Xoay khoá NVD
+### 1.4 Mô hình nhánh: `dev` = pre-prod, `main` = production
+
+**Vì sao phải sửa `main` trước (repo API):** `main` chỉ có `70c5033` "Initial commit" (03/08, một file `.gitignore`) còn
+`dev` mọc từ gốc riêng `07f9b43` (05/08) — hai lịch sử **không có tổ tiên chung**, GitHub không tạo được PR `dev` → `main`.
+Repo **web** không gặp chuyện này (`main` và `dev` chung lịch sử) — bỏ qua bước 2–3 cho web.
+
+1. PR `review-v2` → `dev`, đợi `Build & test` xanh (~10–15 phút), merge.
+2. **Nối `main` vào lịch sử `dev`** (chỉ một lần — `main` không có gì cần giữ):
+   GitHub → Settings → Branches → luật của `main` → tạm bật *Allow force pushes* → chạy
+   ```bash
+   git fetch origin && git push origin origin/dev:refs/heads/main --force
+   ```
+   → tắt lại *Allow force pushes*. Từ đây `main` = `dev`, mọi PR `dev` → `main` sau này là PR thường.
+3. Luật bảo vệ (Settings → Branches):
+
+   | | `dev` | `main` |
+   |---|---|---|
+   | Require PR | có | có |
+   | Required check | `Build & test` (đã có) | `Build & test` (đã có) |
+   | Require up to date (strict) | có (đã có) | có (đã có) |
+   | Required approvals | 0 | **0** (đang là 1 — làm một mình thì không tự approve được PR của mình) |
+   | Allow force pushes / deletions | tắt | tắt |
+
+   Web: thêm luật *Require PR* cho `main` (web chưa có CI nên chưa có check bắt buộc — chạy tay §1.1).
+4. **Phát hành lên production** (đêm cutover hoặc mỗi lần sau): PR `dev` → `main` (CI chạy lại trên PR) → merge →
+   tag trên `main` (`v1.0.0`) → build image prod từ tag đó (§5). Staging luôn chạy image build từ `dev`.
+5. **Sửa gấp production:** nhánh `hotfix/*` tách từ `main` → PR → `main` → rồi PR `main` → `dev` để `dev` không mất bản sửa.
+
+Cache OWASP được lưu khi push lên `dev` **và** `main` (`ci.yml`): một PR chỉ đọc được cache của nhánh đích và nhánh mặc
+định (`main`), nên PR `dev` → `main` cần cache của `main`, không thấy cache của `dev`.
+
+### 1.5 Xoay khoá NVD
 
 Khoá NVD đã hiện trong lịch sử Terminal 1 (2026-10-12). Tạo khoá mới ở nvd.nist.gov, xoá lịch sử PowerShell
 (`Clear-History` + file `(Get-PSReadLineOption).HistorySavePath`). Lần sau: `Read-Host -AsSecureString`.
@@ -304,6 +335,9 @@ docker push ghcr.io/lamphuoc-nguyen/hustlytasker-web:rc-2026-10-a
 ⚠️ `NEXT_PUBLIC_*` nướng vào image lúc build ⇒ **production cần image web build riêng** với `NEXT_PUBLIC_PADDLE_ENVIRONMENT=production`
 và client token live (tag ví dụ `1.0.0`). Không đặt `NEXT_PUBLIC_API_URL` (rỗng = gọi cùng domain).
 
+**Nguồn build:** image RC/staging build từ commit trên **`dev`** (tag `rc-…`); image **production** build từ tag trên **`main`**
+(`v1.0.0`) sau khi PR `dev` → `main` đã merge (§1.4 bước 4) — production không bao giờ chạy một commit chưa qua `main`.
+
 Image API cần cho kiểm tra ImageMagick (`Dockerfile` N52): `docker run --rm --entrypoint magick <image> -list format` — JPEG,
 PNG, GIF, WEBP, HEIC, AVIF, TIFF, BMP phải có cờ `r`.
 
@@ -418,7 +452,8 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 
 - [ ] Diễn tập rollback trên staging: snapshot DB → đổi image tag cũ → restore snapshot; ghi thời gian (plan AC6).
 - [ ] **24/10: hạ TTL** bản ghi A `hustlytasker.xyz` (và `www`) xuống **300 s** — đổi DNS đêm cutover lan nhanh, rollback nhanh.
-- [ ] Image **production**: API tag cuối + web build với Paddle production (§5).
+- [ ] PR `dev` → `main` ở cả hai repo (CI xanh) → merge → tag `v1.0.0` trên `main` → image **production** build từ tag đó:
+      API + web build với Paddle production (§5, §1.4 bước 4).
 - [ ] `.env` production trên VPS mới (`/opt/hustlytasker/.env`, `chmod 600`) từ `env.example`: khoá **mới** (Postgres, JWT,
       `TOKEN_ENCRYPTION_KEY`), R2/Mux/Resend/Paddle **live**, mock = false (trừ `WHATSAPP_MOCK` nếu chưa có khoá Meta),
       `BILLING_ENFORCEMENT_START` rỗng. Sao lưu `.env` mã hoá (`age`) lên R2 — mất `.env` = mất `TOKEN_ENCRYPTION_KEY`.
