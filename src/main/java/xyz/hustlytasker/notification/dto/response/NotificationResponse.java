@@ -22,7 +22,7 @@ import java.time.LocalDateTime;
  * <p>{@code taskId} thì CÓ trả — panel cần nó để bấm vào là mở đúng task.
  *
  * <p>{@code link} (Velox HQ, V37): an in-app path for a notification that isn't about a task — today only
- * {@code HQ_ITEM_UPDATED} → {@code /dashboard/hq/{board}/items/{item}}. Built here from the two ids in metadata (never
+ * {@code HQ_ITEM_UPDATED} → {@code /hq/{board}/items/{item}}. Built here from the two ids in metadata (never
  * the raw jsonb), and only when both look like ids, so a malformed row can't become an arbitrary path.
  */
 @Builder
@@ -71,10 +71,10 @@ public record NotificationResponse(
                 JsonNode meta = JSON.readTree(n.getMetadata());
                 JsonNode project = meta.path("clientId");
                 if (project.isIntegralNumber()) {
-                    return "/dashboard/projects/" + project.asLong() + "?discussion=1";
+                    return "/projects/" + project.asLong() + "?discussion=1";
                 }
                 String channel = meta.path("channel").asString("");
-                return CHANNEL.matcher(channel).matches() ? "/dashboard/discussions?channel=" + channel : null;
+                return CHANNEL.matcher(channel).matches() ? "/discussions?channel=" + channel : null;
             } catch (RuntimeException e) {
                 return null;
             }
@@ -87,7 +87,7 @@ public record NotificationResponse(
             String board = meta.path("hqBoardId").asString("");
             String item = meta.path("hqItemId").asString("");
             return ID.matcher(board).matches() && ID.matcher(item).matches()
-                    ? "/dashboard/hq/" + board + "/items/" + item : null;
+                    ? "/hq/" + board + "/items/" + item : null;
         } catch (RuntimeException e) {
             return null;
         }

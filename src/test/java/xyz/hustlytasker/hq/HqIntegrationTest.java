@@ -225,7 +225,7 @@ class HqIntegrationTest extends AbstractIntegrationTest {
         // The bell links straight to the item.
         String listed = mockMvc.perform(get("/api/v1/notifications").header("Authorization", auth(assignee)))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertTrue(listed.contains("/dashboard/hq/" + boardId + "/items/" + itemId), listed);
+        assertTrue(listed.contains("/hq/" + boardId + "/items/" + itemId), listed);
         assertTrue(notificationsFor(author).isEmpty());
         mockMvc.perform(post(base + "/items/" + itemId + "/announce").with(csrf()).header("Authorization", auth(author)))
                 .andExpect(status().isBadRequest())
