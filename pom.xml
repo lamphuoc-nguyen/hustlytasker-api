@@ -219,7 +219,7 @@
         <dependency>
             <groupId>com.github.librepdf</groupId>
             <artifactId>openpdf</artifactId>
-            <version>2.0.3</version>
+            <version>3.0.5</version>
         </dependency>
         <!-- BG5 (2026-09-15) · xuất XLSX backup task theo tháng (PAYROLL_EXPORT). Chọn fastexcel thay Apache POI vì
              chỉ cần GHI: POI kéo xmlbeans/commons-compress/commons-io — bề mặt CVE lớn cho OWASP Dependency-Check —
