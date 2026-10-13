@@ -4,7 +4,7 @@
 #  - webhooks (Paddle sandbox, Mux test) and MCP (Bearer token) stay reachable without the password — they authenticate
 #    themselves (signature / token) and cannot answer a browser password prompt;
 #  - noindex, so the staging host never lands in a search engine.
-# DNS A record staging.hustlytasker.xyz -> new VPS IP must exist before the first start (Let's Encrypt).
+# DNS A record staging.hustlytasker.com -> new VPS IP must exist before the first start (Let's Encrypt).
 
 (security_headers) {
 	header {
@@ -16,8 +16,8 @@
 	}
 }
 
-staging.hustlytasker.xyz {
-	tls admin@hustlytasker.xyz
+staging.hustlytasker.com {
+	tls admin@hustlytasker.com
 	encode zstd gzip
 
 	@needs_password {
