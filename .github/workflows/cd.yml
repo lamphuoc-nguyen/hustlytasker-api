@@ -1,0 +1,105 @@
+name: CD
+
+# Merge vào main ⇒ CI xanh ⇒ build image ghcr.io/lamphuoc-nguyen/hustlytasker-api:sha-<7 ký tự> (+ :main) ⇒ deploy lên VPS
+# qua deploy/cd/deploy.sh (healthcheck, tự rollback). PREPARATION_RUNBOOK §6c.
+# Chạy tay (Actions → CD → Run workflow): bỏ trống "tag" = build + deploy commit của branch đã chọn; điền tag có sẵn trên
+# GHCR (vd. sha-1a2b3c4) = deploy lại / rollback, không build.
+# workflow_run luôn đọc file này từ branch mặc định (main) — sửa file trên dev chưa có tác dụng cho tới khi lên main.
+on:
+  workflow_run:
+    workflows: ["CI Build & Security Check"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag image có sẵn để deploy lại / rollback (vd. sha-1a2b3c4). Bỏ trống = build từ commit đang chọn."
+        required: false
+        default: ""
+
+# Một lần deploy production tại một thời điểm, không huỷ lần đang chạy (huỷ giữa chừng = .env đổi mà chưa kiểm health).
+concurrency:
+  group: cd-production-api
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build image
+    # Chỉ CI của push (merge) vào main — không phải CI của PR nhắm vào main.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Pick tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"; echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=sha-${SHA::7}" >> "$GITHUB_OUTPUT"; echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.tag.outputs.build == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.tag.outputs.build == 'true'
+
+      - uses: docker/login-action@v3
+        if: steps.tag.outputs.build == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        if: steps.tag.outputs.build == 'true'
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/lamphuoc-nguyen/hustlytasker-api:${{ steps.tag.outputs.tag }}
+            ghcr.io/lamphuoc-nguyen/hustlytasker-api:main
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to VPS
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Secrets VPS_SSH_KEY / VPS_KNOWN_HOSTS nằm trong environment này; thêm "Required reviewers" ở đây nếu muốn bấm duyệt.
+    environment: production
+    permissions:
+      packages: read
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/cd_key && chmod 600 ~/.ssh/cd_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # Lệnh thật do authorized_keys ép (command=deploy.sh); chuỗi dưới đây chỉ là tham số. stdin = actor + token pull GHCR.
+          printf '%s\n%s\n' "$GITHUB_ACTOR" "$GH_TOKEN" \
+            | ssh -i ~/.ssh/cd_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+                "deploy@${VPS_HOST}" "api ${TAG}"
