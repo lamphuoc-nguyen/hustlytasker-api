@@ -37,43 +37,64 @@ jobs:
     permissions:
       contents: read
       packages: write
+      deployments: read
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      tag: ${{ steps.plan.outputs.tag }}
+      deploy: ${{ steps.plan.outputs.deploy }}
     steps:
-      - name: Pick tag
-        id: tag
+      - uses: actions/checkout@v4
+        if: inputs.tag == ''
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      # Merge không đụng code chạy trên server (chỉ tài liệu, deploy/, workflow...) ⇒ không build, không deploy — khỏi
+      # ~15 phút và ~1 phút 502 lúc api khởi động lại. Mốc so sánh = commit của lần deploy production THÀNH CÔNG gần nhất
+      # (GitHub Deployments, environment production), nên thay đổi của một lần deploy hỏng vẫn đi theo lần merge sau.
+      # Chạy tay (workflow_dispatch) luôn build + deploy.
+      - name: Plan
+        id: plan
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           if [ -n "$INPUT_TAG" ]; then
-            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"; echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=sha-${SHA::7}" >> "$GITHUB_OUTPUT"; echo "build=true" >> "$GITHUB_OUTPUT"
+            { echo "tag=$INPUT_TAG"; echo "build=false"; echo "deploy=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-
-      - uses: actions/checkout@v4
-        if: steps.tag.outputs.build == 'true'
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          deploy=true
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            prev=""
+            for row in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=production&per_page=30" --jq '.[] | "\(.id):\(.sha)"'); do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/deployments/${row%%:*}/statuses" --jq '.[0].state')
+              if [ "$state" = success ]; then prev=${row#*:}; break; fi
+            done
+            if [ -n "$prev" ] && git cat-file -e "$prev^{commit}" 2>/dev/null \
+               && git diff --quiet "$prev" "$SHA" -- src pom.xml Dockerfile .mvn mvnw; then
+              deploy=false
+              echo "::notice::Không đổi src/, pom.xml, Dockerfile, .mvn/, mvnw so với ${prev::7} đang chạy trên production — bỏ qua build + deploy."
+            fi
+          fi
+          { echo "tag=sha-${SHA::7}"; echo "build=$deploy"; echo "deploy=$deploy"; } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
-        if: steps.tag.outputs.build == 'true'
+        if: steps.plan.outputs.build == 'true'
 
       - uses: docker/login-action@v3
-        if: steps.tag.outputs.build == 'true'
+        if: steps.plan.outputs.build == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
-        if: steps.tag.outputs.build == 'true'
+        if: steps.plan.outputs.build == 'true'
         with:
           context: .
           push: true
           tags: |
-            ghcr.io/lamphuoc-nguyen/hustlytasker-api:${{ steps.tag.outputs.tag }}
+            ghcr.io/lamphuoc-nguyen/hustlytasker-api:${{ steps.plan.outputs.tag }}
             ghcr.io/lamphuoc-nguyen/hustlytasker-api:main
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -81,6 +102,7 @@ jobs:
   deploy:
     name: Deploy to VPS
     needs: build
+    if: needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Secrets VPS_SSH_KEY / VPS_KNOWN_HOSTS nằm trong environment này; thêm "Required reviewers" ở đây nếu muốn bấm duyệt.

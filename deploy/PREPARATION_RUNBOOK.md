@@ -444,6 +444,10 @@ khoá chung với `neon-sync.sh` → pull GHCR bằng `GITHUB_TOKEN` của job (
 **tự quay về tag cũ** và job đỏ. Log: `/opt/hustlytasker/deploy.log`. Đã thử 13/10: lệnh lạ / tag xấu bị từ chối; image hỏng
 (busybox) → rollback healthy sau 31 s.
 
+- **Bỏ qua khi không đổi code chạy trên server**: api so `src/`, `pom.xml`, `Dockerfile`, `.mvn/`, `mvnw` với commit của lần
+  deploy production thành công gần nhất (GitHub Deployments) — không đổi thì job build/deploy bỏ qua (notice trong run). Web: CD
+  chỉ chạy khi push đổi `FE/**` (trừ `*.md`) hoặc chính `cd.yml`. Chạy tay luôn deploy. `deploy/cd/deploy.sh` trên VPS **không**
+  tự cập nhật theo repo — sửa nó thì chép tay lên `/opt/hustlytasker/deploy.sh`.
 - **Rollback tay**: Actions → CD → Run workflow → điền tag cũ (vd. `sha-1a2b3c4`). Chỉ đổi image: migration Flyway bản mới
   đã chạy thì không lùi.
 - **Cài đặt GitHub (mỗi repo, chủ dự án)**: Environment `production` (thêm *Required reviewers* nếu gói GitHub cho phép —
