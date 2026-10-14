@@ -242,11 +242,11 @@ class CrmBrandIntegrationTest {
         Client other = scopeClient(profile, "Other brand", null);
         taskRepository.save(Task.builder().title("Cut_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .clientId(september.getId()).assigneeId(editor.getId()).status(TaskStatusCatalog.IN_PROGRESS)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         // A task of another brand that isn't theirs doesn't open it.
         taskRepository.save(Task.builder().title("Else_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .clientId(other.getId()).assigneeId(idle.getId()).status(TaskStatusCatalog.IN_PROGRESS)
-                .isArchived(true).isPenalized(false).version(0).build());
+                .isArchived(true).version(0).build());
         String clients = "/api/v1/workspaces/" + ws.getId() + "/crm/clients";
 
         mockMvc.perform(get(clients).header("Authorization", bearer(editor)))

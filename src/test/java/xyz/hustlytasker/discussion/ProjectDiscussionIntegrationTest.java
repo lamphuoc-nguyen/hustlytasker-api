@@ -119,7 +119,7 @@ class ProjectDiscussionIntegrationTest {
                 .clientId(client.getId())
                 .assigneeId(assignee == null ? null : assignee.getId())
                 .status(assignee == null ? TaskStatusCatalog.WAITING_FOR_ASSIGN : TaskStatusCatalog.IN_PROGRESS)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private static String message(String body, String mentionId, String taskId) {

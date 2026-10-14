@@ -558,7 +558,7 @@ class ClientMessagesIntegrationTest {
         Task task = taskRepository.save(Task.builder().title("Spring teaser " + UUID.randomUUID().toString().substring(0, 8))
                 .workspaceId(ws.getId()).profileId(profile.getId()).clientId(brand.getId()).status(status).kind(kind)
                 .assigneeId(editor.getId()).assignedById(admin.getId()).deadline(DEADLINE).value(BigDecimal.ZERO)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         ReviewFolder folder = folderRepository.save(ReviewFolder.builder().workspaceId(ws.getId()).name("root").path("/")
                 .depth(0).systemKey("root:" + UUID.randomUUID()).taskId(task.getId()).build());
         String tag = UUID.randomUUID().toString().substring(0, 8);
@@ -578,7 +578,7 @@ class ClientMessagesIntegrationTest {
         Task task = taskRepository.save(Task.builder().title("Extra " + UUID.randomUUID().toString().substring(0, 8))
                 .workspaceId(s.ws().getId()).profileId(s.profile().getId()).clientId(s.brand().getId()).status(status)
                 .kind(TaskKind.MEDIA).assigneeId(s.editor().getId()).assignedById(s.admin().getId()).deadline(DEADLINE)
-                .value(BigDecimal.ZERO).isArchived(false).isPenalized(false).version(0).build());
+                .value(BigDecimal.ZERO).isArchived(false).version(0).build());
         jdbcTemplate.update("UPDATE \"Task\" SET \"clientReview\" = ? WHERE id = ?", clientReview, task.getId());
         return task;
     }

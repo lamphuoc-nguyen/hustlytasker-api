@@ -570,7 +570,7 @@ class BillingGateRuleByPathIntegrationTest {
         assertNotBilling("payroll.calculate × PAYROLL_FULL", () -> payrollBonusService.lock(o, t.ws(), UUID.randomUUID().toString()));
         // BG5 (2026-09-15): xuất XLSX là tính năng Agency+ — Studio nhận 1272 (N44 (4) bớt PAYROLL_EXPORT).
         assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "payroll.exportMonthlyTasks × PAYROLL_EXPORT", () ->
-                monthlyTaskExportService.exportMonthlyTasks(o, t.ws(), YearMonth.of(2026, 9)));
+                monthlyTaskExportService.exportMonthlyTasks(o, t.ws(), null, YearMonth.of(2026, 9)));
     }
 
     // =====================================================================================================
@@ -761,27 +761,25 @@ class BillingGateRuleByPathIntegrationTest {
     // AF Giai đoạn A2 (OPEN_ITEMS N44 (1)(2)(3)) — cổng tính năng + khoá ghi phủ chưa đủ
     // =====================================================================================================
 
-    /** N44 (1): chỉ AnalyticsCallerGuard (Tracking/Presence) gate ANALYTICS — 5 endpoint KPI + 2 endpoint bảng vàng mở cho Studio. */
+    /** N44 (1): chỉ AnalyticsCallerGuard (Tracking/Presence) gate ANALYTICS — các endpoint KPI + 2 endpoint bảng vàng mở cho Studio. */
     @Test
     void analyticsFeatureGatesEveryKpiAndLeaderboardPathOnStudio() {
         Tenant t = tenant("rp_analytics");
         seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
         String o = t.owner.getId();
-        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getAnalyticsData", () -> analyticsService.getAnalyticsData(o, t.ws()));
-        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getUserErrorDetails", () -> analyticsService.getUserErrorDetails(o, t.ws(), o));
-        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.removeErrorLog", () ->
-                analyticsService.removeErrorLog(o, t.ws(), UUID.randomUUID().toString()));
-        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getUserPerformanceScore", () -> analyticsService.getUserPerformanceScore(o, t.ws(), o));
-        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getStaffErrorLogsDetail", () -> analyticsService.getStaffErrorLogsDetail(o, t.ws(), o));
-        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "leaderboard.getLeaderboard", () -> leaderboardService.getLeaderboard(o, t.ws()));
+        // Round B (kb-analytics): every report takes an optional periodId (null = the default period).
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getAnalyticsData", () -> analyticsService.getAnalyticsData(o, t.ws(), null));
+        // Round A2 (owner Q3): getUserErrorDetails / removeErrorLog / getStaffErrorLogsDetail are gone with error logs.
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "analytics.getUserPerformanceScore", () -> analyticsService.getUserPerformanceScore(o, t.ws(), o, null));
+        assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "leaderboard.getLeaderboard", () -> leaderboardService.getLeaderboard(o, t.ws(), null));
         assertBilling(ErrorCode.BILLING_FEATURE_NOT_IN_PLAN, "leaderboard.refresh", () -> leaderboardService.refresh(o, t.ws()));
 
         // Agency có ANALYTICS ⇒ cùng các đường đi qua gate (lỗi khác, nếu có, không phải BILLING_*).
         Tenant a = tenant("rp_analytics_agency");
         seed(a.profile, PlanCode.AGENCY, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
         String ao = a.owner.getId();
-        assertNotBilling("analytics.getAnalyticsData × Agency", () -> analyticsService.getAnalyticsData(ao, a.ws()));
-        assertNotBilling("leaderboard.getLeaderboard × Agency", () -> leaderboardService.getLeaderboard(ao, a.ws()));
+        assertNotBilling("analytics.getAnalyticsData × Agency", () -> analyticsService.getAnalyticsData(ao, a.ws(), null));
+        assertNotBilling("leaderboard.getLeaderboard × Agency", () -> leaderboardService.getLeaderboard(ao, a.ws(), null));
     }
 
     /**
@@ -1119,7 +1117,7 @@ class BillingGateRuleByPathIntegrationTest {
 
     private Task newTask(Tenant t) {
         return taskRepository.save(Task.builder().title("T_" + UUID.randomUUID()).workspaceId(t.ws()).profileId(t.profile.getId())
-                .status(TaskStatusCatalog.ASSIGNED).isArchived(false).isPenalized(false).version(0).build());
+                .status(TaskStatusCatalog.ASSIGNED).isArchived(false).version(0).build());
     }
 
     private ReviewFolder newFolder(Tenant t) {

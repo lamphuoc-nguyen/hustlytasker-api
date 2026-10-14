@@ -121,7 +121,7 @@ class PayrollBonusCalculationRaceIntegrationTest {
             User editor = editors.get(i % editors.size());
             taskRepository.save(Task.builder().title("RA race task " + i).workspaceId(ws.getId()).profileId(profile.getId())
                     .payrollPeriodId(period.getId()).assigneeId(editor.getId()).status(TaskStatusCatalog.COMPLETED)
-                    .value(BigDecimal.valueOf(100L * (i + 1))).isArchived(false).isPenalized(false).version(0).build());
+                    .value(BigDecimal.valueOf(100L * (i + 1))).isArchived(false).version(0).build());
         }
 
         int concurrency = 5;

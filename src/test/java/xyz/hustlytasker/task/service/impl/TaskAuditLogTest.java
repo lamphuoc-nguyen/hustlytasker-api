@@ -23,7 +23,6 @@ import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
 import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
@@ -79,7 +78,6 @@ class TaskAuditLogTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
     // P1 thêm cạnh `task -> availability` (TaskServiceImpl:118/416/560). Thiếu mock này thì
     // @InjectMocks để field null và `assignTask` ném NPE — không phải một mệnh đề của test này.

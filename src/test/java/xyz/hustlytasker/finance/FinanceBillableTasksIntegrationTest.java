@@ -123,7 +123,7 @@ class FinanceBillableTasksIntegrationTest {
     private String task(Fixture f, String status, boolean archived) {
         return taskRepository.save(Task.builder().title("BILL task " + UUID.randomUUID()).workspaceId(f.workspaceId())
                 .clientId(f.clientId()).status(status).jobPriceUSD(new BigDecimal("100"))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(archived).isPenalized(false).version(0)
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(archived).version(0)
                 .build()).getId();
     }
 

@@ -120,10 +120,10 @@ class FinanceInvoiceCreateRaceIntegrationTest {
 
         Task t1 = taskRepository.save(Task.builder().title("F14 race task 1").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(100))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         Task t2 = taskRepository.save(Task.builder().title("F14 race task 2").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(200))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
 
         int concurrency = 5;
         List<String> bearers = IntStream.range(0, concurrency).mapToObj(i -> {

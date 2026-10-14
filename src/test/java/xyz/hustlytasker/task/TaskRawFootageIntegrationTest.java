@@ -108,7 +108,7 @@ class TaskRawFootageIntegrationTest {
                 .userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
         Task task = taskRepository.save(Task.builder()
                 .title("Dựng video A").workspaceId(workspace.getId()).profileId(profile.getId())
-                .status(TaskStatusCatalog.IN_PROGRESS).isArchived(false).isPenalized(false).version(0).build());
+                .status(TaskStatusCatalog.IN_PROGRESS).isArchived(false).version(0).build());
         return new Fixture(admin, workspace.getId(), task.getId());
     }
 

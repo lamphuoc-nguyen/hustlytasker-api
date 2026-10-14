@@ -504,7 +504,7 @@ class PayrollPeriodLifecycleIntegrationTest {
                 .payrollPeriodId(period.getId()).assigneeId(assignee != null ? assignee.getId() : null)
                 .status(status).value(new BigDecimal(value))
                 .completedAt(TaskStatusCatalog.COMPLETED.equals(status) ? LocalDateTime.now() : null)
-                .isArchived(false).isPenalized(false).version(0).build();
+                .isArchived(false).version(0).build();
     }
 
     private static String base(Tenant t) {

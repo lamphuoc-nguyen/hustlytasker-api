@@ -4,11 +4,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
-import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.task.rank.PayrollCycleGateQuery.Closure;
@@ -19,9 +17,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -29,7 +25,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * Payroll period round A — the three {@code task.rank} adapters on the payroll side (plan §4.3), with mocked repositories:
+ * Payroll period round A — the {@code task.rank} adapters on the payroll side (plan §4.3), with mocked repositories:
  * what each answers for each period status, and that nothing crosses a workspace.
  */
 @ExtendWith(MockitoExtension.class)
@@ -38,8 +34,8 @@ class PayrollPeriodPortAdaptersTest {
     private static final String WS = "ws-1";
 
     @Mock PayrollPeriodRepository payrollPeriodRepository;
+    @Mock xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Mock PayrollRepository payrollRepository;
-    @Mock MonthlyRankRepository monthlyRankRepository;
 
     private static PayrollPeriod period(String id, String name, PayrollPeriodStatus status) {
         return PayrollPeriod.builder().id(id).workspaceId(WS).name(name).status(status).build();
@@ -49,7 +45,7 @@ class PayrollPeriodPortAdaptersTest {
 
     @Test
     void newestOpenPeriodId_isTheNewestOpenRow_orEmpty() {
-        PayrollPeriodQueryAdapter adapter = new PayrollPeriodQueryAdapter(payrollPeriodRepository);
+        PayrollPeriodQueryAdapter adapter = new PayrollPeriodQueryAdapter(payrollPeriodRepository, payrollPeriodItemRepository);
         when(payrollPeriodRepository.findFirstByWorkspaceIdAndStatusInOrderByCreatedAtDescIdDesc(WS, EnumSet.of(PayrollPeriodStatus.OPEN)))
                 .thenReturn(Optional.of(period("p-oct", "October 2026", PayrollPeriodStatus.OPEN)));
         assertEquals(Optional.of("p-oct"), adapter.newestOpenPeriodId(WS));
@@ -62,7 +58,7 @@ class PayrollPeriodPortAdaptersTest {
 
     @Test
     void stateOf_readsTheStatusInsideTheWorkspaceOnly() {
-        PayrollPeriodQueryAdapter adapter = new PayrollPeriodQueryAdapter(payrollPeriodRepository);
+        PayrollPeriodQueryAdapter adapter = new PayrollPeriodQueryAdapter(payrollPeriodRepository, payrollPeriodItemRepository);
         when(payrollPeriodRepository.findByIdAndWorkspaceId("p-sep", WS))
                 .thenReturn(Optional.of(period("p-sep", "September 2026", PayrollPeriodStatus.CLOSED)));
         when(payrollPeriodRepository.findByIdAndWorkspaceId("p-sep", "ws-other")).thenReturn(Optional.empty());
@@ -75,8 +71,24 @@ class PayrollPeriodPortAdaptersTest {
     }
 
     @Test
+    void snapshotHolds_onlyWhenTheTaskItemIsOfThatPeriod() {
+        PayrollPeriodQueryAdapter adapter = new PayrollPeriodQueryAdapter(payrollPeriodRepository, payrollPeriodItemRepository);
+        when(payrollPeriodItemRepository.findByTaskIdAndKind("t-1", xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind.TASK))
+                .thenReturn(Optional.of(xyz.hustlytasker.payroll.entity.PayrollPeriodItem.builder().id("i-1")
+                        .payrollPeriodId("p-sep").taskId("t-1").build()));
+        when(payrollPeriodItemRepository.findByTaskIdAndKind("t-2", xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind.TASK))
+                .thenReturn(Optional.empty());
+
+        assertTrue(adapter.snapshotHolds("p-sep", "t-1"));
+        assertTrue(!adapter.snapshotHolds("p-oct", "t-1"), "the item is another period's");
+        assertTrue(!adapter.snapshotHolds("p-sep", "t-2"), "no item");
+        assertTrue(!adapter.snapshotHolds(null, "t-1"));
+        assertTrue(!adapter.snapshotHolds("p-sep", null));
+    }
+
+    @Test
     void listPeriods_mapsEveryStatus_inTheRepositoryOrder() {
-        PayrollPeriodQueryAdapter adapter = new PayrollPeriodQueryAdapter(payrollPeriodRepository);
+        PayrollPeriodQueryAdapter adapter = new PayrollPeriodQueryAdapter(payrollPeriodRepository, payrollPeriodItemRepository);
         when(payrollPeriodRepository.findByWorkspaceIdOrderByCreatedAtDescIdDesc(WS)).thenReturn(List.of(
                 period("p3", "November 2026", PayrollPeriodStatus.OPEN),
                 period("p2", "October 2026", PayrollPeriodStatus.LOCKED),
@@ -129,28 +141,5 @@ class PayrollPeriodPortAdaptersTest {
         assertEquals(Optional.empty(), gate.moneyEditClosure("gone", "ed"));
     }
 
-    // ---- MonthlyRankQueryAdapter --------------------------------------------------------------------------------
-
-    @Test
-    void latestRank_isTheUsersRowInTheNewestLockedOrClosedPeriod() {
-        MonthlyRankQueryAdapter adapter = new MonthlyRankQueryAdapter(monthlyRankRepository, payrollPeriodRepository);
-        EnumSet<PayrollPeriodStatus> graded = EnumSet.of(PayrollPeriodStatus.LOCKED, PayrollPeriodStatus.CLOSED);
-        when(payrollPeriodRepository.findFirstByWorkspaceIdAndStatusInOrderByCreatedAtDescIdDesc(WS, graded))
-                .thenReturn(Optional.of(period("p-graded", "September 2026", PayrollPeriodStatus.LOCKED)));
-        when(monthlyRankRepository.findByPayrollPeriodIdAndUserId("p-graded", "ed-d"))
-                .thenReturn(Optional.of(MonthlyRank.builder().userId("ed-d").rank("D").build()));
-        when(monthlyRankRepository.findByPayrollPeriodIdAndUserId("p-graded", "ed-idle")).thenReturn(Optional.empty());
-
-        assertEquals("D", adapter.latestRankFor("ed-d", WS));
-        assertNull(adapter.latestRankFor("ed-idle", WS), "no row in the newest graded period: no rank");
-    }
-
-    @Test
-    void latestRank_isNullWithoutAnyGradedPeriod() {
-        MonthlyRankQueryAdapter adapter = new MonthlyRankQueryAdapter(monthlyRankRepository, payrollPeriodRepository);
-        when(payrollPeriodRepository.findFirstByWorkspaceIdAndStatusInOrderByCreatedAtDescIdDesc(any(), any()))
-                .thenReturn(Optional.empty());
-        assertNull(adapter.latestRankFor("ed", WS));
-        verifyNoInteractions(monthlyRankRepository);
-    }
+    // Round A2 (owner Q6, 2026-10-12): the MonthlyRankQueryAdapter tests are gone with the adapter (rank grading removed).
 }

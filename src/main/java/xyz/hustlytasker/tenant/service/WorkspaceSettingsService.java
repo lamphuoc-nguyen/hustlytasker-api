@@ -21,6 +21,13 @@ public interface WorkspaceSettingsService {
     /** VX-R02 — when this workspace's clients may download a deliverable. Same no-access-check contract as above. */
     ClientDownloadPolicy clientDownloadPolicy(String workspaceId);
 
+    /**
+     * V87 (payroll round E2, owner answer of 2026-10-14) — does this workspace's Monthly rank add each editor's adjustments
+     * of the period before ranking (false — the default — when no settings were saved). Read by the payroll module's
+     * ranking ({@code PayrollRankingServiceImpl}). Same no-access-check contract as above.
+     */
+    boolean monthlyRankCountsAdjustments(String workspaceId);
+
     record ReviewPolicy(boolean extendedEditorPermissions, boolean supervisorReviewEveryRound,
                         boolean advanceParentOnOutputsApproved, boolean reopenAfterClientFeedback,
                         boolean autoSubmitRevisedVersions) {

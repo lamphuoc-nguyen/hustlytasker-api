@@ -135,10 +135,10 @@ class FinanceDepositClampRaceIntegrationTest {
         // the two requests (70 + 70) still exceed the 100 available, exactly as this test intends.
         Task taskA = taskRepository.save(Task.builder().title("F14 clamp race task A").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(70))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         Task taskB = taskRepository.save(Task.builder().title("F14 clamp race task B").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(70))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
 
         User adminA = userRepository.save(User.builder().username("f14_clamp_admin_a_" + UUID.randomUUID())
                 .email("f14clampa@example.com").role(UserRole.USER).sessionVersion(0).build());

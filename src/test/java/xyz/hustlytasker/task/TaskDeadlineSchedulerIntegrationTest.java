@@ -137,7 +137,7 @@ class TaskDeadlineSchedulerIntegrationTest {
                 .title("Deadline task " + UUID.randomUUID()).workspaceId(team.ws().getId())
                 .status(status).deadline(deadline)
                 .assigneeId(team.editor().getId()).assignedById(team.manager().getId())
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private Task reload(Task task) {
@@ -226,7 +226,7 @@ class TaskDeadlineSchedulerIntegrationTest {
         LocalDateTime now = now();
         Task task = taskRepository.save(Task.builder().title("No assigner " + UUID.randomUUID())
                 .workspaceId(team.ws().getId()).status(TaskStatusCatalog.IN_PROGRESS).deadline(now.minusHours(1))
-                .assigneeId(team.editor().getId()).isArchived(false).isPenalized(false).version(0).build());
+                .assigneeId(team.editor().getId()).isArchived(false).version(0).build());
 
         scheduler.sweepOverdue(now);
 
@@ -328,7 +328,7 @@ class TaskDeadlineSchedulerIntegrationTest {
         Team team = newTeam(true);
         Task orphan = taskRepository.save(Task.builder().title("Orphan " + UUID.randomUUID()).workspaceId(team.ws().getId())
                 .status(TaskStatusCatalog.IN_PROGRESS).deadline(wallNow().minusDays(1))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
 
         scheduler.checkOverdueTasks();
 

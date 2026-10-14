@@ -12,7 +12,7 @@ import java.util.Map;
 
 /**
  * BG7 E — nhận task từ phiên chợ CHO CHÍNH MÌNH (D-BG7-11 (3)): không có tham số người nhận; hệ cũ nhận hộ được bất kỳ
- * {@code userId}. Hạng, marketplace mở, trần nhận… do {@code TaskMarketplaceService.claimTask} kiểm.
+ * {@code userId}. Marketplace mở, trần nhận… do {@code TaskMarketplaceService.claimTask} kiểm.
  */
 @Component
 @RequiredArgsConstructor
@@ -29,8 +29,7 @@ public class ClaimTaskTool implements McpTool {
     @Override
     public String description() {
         return "Claims an open marketplace task for yourself (never for someone else). Needs the task's current version from "
-                + "list_marketplace_tasks. Fails if the marketplace is closed, the task was taken, or your rank does not allow "
-                + "claiming. " + McpArgs.RETURNS_TASK;
+                + "list_marketplace_tasks. Fails if the marketplace is closed or the task was taken. " + McpArgs.RETURNS_TASK;
     }
 
     @Override

@@ -38,6 +38,9 @@
                 "task::entity",
                 "task::repository",
                 "task::util",
+                // Payroll period round B (KE-HOACH-KY-LUONG §4.3/§4.6): invoices by period read the workspace's periods
+                // through task's port `PayrollPeriodQuery` (payroll implements it) — no edge to `payroll` itself.
+                "task::rank",
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",

@@ -116,7 +116,7 @@ class VeloxTaskMediaIntegrationTest {
 
     private Task newTask(String ws, String resources) {
         return taskRepository.save(Task.builder().title("T").workspaceId(ws).resources(resources)
-                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).isPenalized(false).version(0).build());
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).version(0).build());
     }
 
     /** Editor scope: the tenant's member is an editor (MEMBER), so the tasks they read have to be assigned to them. */

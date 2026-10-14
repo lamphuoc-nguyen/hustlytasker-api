@@ -122,6 +122,7 @@ class PayrollPeriodPayIntegrationTest {
     @Autowired PayrollPeriodRepository payrollPeriodRepository;
     @Autowired PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired PayrollRepository payrollRepository;
+    @Autowired xyz.hustlytasker.payroll.repository.BonusTierRepository bonusTierRepository;
     @Autowired MonthlyBonusRepository monthlyBonusRepository;
     @Autowired PayoutCurrencyRepository payoutCurrencyRepository;
 
@@ -485,6 +486,109 @@ class PayrollPeriodPayIntegrationTest {
         assertAmount("300000", nov.get("base"));
     }
 
+    // ================================================================================= round A2 (owner Q3 + Q6, 2026-10-12)
+
+    /**
+     * Penalty points are gone: the summary rows a Lock writes hold the pay only (round E's V86 dropped the totalPenalty /
+     * errorRate / rank columns), a member with only a cancelled task gets no row and no line, the Lock and Salary page responses
+     * carry no penalty or rank field, and the payment total is base + bonus. The top-N bonus (pay ranking at Lock) still works.
+     */
+    @Test
+    void lock_writesNoPenaltyOrGrade_andPaymentTotalIsBasePlusBonus() throws Exception {
+        Agency a = agency("a2_lock");
+        User penalisedOnly = user("a2_lock_penalised");
+        member(a.ws(), penalisedOnly, WorkspaceRole.MEMBER);
+        bonusTierRepository.save(xyz.hustlytasker.payroll.entity.BonusTier.builder().profileId(a.profile().getId()).rank(1)
+                .enabled(true).percent(BigDecimal.TEN).build());
+        PayrollPeriod october = period(a, "October 2026", PayrollPeriodStatus.OPEN);
+        task(a, october, a.editor(), TaskStatusCatalog.COMPLETED, "1000000");
+        task(a, october, penalisedOnly, TaskStatusCatalog.CANCELLED, "50000");
+
+        // OPEN: the live page lists every member, without penalty or rank fields.
+        JsonNode open = data(detail(a, october), 200);
+        for (JsonNode row : open.get("editors")) {
+            assertFalse(row.has("totalPenalty") || row.has("rank"), row.toString());
+        }
+
+        JsonNode lock = data(mockMvc.perform(withAdmin(post(base(a, october) + "/bonus"), a)).andReturn(), 200);
+        assertEquals(1, lock.get("editors").size(), "the snapshot's editor only — no penalty-only row: " + lock);
+        JsonNode summary = lock.get("editors").get(0);
+        assertEquals(a.editor().getId(), summary.get("userId").asString());
+        assertFalse(summary.has("totalPenalty"), summary.toString());
+        assertAmount("1000000", summary.get("baseVnd"));
+        assertEquals(1, summary.get("bonusRank").asInt());
+        assertAmount("100000", summary.get("bonusAmount"));
+
+        List<Map<String, Object>> ranks = jdbcTemplate.queryForList("SELECT \"userId\", \"totalTasks\", \"baseVnd\" "
+                + "FROM \"MonthlyRank\" WHERE \"payrollPeriodId\" = ?", october.getId());
+        assertEquals(1, ranks.size(), ranks.toString());
+        assertEquals(a.editor().getId(), ranks.get(0).get("userId"));
+        assertEquals(1, ((Number) ranks.get(0).get("totalTasks")).intValue());
+        assertEquals(0, new BigDecimal("1000000").compareTo((BigDecimal) ranks.get(0).get("baseVnd")), ranks.toString());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_schema = "
+                + "current_schema() AND table_name = 'MonthlyRank' AND column_name IN ('totalPenalty', 'errorRate', 'rank')",
+                Integer.class), "V86: no penalty or grade column left");
+
+        JsonNode page = data(detail(a, october), 200);
+        assertEquals(1, page.get("editors").size(), "LOCKED: the snapshot's people only: " + page.get("editors"));
+        JsonNode ed = editorRow(page, a.editor().getId());
+        assertFalse(ed.has("totalPenalty") || ed.has("rank"), ed.toString());
+        assertAmount("1000000", ed.get("base"));
+        assertAmount("100000", ed.get("bonusAmount"));
+        assertAmount("1100000", ed.get("total"));
+
+        JsonNode paid = data(pay(a, october, a.editor().getId(), null, null), 200);
+        assertAmount("1000000", paid.get("baseSalary"));
+        assertAmount("100000", paid.get("bonus"));
+        assertAmount("1100000", paid.get("totalAmount"));
+    }
+
+    /**
+     * A legacy LOCKED period (migrated) keeps its old MonthlyRank rows — among them a summary-only editor with no work in the
+     * snapshot — and a legacy PAID row. The Salary page lists no summary-only person, and reading it leaves the paid row and the
+     * legacy rank rows exactly as they were (historic paid figures never change). Round E: the penalty and grade columns are gone
+     * (V86); the rest of the row stays.
+     */
+    @Test
+    void salaryPage_legacyRankRows_areNotShown_andTheLegacyPaidRowIsUnchanged() throws Exception {
+        Agency a = agency("a2_legacy");
+        User penalisedOnly = user("a2_legacy_rankonly");
+        member(a.ws(), penalisedOnly, WorkspaceRole.MEMBER);
+        PayrollPeriod september = period(a, "September 2026", PayrollPeriodStatus.LOCKED);
+        jdbcTemplate.update("UPDATE \"PayrollPeriod\" SET \"legacyMonth\" = 9, \"legacyYear\" = 2026 WHERE id = ?", september.getId());
+        snapshotTask(a, september, a.editor(), "500000");
+        for (Object[] rank : new Object[][]{{a.editor().getId(), 1, "500000"}, {penalisedOnly.getId(), 0, "0"}}) {
+            jdbcTemplate.update("INSERT INTO \"MonthlyRank\" (id, \"userId\", \"workspaceId\", \"payrollPeriodId\", month, year, "
+                            + "\"totalTasks\", \"baseVnd\", \"updatedAt\") VALUES (?, ?, ?, ?, 9, 2026, ?, ?, CURRENT_TIMESTAMP)",
+                    UUID.randomUUID().toString(), rank[0], a.ws().getId(), september.getId(), rank[1],
+                    new BigDecimal((String) rank[2]));
+        }
+        Payroll legacyPaid = payrollRepository.save(Payroll.builder().userId(a.editor().getId()).workspaceId(a.ws().getId())
+                .payrollPeriodId(september.getId()).month(9).year(2026).baseSalary(new BigDecimal("480000"))
+                .bonus(new BigDecimal("20000")).totalAmount(new BigDecimal("450000")).status(Payroll.STATUS_PAID)
+                .paidAt(LocalDateTime.of(2026, 10, 2, 9, 0)).build());
+        String rowSql = "SELECT \"baseSalary\", bonus, \"totalAmount\", status, \"paidAt\", \"computedBase\", month, year, "
+                + "\"payoutCurrency\", \"payoutAmount\", \"payoutRate\" FROM \"Payroll\" WHERE id = ?";
+        String rankSql = "SELECT \"userId\", \"totalTasks\", \"baseVnd\" FROM \"MonthlyRank\" WHERE \"payrollPeriodId\" = ? "
+                + "ORDER BY \"userId\"";
+        Map<String, Object> paidBefore = jdbcTemplate.queryForMap(rowSql, legacyPaid.getId());
+        List<Map<String, Object>> ranksBefore = jdbcTemplate.queryForList(rankSql, september.getId());
+
+        JsonNode page = data(detail(a, september), 200);
+
+        assertEquals(1, page.get("editors").size(), "no summary-only person: " + page.get("editors"));
+        JsonNode ed = editorRow(page, a.editor().getId());
+        assertFalse(ed.has("totalPenalty") || ed.has("rank"), ed.toString());
+        assertEquals("PAID", ed.get("paymentStatus").asString());
+        assertAmount("450000", ed.get("payment").get("totalAmount"));
+        assertAmount("480000", ed.get("payment").get("baseSalary"));
+        assertAmount("20000", ed.get("legacyPaidBaseDelta"));
+        assertTrue(ed.get("unpaidReasons").isEmpty(), ed.get("unpaidReasons").toString());
+
+        assertEquals(paidBefore, jdbcTemplate.queryForMap(rowSql, legacyPaid.getId()), "the legacy PAID row never changes");
+        assertEquals(ranksBefore, jdbcTemplate.queryForList(rankSql, september.getId()), "legacy rank rows are kept as they are");
+    }
+
     // =========================================================================================================== my pay
 
     @Test
@@ -631,7 +735,7 @@ class PayrollPeriodPayIntegrationTest {
         return taskRepository.save(Task.builder().title("T_" + UUID.randomUUID()).workspaceId(a.ws().getId())
                 .profileId(a.profile().getId()).payrollPeriodId(period != null ? period.getId() : null)
                 .assigneeId(assignee.getId()).status(status).value(new BigDecimal(value)).wageVND(new BigDecimal(value))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     /** A Completed task of {@code period} and its snapshot row, as the Lock would have written it. */

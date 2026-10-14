@@ -113,16 +113,16 @@ class FinanceUnbilledTaskFamilyScopeIntegrationTest {
 
         Task rootTask = taskRepository.save(Task.builder().title("Root's own task").workspaceId(ws.getId())
                 .clientId(rootId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(50))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         Task subBrandTask = taskRepository.save(Task.builder().title("Sub-brand's own task").workspaceId(ws.getId())
                 .clientId(subBrandId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(75))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         taskRepository.save(Task.builder().title("Unrelated root's task").workspaceId(ws.getId())
                 .clientId(otherRootId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(999))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         taskRepository.save(Task.builder().title("Merged-away sibling's task").workspaceId(ws.getId())
                 .clientId(mergedAwayId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(999))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
 
         mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/finance/unbilled-tasks")
                         .with(csrf()).header("Authorization", bearerFor(admin))

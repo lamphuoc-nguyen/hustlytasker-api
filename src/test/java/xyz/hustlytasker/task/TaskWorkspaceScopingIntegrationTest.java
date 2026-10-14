@@ -106,7 +106,6 @@ class TaskWorkspaceScopingIntegrationTest {
                 .workspaceId(workspaceA.getId())
                 .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 
@@ -115,7 +114,6 @@ class TaskWorkspaceScopingIntegrationTest {
                 .workspaceId(workspaceB.getId())
                 .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 
@@ -143,7 +141,6 @@ class TaskWorkspaceScopingIntegrationTest {
                 .workspaceId(workspaceA.getId())
                 .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
         Task taskInB = taskRepository.save(Task.builder()
@@ -151,7 +148,6 @@ class TaskWorkspaceScopingIntegrationTest {
                 .workspaceId(workspaceB.getId())
                 .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 

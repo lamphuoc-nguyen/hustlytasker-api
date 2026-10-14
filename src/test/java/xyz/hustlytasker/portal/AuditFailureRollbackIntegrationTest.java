@@ -23,10 +23,8 @@ import xyz.hustlytasker.payroll.service.PayrollAdjustmentService;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
@@ -118,7 +116,6 @@ class AuditFailureRollbackIntegrationTest {
     @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private PayrollBonusService payrollBonusService;
     @Autowired private PayrollRepository payrollRepository;
-    @Autowired private PayrollLockRepository payrollLockRepository;
     @Autowired private MonthlyBonusRepository monthlyBonusRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
     @Autowired private ProfileRepository profileRepository;
@@ -244,7 +241,7 @@ class AuditFailureRollbackIntegrationTest {
         monthlyRankRepository.save(MonthlyRank.builder()
                 .userId(f.editorId()).payrollPeriodId(locked.getId())
                 .workspaceId(f.workspaceId()).profileId(f.profileId())
-                .totalTasks(1).totalPenalty(0).errorRate(0d).rank("UNRANKED").build());
+                .totalTasks(1).build());
         makeAuditWriteFail();
 
         assertThrows(IllegalStateException.class,

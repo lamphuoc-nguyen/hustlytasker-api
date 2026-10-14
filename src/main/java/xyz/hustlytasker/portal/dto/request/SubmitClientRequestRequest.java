@@ -16,6 +16,9 @@ import java.time.LocalDateTime;
  * <p>{@code workspaceId} = "period" ({@code Tháng M/YYYY}), {@code clientId} = "brand" (sub-client, null =
  * dùng {@code scope.rootClientId()}) — xem §3 cụm 4 decode của checklist về vì sao hai id này mang tên
  * client-facing khác trên diagram.
+ *
+ * <p>Payroll period round B: {@code workspaceId} is one of the snapshot's {@code workspaces} (the wizard's picker). The
+ * snapshot's {@code periods} are payroll periods now — their ids are NOT workspace ids and are refused here (1180).
  */
 @Getter
 @Setter

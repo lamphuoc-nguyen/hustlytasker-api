@@ -244,7 +244,7 @@ class McpFrameFieldsIntegrationTest {
         return taskRepository.save(Task.builder().title(title).workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .assigneeId(assigneeId).status(status).value(new BigDecimal("1234567.89"))
                 .framePassword(secret("pw")).frameUsername(secret("user")).frameNote(secret("note"))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private Token token(User user) {

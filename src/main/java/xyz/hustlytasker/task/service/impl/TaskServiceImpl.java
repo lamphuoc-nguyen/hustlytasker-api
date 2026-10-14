@@ -38,7 +38,6 @@ import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
 import xyz.hustlytasker.task.repository.ProjectFolderRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -101,8 +100,6 @@ public class TaskServiceImpl implements TaskService {
     private final NotificationEmailGate notificationEmailGate;
     private final RateLimitService rateLimitService;
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
-    // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
-    private final MonthlyRankQuery monthlyRankQuery;
     // AF F4 (AF-16, Q-AF-8 = (a)): port sang payroll — sửa tiền task khi kỳ lương đã đóng. Unit test @InjectMocks không khai mock này
     // nhận null; updateTask chỉ gọi nó khi workspace có kỳ VÀ tiền thật sự đổi.
     private final xyz.hustlytasker.task.rank.PayrollCycleGateQuery payrollCycleGateQuery;
@@ -249,7 +246,10 @@ public class TaskServiceImpl implements TaskService {
      * see TaskPayrollPeriods). Null = nothing to do: the same period as now, or blank on a task without one. Blank on a task that
      * has a period is refused (400: a period is never cleared — the task would leave payroll unseen). Then: hold both periods
      * (shared), the target an OPEN period of the task's workspace (1603/1604), the source OPEN (1604) — a task never leaves a
-     * LOCKED/CLOSED period, its pay is in that snapshot.
+     * LOCKED period, nor a CLOSED one whose snapshot holds it: its pay is in that snapshot (round D: a CLOSED period lets go of
+     * a task its snapshot does not hold, so it can be paid elsewhere — TaskPayrollPeriods.requireSourceReleasable). Round E
+     * (owner Q1=B): a task's client invoice plays no part — an invoiced task moves like any other, its invoice keeps its own
+     * period.
      */
     private PeriodMove planPeriodMove(Task task, String requestedPeriodId) {
         String target = requestedPeriodId == null || requestedPeriodId.isBlank() ? null : requestedPeriodId.trim();
@@ -267,11 +267,7 @@ public class TaskServiceImpl implements TaskService {
         taskPayrollPeriods.requireOpen(target, task.getWorkspaceId());
         if (source != null) {
             // The source belongs to the task's workspace (it was stamped there); a missing or foreign one is drift — not OPEN.
-            try {
-                taskPayrollPeriods.requireOpen(source, task.getWorkspaceId());
-            } catch (AppException e) {
-                throw new AppException(ErrorCode.PAYROLL_PERIOD_NOT_OPEN);
-            }
+            taskPayrollPeriods.requireSourceReleasable(source, task);
         }
         return new PeriodMove(source, target);
     }
@@ -786,16 +782,13 @@ public class TaskServiceImpl implements TaskService {
         workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
         
-        String latestRank = monthlyRankQuery.latestRankFor(assigneeId, task.getWorkspaceId());
-        if (latestRank != null && "D".equalsIgnoreCase(latestRank)) {
-            throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
-        }
+        // Round A2 (owner Q6, 2026-10-12): rank grading is gone — no rank guard (its error code was retired in round E).
 
         LocalDateTime taskDate = task.getDeadline() != null ? task.getDeadline() : LocalDateTime.now(clock);
         if (!availabilityCheckerService.isAvailable(task.getWorkspaceId(), assigneeId, taskDate)) {
             // P1 Giai đoạn E. Trước đây `IllegalArgumentException` ⇒ không handler ⇒ **500**: một
             // lời từ chối nghiệp vụ bình thường ("người này đang bận") hiện ra với client như sự cố
-            // máy chủ. Cùng khuôn hai guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE / _RANK_BLOCKED).
+            // máy chủ. Cùng khuôn guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE).
             throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
         }
 

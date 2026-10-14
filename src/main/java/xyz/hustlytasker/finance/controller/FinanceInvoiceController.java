@@ -38,14 +38,16 @@ public class FinanceInvoiceController {
     private final RateLimitService rateLimitService;
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/finance/unbilled-tasks")
-    @Operation(summary = "msg#2-10: gom task chưa bill trên toàn client family (root + sub-client)")
+    @Operation(summary = "msg#2-10: gom task chưa bill trên toàn client family (root + sub-client); "
+            + "periodId tuỳ chọn (round B): không có hoặc 'all' = mọi kỳ, 'none' = task chưa có kỳ, id = một kỳ của workspace (1603)")
     public ResponseEntity<ApiResponse<List<UnbilledTaskResponse>>> getUnbilledTasks(
             @PathVariable String workspaceId,
             @RequestParam Integer clientId,
+            @RequestParam(required = false) String periodId,
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         return ResponseEntity.ok(ApiResponse.success(
-                invoiceService.getUnbilledTasks(userId, workspaceId, clientId)));
+                invoiceService.getUnbilledTasks(userId, workspaceId, clientId, periodId)));
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/finance/invoice-preview")
@@ -74,14 +76,16 @@ public class FinanceInvoiceController {
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/finance/invoices")
-    @Operation(summary = "D8 getClientInvoices: danh sách hoá đơn của một client trong workspace")
+    @Operation(summary = "D8 getClientInvoices: danh sách hoá đơn của một client trong workspace; periodId tuỳ chọn "
+            + "(round B, như unbilled-tasks)")
     public ResponseEntity<ApiResponse<List<InvoiceResponse>>> getClientInvoices(
             @PathVariable String workspaceId,
             @RequestParam Integer clientId,
+            @RequestParam(required = false) String periodId,
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         return ResponseEntity.ok(ApiResponse.success(
-                invoiceService.getClientInvoices(userId, workspaceId, clientId)));
+                invoiceService.getClientInvoices(userId, workspaceId, clientId, periodId)));
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/finance/invoices/{invoiceId}/void")

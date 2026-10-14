@@ -827,7 +827,7 @@ public class RateLimitService {
      * bảng vàng, KEY THEO {@code workspaceId}, không theo {@code userId}.
      *
      * <p>Key theo workspace, không theo người gọi, là có chủ đích: tài nguyên đang được bảo vệ là
-     * <b>chi phí tính lại</b> của một workspace (hai truy vấn tổng hợp trên {@code Task} +
+     * <b>chi phí tính lại</b> của một workspace (hai truy vấn tổng hợp trên {@code Task}; round A2 bỏ lượt đọc
      * {@code ErrorLog}), không phải hành vi của một cá nhân. Key theo {@code userId} sẽ cho phép hai
      * admin khác nhau của CÙNG workspace mỗi người bấm một lần trong 30 giây và vẫn buộc tính lại hai
      * lần — đúng chi phí mà cooldown này tồn tại để chặn. Cùng trục khoá với cache đọc ở {@code C4}

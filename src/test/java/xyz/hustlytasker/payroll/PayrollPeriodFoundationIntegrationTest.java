@@ -14,20 +14,17 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.payroll.entity.BonusTier;
-import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.BonusTierRepository;
-import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.util.PayrollCloseRule;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.rank.PayrollCycleGateQuery;
 import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -90,11 +87,9 @@ class PayrollPeriodFoundationIntegrationTest {
     @Autowired PayrollPeriodRepository payrollPeriodRepository;
     @Autowired PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired PayrollRepository payrollRepository;
-    @Autowired MonthlyRankRepository monthlyRankRepository;
     @Autowired BonusTierRepository bonusTierRepository;
     @Autowired PayrollPeriodQuery payrollPeriodQuery;
     @Autowired PayrollCycleGateQuery payrollCycleGateQuery;
-    @Autowired MonthlyRankQuery monthlyRankQuery;
     @Autowired TransactionTemplate transactionTemplate;
 
     @Test
@@ -200,8 +195,10 @@ class PayrollPeriodFoundationIntegrationTest {
         assertEquals(1, sums.size());
         assertEquals(0, new BigDecimal("150").compareTo(sums.get(0).getTotalValue()));
         assertEquals(2L, sums.get(0).getTaskCount());
-        assertEquals(1, taskRepository.sumPayByAssigneeIdAndCurrencyForStatusesInPeriod(ws.getId(), a.getId(),
-                TaskStatusCatalog.SALARY_COMPLETED).size());
+        // Round B: the payout-by-currency aggregate (`sumPayByAssigneeIdAndCurrencyForStatusesInPeriod`) is removed — no caller
+        // since Q4=B. The period's task count for the report side (analytics / leaderboard by period):
+        assertEquals(2L, taskRepository.countByWorkspaceIdAndAssigneeIdAndPayrollPeriodIdAndStatusIn(ws.getId(), ed.getId(),
+                a.getId(), TaskStatusCatalog.SALARY_COMPLETED));
 
         List<TaskRepository.PayrollSnapshotRow> snapshot = taskRepository.findPayrollSnapshotRows(ws.getId(), a.getId(),
                 TaskStatusCatalog.SALARY_COMPLETED);
@@ -265,7 +262,6 @@ class PayrollPeriodFoundationIntegrationTest {
         assertTrue(payrollPeriodQuery.newestOpenPeriodId(ws.getId()).isEmpty());
 
         PayrollPeriod older = period(ws, "September 2026", PayrollPeriodStatus.LOCKED);
-        rank(ws, older, ed, "D");
         Thread.sleep(5);
         PayrollPeriod open1 = period(ws, "October 2026", PayrollPeriodStatus.OPEN);
         Thread.sleep(5);
@@ -281,13 +277,7 @@ class PayrollPeriodFoundationIntegrationTest {
         assertTrue(payrollPeriodQuery.stateOf(foreign.getId(), ws.getId()).isEmpty(), "another workspace's period: unknown");
         assertTrue(payrollPeriodQuery.stateOf(UUID.randomUUID().toString(), ws.getId()).isEmpty());
 
-        // Rank: the newest LOCKED/CLOSED period; OPEN periods are not graded.
-        assertEquals("D", monthlyRankQuery.latestRankFor(ed.getId(), ws.getId()));
-        Thread.sleep(5);
-        PayrollPeriod newerLocked = period(ws, "December 2026", PayrollPeriodStatus.CLOSED);
-        assertNull(monthlyRankQuery.latestRankFor(ed.getId(), ws.getId()), "not graded in the newest graded period");
-        rank(ws, newerLocked, ed, "A");
-        assertEquals("A", monthlyRankQuery.latestRankFor(ed.getId(), ws.getId()));
+        // Round A2 (owner Q6): the rank port (latestRankFor) is gone with rank grading — no rank part here any more.
 
         // Money gate.
         assertEquals(Optional.of(PayrollCycleGateQuery.Closure.CYCLE_LOCKED), payrollCycleGateQuery.moneyEditClosure(older.getId(), null));
@@ -412,16 +402,11 @@ class PayrollPeriodFoundationIntegrationTest {
     private Task task(Workspace ws, PayrollPeriod period, User assignee, String status, String value) {
         return Task.builder().title("T_" + UUID.randomUUID()).workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .payrollPeriodId(period != null ? period.getId() : null).assigneeId(assignee != null ? assignee.getId() : null)
-                .status(status).value(new BigDecimal(value)).isArchived(false).isPenalized(false).version(0).build();
+                .status(status).value(new BigDecimal(value)).isArchived(false).version(0).build();
     }
 
     private Task reload(Task task) {
         return taskRepository.findById(task.getId()).orElseThrow();
-    }
-
-    private void rank(Workspace ws, PayrollPeriod period, User user, String letter) {
-        monthlyRankRepository.save(MonthlyRank.builder().userId(user.getId()).workspaceId(ws.getId())
-                .payrollPeriodId(period.getId()).rank(letter).build());
     }
 
     private static PayrollPeriodItem item(Workspace ws, PayrollPeriod period, User user, PayrollPeriodItemKind kind, String taskId,

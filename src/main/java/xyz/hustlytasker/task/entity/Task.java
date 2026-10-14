@@ -95,9 +95,7 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"productLinkSource\"", columnDefinition = "text")
     private ProductLinkSource productLinkSource;
 
-    @Builder.Default
-    @Column(name = "\"isPenalized\"", nullable = false)
-    private Boolean isPenalized = false;
+    // Round E (owner decision 2026-10-13): the legacy penalty flag "isPenalized" is gone — V86 drops the column.
 
     @Builder.Default
     @Column(name = "\"exchangeRate\"", precision = 65, scale = 30)

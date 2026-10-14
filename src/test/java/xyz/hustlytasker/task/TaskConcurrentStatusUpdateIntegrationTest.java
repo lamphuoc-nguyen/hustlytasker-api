@@ -99,7 +99,7 @@ class TaskConcurrentStatusUpdateIntegrationTest {
         // Spec v2 R4 (W1-B): "Nhận task" has an editor — an unassigned task can no longer be moved to a working status.
         Task task = taskRepository.save(Task.builder()
                 .title("G5 task").workspaceId(ws.getId()).status(TaskStatusCatalog.ASSIGNED).assigneeId(admin.getId())
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
 
         String body = "{\"status\":\"" + TaskStatusCatalog.IN_PROGRESS + "\",\"version\":0}";
         String bearer = bearerFor(admin);
@@ -159,7 +159,7 @@ class TaskConcurrentStatusUpdateIntegrationTest {
                 .name("D5Workspace_" + UUID.randomUUID()).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         Task task = taskRepository.save(Task.builder()
                 .title("D5 task").workspaceId(ws.getId()).status(TaskStatusCatalog.ASSIGNED)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
 
         assertEquals(1, taskRepository.casUpdateStatus(task.getId(), TaskStatusCatalog.IN_PROGRESS, null, false, null, 0));
         java.time.LocalDateTime afterFirst = taskRepository.findById(task.getId()).orElseThrow().getUpdatedAt();

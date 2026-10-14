@@ -17,15 +17,12 @@ import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollPeriodDetailResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
-import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
-import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
-import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
@@ -83,9 +80,7 @@ class PayrollQueryServiceImplTest {
     @Mock private PayrollPeriodRepository payrollPeriodRepository;
     @Mock private PayrollPeriodItemRepository itemRepository;
     @Mock private PayrollRepository payrollRepository;
-    @Mock private MonthlyRankRepository monthlyRankRepository;
     @Mock private MonthlyBonusRepository monthlyBonusRepository;
-    @Mock private ErrorLogRepository errorLogRepository;
     @Mock private PayoutCurrencyRepository payoutCurrencyRepository;
     @Mock private TaskRepository taskRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
@@ -99,7 +94,7 @@ class PayrollQueryServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new PayrollQueryServiceImpl(accessGuard, entitlementsService, payrollPeriodRepository, itemRepository,
-                payrollRepository, monthlyRankRepository, monthlyBonusRepository, errorLogRepository, payoutCurrencyRepository,
+                payrollRepository, monthlyBonusRepository, payoutCurrencyRepository,
                 taskRepository, workspaceMemberRepository, userRepository, fxRateService, payrollFolderPaths);
         Workspace workspace = Workspace.builder().id(WS).profileId("profile-1").status(WorkspaceStatus.ACTIVE).build();
         when(accessGuard.requirePayrollReader(ADMIN, WS)).thenReturn(workspace);
@@ -157,8 +152,6 @@ class PayrollQueryServiceImplTest {
                 liveTask("task-i2", ED_A, TaskStatusCatalog.COMPLETED, "500000", PERIOD_ID),
                 liveTask("task-i3", ED_A, TaskStatusCatalog.COMPLETED, "250000", PERIOD_ID),
                 liveTask("task-i4", ED_REMOVED, TaskStatusCatalog.COMPLETED, "300000", PERIOD_ID)));
-        when(monthlyRankRepository.findByWorkspaceIdAndPayrollPeriodId(WS, PERIOD_ID)).thenReturn(List.of(
-                MonthlyRank.builder().userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID).totalPenalty(3).rank("B").build()));
         when(monthlyBonusRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByRankAsc(WS, PERIOD_ID)).thenReturn(List.of(
                 MonthlyBonus.builder().userId(ED_A).workspaceId(WS).payrollPeriodId(PERIOD_ID).rank(1)
                         .revenue(new BigDecimal("1750000")).bonusPercent(BigDecimal.TEN).bonusAmount(new BigDecimal("175000"))
@@ -175,8 +168,6 @@ class PayrollQueryServiceImplTest {
         assertEquals(new BigDecimal("1700000"), a.getBase());
         assertEquals(new BigDecimal("175000"), a.getBonusAmount());
         assertEquals(new BigDecimal("1875000"), a.getTotal());
-        assertEquals(3, a.getTotalPenalty());
-        assertEquals("B", a.getRank());
         assertEquals("UNPAID", a.getPaymentStatus());
         assertEquals(List.of(), a.getUnpaidReasons());
         assertEquals(2, a.getBreakdown().size());
@@ -227,6 +218,28 @@ class PayrollQueryServiceImplTest {
         assertEquals(new BigDecimal("100"), page.getTotals().getPaid());
     }
 
+    /**
+     * Round A2 (owner Q3): with penalty points gone, NOTHING_TO_PAY is left for one case — a person listed only because of a
+     * payment row (here a reverted legacy one) who has nothing in the snapshot. The Salary page never reads MonthlyRank.
+     */
+    @Test
+    void lockedPeriod_aPersonWithOnlyAPaymentRow_isNothingToPay() {
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByAssigneeIdAscCreatedAtAscIdAsc(WS, PERIOD_ID)).thenReturn(List.of(
+                taskItem("i1", ED_A, "100", "Ronda", null)));
+        when(taskRepository.findAllById(anyCollection())).thenReturn(List.of(
+                liveTask("task-i1", ED_A, TaskStatusCatalog.COMPLETED, "100", PERIOD_ID)));
+        Payroll revertedOnly = Payroll.builder().id("p9").userId(ED_REMOVED).workspaceId(WS).payrollPeriodId(PERIOD_ID)
+                .baseSalary(BigDecimal.ONE).bonus(BigDecimal.ZERO).totalAmount(BigDecimal.ONE).status(Payroll.STATUS_REVERTED).build();
+        when(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByUserIdAscCreatedAtDesc(WS, PERIOD_ID))
+                .thenReturn(List.of(revertedOnly));
+
+        PayrollPeriodDetailResponse page = service.getPeriodDetail(ADMIN, WS, PERIOD_ID);
+
+        assertEquals(2, page.getEditors().size());
+        assertEquals(List.of(), row(page, ED_A).getUnpaidReasons());
+        assertEquals(List.of("PAYMENT_REVERTED", "NOTHING_TO_PAY", "NOT_A_MEMBER"), row(page, ED_REMOVED).getUnpaidReasons());
+    }
+
     /** OPEN: live from the period's Completed tasks; every member is listed; nobody is payable yet. */
     @Test
     void openPeriod_isLive_listsTheMembers_andSaysPeriodOpen() {
@@ -241,10 +254,6 @@ class PayrollQueryServiceImplTest {
         when(pending.getTotalValue()).thenReturn(new BigDecimal("300000"));
         when(taskRepository.sumValueByAssigneeIdForStatusesInPeriod(WS, PERIOD_ID, TaskStatusCatalog.PENDING_PAY))
                 .thenReturn(List.of(pending));
-        ErrorLogRepository.UserPenaltyProjection penalty = mock(ErrorLogRepository.UserPenaltyProjection.class);
-        when(penalty.getUserId()).thenReturn(ED_A);
-        when(penalty.getTotalPenalty()).thenReturn(4);
-        when(errorLogRepository.sumCalculatedScoreByUserIdForPeriod(WS, PERIOD_ID)).thenReturn(List.of(penalty));
 
         PayrollPeriodDetailResponse page = service.getPeriodDetail(ADMIN, WS, PERIOD_ID);
 
@@ -254,11 +263,10 @@ class PayrollQueryServiceImplTest {
         assertEquals(new BigDecimal("750000"), a.getCompletedRevenue());
         assertEquals(new BigDecimal("300000"), a.getPendingRevenue());
         assertEquals(2L, a.getPendingTaskCount());
-        assertEquals(4, a.getTotalPenalty());
         assertNull(a.getBonus());
         assertEquals(List.of("PERIOD_OPEN"), a.getUnpaidReasons());
         assertEquals(List.of("PERIOD_OPEN"), row(page, ADMIN).getUnpaidReasons());
-        verifyNoInteractions(monthlyRankRepository, monthlyBonusRepository);
+        verifyNoInteractions(monthlyBonusRepository);
     }
 
     @Test
@@ -299,6 +307,50 @@ class PayrollQueryServiceImplTest {
                 "reassigned", List.of("ASSIGNEE_CHANGED"),
                 "deleted", List.of("TASK_DELETED"),
                 "moved", List.of("PERIOD_CHANGED")), kinds);
+    }
+
+    /** Round D (review finding): a made-up change that was undone since is listed (CHANGE_UNDONE) — else nothing shows it. */
+    @Test
+    void changesAfterLock_aMadeUpRowThatMatchesItsTaskAgain_isChangeUndone_onlyWhenMadeUp() {
+        List<PayrollPeriodItem> items = List.of(taskItem("back", ED_A, "100", null, null),
+                taskItem("never-changed", ED_A, "100", null, null));
+        when(taskRepository.findAllById(anyCollection())).thenReturn(List.of(
+                liveTask("task-back", ED_A, TaskStatusCatalog.COMPLETED, "100", PERIOD_ID),
+                liveTask("task-never-changed", ED_A, TaskStatusCatalog.COMPLETED, "100", PERIOD_ID)));
+
+        Map<String, List<String>> kinds = service.changesAfterLock(WS, items, java.util.Set.of("back")).stream()
+                .collect(java.util.stream.Collectors.toMap(c -> c.item().getId(), PayrollQueryServiceImpl.Change::kinds));
+
+        assertEquals(Map.of("back", List.of("CHANGE_UNDONE")), kinds);
+    }
+
+    @Test
+    void discrepancies_changeUndone_carriesItsAdjustment_andTheDeltaTakesTheMakeUpBack() {
+        PayrollPeriodItem back = taskItem("back", ED_A, "300000", null, null);
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdAndKind(WS, PERIOD_ID, PayrollPeriodItemKind.TASK))
+                .thenReturn(List.of(back));
+        when(taskRepository.findAllById(anyCollection())).thenReturn(List.of(
+                liveTask("task-back", ED_A, TaskStatusCatalog.COMPLETED, "300000", PERIOD_ID)));
+        PayrollPeriodItem makeUp = PayrollPeriodItem.builder().id("adj-1").payrollPeriodId("p-nov").workspaceId(WS)
+                .kind(PayrollPeriodItemKind.ADJUSTMENT).assigneeId(ED_A).valueVnd(new BigDecimal("-300000"))
+                .reason("reopened after close").sourceItemId("back").build();
+        when(itemRepository.findAdjustmentsAgainstPeriod(WS, PERIOD_ID)).thenReturn(List.of(makeUp));
+        when(payrollPeriodRepository.findAllById(anyCollection())).thenReturn(List.of(
+                PayrollPeriod.builder().id("p-nov").workspaceId(WS).name("November 2026").status(PayrollPeriodStatus.OPEN).build()));
+
+        var response = service.getDiscrepancies(ADMIN, WS, PERIOD_ID);
+
+        assertEquals(1, response.getCount());
+        var row = response.getDiscrepancies().get(0);
+        assertEquals(List.of("CHANGE_UNDONE"), row.getKinds());
+        assertEquals(0, new BigDecimal("300000").compareTo(row.getDeltaVnd()));
+        assertEquals("adj-1", row.getAdjustment().getId());
+        assertEquals("November 2026", row.getAdjustment().getPeriodName());
+
+        // The Salary page counts it too.
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByAssigneeIdAscCreatedAtAscIdAsc(WS, PERIOD_ID))
+                .thenReturn(List.of(back));
+        assertEquals(1, service.getPeriodDetail(ADMIN, WS, PERIOD_ID).getDiscrepancyCount());
     }
 
     // ------------------------------------------------------------------------------------------------------- my pay
@@ -356,5 +408,25 @@ class PayrollQueryServiceImplTest {
         assertEquals(new BigDecimal("400000"), response.getApprovedRevenue());
         assertEquals(1, response.getApprovedByBrand().size());
         assertEquals(new BigDecimal("400000"), response.getApprovedByBrand().get(0).getRevenue());
+    }
+
+    /** Round D (review finding): an OPEN period's adjustments count in My pay as on the Salary page — not as tasks. */
+    @Test
+    void myPending_openPeriod_countsTheCallersAdjustmentsToo() {
+        period.setStatus(PayrollPeriodStatus.OPEN);
+        TaskRepository.PayrollSnapshotRow mine = mock(TaskRepository.PayrollSnapshotRow.class);
+        when(mine.getAssigneeId()).thenReturn(ED_A);
+        when(mine.getValue()).thenReturn(new BigDecimal("1000000"));
+        when(taskRepository.findPayrollSnapshotRows(WS, PERIOD_ID, TaskStatusCatalog.SALARY_COMPLETED)).thenReturn(List.of(mine));
+        when(itemRepository.findByWorkspaceIdAndPayrollPeriodIdAndAssigneeIdOrderByCreatedAtAscIdAsc(WS, PERIOD_ID, ED_A))
+                .thenReturn(List.of(PayrollPeriodItem.builder().id("adj").payrollPeriodId(PERIOD_ID).workspaceId(WS)
+                        .kind(PayrollPeriodItemKind.ADJUSTMENT).assigneeId(ED_A).valueVnd(new BigDecimal("-200000"))
+                        .reason("one cut redone for free").build()));
+
+        MyPendingPayResponse response = service.getMyPendingPay(ED_A, WS, PERIOD_ID);
+
+        assertEquals(1L, response.getApprovedTaskCount());
+        assertEquals(0, new BigDecimal("800000").compareTo(response.getApprovedRevenue()));
+        assertEquals(0, new BigDecimal("800000").compareTo(response.getApprovedPayout()));
     }
 }

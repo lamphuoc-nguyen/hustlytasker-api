@@ -131,6 +131,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // bỏ sót đúng tập cần dọn (query đó hardcode isArchived=false cho B4).
     List<Task> findByWorkspaceId(String workspaceId);
 
+    /**
+     * Round B (plan §4.6): every task of ONE payroll period, archived and cancelled included — the task export by period and
+     * production analytics by period (each filters further in memory). Index {@code (workspaceId, payrollPeriodId)} (V80).
+     */
+    List<Task> findByWorkspaceIdAndPayrollPeriodId(String workspaceId, String payrollPeriodId);
+
     // F05 C1/C3: danh sách phiên chợ — LỌC TƯỜNG MINH workspaceId (C3: legacy có getWorkspacePrisma
     // scope sẵn theo workspace, bản Spring không có tương đương nên phải viết tay, thiếu là rò task
     // xuyên workspace). status = Đang đợi giao (không chỉ assigneeId null) vì row legacy có thể lệch
@@ -593,22 +599,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     List<AssigneeRevenueProjection> sumValueByAssigneeIdForStatuses(@Param("workspaceId") String workspaceId,
                                                                      @Param("statuses") Collection<String> statuses);
 
-    /**
-     * Payout currencies (V65) — the same pay as {@link #sumValueByAssigneeIdForStatuses}, split by the currency each
-     * task's pay was agreed in, so payroll can show a member paid in that currency the amounts as agreed instead of
-     * converting them through dong and back. {@code totalAmount} sums {@code editorAmount}; {@code valueWithoutAmount}
-     * is the dong value of any task that has no agreed amount, which the caller has to convert itself.
-     */
-    @Query("SELECT t.assigneeId AS assigneeId, t.editorCurrency AS editorCurrency, " +
-            "COALESCE(SUM(t.value), 0) AS totalValue, COALESCE(SUM(t.editorAmount), 0) AS totalAmount, " +
-            "COALESCE(SUM(CASE WHEN t.editorAmount IS NULL THEN t.value ELSE 0 END), 0) AS valueWithoutAmount " +
-            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.assigneeId IS NOT NULL " +
-            "AND t.status IN :statuses GROUP BY t.assigneeId, t.editorCurrency")
-    List<AssigneePayByCurrencyProjection> sumPayByAssigneeIdAndCurrencyForStatuses(
-            @Param("workspaceId") String workspaceId, @Param("statuses") Collection<String> statuses);
+    // Round B (2026-10-13): the payout-by-currency aggregates (`sumPayByAssigneeIdAndCurrencyForStatuses[InPeriod]` and their
+    // `AssigneePayByCurrencyProjection`, V65) are gone — no caller since Q4=B (pay = VND ÷ the rate of the payment day).
 
-    // ---- V80 · payroll period round A: the two aggregates above, for ONE period. The workspace-wide versions stay for
-    // analytics/leaderboard (and the pre-period payroll code) until round B gives them a period filter. ----
+    // ---- V80 · payroll period round A: the aggregate above, for ONE period. Round B: analytics / leaderboard read this one
+    // for a period; the workspace-wide one above stays for their whole-workspace scope (`periodId=all`, or a workspace that
+    // has no period yet — PayrollPeriodQuery.reportScope). ----
 
     /** {@link #sumValueByAssigneeIdForStatuses} restricted to {@code payrollPeriodId} (live figures of an OPEN period). */
     @Query("SELECT t.assigneeId AS assigneeId, COALESCE(SUM(t.value), 0) AS totalValue, COUNT(t) AS taskCount " +
@@ -617,16 +613,6 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     List<AssigneeRevenueProjection> sumValueByAssigneeIdForStatusesInPeriod(@Param("workspaceId") String workspaceId,
                                                                            @Param("payrollPeriodId") String payrollPeriodId,
                                                                            @Param("statuses") Collection<String> statuses);
-
-    /** {@link #sumPayByAssigneeIdAndCurrencyForStatuses} restricted to {@code payrollPeriodId}. */
-    @Query("SELECT t.assigneeId AS assigneeId, t.editorCurrency AS editorCurrency, " +
-            "COALESCE(SUM(t.value), 0) AS totalValue, COALESCE(SUM(t.editorAmount), 0) AS totalAmount, " +
-            "COALESCE(SUM(CASE WHEN t.editorAmount IS NULL THEN t.value ELSE 0 END), 0) AS valueWithoutAmount " +
-            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.payrollPeriodId = :payrollPeriodId " +
-            "AND t.assigneeId IS NOT NULL AND t.status IN :statuses GROUP BY t.assigneeId, t.editorCurrency")
-    List<AssigneePayByCurrencyProjection> sumPayByAssigneeIdAndCurrencyForStatusesInPeriod(
-            @Param("workspaceId") String workspaceId, @Param("payrollPeriodId") String payrollPeriodId,
-            @Param("statuses") Collection<String> statuses);
 
     /**
      * Lock (plan §4.5): the tasks to snapshot into {@code PayrollPeriodItem} — every task of the period in {@code statuses}
@@ -664,6 +650,21 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED} AND " + BILLABLE_TASK)
     List<Task> findUnbilledTasksByWorkspaceIdAndClientIdIn(@Param("workspaceId") String workspaceId,
                                                             @Param("clientIds") Collection<Integer> clientIds);
+
+    /**
+     * Payroll period round B (KE-HOACH-KY-LUONG §4.6) — {@link #findUnbilledTasksByWorkspaceIdAndClientIdIn} (same family
+     * scope, same {@link #BILLABLE_TASK} rule) restricted to ONE period ({@code withoutPeriod = false}, {@code periodId} = its
+     * id) or to the tasks WITHOUT a period ({@code withoutPeriod = true}; pass {@code periodId = ""}, a sentinel no id
+     * matches). {@code GET …/finance/unbilled-tasks?periodId=} without the parameter keeps using the query above.
+     */
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.clientId IN :clientIds "
+            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED} AND " + BILLABLE_TASK
+            + " AND ((:withoutPeriod = true AND t.payrollPeriodId IS NULL) "
+            + "OR (:withoutPeriod = false AND t.payrollPeriodId = :periodId))")
+    List<Task> findUnbilledTasksInPeriodByWorkspaceIdAndClientIdIn(@Param("workspaceId") String workspaceId,
+                                                                   @Param("clientIds") Collection<Integer> clientIds,
+                                                                   @Param("withoutPeriod") boolean withoutPeriod,
+                                                                   @Param("periodId") String periodId);
 
     /**
      * F14 msg#19 — pre-check TRƯỚC khi mở transaction claim: đếm trong tập {@code taskIds} admin đã chọn
@@ -736,6 +737,35 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                       @Param("invoiceId") String invoiceId);
 
     /**
+     * Payroll period round B (plan §4.6, 1608) — {@link #claimUnbilledTasksForInvoice} for an invoice OF A PERIOD: a task is
+     * claimed only while it is still in {@code payrollPeriodId}. The period rule therefore sits in the last write too, like
+     * the billable rule: a task moved to another period between the pre-check and this UPDATE (or an id that never was in
+     * the period, sent straight to create) is not claimed, the count falls short and the caller rolls the invoice back. Same
+     * flush / no-clear contract as the query above.
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE Task t SET t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).INVOICED}, "
+            + "t.invoiceId = :invoiceId WHERE t.id IN :taskIds AND t.workspaceId = :workspaceId "
+            + "AND t.invoiceStatus = :#{T(xyz.hustlytasker.task.entity.InvoiceTaskStatus).UNBILLED} AND " + BILLABLE_TASK
+            + " AND t.payrollPeriodId = :payrollPeriodId")
+    int claimUnbilledTasksForInvoiceInPeriod(@Param("taskIds") Collection<String> taskIds,
+                                             @Param("workspaceId") String workspaceId,
+                                             @Param("invoiceId") String invoiceId,
+                                             @Param("payrollPeriodId") String payrollPeriodId);
+
+    /**
+     * Payroll period round B (1608 {@code FINANCE_TASK_PERIOD_MISMATCH}) — how many of {@code ids} (in this workspace) are
+     * NOT in {@code payrollPeriodId}: in another period or in none. The preview and create refuse the selection when this is
+     * above 0; create asks again when {@link #claimUnbilledTasksForInvoiceInPeriod} fell short, to name the cause.
+     */
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.id IN :ids AND t.workspaceId = :workspaceId "
+            + "AND (t.payrollPeriodId IS NULL OR t.payrollPeriodId <> :payrollPeriodId)")
+    long countOutsidePayrollPeriodByIdInAndWorkspaceId(@Param("ids") Collection<String> ids,
+                                                       @Param("workspaceId") String workspaceId,
+                                                       @Param("payrollPeriodId") String payrollPeriodId);
+
+    /**
      * F14 Giai đoạn C — {@code voidInvoice} (§4 state diagram: "task trở về UNBILLED"), nghịch đảo
      * {@link #claimUnbilledTasksForInvoice}. Xoá luôn {@code invoiceId} (không giữ lại tham chiếu tới một
      * invoice đã VOID) chứ không chỉ đổi status — một {@code invoiceId} trỏ tới hoá đơn đã huỷ mà vẫn còn
@@ -760,18 +790,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     long countByWorkspaceIdAndAssigneeIdAndStatusIn(String workspaceId, String assigneeId,
                                                      Collection<String> statuses);
 
-    /**
-     * P4 {@code E1} — tiêu đề + khoá khách hàng/dự án của một nhúm task, cho màn "Hồ sơ vi phạm"
-     * ({@code getStaffErrorLogsDetail} nhóm các dòng lỗi theo task rồi hiện tên task, tên khách và
-     * tên dự án).
-     *
-     * <p>Trả PROJECTION chứ không {@link Task}: caller ({@code analytics}) chỉ cần bốn cột và không
-     * được phép cầm cả entity của module khác. {@code clientId}/{@code projectId} là KHOÁ THÔ — tên
-     * hiển thị do caller tự resolve qua {@code client::repository}/{@code crm::repository}, vì cả
-     * hai bảng đó thuộc module khác và {@code task} không đọc được {@code Project} (khai cạnh
-     * {@code task -> crm} sẽ đóng vòng: {@code crm} đã phụ thuộc {@code task::repository}).
-     */
-    List<TaskRefProjection> findByWorkspaceIdAndIdIn(String workspaceId, Collection<String> ids);
+    /** Round B (plan §4.6): {@link #countByWorkspaceIdAndAssigneeIdAndStatusIn} for ONE payroll period (the report's period). */
+    long countByWorkspaceIdAndAssigneeIdAndPayrollPeriodIdAndStatusIn(String workspaceId, String assigneeId,
+                                                                      String payrollPeriodId, Collection<String> statuses);
+
+    // Round A2 (owner Q3, 2026-10-12): `findByWorkspaceIdAndIdIn` + `TaskRefProjection` (task refs of the analytics "Hồ sơ vi
+    // phạm" screen, P4 E1) are gone with error logs.
 
     /**
      * AF F6 {@code last-task-note} (D-AF-26) — task có ghi chú của một client trong các workspace caller đọc được (service tính tập
@@ -802,16 +826,6 @@ public interface TaskRepository extends JpaRepository<Task, String> {
         Long getOpenTasks();
     }
 
-    interface TaskRefProjection {
-        String getId();
-
-        String getTitle();
-
-        Integer getClientId();
-
-        Integer getProjectId();
-    }
-
     interface AssigneeRevenueProjection {
         String getAssigneeId();
 
@@ -839,18 +853,6 @@ public interface TaskRepository extends JpaRepository<Task, String> {
         String getProjectFolderId();
 
         LocalDateTime getCompletedAt();
-    }
-
-    interface AssigneePayByCurrencyProjection {
-        String getAssigneeId();
-
-        String getEditorCurrency();
-
-        BigDecimal getTotalValue();
-
-        BigDecimal getTotalAmount();
-
-        BigDecimal getValueWithoutAmount();
     }
 
     /**

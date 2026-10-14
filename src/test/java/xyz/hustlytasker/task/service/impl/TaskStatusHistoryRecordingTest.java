@@ -20,7 +20,6 @@ import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskStatusChange;
@@ -73,7 +72,6 @@ class TaskStatusHistoryRecordingTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
     @Mock private AvailabilityCheckerService availabilityCheckerService;
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;

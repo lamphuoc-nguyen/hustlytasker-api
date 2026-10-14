@@ -121,7 +121,7 @@ class ProjectFolderIntegrationTest {
         return taskRepository.save(Task.builder()
                 .title(title).workspaceId(workspaceId).clientId(clientId)
                 .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private String createFolder(Fixture f, int clientId, String name) throws Exception {

@@ -115,7 +115,7 @@ class FinanceVoidInvoiceRaceIntegrationTest {
 
         Task task = taskRepository.save(Task.builder().title("F14 void race task").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(150))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
 
         Invoice invoice = invoiceRepository.save(Invoice.builder().invoiceNumber("INV-2026-VOIDRACE")
                 .clientId(clientId).workspaceId(ws.getId()).createdBy("seed").issueDate(LocalDateTime.now())

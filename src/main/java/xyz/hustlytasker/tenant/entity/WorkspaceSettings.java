@@ -122,6 +122,16 @@ public class WorkspaceSettings implements WorkspaceScopedEntity {
     private int idleClientDays = 3;
 
     /**
+     * V87 (payroll round E2, owner answer of 2026-10-14) — the Monthly rank (Reports &amp; Analytics) adds each editor's
+     * adjustments of the period before ranking; off: task pay only, the order the Lock's bonus tiers use. Off by default.
+     * Only how the ranking is shown: bonuses given at Lock never change. The payroll module reads it through
+     * {@code WorkspaceSettingsService.monthlyRankCountsAdjustments}.
+     */
+    @Builder.Default
+    @Column(name = "\"monthlyRankCountsAdjustments\"", nullable = false)
+    private boolean monthlyRankCountsAdjustments = false;
+
+    /**
      * When T2 ({@link #reopenAfterClientFeedback}) last started counting: only client comments written after this
      * reopen a task, so turning T2 on never acts on old feedback. Null whenever T2 is off.
      */

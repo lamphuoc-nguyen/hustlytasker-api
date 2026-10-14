@@ -115,7 +115,44 @@ class WorkspaceSettingsServiceImplTest {
         assertFalse(r.extendedEditorPermissions());
         assertTrue(r.supervisorReviewEveryRound());
         assertEquals(ClientDownloadPolicy.AFTER_APPROVAL, r.clientDownloadPolicy());
+        assertFalse(r.monthlyRankCountsAdjustments(), "V87: the Monthly rank does not count adjustments by default");
         assertNull(r.updatedAt());
+    }
+
+    // Payroll round E2 (owner answer 2026-10-14) — "Count adjustments in the Monthly rank": off by default, read by the
+    // payroll module without an access check, saved by an admin like every other setting and audited by its name.
+    @Test
+    @SuppressWarnings("unchecked")
+    void monthlyRankCountsAdjustments_isOffByDefault_isReadForPayroll_andASaveIsAuditedByName() {
+        when(settingsRepository.findById(WS)).thenReturn(Optional.empty());
+        assertFalse(service.monthlyRankCountsAdjustments(WS), "no settings row: off");
+        verifyNoInteractions(workspaceAccessService);
+
+        WorkspaceSettings current = WorkspaceSettings.builder().workspaceId(WS).build();
+        stored(current);
+        WorkspaceSettingsResponse r = service.update(ADMIN, WS, UpdateWorkspaceSettingsRequest.builder()
+                .monthlyRankCountsAdjustments(true).build());
+
+        assertTrue(r.monthlyRankCountsAdjustments());
+        assertTrue(current.isMonthlyRankCountsAdjustments());
+        assertTrue(service.monthlyRankCountsAdjustments(WS), "the saved row is what payroll reads");
+        verify(workspaceAccessService).verifyAccess(ADMIN, WS, WorkspaceRole.ADMIN);
+        verify(profileQuotaPort).assertWriteAllowed(PROFILE);
+        ArgumentCaptor<Map<String, Object>> before = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<Map<String, Object>> after = ArgumentCaptor.forClass(Map.class);
+        verify(auditPort).record(eq(WS), eq(PROFILE), eq(ADMIN), eq("workspace.setting_changed"), eq("WorkspaceSettings"),
+                eq(WS), before.capture(), after.capture());
+        assertEquals(Map.of("setting", "monthlyRankCountsAdjustments", "value", false), before.getValue());
+        assertEquals(Map.of("setting", "monthlyRankCountsAdjustments", "value", true), after.getValue());
+
+        // A member cannot change it (the generic 1103 of every setting), and nothing is written.
+        doThrow(new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED))
+                .when(workspaceAccessService).verifyAccess("u_member", WS, WorkspaceRole.ADMIN);
+        AppException e = assertThrows(AppException.class, () -> service.update("u_member", WS,
+                UpdateWorkspaceSettingsRequest.builder().monthlyRankCountsAdjustments(false).build()));
+        assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, e.getErrorCode());
+        assertTrue(current.isMonthlyRankCountsAdjustments());
+        verify(settingsRepository, times(1)).saveAndFlush(any());
     }
 
     @Test

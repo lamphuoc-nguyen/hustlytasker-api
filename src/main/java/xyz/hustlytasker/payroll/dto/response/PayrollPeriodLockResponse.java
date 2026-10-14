@@ -23,7 +23,7 @@ public class PayrollPeriodLockResponse {
 
     private PayrollPeriodResponse period;
     private Integer snapshotTaskCount;
-    /** Ranked order: base desc, then task count desc, then userId. Penalty-only editors last (base 0, no task). */
+    /** Ranked order: base desc, then task count desc, then userId (the snapshot's editors only — round A2: no penalty-only rows). */
     private List<EditorSummary> editors;
     private List<MonthlyBonusResponse> bonuses;
 
@@ -37,8 +37,6 @@ public class PayrollPeriodLockResponse {
         /** Sum of the editor's TASK items, in dong. */
         private BigDecimal baseVnd;
         private Integer taskCount;
-        /** Sum of ErrorLog.calculatedScore of the period's tasks charged to the editor. */
-        private Integer totalPenalty;
         private String payoutCurrency;
         /** Tier rank won (1..10), null when no bonus. */
         private Integer bonusRank;

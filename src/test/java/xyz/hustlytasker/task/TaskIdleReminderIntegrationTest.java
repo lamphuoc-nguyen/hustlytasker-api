@@ -143,7 +143,7 @@ class TaskIdleReminderIntegrationTest {
                 .title("Idle task " + UUID.randomUUID()).workspaceId(team.ws().getId())
                 .status(status).clientReview(clientReview).deadline(LocalDateTime.now().plusDays(60))
                 .assigneeId(team.editor().getId()).assignedById(team.manager().getId())
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private Task reload(Task task) {

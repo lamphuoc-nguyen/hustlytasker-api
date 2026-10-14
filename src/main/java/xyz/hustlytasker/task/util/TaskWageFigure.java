@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 
 /**
  * QA R3 VQ-05 (2026-10-09) — a task has ONE wage figure, in dong. It lives in two columns for history's sake: payroll counts
- * {@code Task.value} ({@code TaskRepository.sumValueByAssigneeIdForStatuses} and the payout-by-currency query), while profit
+ * {@code Task.value} ({@code TaskRepository.sumValueByAssigneeIdForStatuses[InPeriod]} and the Lock snapshot), while profit
  * ({@link TaskProfitCalculator}), the task list's Pricing column and the agreed pay ({@code editorAmount} in VND, which the
  * generic update derives from {@code wageVND}) read {@code wageVND}. Editing only one of them used to make payroll pay one
  * amount while the task showed — and profit subtracted — another.

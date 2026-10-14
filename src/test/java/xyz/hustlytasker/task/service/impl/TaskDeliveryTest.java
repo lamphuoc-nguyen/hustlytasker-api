@@ -18,7 +18,6 @@ import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
@@ -72,7 +71,6 @@ class TaskDeliveryTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
 
     // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.

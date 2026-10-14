@@ -321,7 +321,15 @@ class McpReadToolsIntegrationTest {
         Map<String, Object> own = ok(memberToken, "get_my_performance", Map.of("workspaceId", wsA.getId()));
         assertEquals(member.getId(), own.get("userId"));
         assertNotNull(own.get("performance"));
-        assertNotNull(own.get("errors"));
+        // Round A2 (owner Q3): penalty points / error logs are gone — no `errors`, and the performance carries only taskCount.
+        // Round B (kb-analytics): plus the payroll period it counted (this workspace has none ⇒ the whole workspace, null).
+        assertFalse(own.containsKey("errors"), own.toString());
+        Map<String, Object> performance = castMap(own.get("performance"));
+        assertTrue(java.util.Set.of("taskCount", "periodId", "periodName", "periodStatus", "periodDefaulted")
+                .containsAll(performance.keySet()), own.toString());
+        assertTrue(performance.containsKey("taskCount"), own.toString());
+        assertNull(performance.get("periodId"), own.toString());
+        assertEquals(Boolean.TRUE, performance.get("periodDefaulted"), own.toString());
 
         toolError(memberToken, "get_my_performance", Map.of("workspaceId", wsA.getId(), "userId", admin.getId()));
         assertEquals(member.getId(), ok(adminToken, "get_my_performance", Map.of("workspaceId", wsA.getId(), "userId", member.getId())).get("userId"));
@@ -405,7 +413,7 @@ class McpReadToolsIntegrationTest {
         return taskRepository.save(Task.builder().title(title).workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .assigneeId(assigneeId).status(status).value(BigDecimal.ZERO)
                 .jobPriceUSD(new BigDecimal("120")).profitVND(new BigDecimal("900000")).wageVND(new BigDecimal("500000"))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private String token(User user, Profile profile, McpTokenScope scope) {
@@ -462,6 +470,11 @@ class McpReadToolsIntegrationTest {
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> castList(Object value) {
         return (List<Map<String, Object>>) value;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Object value) {
+        return (Map<String, Object>) value;
     }
 
     private static List<Object> ids(List<Map<String, Object>> items) {

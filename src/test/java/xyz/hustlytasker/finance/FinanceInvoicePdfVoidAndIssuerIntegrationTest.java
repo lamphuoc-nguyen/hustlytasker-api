@@ -144,7 +144,7 @@ class FinanceInvoicePdfVoidAndIssuerIntegrationTest {
         String taskId = taskRepository.save(Task.builder().title("Edit " + UUID.randomUUID().toString().substring(0, 6))
                 .workspaceId(f.workspaceId()).clientId(f.clientId()).status(TaskStatusCatalog.COMPLETED)
                 .jobPriceUSD(new BigDecimal(price)).invoiceStatus(InvoiceTaskStatus.UNBILLED)
-                .isArchived(false).isPenalized(false).version(0).build()).getId();
+                .isArchived(false).version(0).build()).getId();
         return invoiceService.createInvoiceRecord(f.admin().getId(), f.workspaceId(), CreateInvoiceRequest.builder()
                 .clientId(f.clientId()).taskIds(List.of(taskId)).billingProfileId(f.billingProfileId())
                 .requestedDepositDeduction(BigDecimal.ZERO).build());

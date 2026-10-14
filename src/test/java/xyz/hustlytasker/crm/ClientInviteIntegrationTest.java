@@ -210,7 +210,7 @@ class ClientInviteIntegrationTest {
                 .clientId(client == null ? null : client.getId())
                 .assigneeId(editor.getId()).assignedById(admin.getId())
                 .deadline(LocalDateTime.now().plusDays(2).withNano(0)).value(BigDecimal.ZERO)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     /** Saved straight through the repository — the directory's own API is tested in ClientContactIntegrationTest. */

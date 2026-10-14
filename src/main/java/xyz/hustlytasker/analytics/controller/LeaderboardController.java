@@ -8,6 +8,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.analytics.dto.response.LeaderboardEntryResponse;
 import xyz.hustlytasker.analytics.service.LeaderboardService;
@@ -36,13 +37,18 @@ public class LeaderboardController {
                     `Leaderboard.tsx` hiện ở cả trang dashboard, admin lẫn editor).
 
                     Mỗi hàng gồm ba con số doanh thu (`revenue`/`pendingRevenue`/`tentativeRevenue`) và
-                    `taskCount`, KHÔNG có hạng. Kết quả cache 24 giờ theo workspace; dùng
-                    `POST .../leaderboard/refresh` để buộc tính lại.""")
+                    `taskCount`, KHÔNG có hạng. Kết quả cache 24 giờ theo workspace và kỳ; dùng
+                    `POST .../leaderboard/refresh` để buộc tính lại.
+
+                    Round B (2026-10-13): `periodId` tuỳ chọn — chỉ cộng task của kỳ lương đó. Không truyền ⇒ kỳ OPEN
+                    mới nhất; không có kỳ OPEN ⇒ kỳ LOCKED/CLOSED mới nhất; workspace chưa có kỳ nào ⇒ cả workspace.
+                    `periodId=all` ⇒ cả workspace. Kỳ không thuộc workspace ⇒ 404 / 1603.""")
     public ResponseEntity<ApiResponse<List<LeaderboardEntryResponse>>> getLeaderboard(
             @PathVariable String workspaceId,
+            @RequestParam(required = false) String periodId,
             @AuthenticationPrincipal(expression = "id") String userId) {
         return ResponseEntity.ok(ApiResponse.success(
-                leaderboardService.getLeaderboard(userId, workspaceId)));
+                leaderboardService.getLeaderboard(userId, workspaceId, periodId).items()));
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/leaderboard/refresh")
@@ -55,7 +61,8 @@ public class LeaderboardController {
                     toast "đang chờ 30 giây" như hệ cũ thay vì một lỗi đỏ.
 
                     Chỉ đánh dấu cache cũ, KHÔNG tính lại ngay — lượt đọc kế tiếp của
-                    `GET .../leaderboard` mới tính lại.""")
+                    `GET .../leaderboard` mới tính lại. Round B: xoá bảng của MỌI kỳ trong workspace (và bảng cả
+                    workspace).""")
     public ResponseEntity<ApiResponse<Void>> refresh(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId) {

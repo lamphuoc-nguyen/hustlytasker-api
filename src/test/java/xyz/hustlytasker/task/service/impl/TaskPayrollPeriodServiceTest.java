@@ -24,6 +24,7 @@ import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
 import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.dto.response.TaskBatchResultResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
+import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -168,7 +169,8 @@ class TaskPayrollPeriodServiceTest {
         return Task.builder().id(t.getId()).title(t.getTitle()).workspaceId(t.getWorkspaceId()).profileId(t.getProfileId())
                 .status(t.getStatus()).assigneeId(t.getAssigneeId()).payrollPeriodId(t.getPayrollPeriodId())
                 .value(t.getValue()).wageVND(t.getWageVND()).jobPriceUSD(t.getJobPriceUSD()).exchangeRate(t.getExchangeRate())
-                .isArchived(t.getIsArchived()).version(t.getVersion()).build();
+                .isArchived(t.getIsArchived()).invoiceStatus(t.getInvoiceStatus()).invoiceId(t.getInvoiceId())
+                .version(t.getVersion()).build();
     }
 
     // ---- creation ----------------------------------------------------------------------------------------------------
@@ -255,8 +257,27 @@ class TaskPayrollPeriodServiceTest {
         InOrder order = inOrder(taskPayrollPeriods, taskRepository);
         order.verify(taskPayrollPeriods).holdForMove("p-sep", "p-oct");
         order.verify(taskPayrollPeriods).requireOpen("p-oct", WS);
-        order.verify(taskPayrollPeriods).requireOpen("p-sep", WS);
+        order.verify(taskPayrollPeriods).requireSourceReleasable(eq("p-sep"), any());
         order.verify(taskRepository).casSetPayrollPeriod(TASK, "p-oct", 4);
+    }
+
+    /**
+     * Round E (owner Q1=B of 2026-10-13, undoes round D's 1610): a task on a client invoice changes period like any other —
+     * the invoice keeps its own period, nothing about the invoice is asked or written.
+     */
+    @Test
+    void roundE_setPayrollPeriod_anInvoicedTaskMovesLikeAnyOther() {
+        givenTask(TaskStatusCatalog.IN_PROGRESS, "p-sep");
+        current.setInvoiceStatus(InvoiceTaskStatus.INVOICED);
+        current.setInvoiceId("inv-1");
+
+        TaskResponse res = taskService.setPayrollPeriod(ADMIN, TASK, "p-oct", 4);
+
+        assertEquals("p-oct", res.getPayrollPeriodId());
+        assertEquals(5, res.getVersion());
+        verify(taskRepository).casSetPayrollPeriod(TASK, "p-oct", 4);
+        assertEquals("inv-1", current.getInvoiceId(), "the task stays on its invoice");
+        assertEquals(InvoiceTaskStatus.INVOICED, current.getInvoiceStatus());
     }
 
     @Test
@@ -278,12 +299,10 @@ class TaskPayrollPeriodServiceTest {
         assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_FOUND, assertThrows(AppException.class,
                 () -> taskService.setPayrollPeriod(ADMIN, TASK, "p-ghost", 4)).getErrorCode());
 
-        // The source is LOCKED (or CLOSED): the task never leaves it — 1604 even though the target is open.
-        doThrow(new AppException(ErrorCode.PAYROLL_PERIOD_NOT_OPEN)).when(taskPayrollPeriods).requireOpen("p-sep", WS);
-        assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_OPEN, assertThrows(AppException.class,
-                () -> taskService.setPayrollPeriod(ADMIN, TASK, "p-oct", 4)).getErrorCode());
-        // A source gone missing (drift) is "not open" too, never a 404 about the task's own period.
-        doThrow(new AppException(ErrorCode.PAYROLL_PERIOD_NOT_FOUND)).when(taskPayrollPeriods).requireOpen("p-sep", WS);
+        // The source is LOCKED (or a CLOSED one whose snapshot holds the task): the task never leaves it — 1604 even though
+        // the target is open (TaskPayrollPeriods.requireSourceReleasable; a missing source is 1604 there too).
+        doThrow(new AppException(ErrorCode.PAYROLL_PERIOD_NOT_OPEN)).when(taskPayrollPeriods)
+                .requireSourceReleasable(eq("p-sep"), any());
         assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_OPEN, assertThrows(AppException.class,
                 () -> taskService.setPayrollPeriod(ADMIN, TASK, "p-oct", 4)).getErrorCode());
 
@@ -353,6 +372,28 @@ class TaskPayrollPeriodServiceTest {
         order.verify(taskRepository).casUpdateDetails(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any(), eq(4));
         order.verify(taskRepository).casSetPayrollPeriod(TASK, "p-oct", 5);
+    }
+
+    /**
+     * Round E (owner Q1=B): the PATCH body's period — the path of the task page, MCP update_task and MCP bulk_update
+     * (TaskBulkServiceImpl.update -> updateTask) — moves a task on a client invoice like any other, alone or with details.
+     */
+    @Test
+    void roundE_patchWithAPeriod_anInvoicedTaskMoves_aloneOrWithDetails() {
+        givenTask(TaskStatusCatalog.IN_PROGRESS, "p-sep");
+        current.setInvoiceStatus(InvoiceTaskStatus.INVOICED);
+        current.setInvoiceId("inv-1");
+
+        assertEquals("p-oct", taskService.updateTask(ADMIN, TASK, UpdateTaskRequest.builder().payrollPeriodId("p-oct")
+                .version(4).build()).getPayrollPeriodId());
+        verify(taskRepository).casSetPayrollPeriod(TASK, "p-oct", 4);
+
+        TaskResponse both = taskService.updateTask(ADMIN, TASK, UpdateTaskRequest.builder().title("Renamed")
+                .payrollPeriodId("p-nov").version(5).build());
+        assertEquals("Renamed", both.getTitle());
+        assertEquals("p-nov", both.getPayrollPeriodId());
+        verify(taskRepository).casSetPayrollPeriod(TASK, "p-nov", 6);
+        assertEquals("inv-1", current.getInvoiceId(), "the task stays on its invoice");
     }
 
     @Test

@@ -8,4 +8,9 @@ ALTER TABLE "Task"
     ADD COLUMN "clientPrice" numeric(65, 30);
 
 -- Every price so far was quoted in dollars.
+-- A backfill, not an edit: the V51 touch trigger is held off so no task's "updatedAt" moves (round E Q4, as V72/V80).
+ALTER TABLE "Task" DISABLE TRIGGER "Task_touch_updated_at";
+
 UPDATE "Task" SET "clientPrice" = "jobPriceUSD" WHERE "clientPrice" IS NULL;
+
+ALTER TABLE "Task" ENABLE TRIGGER "Task_touch_updated_at";

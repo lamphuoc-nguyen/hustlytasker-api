@@ -343,15 +343,27 @@ class PayrollPeriodServiceImplTest {
         assertNull(row.getPayTotalVnd());
         assertNull(forEditor.getTasksWithoutPeriodCount());
 
+        Workspace workspace = Workspace.builder().id(WS).profileId(PROFILE).build();
+        when(accessGuard.requireMember(anyString(), eq(WS))).thenReturn(workspace);
         when(workspaceMemberRepository.findByUserIdAndWorkspaceId(CALLER, WS))
                 .thenReturn(Optional.of(WorkspaceMember.builder().userId(CALLER).workspaceId(WS).role(WorkspaceRole.ADMIN).build()));
         when(taskRepository.countByWorkspaceIdAndPayrollPeriodIdIsNullAndIsArchivedFalse(WS)).thenReturn(4L);
+        when(accessGuard.canReadPayroll(CALLER, workspace)).thenReturn(true);
         PayrollPeriodListResponse forAdmin = service.listPeriods(CALLER, WS);
         assertEquals(new BigDecimal("300"), forAdmin.getPeriods().get(1).getPayTotalVnd());
         assertEquals(BigDecimal.ZERO, forAdmin.getPeriods().get(0).getPayTotalVnd());
         assertEquals(4L, forAdmin.getTasksWithoutPeriodCount());
         verify(accessGuard).requireMember(CALLER, WS);
         verify(accessGuard, never()).requireWriter(anyString(), anyString());
+
+        // Round D (review finding): a workspace ADMIN who is not Profile ADMIN (refused the Salary page, 1103) keeps the counts
+        // and the "tasks without a period" count, but gets no money.
+        when(accessGuard.canReadPayroll(CALLER, workspace)).thenReturn(false);
+        PayrollPeriodListResponse forWorkspaceAdminOnly = service.listPeriods(CALLER, WS);
+        assertNull(forWorkspaceAdminOnly.getPeriods().get(1).getPayTotalVnd());
+        assertNull(forWorkspaceAdminOnly.getPeriods().get(1).getBonusTotalVnd());
+        assertEquals(2L, forWorkspaceAdminOnly.getPeriods().get(1).getUnfinishedTaskCount());
+        assertEquals(4L, forWorkspaceAdminOnly.getTasksWithoutPeriodCount());
     }
 
     private static void assertCode(ErrorCode expected, org.junit.jupiter.api.function.Executable call) {

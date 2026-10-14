@@ -36,8 +36,6 @@ import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
@@ -110,7 +108,6 @@ class ProfileLevelWriteRoleIntegrationTest {
     @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private PayrollBonusService payrollBonusService;
     @Autowired private PayrollRepository payrollRepository;
-    @Autowired private PayrollLockRepository payrollLockRepository;
 
     @Test
     void aWorkspaceAdminWhoIsNotProfileAdminIsDeniedOnEveryProfileLevelWriteAndLeavesNothingBehind() {
@@ -251,9 +248,6 @@ class ProfileLevelWriteRoleIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(ws.getId()).role(WorkspaceRole.OWNER).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(workspaceAdmin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
-        // Payments are only recordable in a locked cycle — lock it so the payroll cells reach the guards they measure.
-        payrollLockRepository.save(PayrollLock.builder().month(8).year(2026).workspaceId(ws.getId()).profileId(profile.getId())
-                .isLocked(true).lockedBy(owner.getId()).lockedAt(LocalDateTime.now()).build());
         return new Fixture(owner, workspaceAdmin, profile, ws);
     }
 

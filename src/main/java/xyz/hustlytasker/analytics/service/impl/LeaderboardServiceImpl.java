@@ -8,12 +8,13 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.analytics.dto.response.LeaderboardEntryResponse;
-import xyz.hustlytasker.analytics.errorlog.LeaderboardErrorLogQuery;
 import xyz.hustlytasker.analytics.service.LeaderboardService;
 import xyz.hustlytasker.analytics.util.UserDisplayName;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery.ReportScope;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -27,6 +28,8 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import java.math.BigDecimal;
 import java.text.Collator;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -39,11 +42,16 @@ import java.util.stream.Collectors;
 /**
  * P4 Giai đoạn C — {@code getLeaderboard} + {@code refresh}.
  *
- * <h2>Population: hợp của BA tập {@code userId}, đúng hệ cũ</h2>
+ * <h2>Population: hợp của HAI tập {@code userId}</h2>
  * {@code Leaderboard.tsx}: {@code userIds = Set(...completedTasksAggregate, ...errorLogsAggregate,
- * ...pendingTasksAggregate)}, rồi lọc {@code role: 'USER'}. Cả ba nguồn đều phải góp mặt — bỏ nguồn
- * nào cũng làm rơi một nhóm người khỏi bảng (người chỉ có task đang chờ, hoặc chỉ có lỗi, không có
- * doanh thu đã hoàn tất).
+ * ...pendingTasksAggregate)}, rồi lọc {@code role: 'USER'}. Round A2 (owner Q3, 2026-10-12): điểm phạt / sổ ghi lỗi đã gỡ khỏi
+ * hệ thống, nên nguồn {@code errorLogsAggregate} không còn — bảng là hợp của doanh thu đã hoàn tất và doanh thu đang chờ. Điểm
+ * (thứ tự) chưa bao giờ đọc điểm phạt: doanh thu giảm dần, rồi số task, rồi tên. Bỏ một trong hai nguồn còn lại sẽ làm rơi
+ * người chỉ có task đang chờ.
+ *
+ * <h2>Round B (plan §4.6, 2026-10-13): một bảng cho mỗi kỳ lương</h2>
+ * Hai tổng chỉ cộng task của kỳ đã resolve ({@code PayrollPeriodQuery.reportScope}); không có kỳ (cả workspace) thì như trước.
+ * Cache khoá theo kỳ ĐÃ resolve — xem {@link #cacheKey}; "Làm mới" xoá bảng của mọi kỳ trong workspace.
  */
 @Slf4j
 @Service
@@ -68,7 +76,6 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     };
 
     private final TaskRepository taskRepository;
-    private final LeaderboardErrorLogQuery leaderboardErrorLogQuery;
     private final UserRepository userRepository;
     private final WorkspaceAccessService workspaceAccessService;
     private final RateLimitService rateLimitService;
@@ -76,6 +83,8 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     private final ObjectMapper objectMapper;
     private final WorkspaceRepository workspaceRepository;
     private final EntitlementsService entitlementsService;
+    /** Round B (plan §4.6): the period a board covers — {@link PayrollPeriodQuery#reportScope}. */
+    private final PayrollPeriodQuery payrollPeriodQuery;
 
     /**
      * {@code C1}. Guard {@code MEMBER} — bảng vàng hiển thị cho MỌI thành viên, không riêng ADMIN
@@ -83,18 +92,22 @@ public class LeaderboardServiceImpl implements LeaderboardService {
      */
     @Override
     @Transactional(readOnly = true)
-    public List<LeaderboardEntryResponse> getLeaderboard(String callerUserId, String workspaceId) {
+    public LeaderboardReport getLeaderboard(String callerUserId, String workspaceId, String periodId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
         requireAnalyticsFeature(workspaceId);
+        // Round B: resolved BEFORE the cache — the key carries the resolved period, and a foreign/unknown period is 1603
+        // before anything is read (never a cached board of another period or workspace).
+        ReportScope scope = payrollPeriodQuery.reportScope(workspaceId, periodId);
+        String key = cacheKey(workspaceId, scope.periodId());
 
-        List<LeaderboardEntryResponse> cached = readCache(workspaceId);
+        List<LeaderboardEntryResponse> cached = readCache(key);
         if (cached != null) {
-            return cached;
+            return new LeaderboardReport(scope, cached);
         }
 
-        List<LeaderboardEntryResponse> computed = compute(workspaceId);
-        writeCache(workspaceId, computed);
-        return computed;
+        List<LeaderboardEntryResponse> computed = compute(workspaceId, scope);
+        writeCache(key, computed);
+        return new LeaderboardReport(scope, computed);
     }
 
     /**
@@ -117,16 +130,22 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         if (!rateLimitService.isLeaderboardRefreshAllowed(workspaceId)) {
             throw new AppException(ErrorCode.LEADERBOARD_REFRESH_COOLDOWN);
         }
-        evictCache(workspaceId);
+        // Round B: one board per period — "Làm mới" drops them all (and the whole-workspace one), never another workspace's.
+        List<String> keys = new ArrayList<>();
+        keys.add(cacheKey(workspaceId, null));
+        payrollPeriodQuery.listPeriods(workspaceId).forEach(p -> keys.add(cacheKey(workspaceId, p.id())));
+        evictCache(workspaceId, keys);
     }
 
-    private List<LeaderboardEntryResponse> compute(String workspaceId) {
-        List<TaskRepository.AssigneeRevenueProjection> completed = taskRepository
-                .sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES);
-        List<TaskRepository.AssigneeRevenueProjection> pending = taskRepository
-                // Spec v2 R10: the same pending-pay set payroll sums (no Quá hạn), disjoint from the revenue set above.
-                .sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.PENDING_PAY);
-        Set<String> errorLogUserIds = leaderboardErrorLogQuery.userIdsWithErrorLogs(workspaceId);
+    /**
+     * Round B: the board of {@code scope} — live task values of that period ({@code Task.payrollPeriodId}), not the Lock
+     * snapshot; the whole workspace when {@code scope} has no period (as before periods existed).
+     */
+    private List<LeaderboardEntryResponse> compute(String workspaceId, ReportScope scope) {
+        List<TaskRepository.AssigneeRevenueProjection> completed =
+                sum(workspaceId, scope, TaskStatusCatalog.LEADERBOARD_REVENUE_STATUSES);
+        // Spec v2 R10: the same pending-pay set payroll sums (no Quá hạn), disjoint from the revenue set above.
+        List<TaskRepository.AssigneeRevenueProjection> pending = sum(workspaceId, scope, TaskStatusCatalog.PENDING_PAY);
 
         Map<String, TaskRepository.AssigneeRevenueProjection> completedByUserId = completed.stream()
                 .collect(Collectors.toMap(TaskRepository.AssigneeRevenueProjection::getAssigneeId, p -> p));
@@ -135,11 +154,10 @@ public class LeaderboardServiceImpl implements LeaderboardService {
             pendingByUserId.put(p.getAssigneeId(), p.getTotalValue());
         }
 
-        // Hợp của ba nguồn — xem javadoc lớp này. Bỏ bất kỳ nguồn nào cũng làm rơi một nhóm người.
+        // Hợp của hai nguồn — xem javadoc lớp này. Bỏ bất kỳ nguồn nào cũng làm rơi một nhóm người.
         Set<String> userIds = new HashSet<>();
         userIds.addAll(completedByUserId.keySet());
         userIds.addAll(pendingByUserId.keySet());
-        userIds.addAll(errorLogUserIds);
 
         if (userIds.isEmpty()) {
             return List.of();
@@ -171,6 +189,13 @@ public class LeaderboardServiceImpl implements LeaderboardService {
                 .toList();
     }
 
+    private List<TaskRepository.AssigneeRevenueProjection> sum(String workspaceId, ReportScope scope,
+                                                                Collection<String> statuses) {
+        return scope.wholeWorkspace()
+                ? taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, statuses)
+                : taskRepository.sumValueByAssigneeIdForStatusesInPeriod(workspaceId, scope.periodId(), statuses);
+    }
+
     private LeaderboardEntryResponse toEntry(User user, TaskRepository.AssigneeRevenueProjection completed,
                                               BigDecimal pending) {
         BigDecimal revenue = completed != null ? completed.getTotalValue() : BigDecimal.ZERO;
@@ -200,38 +225,43 @@ public class LeaderboardServiceImpl implements LeaderboardService {
      * Cache là tối ưu hoá, không phải control an ninh — KHÁC {@code RateLimitService} (fail CLOSED).
      * Redis lỗi ở đây chỉ nên làm rơi về tính trực tiếp trên DB, không được làm hỏng cả endpoint.
      */
-    private List<LeaderboardEntryResponse> readCache(String workspaceId) {
+    private List<LeaderboardEntryResponse> readCache(String key) {
         try {
-            String json = redisTemplate.opsForValue().get(cacheKey(workspaceId));
+            String json = redisTemplate.opsForValue().get(key);
             if (json == null) {
                 return null;
             }
             return objectMapper.readValue(json, CACHE_LIST_TYPE);
         } catch (Exception e) {
-            log.warn("Leaderboard cache read failed for workspace {}", workspaceId, e);
+            log.warn("Leaderboard cache read failed for key {}", key, e);
             return null;
         }
     }
 
-    private void writeCache(String workspaceId, List<LeaderboardEntryResponse> entries) {
+    private void writeCache(String key, List<LeaderboardEntryResponse> entries) {
         try {
             String json = objectMapper.writeValueAsString(entries);
-            redisTemplate.opsForValue().set(cacheKey(workspaceId), json, CACHE_TTL);
+            redisTemplate.opsForValue().set(key, json, CACHE_TTL);
         } catch (Exception e) {
-            log.warn("Leaderboard cache write failed for workspace {}", workspaceId, e);
+            log.warn("Leaderboard cache write failed for key {}", key, e);
         }
     }
 
-    private void evictCache(String workspaceId) {
+    private void evictCache(String workspaceId, Collection<String> keys) {
         try {
-            redisTemplate.delete(cacheKey(workspaceId));
+            redisTemplate.delete(keys);
         } catch (Exception e) {
             log.warn("Leaderboard cache evict failed for workspace {}", workspaceId, e);
         }
     }
 
-    private String cacheKey(String workspaceId) {
-        return CACHE_KEY_PREFIX + workspaceId;
+    /**
+     * {@code C4} + round B: {@code leaderboard:{workspaceId}} = the whole workspace (the pre-period key — what Redis holds at
+     * deploy still means exactly that); {@code leaderboard:{workspaceId}:{periodId}} = one period. Package-private for the
+     * tests that pin the key.
+     */
+    static String cacheKey(String workspaceId, String periodId) {
+        return periodId == null ? CACHE_KEY_PREFIX + workspaceId : CACHE_KEY_PREFIX + workspaceId + ":" + periodId;
     }
 
     /**

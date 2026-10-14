@@ -121,7 +121,7 @@ class TagLibraryIntegrationTest {
         return taskRepository.save(Task.builder()
                 .title("T_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .status(TaskStatusCatalog.ASSIGNED)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private String createTag(Workspace ws, User caller, String name) throws Exception {

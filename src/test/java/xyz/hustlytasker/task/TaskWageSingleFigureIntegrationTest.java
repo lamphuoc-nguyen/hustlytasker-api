@@ -112,7 +112,7 @@ class TaskWageSingleFigureIntegrationTest {
                 .editorCurrency("VND").editorAmount(new BigDecimal("100000"))
                 .jobPriceUSD(new BigDecimal("10")).exchangeRate(new BigDecimal("25300"))
                 .profitVND(new BigDecimal("153000"))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private Task reload(String id) {

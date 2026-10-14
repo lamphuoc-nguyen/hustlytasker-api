@@ -13,7 +13,7 @@ import xyz.hustlytasker.task.util.TaskStatusCatalog;
 
 import java.util.Map;
 
-/** BG7 E — giao task cho một thành viên (ADMIN, CAS; lịch rảnh/bận + hạng do service kiểm). */
+/** BG7 E — giao task cho một thành viên (ADMIN, CAS; lịch rảnh/bận do service kiểm). */
 @Component
 @RequiredArgsConstructor
 public class AssignTaskTool implements McpTool {
@@ -31,7 +31,7 @@ public class AssignTaskTool implements McpTool {
     public String description() {
         return "Assigns or reassigns a task to a workspace member (workspace admins only; user ids from list_members). The "
                 + "status is always reset to '" + TaskStatusCatalog.ASSIGNED + "', even if work had started. Refused on a '"
-                + TaskStatusCatalog.COMPLETED + "' or cancelled task, for a member ranked D or unavailable on the deadline. "
+                + TaskStatusCatalog.COMPLETED + "' or cancelled task, or for a member unavailable on the deadline. "
                 + "Needs the task's current version. " + McpArgs.RETURNS_TASK;
     }
 

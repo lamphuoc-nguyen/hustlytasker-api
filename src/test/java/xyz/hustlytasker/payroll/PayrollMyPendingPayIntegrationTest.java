@@ -111,7 +111,7 @@ class PayrollMyPendingPayIntegrationTest {
                 .assigneeId(assignee.getId()).assignedById(agency.admin().getId())
                 .value(new BigDecimal(value)).wageVND(new BigDecimal(value))
                 .editorCurrency("VND").editorAmount(new BigDecimal(value))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     /**

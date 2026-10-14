@@ -31,6 +31,7 @@ import xyz.hustlytasker.finance.repository.PaymentRepository;
 import xyz.hustlytasker.finance.util.FinanceProfileResolver;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
@@ -83,6 +84,8 @@ class InvoiceServiceImplTest {
     @Mock private xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
     // QA R1 review: voidInvoice reads the payments recorded against the invoice (mock default null = none).
     @Mock private PaymentRepository paymentRepository;
+    // Payroll period round B: the workspace's periods (mock default: no period resolves).
+    @Mock private PayrollPeriodQuery payrollPeriodQuery;
 
     private InvoiceServiceImpl service;
 
@@ -95,7 +98,7 @@ class InvoiceServiceImplTest {
                 // F17 E: gate gói/quota — mock no-op
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class),
                 // OC F1 (BG6): thương hiệu thư gửi khách — mock trả null được thay bằng giá trị thật ở test email
-                agencyBrandService, paymentRepository);
+                agencyBrandService, paymentRepository, payrollPeriodQuery);
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(agencyBrandService.forProfile(PROFILE_ID)).thenReturn(BRAND);
@@ -108,7 +111,7 @@ class InvoiceServiceImplTest {
 
     private Task task(String id, Integer clientId, BigDecimal jobPriceUSD) {
         return Task.builder().id(id).title("Task " + id).workspaceId(WORKSPACE_ID).clientId(clientId)
-                .status("Đang thực hiện").jobPriceUSD(jobPriceUSD).isArchived(false).isPenalized(false)
+                .status("Đang thực hiện").jobPriceUSD(jobPriceUSD).isArchived(false)
                 .version(0).invoiceStatus(InvoiceTaskStatus.UNBILLED).build();
     }
 
@@ -555,7 +558,8 @@ class InvoiceServiceImplTest {
                     invoiceRepository, invoiceItemRepository, billingProfileRepository, emailService, new ObjectMapper(),
                     Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneId.systemDefault()), entityManager,
                     mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
-                    mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository);
+                    mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository,
+                    payrollPeriodQuery);
             when(taskRepository.countByIdInAndInvoiceStatus(anyList(), eq(InvoiceTaskStatus.INVOICED))).thenReturn(0L);
             when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1", "t2"), WORKSPACE_ID))
                     .thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(100)), task("t2", 1, BigDecimal.valueOf(200))));

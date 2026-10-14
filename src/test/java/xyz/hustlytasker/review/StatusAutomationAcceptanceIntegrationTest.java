@@ -275,7 +275,7 @@ class StatusAutomationAcceptanceIntegrationTest {
                 .profileId(t.profile().getId()).status(TaskStatusCatalog.REVIEW_A2).kind(TaskKind.MEDIA)
                 .assigneeId(t.editor().getId()).assignedById(t.admin().getId())
                 .deadline(vietnamNow().plusDays(5).withNano(0)).value(wage).wageVND(wage)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         Cut cut = readyCut(t, task);
         String follower = "follower-" + UUID.randomUUID() + "@client.example";
         follow(t, follower, cut.asset());
@@ -549,7 +549,7 @@ class StatusAutomationAcceptanceIntegrationTest {
         return taskRepository.save(Task.builder().title("W7_" + UUID.randomUUID()).workspaceId(t.ws().getId())
                 .profileId(t.profile().getId()).status(status).kind(kind).assigneeId(t.editor().getId())
                 .assignedById(t.admin().getId()).deadline(deadline).value(value == null ? BigDecimal.ZERO : value)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     /** A cut of the task on the review page: its folder, the asset, and a READY v1 as the head. */

@@ -53,7 +53,8 @@ public class TaskResponse {
     private String fileLink;
     private String assigneeId;
     private String productLink;
-    private Boolean isPenalized;
+    // Round A2 (owner Q3, 2026-10-12): no "isPenalized" any more — penalty points are out of the system; round E's V86 drops
+    // the Task column (owner decision 2026-10-13).
     private BigDecimal exchangeRate;
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
@@ -124,7 +125,6 @@ public class TaskResponse {
                 .fileLink(task.getFileLink())
                 .assigneeId(task.getAssigneeId())
                 .productLink(task.getProductLink())
-                .isPenalized(task.getIsPenalized())
                 .exchangeRate(task.getExchangeRate())
                 .jobPriceUSD(task.getJobPriceUSD())
                 .clientCurrency(task.getClientCurrency())

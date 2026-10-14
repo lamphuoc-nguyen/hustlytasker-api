@@ -53,4 +53,7 @@ public class UpdateWorkspaceSettingsRequest {
     private Boolean idleClientEnabled;
 
     private Integer idleClientDays;
+
+    /** V87 (payroll round E2) — the Monthly rank adds each editor's adjustments of the period before ranking. */
+    private Boolean monthlyRankCountsAdjustments;
 }

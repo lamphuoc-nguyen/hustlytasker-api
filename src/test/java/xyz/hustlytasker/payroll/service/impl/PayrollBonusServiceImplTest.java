@@ -22,7 +22,6 @@ import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.BonusTierRepository;
-import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
@@ -48,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -80,7 +80,6 @@ class PayrollBonusServiceImplTest {
     @Mock private PayrollPeriodRepository payrollPeriodRepository;
     @Mock private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Mock private TaskRepository taskRepository;
-    @Mock private ErrorLogRepository errorLogRepository;
     @Mock private BonusTierRepository bonusTierRepository;
     @Mock private MonthlyRankRepository monthlyRankRepository;
     @Mock private MonthlyBonusRepository monthlyBonusRepository;
@@ -98,13 +97,10 @@ class PayrollBonusServiceImplTest {
             implements TaskRepository.PayrollSnapshotRow {
     }
 
-    record Penalty(String getUserId, Integer getTotalPenalty) implements ErrorLogRepository.UserPenaltyProjection {
-    }
-
     @BeforeEach
     void setUp() {
         service = new PayrollBonusServiceImpl(accessGuard, payrollPeriodRepository, payrollPeriodItemRepository, taskRepository,
-                errorLogRepository, bonusTierRepository, monthlyRankRepository, monthlyBonusRepository, payrollRepository,
+                bonusTierRepository, monthlyRankRepository, monthlyBonusRepository, payrollRepository,
                 payoutCurrencyRepository, payrollFolderPaths, auditLogService, clock);
         when(accessGuard.requireWriter(CALLER, WS)).thenReturn(Workspace.builder().id(WS).profileId(PROFILE).build());
         period = PayrollPeriod.builder().id(PERIOD).workspaceId(WS).profileId(PROFILE).name("October 2026")
@@ -154,8 +150,6 @@ class PayrollBonusServiceImplTest {
     void lock_snapshot_ranks_andTieredBonuses() {
         rows(row("t1", "ed-a", "100", "f1"), row("t2", "ed-a", "50", null), row("t3", "ed-b", "150", "f1"),
                 row("t4", "ed-c", "20", null));
-        when(errorLogRepository.sumCalculatedScoreByUserIdForPeriod(WS, PERIOD))
-                .thenReturn(List.of(new Penalty("ed-a", 3), new Penalty("ed-z", 2)));
         when(payoutCurrencyRepository.findByWorkspaceId(WS))
                 .thenReturn(List.of(PayoutCurrency.builder().workspaceId(WS).userId("ed-b").currency("USD").build()));
         when(bonusTierRepository.findByProfileIdOrderByRankAsc(PROFILE)).thenReturn(List.of(
@@ -188,21 +182,16 @@ class PayrollBonusServiceImplTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<MonthlyRank>> ranks = ArgumentCaptor.forClass(List.class);
         verify(monthlyRankRepository).saveAll(ranks.capture());
-        // ed-b 150 (1 task), ed-a 150 (2 tasks) -> tie on base: more tasks first -> ed-a, ed-b, ed-c; then penalty-only ed-z.
-        assertEquals(List.of("ed-a", "ed-b", "ed-c", "ed-z"), ranks.getValue().stream().map(MonthlyRank::getUserId).toList());
+        // ed-b 150 (1 task), ed-a 150 (2 tasks) -> tie on base: more tasks first -> ed-a, ed-b, ed-c. Round A2: the snapshot's
+        // editors only — no penalty, no grade, no penalty-only row.
+        assertEquals(List.of("ed-a", "ed-b", "ed-c"), ranks.getValue().stream().map(MonthlyRank::getUserId).toList());
         MonthlyRank a = ranks.getValue().get(0);
         assertEquals(0, new BigDecimal("150").compareTo(a.getBaseVnd()));
         assertEquals(2, a.getTotalTasks());
-        assertEquals(3, a.getTotalPenalty());
-        assertEquals(150.0, a.getErrorRate());
-        assertEquals("UNRANKED", a.getRank());
         assertEquals("VND", a.getPayoutCurrency());
         assertEquals(PERIOD, a.getPayrollPeriodId());
         assertNull(a.getMonth(), "an app-made period has no legacy month");
         assertEquals("USD", ranks.getValue().get(1).getPayoutCurrency());
-        MonthlyRank z = ranks.getValue().get(3);
-        assertEquals(0, BigDecimal.ZERO.compareTo(z.getBaseVnd()));
-        assertEquals(0, z.getTotalTasks());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<MonthlyBonus>> bonuses = ArgumentCaptor.forClass(List.class);
@@ -217,6 +206,8 @@ class PayrollBonusServiceImplTest {
         assertEquals(PERIOD, bonuses.getValue().get(1).getPayrollPeriodId());
 
         assertEquals(4, response.getSnapshotTaskCount());
+        assertEquals(List.of("ed-a", "ed-b", "ed-c"),
+                response.getEditors().stream().map(PayrollPeriodLockResponse.EditorSummary::getUserId).toList());
         assertEquals(1, response.getEditors().get(0).getBonusRank());
         assertNull(response.getEditors().get(1).getBonusRank());
         assertEquals(new BigDecimal("150"), response.getEditors().get(0).getBaseVnd());
@@ -260,6 +251,25 @@ class PayrollBonusServiceImplTest {
         rows();
         assertCode(ErrorCode.PAYROLL_NO_COMPLETED_TASKS, () -> service.lock(CALLER, WS, PERIOD));
         assertNothingWritten();
+    }
+
+    /** Round D (review finding): a period holding only adjustments is locked with an empty task snapshot — no rank, no bonus. */
+    @Test
+    void lock_onlyAdjustments_locksWithAnEmptySnapshot_noRankNoBonus() {
+        rows();
+        when(payrollPeriodItemRepository.findByWorkspaceIdAndPayrollPeriodIdAndKind(WS, PERIOD,
+                xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind.ADJUSTMENT)).thenReturn(List.of(
+                xyz.hustlytasker.payroll.entity.PayrollPeriodItem.builder().id("adj").payrollPeriodId(PERIOD).workspaceId(WS)
+                        .kind(xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind.ADJUSTMENT).assigneeId("ed-a")
+                        .valueVnd(new BigDecimal("150000")).reason("make-up").build()));
+
+        var response = service.lock(CALLER, WS, PERIOD);
+
+        assertEquals(0, response.getSnapshotTaskCount());
+        assertTrue(response.getEditors().isEmpty());
+        assertTrue(response.getBonuses().isEmpty());
+        verify(payrollPeriodItemRepository, never()).findTaskIdsHoldingTaskItem(anyCollection());
+        verify(payrollPeriodRepository).casLock(eq(PERIOD), any(), eq(CALLER), eq(3));
     }
 
     @Test

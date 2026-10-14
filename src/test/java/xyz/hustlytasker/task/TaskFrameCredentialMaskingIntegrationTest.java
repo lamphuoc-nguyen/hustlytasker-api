@@ -116,7 +116,6 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .frameUsername("frame_login")
                 .wageVND(new BigDecimal("800000"))
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 
@@ -137,7 +136,6 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .frameUsername("pool_login")
                 .wageVND(new BigDecimal("700000"))
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
         mockMvc.perform(get("/api/v1/tasks/" + pooled.getId())
@@ -181,7 +179,6 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .frameUsername("admin-visible-user")
                 .wageVND(new BigDecimal("900000"))
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 
@@ -219,7 +216,6 @@ class TaskFrameCredentialMaskingIntegrationTest {
                 .frameUsername("frame_login")
                 .submissionFolder("https://drive.example.com/folder")
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 

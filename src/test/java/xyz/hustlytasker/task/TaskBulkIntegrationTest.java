@@ -28,8 +28,6 @@ import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
-import xyz.hustlytasker.payroll.entity.MonthlyRank;
-import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -99,7 +97,7 @@ class TaskBulkIntegrationTest {
     @Autowired WorkspaceRepository workspaceRepository;
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
-    @Autowired MonthlyRankRepository monthlyRankRepository;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
     @Autowired xyz.hustlytasker.payroll.repository.PayrollPeriodRepository payrollPeriodRepository;
     @Autowired NotificationRepository notificationRepository;
     @Autowired BillingProperties billingProperties;
@@ -355,20 +353,13 @@ class TaskBulkIntegrationTest {
     void bulkAssignRunsTheSingleAssignPathForEveryTask() throws Exception {
         Ws ws = newWorkspace("bulk_assign");
         User editor = newMember(ws, "bulk_assign_editor", WorkspaceRole.MEMBER);
-        User rankD = newMember(ws, "bulk_assign_rankd", WorkspaceRole.MEMBER);
-        // Payroll period round A: the rank of the workspace's newest LOCKED/CLOSED period is the one the guard reads.
-        xyz.hustlytasker.payroll.entity.PayrollPeriod graded = payrollPeriodRepository.save(
-                xyz.hustlytasker.payroll.entity.PayrollPeriod.builder().workspaceId(ws.id()).profileId(ws.profile().getId())
-                        .name("August 2026").status(xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.LOCKED)
-                        .lockedAt(LocalDateTime.now()).build());
-        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).payrollPeriodId(graded.getId())
-                .workspaceId(ws.id()).profileId(ws.profile().getId())
-                .totalTasks(1).totalPenalty(3).errorRate(1d).rank("D").build());
+        User second = newMember(ws, "bulk_assign_second", WorkspaceRole.MEMBER);
         User stranger = newUser("bulk_assign_stranger", UserRole.USER);
         LocalDateTime deadline = LocalDateTime.of(2026, 10, 25, 18, 0);
         Task t1 = taskRepository.save(taskBuilder(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null).deadline(deadline).build());
         Task t2 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
         Task t3 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
+        Task t4 = newTask(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null);
 
         bulk(ws.admin(), ws, "assign", assignBody(List.of(item(t1, 0), item(t2, 0)), editor.getId()))
                 .andExpect(status().isOk())
@@ -381,10 +372,13 @@ class TaskBulkIntegrationTest {
                     "mỗi task giao trong lô có thông báo riêng như đường lẻ");
         }
 
-        bulk(ws.admin(), ws, "assign", assignBody(List.of(item(t3, 0)), rankD.getId()))
-                .andExpect(jsonPath("$.data.results[0].code").value(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED.getCode()));
         bulk(ws.admin(), ws, "assign", assignBody(List.of(item(t3, 0)), stranger.getId()))
                 .andExpect(jsonPath("$.data.results[0].code").value(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE.getCode()));
+        // Round A2 (Q6): no rank guard any more — another member is assigned like the first (round E dropped the grade columns).
+        bulk(ws.admin(), ws, "assign", assignBody(List.of(item(t4, 0)), second.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.results[0].ok").value(true));
+        assertEquals(second.getId(), reload(t4).getAssigneeId());
 
         bulk(ws.admin(), ws, "assign", assignBody(List.of(item(t1, 1)), null))
                 .andExpect(status().isOk())
@@ -505,7 +499,7 @@ class TaskBulkIntegrationTest {
 
     private Task.TaskBuilder taskBuilder(Ws ws, String status, String assigneeId) {
         return Task.builder().title("T_" + UUID.randomUUID()).workspaceId(ws.id()).profileId(ws.profile().getId())
-                .status(status).assigneeId(assigneeId).isArchived(false).isPenalized(false).version(0);
+                .status(status).assigneeId(assigneeId).isArchived(false).version(0);
     }
 
     private Task newTask(Ws ws, String status, String assigneeId) {

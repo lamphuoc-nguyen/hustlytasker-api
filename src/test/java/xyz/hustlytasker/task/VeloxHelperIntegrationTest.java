@@ -32,8 +32,6 @@ import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.payroll.entity.MonthlyRank;
-import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -67,7 +65,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>{@code last-task-note}: khớp {@code clientId} (client thuộc profile), chỉ trong workspace ACTIVE của profile mà caller là member, bỏ
  * task archived và ghi chú rỗng, mới nhất theo {@code createdAt} (AF-20: {@code updatedAt} không di chuyển).
  *
- * <p>{@code assignee-suggestion}: người mà đường giao việc sẽ nhận — MEMBER, không LOCKED, không rank D, không bận ở {@code deadline}; ít
+ * <p>{@code assignee-suggestion}: người mà đường giao việc sẽ nhận — MEMBER, không LOCKED, không bận ở {@code deadline}; ít
  * task mở nhất, hoà theo {@code userId}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
@@ -102,7 +100,6 @@ class VeloxHelperIntegrationTest {
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
     @Autowired ClientRepository clientRepository;
-    @Autowired MonthlyRankRepository monthlyRankRepository;
     @Autowired xyz.hustlytasker.payroll.repository.PayrollPeriodRepository payrollPeriodRepository;
     @Autowired ScheduleExceptionRepository scheduleExceptionRepository;
     @Autowired BillingProperties billingProperties;
@@ -196,15 +193,8 @@ class VeloxHelperIntegrationTest {
         // Rảnh hơn nhưng đường giao việc sẽ từ chối ⇒ không được gợi ý.
         User locked = newUser("suggest_locked", UserRole.LOCKED);
         join(locked, ws, WorkspaceRole.MEMBER);
-        User rankD = memberWithOpenTasks(ws, "suggest_rankd", 0);
-        // Payroll period round A: the rank of the workspace's newest LOCKED/CLOSED period is the one the guard reads.
-        xyz.hustlytasker.payroll.entity.PayrollPeriod graded = payrollPeriodRepository.save(
-                xyz.hustlytasker.payroll.entity.PayrollPeriod.builder().workspaceId(ws.getId()).profileId(profile.getId())
-                        .name("August 2026").status(xyz.hustlytasker.payroll.entity.PayrollPeriodStatus.LOCKED)
-                        .lockedAt(java.time.LocalDateTime.now()).build());
-        monthlyRankRepository.save(MonthlyRank.builder().userId(rankD.getId()).payrollPeriodId(graded.getId())
-                .workspaceId(ws.getId()).profileId(profile.getId())
-                .totalTasks(1).totalPenalty(3).errorRate(1d).rank("D").build());
+        // Round A2 (owner Q6): no rank grade excludes anyone (assignTask has no rank guard; round E dropped the grade columns).
+        User freest = memberWithOpenTasks(ws, "suggest_freest", 0);
         User busyAtDeadline = memberWithOpenTasks(ws, "suggest_busy", 0);
         block(ws, busyAtDeadline, deadline);
         User anotherAdmin = newUser("suggest_admin2", UserRole.USER);
@@ -212,7 +202,15 @@ class VeloxHelperIntegrationTest {
         User elsewhere = newUser("suggest_elsewhere", UserRole.USER);
         join(elsewhere, newWorkspace(profile, "suggest_other_ws", WorkspaceStatus.ACTIVE), WorkspaceRole.MEMBER);
 
-        String expected = tieOne.getId().compareTo(tieTwo.getId()) < 0 ? tieOne.getId() : tieTwo.getId();
+        // The freest member (0 open tasks) is suggested.
+        suggestion(caller, ws, deadline)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.userId").value(freest.getId()))
+                .andExpect(jsonPath("$.data.openTaskCount").value(0));
+
+        // Give them one open task: three members tie on 1 — the smallest userId wins.
+        taskRepository.save(task(ws, freest.getId(), TaskStatusCatalog.IN_PROGRESS).build());
+        String expected = java.util.stream.Stream.of(tieOne.getId(), tieTwo.getId(), freest.getId()).min(String::compareTo).orElseThrow();
         suggestion(caller, ws, deadline)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.userId").value(expected))
@@ -319,7 +317,7 @@ class VeloxHelperIntegrationTest {
 
     private Task.TaskBuilder task(Workspace ws, String assigneeId, String status) {
         return Task.builder().title("T_" + UUID.randomUUID()).workspaceId(ws.getId()).profileId(ws.getProfileId())
-                .assigneeId(assigneeId).status(status).isArchived(false).isPenalized(false).version(0);
+                .assigneeId(assigneeId).status(status).isArchived(false).version(0);
     }
 
     private Task noteTask(Workspace ws, Client client, String note, boolean archived, LocalDateTime createdAt) {

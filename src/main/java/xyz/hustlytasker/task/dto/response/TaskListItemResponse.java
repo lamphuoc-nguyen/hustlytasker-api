@@ -63,7 +63,7 @@ public class TaskListItemResponse {
      */
     private boolean clientChangesOpen;
     private Boolean isArchived;
-    private Boolean isPenalized;
+    // Round A2 (owner Q3): no "isPenalized" — see TaskResponse.
     private Integer version;
     /** The RAW link out of {@code Task.resources} (see {@link TaskResourceFormat}); {@code null} when none is set. */
     private String rawFootageUrl;
@@ -104,7 +104,6 @@ public class TaskListItemResponse {
                         : (task.getWageVND() != null ? task.getWageVND() : task.getValue()))
                 .clientChangesOpen("CHANGES".equals(task.getClientReview()))
                 .isArchived(task.getIsArchived())
-                .isPenalized(task.getIsPenalized())
                 .version(task.getVersion())
                 .rawFootageUrl(blankToNull(TaskResourceFormat.parseResources(task.getResources()).linkRaw()))
                 .createdAt(task.getCreatedAt())

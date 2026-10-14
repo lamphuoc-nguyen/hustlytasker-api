@@ -9,6 +9,8 @@ import java.time.LocalDateTime;
  * A workspace's review policies and automation switches; {@code updatedAt} is null while the workspace still runs on
  * the defaults. {@code reopenAfterClientFeedback} is the stored T2 value; {@code reopenAfterClientFeedbackEffective}
  * says whether T2 actually acts (it needs C2, {@code moveOnClientChanges}) — the screen greys T2 out when they differ.
+ * {@code monthlyRankCountsAdjustments} (V87, payroll round E2): the Monthly rank adds each editor's adjustments of the
+ * period before ranking (off by default).
  */
 public record WorkspaceSettingsResponse(
         String workspaceId,
@@ -31,6 +33,7 @@ public record WorkspaceSettingsResponse(
         int idleEditorFixDays,
         boolean idleClientEnabled,
         int idleClientDays,
+        boolean monthlyRankCountsAdjustments,
         String updatedById,
         LocalDateTime updatedAt
 ) {
@@ -44,6 +47,7 @@ public record WorkspaceSettingsResponse(
                 s.isIdleManagerReviewEnabled(), s.getIdleManagerReviewDays(),
                 s.isIdleEditorFixEnabled(), s.getIdleEditorFixDays(),
                 s.isIdleClientEnabled(), s.getIdleClientDays(),
+                s.isMonthlyRankCountsAdjustments(),
                 s.getUpdatedById(), s.getUpdatedAt());
     }
 }

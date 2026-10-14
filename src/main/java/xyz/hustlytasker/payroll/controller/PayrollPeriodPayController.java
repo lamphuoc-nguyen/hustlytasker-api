@@ -22,16 +22,22 @@ import xyz.hustlytasker.payroll.dto.request.RevertPayrollPaymentRequest;
 import xyz.hustlytasker.payroll.dto.response.PayrollDiscrepanciesResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollPeriodDetailResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollPeriodItemResponse;
+import xyz.hustlytasker.payroll.dto.response.PayrollPeriodRankingResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 import xyz.hustlytasker.payroll.service.PayrollAdjustmentService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
 import xyz.hustlytasker.payroll.service.PayrollQueryService;
+import xyz.hustlytasker.payroll.service.PayrollRankingService;
 
 /**
  * Payroll period round A (KE-HOACH-KY-LUONG §4.5) — the money of one period: its Salary page, Record/Revert payment,
  * "Changes after lock" and adjustments. Reads: Profile ADMIN (generic 1103 otherwise). Writes: workspace ADMIN + Profile ADMIN
  * + plan write allowed + {@code PAYROLL_FULL}, rate-limited like the old payment actions. An unknown period, or one of another
  * workspace, is 1603. Periods themselves (list, create, rename, delete, Lock/Unlock, Close) are {@code PayrollPeriodController}.
+ *
+ * <p>Round E (owner decision 2026-10-14): {@code GET …/ranking} — the period's "Monthly rank" ({@code MonthlyRank} rows written
+ * at Lock, with the period's bonuses) for the web's analytics area; same read rule as the Salary page. Round E2: ranked by
+ * money in every period; adjustments counted only when the workspace setting says so (Agency settings › General › Payroll).
  */
 @RestController
 @RequiredArgsConstructor
@@ -43,10 +49,11 @@ public class PayrollPeriodPayController {
     private final PayrollQueryService payrollQueryService;
     private final PayrollPaymentService payrollPaymentService;
     private final PayrollAdjustmentService payrollAdjustmentService;
+    private final PayrollRankingService payrollRankingService;
     private final RateLimitService rateLimitService;
 
     @GetMapping(BASE)
-    @Operation(summary = "Salary page of one period: per editor base (live when OPEN, snapshot when LOCKED/CLOSED), penalty, "
+    @Operation(summary = "Salary page of one period: per editor base (live when OPEN, snapshot when LOCKED/CLOSED), "
             + "bonus, total, payment, breakdown by Brand › Project › Sub-folder, unpaid reasons; plus tasks without a period")
     public ResponseEntity<ApiResponse<PayrollPeriodDetailResponse>> getPeriod(
             @PathVariable String workspaceId,
@@ -54,6 +61,21 @@ public class PayrollPeriodPayController {
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getPeriodDetail(userId, workspaceId, periodId)));
+    }
+
+    @GetMapping(BASE + "/ranking")
+    @Operation(summary = "Monthly rank of one period (Reports > Monthly rank): every period, old-app ones included, ranked "
+            + "by money — snapshot task pay, plus the editor's adjustments of the period when the workspace setting "
+            + "monthlyRankCountsAdjustments is on (adjustmentsCounted; off by default; editors with adjustments only are then "
+            + "listed too) — then more tasks, then userId (the bonus calculation's order). Bonus = the one given at Lock "
+            + "(tier, percent, amount), never recomputed; total = base + counted adjustments + bonus. OPEN period: no rows, "
+            + "rankingAvailable=false. Same read rule as the Salary page (1103, 1109, 1271, 1603)")
+    public ResponseEntity<ApiResponse<PayrollPeriodRankingResponse>> getRanking(
+            @PathVariable String workspaceId,
+            @PathVariable String periodId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(payrollRankingService.getRanking(userId, workspaceId, periodId)));
     }
 
     @PostMapping(BASE + "/payments")

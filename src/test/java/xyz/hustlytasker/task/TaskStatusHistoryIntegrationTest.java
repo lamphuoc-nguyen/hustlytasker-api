@@ -117,7 +117,7 @@ class TaskStatusHistoryIntegrationTest {
         member(ws, other, WorkspaceRole.MEMBER);
         Task task = taskRepository.save(Task.builder().title("Cut").workspaceId(ws.getId()).profileId(profile.getId())
                 .status(status).assigneeId(editor.getId()).assignedById(admin.getId()).value(BigDecimal.ZERO)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         return new Scene(ws, admin, editor, other, task);
     }
 

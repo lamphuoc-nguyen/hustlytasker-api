@@ -9,6 +9,8 @@ import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.task.dto.response.ProductionAnalyticsResponse;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery.ReportScope;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.ProductionAnalyticsService;
 import xyz.hustlytasker.task.util.TaskDeadlines;
@@ -62,17 +64,25 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
     private final Clock clock;
     // Spec v2 §9.6 (W2): "overdue" in the statistics is the D2 flag — switch C3 decides it, like on the task board.
     private final AutomationSwitches automationSwitches;
+    // Round B (plan §4.6): the payroll period the figures cover.
+    private final PayrollPeriodQuery payrollPeriodQuery;
 
     @Override
     @Transactional(readOnly = true)
     public ProductionAnalyticsResponse get(String callerUserId, String workspaceId, LocalDate from, LocalDate to,
-                                           String assigneeId, Integer clientId) {
+                                           String assigneeId, Integer clientId, String periodId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         if (from != null && to != null && from.isAfter(to)) {
             throw new AppException(ErrorCode.BAD_REQUEST);
         }
-        List<Task> all = taskRepository.findByWorkspaceIdAndStatusNotInAndIsArchivedFalse(
-                workspaceId, TaskStatusCatalog.CANCELLED_ANY);
+        // Round B (plan §4.6): one payroll period's tasks (the default period when none is named), after the access check.
+        ReportScope scope = payrollPeriodQuery.reportScope(workspaceId, periodId);
+        List<Task> all = scope.wholeWorkspace()
+                ? taskRepository.findByWorkspaceIdAndStatusNotInAndIsArchivedFalse(workspaceId, TaskStatusCatalog.CANCELLED_ANY)
+                : taskRepository.findByWorkspaceIdAndPayrollPeriodId(workspaceId, scope.periodId()).stream()
+                        .filter(t -> !Boolean.TRUE.equals(t.getIsArchived()))
+                        .filter(t -> !TaskStatusCatalog.CANCELLED_ANY.contains(t.getStatus()))
+                        .toList();
 
         // A brand's campaigns belong to it: filtering by the brand counts their tasks too.
         Map<Integer, Integer> parentOf = clientId == null ? Map.of()
@@ -116,7 +126,8 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
                 pipeline.get("review"), pipeline.get("clientReview"), overdue, pipeline,
                 team(tasks, now, c3),
                 (int) tasks.stream().filter(t -> t.getAssigneeId() == null && !isDone(t)).count(),
-                clock.getZone().getId());
+                clock.getZone().getId(),
+                scope.periodId(), scope.periodName(), scope.periodStatusName(), scope.periodDefaulted());
     }
 
     private List<ProductionAnalyticsResponse.Member> team(List<Task> tasks, LocalDateTime now, boolean c3) {

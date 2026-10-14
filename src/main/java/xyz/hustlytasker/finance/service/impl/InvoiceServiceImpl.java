@@ -31,6 +31,7 @@ import xyz.hustlytasker.finance.util.FinanceProfileResolver;
 import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
@@ -39,6 +40,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -71,6 +74,24 @@ import java.util.stream.Collectors;
  * </ul>
  * Hoá đơn tạo TRƯỚC bản vá này không được migrate (chờ chủ sản phẩm quyết): chúng vẫn mang {@code totalDue = subtotal}.
  * Trạng thái PAID của chúng được xét theo {@link #amountOwed} (số khách thật sự nợ), không theo {@code totalDue} đã lưu.
+ *
+ * <p><b>Payroll period, round B (KE-HOACH-KY-LUONG §2.5/§4.6, V85).</b> An invoice bills the tasks of ONE period when the
+ * admin names one ({@code CreateInvoiceRequest.payrollPeriodId}):
+ * <ul>
+ *   <li>the period must belong to this workspace (any status): 1603 otherwise, before any task is read;</li>
+ *   <li>every task must be in it: 1608 {@code FINANCE_TASK_PERIOD_MISMATCH} from the preview, from create's pre-check, and
+ *       from the atomic claim itself ({@code TaskRepository.claimUnbilledTasksForInvoiceInPeriod} claims only tasks still in
+ *       the period). So an id sent straight to create, or a task moved to another period between the check and the claim,
+ *       is never billed under that period;</li>
+ *   <li>without a named period, the invoice gets the one period ALL its tasks share (verified by the same period-bound
+ *       claim: a task moved meanwhile makes create fail with 1205, nothing written); tasks in several periods, or any task
+ *       without one ⇒ no period ({@code null});</li>
+ *   <li>{@code Invoice.payrollPeriodId} is written once, on INSERT, and never changes. A task of the invoice moved to another
+ *       period later (an admin move while both periods are OPEN, or Close moving unfinished work) does not move the
+ *       invoice: the invoice keeps the period it was issued for.</li>
+ * </ul>
+ * The unbilled list and the invoice list take the same optional {@code periodId} filter (id / {@code none} / absent or
+ * {@code all}).
  */
 @Slf4j
 @Service
@@ -96,10 +117,15 @@ public class InvoiceServiceImpl implements InvoiceService {
     private final AgencyBrandService agencyBrandService;
     // QA R1 review: voidInvoice đọc tổng khoản thu dưới khoá hoá đơn (cùng module finance, không cần mở Modulith).
     private final PaymentRepository paymentRepository;
+    // Payroll period round B: periods of the workspace (owned by payroll) through task's port — finance -> task::rank.
+    private final PayrollPeriodQuery payrollPeriodQuery;
 
     @Override
-    public List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId) {
+    public List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId,
+                                                       String periodId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Round B: an id that is not a period of this workspace is 1603 (after the access check, so strangers learn nothing).
+        PeriodFilter filter = periodFilter(periodId, workspaceId);
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
 
         // msg#7 — gia đình client (root + sub-client), đúng phạm vi ClientRepository.findPortalScope (F09 B5).
@@ -111,8 +137,13 @@ public class InvoiceServiceImpl implements InvoiceService {
             return List.of();
         }
 
-        return taskRepository.findUnbilledTasksByWorkspaceIdAndClientIdIn(workspaceId, clientIds).stream()
-                .map(InvoiceServiceImpl::toUnbilledTaskResponse)
+        List<Task> tasks = filter.any()
+                ? taskRepository.findUnbilledTasksByWorkspaceIdAndClientIdIn(workspaceId, clientIds)
+                : taskRepository.findUnbilledTasksInPeriodByWorkspaceIdAndClientIdIn(workspaceId, clientIds,
+                        filter.withoutPeriod(), filter.withoutPeriod() ? "" : filter.periodId());
+        Map<String, String> names = periodNames(workspaceId, tasks.stream().map(Task::getPayrollPeriodId).toList());
+        return tasks.stream()
+                .map(t -> toUnbilledTaskResponse(t, names.get(t.getPayrollPeriodId())))
                 .toList();
     }
 
@@ -120,6 +151,8 @@ public class InvoiceServiceImpl implements InvoiceService {
     public InvoicePreviewResponse calculateInvoicePreview(String callerUserId, String workspaceId,
                                                             CreateInvoiceRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Round B: the period asked must be one of this workspace's (1603) — checked before any task is read.
+        PayrollPeriodQuery.PeriodState askedPeriod = askedPeriod(request.getPayrollPeriodId(), workspaceId);
         // Audit 2026-09-12: load task CHỈ trong workspace của đường dẫn — bản cũ findAllById trần trả tiêu đề + giá task
         // của tenant khác cho admin của bất kỳ workspace nào. Id ngoài workspace = "không tìm thấy", như id không tồn tại.
         // Đứng TRƯỚC rejectIfAnyAlreadyInvoiced: câu đếm đó không lọc workspace, để trước là oracle "task lạ đã lập
@@ -131,6 +164,9 @@ public class InvoiceServiceImpl implements InvoiceService {
         rejectIfAnyAlreadyInvoiced(request.getTaskIds());
         // QA R3 VQ-06: an id of a cancelled/archived task sent straight here (the list never offers it) is refused.
         rejectIfAnyNotBillable(request.getTaskIds(), workspaceId);
+        // Round B (1608): with a period asked, every task must be in it — the same rule create and its claim apply.
+        rejectIfAnyOutsidePeriod(request.getTaskIds(), workspaceId, askedPeriod);
+        PayrollPeriodQuery.PeriodState invoicePeriod = askedPeriod != null ? askedPeriod : sharedPeriod(tasks, workspaceId);
 
         BigDecimal subtotal = subtotalOf(tasks);
         // Giai đoạn D — scope theo profileId, KHÔNG clientRepository.findById(id) trần: bản gốc rò rỉ
@@ -154,6 +190,8 @@ public class InvoiceServiceImpl implements InvoiceService {
                 .currentDepositBalance(currentBalance)
                 .expectedDepositDeduction(expectedDeduction)
                 .totalDue(totalDueAfterDeposit(subtotal, expectedDeduction))
+                .payrollPeriodId(invoicePeriod == null ? null : invoicePeriod.id())
+                .payrollPeriodName(invoicePeriod == null ? null : invoicePeriod.name())
                 .build();
     }
 
@@ -162,10 +200,15 @@ public class InvoiceServiceImpl implements InvoiceService {
     public InvoiceResponse createInvoiceRecord(String callerUserId, String workspaceId,
                                                 CreateInvoiceRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Round B: an unknown period or another workspace's is 1603, before anything is read or written.
+        PayrollPeriodQuery.PeriodState askedPeriod = askedPeriod(request.getPayrollPeriodId(), workspaceId);
         // msg#19-20 — pre-check NGOÀI phần claim, fail nhanh trước khi build bất kỳ thứ gì.
         rejectIfAnyAlreadyInvoiced(request.getTaskIds());
         // QA R3 VQ-06: same billable rule as the list and the claim — refused before any row or deposit is touched.
         rejectIfAnyNotBillable(request.getTaskIds(), workspaceId);
+        // Round B (1608): with a period asked, every task must be in it — refused before any row or deposit is touched; the
+        // claim below applies the same rule again (an id sent straight here, or a task moved meanwhile, is never claimed).
+        rejectIfAnyOutsidePeriod(request.getTaskIds(), workspaceId, askedPeriod);
 
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
         // F17 E: khoá ghi theo gói, tính năng INVOICING, trần hoá đơn/tháng (Studio 5 — hàng tiêu thụ duy nhất, D4a).
@@ -182,6 +225,9 @@ public class InvoiceServiceImpl implements InvoiceService {
         // .findPortalScope). Trước bản vá này, một admin (hoặc UI lỗi) có thể gán task của Client X vào
         // hoá đơn của Client Y miễn cả hai cùng workspace và task đang UNBILLED.
         rejectIfAnyOutsideClientFamily(tasks, request.getClientId(), profileId);
+        // Round B: the period stamped on the invoice — the one asked, else the one period all its tasks share (else none).
+        // When there is one, the claim is bound to it, so the stamp always matches the tasks actually claimed.
+        PayrollPeriodQuery.PeriodState invoicePeriod = askedPeriod != null ? askedPeriod : sharedPeriod(tasks, workspaceId);
         BigDecimal subtotal = subtotalOf(tasks);
         LocalDateTime now = LocalDateTime.now(clock);
 
@@ -203,6 +249,7 @@ public class InvoiceServiceImpl implements InvoiceService {
                 .status(InvoiceStatus.SENT)
                 // QA R3 VQ-07: the issuer is frozen with the bank fields — both PDF routes print it from here.
                 .billingSnapshot(writeBillingSnapshot(billingProfile, issuerNameOf(profileId)))
+                .payrollPeriodId(invoicePeriod == null ? null : invoicePeriod.id())
                 .build();
         invoice = invoiceRepository.save(invoice);
 
@@ -218,12 +265,17 @@ public class InvoiceServiceImpl implements InvoiceService {
         // Testcontainers vì Docker không sẵn sàng lúc đó nên hai deadlock này lọt qua).
         BigDecimal actualDeducted;
         try {
-            int claimed = taskRepository.claimUnbilledTasksForInvoice(
-                    request.getTaskIds(), workspaceId, invoice.getId());
+            int claimed = invoicePeriod == null
+                    ? taskRepository.claimUnbilledTasksForInvoice(request.getTaskIds(), workspaceId, invoice.getId())
+                    : taskRepository.claimUnbilledTasksForInvoiceInPeriod(
+                            request.getTaskIds(), workspaceId, invoice.getId(), invoicePeriod.id());
             if (claimed != request.getTaskIds().size()) {
                 // QA R3 VQ-06: the claim applies the billable rule too — a task cancelled/archived since the pre-check is
                 // named as such, anything else is the concurrent-invoice race it always was. The transaction rolls back.
                 rejectIfAnyNotBillable(request.getTaskIds(), workspaceId);
+                // Round B: a task outside the period the admin asked for is named as such (1608). A task that left the
+                // period its siblings shared (no period asked) is a concurrent change: 1205, reload and pick again.
+                rejectIfAnyOutsidePeriod(request.getTaskIds(), workspaceId, askedPeriod);
                 throw new AppException(ErrorCode.FINANCE_CONCURRENT_INVOICE);
             }
 
@@ -266,15 +318,29 @@ public class InvoiceServiceImpl implements InvoiceService {
                     agencyBrandService.forProfile(profileId).toMailBrand());
         }
 
-        return toResponse(invoice);
+        return toResponse(invoice, invoicePeriod == null ? null : invoicePeriod.name());
     }
 
     @Override
     /** AF A3 allowlist (Q-AF-7 = (b)): danh sách hoá đơn là dữ liệu người dùng cần lấy về khi gói LOCKED — IgnoringLock. */
-    public List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId) {
+    public List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId,
+                                                   String periodId) {
         workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.ADMIN);
-        return invoiceRepository.findByWorkspaceIdAndClientIdOrderByIssueDateDesc(workspaceId, clientId).stream()
-                .map(InvoiceServiceImpl::toResponse)
+        // Round B: same period filter as the unbilled list (absent = every period, "none", or one period of this workspace).
+        PeriodFilter filter = periodFilter(periodId, workspaceId);
+        List<Invoice> invoices;
+        if (filter.any()) {
+            invoices = invoiceRepository.findByWorkspaceIdAndClientIdOrderByIssueDateDesc(workspaceId, clientId);
+        } else if (filter.withoutPeriod()) {
+            invoices = invoiceRepository.findByWorkspaceIdAndClientIdAndPayrollPeriodIdIsNullOrderByIssueDateDesc(
+                    workspaceId, clientId);
+        } else {
+            invoices = invoiceRepository.findByWorkspaceIdAndClientIdAndPayrollPeriodIdOrderByIssueDateDesc(
+                    workspaceId, clientId, filter.periodId());
+        }
+        Map<String, String> names = periodNames(workspaceId, invoices.stream().map(Invoice::getPayrollPeriodId).toList());
+        return invoices.stream()
+                .map(i -> toResponse(i, names.get(i.getPayrollPeriodId())))
                 .toList();
     }
 
@@ -328,10 +394,87 @@ public class InvoiceServiceImpl implements InvoiceService {
         invoice.setStatus(InvoiceStatus.VOID);
         invoice = invoiceRepository.save(invoice);
 
-        return toResponse(invoice);
+        String periodName = invoice.getPayrollPeriodId() == null ? null : payrollPeriodQuery
+                .stateOf(invoice.getPayrollPeriodId(), workspaceId).map(PayrollPeriodQuery.PeriodState::name).orElse(null);
+        return toResponse(invoice, periodName);
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
+
+    /**
+     * Round B — a {@code periodId} query filter: {@code any} (absent/blank or {@code all}), {@code withoutPeriod}
+     * ({@value InvoiceService#WITHOUT_PERIOD}, any case) or ONE period of the workspace ({@code periodId}).
+     */
+    private record PeriodFilter(boolean any, boolean withoutPeriod, String periodId) {
+    }
+
+    /** Parses a {@code periodId} filter; an id that is not a period of {@code workspaceId} is 1603 (unknown and foreign alike). */
+    private PeriodFilter periodFilter(String raw, String workspaceId) {
+        if (raw == null || raw.isBlank()) {
+            return new PeriodFilter(true, false, null);
+        }
+        String value = raw.trim();
+        // Round B review: "all" (any case) = every period, the same word the reports take (PayrollPeriodQuery.ALL_PERIODS),
+        // so one shared period picker works on every screen. Period ids are UUIDs: "all" and "none" never name a period.
+        if (PayrollPeriodQuery.ALL_PERIODS.equalsIgnoreCase(value)) {
+            return new PeriodFilter(true, false, null);
+        }
+        if (WITHOUT_PERIOD.equalsIgnoreCase(value)) {
+            return new PeriodFilter(false, true, null);
+        }
+        return new PeriodFilter(false, false, requirePeriod(value, workspaceId).id());
+    }
+
+    /** {@code CreateInvoiceRequest.payrollPeriodId}: null when not asked (absent/blank), else a period of this workspace (1603). */
+    private PayrollPeriodQuery.PeriodState askedPeriod(String raw, String workspaceId) {
+        return raw == null || raw.isBlank() ? null : requirePeriod(raw.trim(), workspaceId);
+    }
+
+    private PayrollPeriodQuery.PeriodState requirePeriod(String periodId, String workspaceId) {
+        return payrollPeriodQuery.stateOf(periodId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.PAYROLL_PERIOD_NOT_FOUND));
+    }
+
+    /**
+     * Round B — the period an invoice of {@code tasks} gets when none is asked: the ONE period every task carries (none
+     * without a period, all the same id), provided it is a period of this workspace; else {@code null}.
+     */
+    private PayrollPeriodQuery.PeriodState sharedPeriod(List<Task> tasks, String workspaceId) {
+        Set<String> periodIds = new HashSet<>();
+        for (Task t : tasks) {
+            if (t.getPayrollPeriodId() == null) {
+                return null;
+            }
+            periodIds.add(t.getPayrollPeriodId());
+        }
+        if (periodIds.size() != 1) {
+            return null;
+        }
+        return payrollPeriodQuery.stateOf(periodIds.iterator().next(), workspaceId).orElse(null);
+    }
+
+    /**
+     * Round B (1608 {@code FINANCE_TASK_PERIOD_MISMATCH}) — with a period asked, refuses the whole selection when any task
+     * of it (in this workspace) is in another period or in none. The rule's last word is the claim
+     * ({@code TaskRepository.claimUnbilledTasksForInvoiceInPeriod}); this names the cause. No period asked: nothing to check.
+     */
+    private void rejectIfAnyOutsidePeriod(List<String> taskIds, String workspaceId, PayrollPeriodQuery.PeriodState asked) {
+        if (asked != null && taskRepository.countOutsidePayrollPeriodByIdInAndWorkspaceId(taskIds, workspaceId, asked.id()) > 0) {
+            throw new AppException(ErrorCode.FINANCE_TASK_PERIOD_MISMATCH);
+        }
+    }
+
+    /**
+     * Round B — id → current name of the workspace's periods, read once per call and only when some row has a period. A null
+     * key maps to nothing. Periods of other workspaces never resolve (the port lists this workspace's only).
+     */
+    private Map<String, String> periodNames(String workspaceId, List<String> periodIds) {
+        Map<String, String> names = new HashMap<>();
+        if (periodIds.stream().anyMatch(Objects::nonNull)) {
+            payrollPeriodQuery.listPeriods(workspaceId).forEach(p -> names.put(p.id(), p.name()));
+        }
+        return names;
+    }
 
     private void rejectIfAnyOutsideClientFamily(List<Task> tasks, Integer clientId, String profileId) {
         Set<Integer> family = clientRepository.findPortalScope(clientId, profileId).stream()
@@ -496,12 +639,14 @@ public class InvoiceServiceImpl implements InvoiceService {
         return s == null ? "" : s;
     }
 
-    private static UnbilledTaskResponse toUnbilledTaskResponse(Task t) {
+    private static UnbilledTaskResponse toUnbilledTaskResponse(Task t, String periodName) {
         return UnbilledTaskResponse.builder()
                 .id(t.getId())
                 .title(t.getTitle())
                 .clientId(t.getClientId())
                 .jobPriceUSD(t.getJobPriceUSD())
+                .payrollPeriodId(t.getPayrollPeriodId())
+                .payrollPeriodName(periodName)
                 .build();
     }
 
@@ -515,7 +660,7 @@ public class InvoiceServiceImpl implements InvoiceService {
                 .build();
     }
 
-    private static InvoiceResponse toResponse(Invoice i) {
+    private static InvoiceResponse toResponse(Invoice i, String periodName) {
         return InvoiceResponse.builder()
                 .id(i.getId())
                 .invoiceNumber(i.getInvoiceNumber())
@@ -529,6 +674,8 @@ public class InvoiceServiceImpl implements InvoiceService {
                 .clientDepositDeducted(i.getClientDepositDeducted())
                 .totalDue(i.getTotalDue())
                 .status(i.getStatus() == null ? null : i.getStatus().name())
+                .payrollPeriodId(i.getPayrollPeriodId())
+                .payrollPeriodName(i.getPayrollPeriodId() == null ? null : periodName)
                 .build();
     }
 }

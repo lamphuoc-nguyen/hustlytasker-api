@@ -11,4 +11,9 @@ ALTER TABLE "Task"
     ADD COLUMN "editorAmount" numeric(65, 30);
 
 -- Every editor so far was paid in dong.
+-- A backfill, not an edit: the V51 touch trigger is held off so no task's "updatedAt" moves (round E Q4, as V72/V80).
+ALTER TABLE "Task" DISABLE TRIGGER "Task_touch_updated_at";
+
 UPDATE "Task" SET "editorAmount" = COALESCE("wageVND", "value") WHERE "editorAmount" IS NULL;
+
+ALTER TABLE "Task" ENABLE TRIGGER "Task_touch_updated_at";

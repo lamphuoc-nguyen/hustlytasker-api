@@ -146,7 +146,7 @@ class FinanceInvoiceTotalsAndPaymentsIntegrationTest {
     private String task(Fixture f, Integer clientId, BigDecimal price) {
         return taskRepository.save(Task.builder().title("VQ task " + UUID.randomUUID()).workspaceId(f.workspaceId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(price)
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build()).getId();
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build()).getId();
     }
 
     private CreateInvoiceRequest request(Fixture f, Integer clientId, List<String> taskIds, BigDecimal deposit) {

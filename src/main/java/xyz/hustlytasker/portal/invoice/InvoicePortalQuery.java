@@ -70,8 +70,23 @@ public interface InvoicePortalQuery {
             String filePath,
             /** jsonb thô, đã đông cứng lúc phát hành — {@code PortalInvoiceServiceImpl.whitelistBilling}
              *  là nơi DUY NHẤT lọc nó xuống DTO khách. */
-            String billingSnapshot
+            String billingSnapshot,
+            /** Payroll period round B (V85) — the period the invoice bills; null = none. */
+            String payrollPeriodId,
+            /**
+             * That period's current name, resolved by the implementation within the invoice's OWN workspace only (a
+             * period of any other workspace never resolves); null when {@link #payrollPeriodId()} is.
+             */
+            String payrollPeriodName
     ) {
+
+        /** The pre-round-B shape (no period) — kept so code that builds a view by hand (tests, PDFs) still reads as before. */
+        public InvoiceView(String id, String invoiceNumber, Integer clientId, String workspaceId, LocalDateTime issueDate,
+                           LocalDateTime dueDate, BigDecimal subtotalAmount, BigDecimal totalDue, String status,
+                           String filePath, String billingSnapshot) {
+            this(id, invoiceNumber, clientId, workspaceId, issueDate, dueDate, subtotalAmount, totalDue, status, filePath,
+                    billingSnapshot, null, null);
+        }
     }
 
     /** View đọc-only của một {@code InvoiceItem}. */

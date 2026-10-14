@@ -112,6 +112,25 @@ public class TaskPayrollPeriods {
     }
 
     /**
+     * The task's current period, about to be left by a move: it must be OPEN (1604) — a task never leaves a LOCKED period, its
+     * pay is that snapshot's. Round D (review finding: a task completed in a CLOSED period outside its snapshot had no pay
+     * path): a CLOSED period also lets go of a task its snapshot does NOT hold — it is not paid there, so it may go to an open
+     * period to be paid. A snapshotted task never leaves its LOCKED/CLOSED period. A missing or foreign source is drift: 1604.
+     */
+    public void requireSourceReleasable(String sourcePeriodId, Task task) {
+        PayrollPeriodQuery.PeriodState state = payrollPeriodQuery.stateOf(sourcePeriodId, task.getWorkspaceId())
+                .orElseThrow(() -> new AppException(ErrorCode.PAYROLL_PERIOD_NOT_OPEN));
+        if (state.isOpen()) {
+            return;
+        }
+        if (state.status() == PayrollPeriodQuery.PeriodStatus.CLOSED
+                && !payrollPeriodQuery.snapshotHolds(sourcePeriodId, task.getId())) {
+            return;
+        }
+        throw new AppException(ErrorCode.PAYROLL_PERIOD_NOT_OPEN);
+    }
+
+    /**
      * Does a move {@code from → to} change what a period's pay snapshot holds? It enters or leaves Completed, cancels, or
      * restores a cancelled task (reopen, restore, delete and archive are among these). Moves between other statuses do not.
      */
@@ -139,6 +158,12 @@ public class TaskPayrollPeriods {
      * Plan §4.4 / §6 — inside a LOCKED period a task may not enter or leave Completed, be cancelled (deleted, archived), be
      * reopened or restored: its bonuses were computed on the snapshot (1197). A CLOSED period allows it (Q2=A: the change shows
      * as a discrepancy); an OPEN one has no snapshot yet. Holds the period (shared) first — see the class javadoc.
+     *
+     * <p>Round D (review finding): one exception inside a CLOSED period — a task WITH an editor may not become Completed there
+     * when the period's snapshot does not hold it (1197): it would be paid by no period (Close keeps only snapshotted and
+     * editor-less Completed tasks, and a closed period is never locked again). The admin moves it to an open period first
+     * ({@link #requireSourceReleasable} lets a CLOSED period release it). A snapshotted task completed again is fine (its
+     * snapshot pays it), and so is an editor-less one (nothing to pay).
      */
     public void ensureStatusMoveAllowed(Task task, String toStatus) {
         if (!guarded(task, toStatus)) {
@@ -146,7 +171,11 @@ public class TaskPayrollPeriods {
         }
         taskRepository.holdPayrollPeriodLockShared(LOCK_KEY_PREFIX + task.getPayrollPeriodId());
         payrollPeriodQuery.stateOf(task.getPayrollPeriodId(), task.getWorkspaceId())
-                .filter(state -> state.status() == PayrollPeriodQuery.PeriodStatus.LOCKED)
+                .filter(state -> state.status() == PayrollPeriodQuery.PeriodStatus.LOCKED
+                        || (state.status() == PayrollPeriodQuery.PeriodStatus.CLOSED
+                        && TaskStatusCatalog.SALARY_COMPLETED.contains(toStatus)
+                        && task.getAssigneeId() != null
+                        && !payrollPeriodQuery.snapshotHolds(task.getPayrollPeriodId(), task.getId())))
                 .ifPresent(state -> {
                     throw new AppException(ErrorCode.PAYROLL_CYCLE_LOCKED);
                 });

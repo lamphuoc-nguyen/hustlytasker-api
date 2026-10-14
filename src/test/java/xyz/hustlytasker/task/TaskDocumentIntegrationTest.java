@@ -215,7 +215,7 @@ class TaskDocumentIntegrationTest {
         java.util.function.BiFunction<User, TaskKind, Task> task = (who, kind) -> taskRepository.save(Task.builder()
                 .title("T_" + UUID.randomUUID()).workspaceId(ws.getId()).kind(kind)
                 .status(TaskStatusCatalog.statusForAssignee(who == null ? null : who.getId()))
-                .assigneeId(who == null ? null : who.getId()).isArchived(false).isPenalized(false).version(0).build());
+                .assigneeId(who == null ? null : who.getId()).isArchived(false).version(0).build());
         task.apply(an, TaskKind.MEDIA);
         task.apply(an, TaskKind.DOCUMENT);
         task.apply(minh, TaskKind.PARENT);

@@ -14,7 +14,6 @@ import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskMarketplaceService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
@@ -48,8 +47,6 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
 
     private final TaskRepository taskRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
-    // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
-    private final MonthlyRankQuery monthlyRankQuery;
     private final RateLimitService rateLimitService;
     private final TaskAccessGuard taskAccessGuard;
     private final TaskAdminNotifier taskAdminNotifier;
@@ -109,12 +106,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
             throw new AppException(ErrorCode.TASK_MARKETPLACE_CLOSED);
         }
 
-        // A8: lỗ hổng diagram không hề nhắc — Rank D áp dụng cho claim giống C1 assignTask (F04), nếu
-        // không thì editor bị "phạt thẻ đỏ" chỉ cần vào phiên chợ tự nhận task là lách xong án phạt.
-        String latestRank = monthlyRankQuery.latestRankFor(callerUserId, task.getWorkspaceId());
-        if (latestRank != null && "D".equalsIgnoreCase(latestRank)) {
-            throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
-        }
+        // Round A2 (owner Q6, 2026-10-12): rank grading is gone — claim no longer checks a rank (A8's rank D guard removed).
 
         // A2: CAS 4 điều kiện (version + assigneeId IS NULL + isArchived=false + status=Đang đợi giao).
         // 0 row ⇒ umbrella TASK_ALREADY_CLAIMED (khớp message #32, gộp chung mọi lý do task không còn

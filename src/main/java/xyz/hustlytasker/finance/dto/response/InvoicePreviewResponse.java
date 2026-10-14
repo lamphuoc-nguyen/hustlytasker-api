@@ -35,6 +35,12 @@ public class InvoicePreviewResponse {
     private BigDecimal expectedDepositDeduction;
     /** {@code subtotalAmount − expectedDepositDeduction}, không âm — cùng số create lưu vào {@code Invoice.totalDue}. */
     private BigDecimal totalDue;
+    /**
+     * Payroll period round B — the period create would stamp on the invoice: the one asked ({@code payrollPeriodId} of the
+     * request), else the one period all the selected tasks share, else null. With its current name.
+     */
+    private String payrollPeriodId;
+    private String payrollPeriodName;
 
     @Getter
     @Setter

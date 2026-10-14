@@ -125,7 +125,6 @@ final class TaskCreateMapper {
                 // updatable=false — only this and TaskRepository's period CAS write it).
                 .payrollPeriodId(f.pickedPeriodId() != null ? f.pickedPeriodId() : defaultPeriodId.get())
                 .isArchived(false)
-                .isPenalized(false)
                 .claimSource(ClaimSource.ADMIN)
                 .version(0);
 
