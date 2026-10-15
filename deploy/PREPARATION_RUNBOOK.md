@@ -17,10 +17,11 @@
 | DB | Postgres tự host trên VPS mới. **Cắt Neon** sau khi hệ mới ổn định |
 | Sao lưu | Mỗi đêm `pg_dump` mã hoá `age` → **Cloudflare R2** (bản chính, 90 ngày) · **DigitalOcean Backups** hàng tuần (cả máy) · máy Windows tự kéo về khi bật (bản phụ; sau này mini PC) |
 | Mini PC | Chỉ để chứa bản sao lưu + host portfolio — không host production |
-| Staging | `staging.hustlytasker.xyz`, khoá mật khẩu, mọi kênh gửi ra ngoài tắt |
+| **Domain (2026-10-13)** | Hệ mới chạy trên **`hustlytasker.com`** (Mắt Bão, NS `ns1/ns2.matbao.com`) — **không** phải `.xyz`. Mọi `hustlytasker.xyz` trong tài liệu này đọc là `.com`. `.xyz` (DNS ở tài khoản Vercel **đang bị suspend**) chỉ còn để redirect sang `.com` nếu sửa được DNS. Phải đăng ký lại cho `.com`: Paddle live (duyệt domain — vài ngày), Google OAuth, Resend, webhook Mux/Paddle, CORS R2 |
+| Staging | `staging.hustlytasker.com` (đang chạy từ 13/10), khoá mật khẩu, mọi kênh gửi ra ngoài tắt |
 | D1 | Link thông báo: redirect ở web (đã làm, `FE/next.config.ts`) |
 | D2 | Image web: `FE/Dockerfile` (đã làm, đã build thử) |
-| Nhánh | PR `review-v1` → `dev` ở cả hai repo, đóng băng `dev`, build RC từ `dev` |
+| Nhánh (2026-10-13) | **`dev` = pre-prod** (staging chạy image build từ `dev`), **`main` = production** (image prod build từ tag trên `main`). Luồng: `feature/*` → PR → `dev` → PR → `main`. Đợt này: `review-v2` → `dev` → `main` (§1.4) |
 
 ### 0.2 Chi phí
 
@@ -106,7 +107,38 @@ Luật trong `.gitignore` (dòng 98): *"Script THẬT SỰ cần commit thì th�
 
 Không thêm thì `deploy/backup/*.sh|*.ps1` và tài liệu này chỉ sống trên máy này — mất máy là mất.
 
-### 1.4 Xoay khoá NVD
+### 1.4 Mô hình nhánh: `dev` = pre-prod, `main` = production
+
+**Vì sao phải sửa `main` trước (repo API):** `main` chỉ có `70c5033` "Initial commit" (03/08, một file `.gitignore`) còn
+`dev` mọc từ gốc riêng `07f9b43` (05/08) — hai lịch sử **không có tổ tiên chung**, GitHub không tạo được PR `dev` → `main`.
+Repo **web** không gặp chuyện này (`main` và `dev` chung lịch sử) — bỏ qua bước 2–3 cho web.
+
+1. PR `review-v2` → `dev`, đợi `Build & test` xanh (~10–15 phút), merge.
+2. **Nối `main` vào lịch sử `dev`** (chỉ một lần — `main` không có gì cần giữ):
+   GitHub → Settings → Branches → luật của `main` → tạm bật *Allow force pushes* → chạy
+   ```bash
+   git fetch origin && git push origin origin/dev:refs/heads/main --force
+   ```
+   → tắt lại *Allow force pushes*. Từ đây `main` = `dev`, mọi PR `dev` → `main` sau này là PR thường.
+3. Luật bảo vệ (Settings → Branches):
+
+   | | `dev` | `main` |
+   |---|---|---|
+   | Require PR | có | có |
+   | Required check | `Build & test` (đã có) | `Build & test` (đã có) |
+   | Require up to date (strict) | có (đã có) | có (đã có) |
+   | Required approvals | 0 | **0** (đang là 1 — làm một mình thì không tự approve được PR của mình) |
+   | Allow force pushes / deletions | tắt | tắt |
+
+   Web: thêm luật *Require PR* cho `main` (web chưa có CI nên chưa có check bắt buộc — chạy tay §1.1).
+4. **Phát hành lên production** (đêm cutover hoặc mỗi lần sau): PR `dev` → `main` (CI chạy lại trên PR) → merge →
+   tag trên `main` (`v1.0.0`) → build image prod từ tag đó (§5). Staging luôn chạy image build từ `dev`.
+5. **Sửa gấp production:** nhánh `hotfix/*` tách từ `main` → PR → `main` → rồi PR `main` → `dev` để `dev` không mất bản sửa.
+
+Cache OWASP được lưu khi push lên `dev` **và** `main` (`ci.yml`): một PR chỉ đọc được cache của nhánh đích và nhánh mặc
+định (`main`), nên PR `dev` → `main` cần cache của `main`, không thấy cache của `dev`.
+
+### 1.5 Xoay khoá NVD
 
 Khoá NVD đã hiện trong lịch sử Terminal 1 (2026-10-12). Tạo khoá mới ở nvd.nist.gov, xoá lịch sử PowerShell
 (`Clear-History` + file `(Get-PSReadLineOption).HistorySavePath`). Lần sau: `Read-Host -AsSecureString`.
@@ -231,8 +263,21 @@ Cloudflare dashboard → R2:
 
 ### 4.3 Trên VPS: rclone + cấu hình + cron
 
+⚠️ `rclone` của apt Ubuntu 24.04 là **1.60 (2022) — R2 trả `501 NotImplemented`** cho mọi lệnh upload (gặp 2026-10-13).
+Cài bản chính thức trước (đã làm trên `hustlytasker-prod-1`, v1.75.2; apt không hạ cấp nhưng cũng không tự nâng):
+
 ```bash
-sudo rclone config create r2-backup s3 provider=Cloudflare access_key_id=<VPS_KEY_ID> secret_access_key=<VPS_SECRET> endpoint=https://<ACCOUNT_ID>.r2.cloudflarestorage.com no_check_bucket=true
+V=$(curl -fsS https://downloads.rclone.org/version.txt | awk '{print $2}')
+curl -fsSO "https://downloads.rclone.org/$V/rclone-$V-linux-amd64.deb" && curl -fsSO "https://downloads.rclone.org/$V/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS && sudo dpkg -i "rclone-$V-linux-amd64.deb"
+```
+
+Khoá R2 nhập qua prompt (không lưu lịch sử). Kiểm độ dài: Access Key ID **32**, Secret **64** (128 = dán hai lần; "Token
+value" của Cloudflare **không** phải khoá S3):
+
+```bash
+read -rp "Access Key ID: " K; read -rsp "Secret Access Key: " S; echo
+sudo rclone config create r2-backup s3 provider=Cloudflare access_key_id="$K" secret_access_key="$S" region=auto endpoint=https://<ACCOUNT_ID>.r2.cloudflarestorage.com no_check_bucket=true; unset K S
 sudo cp /opt/hustlytasker/deploy/backup/backup.env.example /etc/hustlytasker/backup.env
 sudo chmod 600 /etc/hustlytasker/backup.env && sudo nano /etc/hustlytasker/backup.env
 ```
@@ -304,6 +349,9 @@ docker push ghcr.io/lamphuoc-nguyen/hustlytasker-web:rc-2026-10-a
 ⚠️ `NEXT_PUBLIC_*` nướng vào image lúc build ⇒ **production cần image web build riêng** với `NEXT_PUBLIC_PADDLE_ENVIRONMENT=production`
 và client token live (tag ví dụ `1.0.0`). Không đặt `NEXT_PUBLIC_API_URL` (rỗng = gọi cùng domain).
 
+**Nguồn build:** image RC/staging build từ commit trên **`dev`** (tag `rc-…`); image **production** build từ tag trên **`main`**
+(`v1.0.0`) sau khi PR `dev` → `main` đã merge (§1.4 bước 4) — production không bao giờ chạy một commit chưa qua `main`.
+
 Image API cần cho kiểm tra ImageMagick (`Dockerfile` N52): `docker run --rm --entrypoint magick <image> -list format` — JPEG,
 PNG, GIF, WEBP, HEIC, AVIF, TIFF, BMP phải có cờ `r`.
 
@@ -363,6 +411,51 @@ JSON lỗi của Spring (không phải trang 404 của Next, không phải 502).
 
 ---
 
+## 6b. hustlytasker.com chạy song song trước cutover — CHẾ ĐỘ THỬ (từ 2026-10-13)
+
+Chủ dự án muốn `.com` chạy cùng `.xyz` tới ngày cutover. Đồng bộ chỉ đi được MỘT chiều (`.xyz`/Neon → `.com`, chép đè toàn
+bộ — hai schema khác nhau), nên `.com` là **bản thử**: ghi được, nhưng DB bị chép đè lúc 02:00 VN **sáng Chủ nhật hằng tuần** (từ 13/10; trước đó mỗi đêm). Đợt kế: 18/10, 25/10; đêm cutover 31/10 chạy tay lần cuối.
+
+| Thành phần | Chế độ thử | Đêm cutover đổi thành |
+|---|---|---|
+| Stack | `/opt/hustlytasker` (compose prod), staging **tắt** (volume giữ nguyên) | giữ |
+| Dữ liệu | `sync/neon-sync.sh` (repo `deploy/preview/`) chép Neon → DB prod, cron `0 19 * * 6` (thứ Bảy 19:00 UTC = 02:00 VN Chủ nhật); lần đầu 13/10 chạy `--use-dump` 165 s | **gỡ cron**, chạy tay lần cuối |
+| Caddy | `caddy.d/trial-mode.caddy`: chặn đăng ký / mật khẩu / link + lời mời gửi khách / ghi của khách (423). `preview-readonly.caddy.off` = bản chỉ-xem cũ | **xoá file**, `caddy reload` |
+| Web | image `hustlytasker-web:trial-2026-10-13b` (banner có nút ✕ nhớ theo trình duyệt, chữ "Chủ nhật hằng tuần"; build `--build-arg NEXT_PUBLIC_TRIAL_MODE=true`, không token Paddle). Đổi `WEB_IMAGE` trong `.env` ⇒ deploy bằng `docker compose up -d --no-deps web`, không thì api bị tạo lại theo | image production (không banner, Paddle live khi có) |
+| `.env` khối đầu | `APP_SCHEDULING_ENABLED=false`, `APP_EMAIL_MOCK`/`SLACK_MOCK`/`WHATSAPP_MOCK=true`; `REVIEW_MOCK=false` (từ 13/10, Mux + R2 thật); `MEDIA_MOCK=true` | xoá khối, `SLACK_MOCK=false`, `MEDIA_MOCK=false` |
+| Video | **THẬT từ 13/10**: Mux environment Production (token/signing key riêng của `.com`, webhook `https://hustlytasker.com/api/v1/webhooks/mux` chạy song song webhook `.xyz`) + R2 `hustly-review` (CORS thêm origin `.com`). Chủ dự án chấp nhận: xoá trên `.com` xoá file thật của `.xyz`; upload trên `.com` thành rác (vẫn tính phí Mux) sau sync đêm. `.env.bak-before-mux` = bản trước khi bật | giữ |
+| Ảnh | kho giả trong RAM (`MEDIA_MOCK=true`) | thật |
+
+Còn mở: role Neon chỉ-đọc `sync_reader` + `sync/sync.env` + cron; `backup.env` trỏ sang stack prod (sudo).
+
+---
+
+## 6c. CD — merge vào `main` là tự deploy (từ 2026-10-13)
+
+| Repo | Kích hoạt | Image |
+|---|---|---|
+| `hustlytasker-api` | `.github/workflows/cd.yml`: CI (`CI Build & Security Check`) **xanh** trên push vào `main` | `ghcr.io/lamphuoc-nguyen/hustlytasker-api:sha-<7>` + `:main` |
+| `hustlytasker-web` | `.github/workflows/cd.yml`: push vào `main` (`next build` trong Dockerfile là bước kiểm duy nhất) | `…/hustlytasker-web:sha-<7>` + `:main`, `NEXT_PUBLIC_*` từ repo Variables |
+
+Job `deploy` (environment `production`) SSH vào `deploy@VPS` bằng key riêng `github-actions-cd`. Key này bị
+`authorized_keys` ép `restrict,command="/opt/hustlytasker/deploy.sh"` ⇒ chỉ chạy được script đó (repo: `deploy/cd/deploy.sh`):
+khoá chung với `neon-sync.sh` → pull GHCR bằng `GITHUB_TOKEN` của job (DOCKER_CONFIG tạm, VPS không giữ credential) → đổi
+`API_IMAGE`/`WEB_IMAGE` trong `.env` → `docker compose up -d --no-deps <svc>` → chờ healthy (api 600 s, web 120 s) → hỏng thì
+**tự quay về tag cũ** và job đỏ. Log: `/opt/hustlytasker/deploy.log`. Đã thử 13/10: lệnh lạ / tag xấu bị từ chối; image hỏng
+(busybox) → rollback healthy sau 31 s.
+
+- **Rollback tay**: Actions → CD → Run workflow → điền tag cũ (vd. `sha-1a2b3c4`). Chỉ đổi image: migration Flyway bản mới
+  đã chạy thì không lùi.
+- **Cài đặt GitHub (mỗi repo, chủ dự án)**: Environment `production` (thêm *Required reviewers* nếu gói GitHub cho phép —
+  khi đó mỗi lần deploy phải bấm duyệt); secret môi trường `VPS_SSH_KEY` (private key `github_actions_cd`) + `VPS_KNOWN_HOSTS`
+  (dòng `ssh-keyscan -t ed25519 165.245.191.236`); variable `VPS_HOST=165.245.191.236`. Package GHCR → *Manage Actions access*
+  → thêm repo cùng tên quyền **Write** (package tạo tay trước đây chưa gắn repo ⇒ push bằng `GITHUB_TOKEN` bị 403).
+  Repo web thêm Variables `NEXT_PUBLIC_TRIAL_MODE=true` (xoá đêm cutover), `NEXT_PUBLIC_PADDLE_ENVIRONMENT`,
+  `NEXT_PUBLIC_PADDLE_CLIENT_TOKEN`.
+- `neon-sync.sh` lấy khoá bằng `flock -n`: deploy nào đang chạy đúng 19:00 UTC thứ Bảy làm sync tuần đó **bỏ qua** (log
+  "another sync is running") — chạy tay lại nếu gặp.
+- Đêm cutover: đổi Variables web (bỏ `NEXT_PUBLIC_TRIAL_MODE`, Paddle production) rồi Run workflow CD của web.
+
 ## 7. Tập lần 3 trên VPS (dữ liệu thật, Postgres của VPS)
 
 Mục đích: đo **thời gian thật** cho cửa sổ đóng băng và chạy cả app trên dữ liệu thật (mock bật). Lần 1–2 đo qua Neon từ máy VN.
@@ -385,7 +478,7 @@ Mục đích: đo **thời gian thật** cho cửa sổ đóng băng và chạy 
    (`pg_restore -l` chạy bằng `docker run --rm -v /var/backups/hustlytasker:/w postgres:18-alpine pg_restore -l /w/neon_rehearsal3.custom > /var/backups/hustlytasker/full.list`).
    `pg_restore -L` cần đọc file dump trực tiếp (không qua ống) ⇒ chạy trong container phụ nối vào mạng của compose staging:
    ```bash
-   set -a; . ./.env.staging; set +a
+   eval "$(grep -E '^POSTGRES_(USER|DB|PASSWORD)=' .env.staging)"   # KHÔNG `set -a; . ./.env.staging`: dòng có dấu cách (EMAIL_SENDER_NAME) làm bash lỗi
    time docker run --rm --network hustlytasker-staging_default -e PGPASSWORD="$POSTGRES_PASSWORD" -v /var/backups/hustlytasker:/w postgres:18-alpine \
      pg_restore -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --exit-on-error -L /w/restore.list /w/neon_rehearsal3.custom
    docker compose --env-file .env.staging -f docker-compose.staging.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
@@ -406,6 +499,25 @@ Mục đích: đo **thời gian thật** cho cửa sổ đóng băng và chạy 
 7. **Xoá dump**: `rm /var/backups/hustlytasker/neon_rehearsal3.custom`. Xoá branch Neon.
 8. Ghi thời gian từng bước vào runbook §0.1.
 
+**Kết quả lần tập 3 (2026-10-13, Claude, VPS `hustlytasker-prod-1`):** branch Neon `rehearsal3-vps-2026-10-13`
+(`br-long-dawn-ahiaykyn`, chụp 05:36 UTC), xoá G7 trên branch (0 hàng phụ thuộc). Dump 3,0 MB / 643 mục → loại 56 → 587.
+Đếm 67 bảng / 34 278 dòng **khớp từng bảng** với branch. Flyway baseline 1 → V83: 81 migration **3,5 s** (chậm nhất V15 1,1 s),
+api healthy 62 s. `Task.updatedAt` md5 khớp 100% (1998 dòng, 361 phút). §1.7: 9 gốc đổi khoá, 69 path viết lại; `VALIDATE` OK
+(cả khối < 20 ms). Schema so Flyway-trên-DB-trống (`schemaref`): 116 bảng, 1372/1372 cột, 381 index, 1272 constraint, 7 trigger,
+15 enum, 4 hàm — khác duy nhất `task_status_known_value` VALIDATED (đúng).
+
+| Bước | Lần 2 (Neon, máy VN) | **Lần 3 (VPS SGP)** |
+|---|---|---|
+| `pg_dump` từ Neon us-east-1 | 52 s | **~166 s** (độ trễ Mỹ↔SGP; đo từ mốc file) |
+| `pg_restore` | 206 s | **4 s** |
+| Flyway baseline 1 → V83 | 443 s | **3,5 s** (cả boot app 62 s) |
+| §1.7 + `VALIDATE` | < 1 s | < 0,02 s |
+
+⇒ Cửa sổ đóng băng thực tế cho phần DB ≈ **5 phút** (dump + restore + boot + kiểm), chưa tính DNS/smoke test.
+
+Hai lỗi lệnh đã sửa ở trên: (1) container `postgres` ghi file dump là `root` ⇒ dùng thư mục `deploy` sở hữu
+(`/opt/hustlytasker/rehearsal`, `chmod 700`) và `chown` qua container; (2) `set -a; . ./.env.staging` vỡ ở dòng có dấu cách.
+
 ⚠️ Bước 5 khởi động app trên dữ liệu thật ⇒ scheduler chạy ngay (nhắc deadline, dọn rác…). Trên staging an toàn vì mọi kênh
 gửi đang mock — **ghi lại trong log `[DEV EMAIL - NOT SENT]` app định gửi bao nhiêu thư lúc boot**: đó chính là đợt thư thật
 sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
@@ -418,7 +530,8 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 
 - [ ] Diễn tập rollback trên staging: snapshot DB → đổi image tag cũ → restore snapshot; ghi thời gian (plan AC6).
 - [ ] **24/10: hạ TTL** bản ghi A `hustlytasker.xyz` (và `www`) xuống **300 s** — đổi DNS đêm cutover lan nhanh, rollback nhanh.
-- [ ] Image **production**: API tag cuối + web build với Paddle production (§5).
+- [ ] PR `dev` → `main` ở cả hai repo (CI xanh) → merge → tag `v1.0.0` trên `main` → image **production** build từ tag đó:
+      API + web build với Paddle production (§5, §1.4 bước 4).
 - [ ] `.env` production trên VPS mới (`/opt/hustlytasker/.env`, `chmod 600`) từ `env.example`: khoá **mới** (Postgres, JWT,
       `TOKEN_ENCRYPTION_KEY`), R2/Mux/Resend/Paddle **live**, mock = false (trừ `WHATSAPP_MOCK` nếu chưa có khoá Meta),
       `BILLING_ENFORCEMENT_START` rỗng. Sao lưu `.env` mã hoá (`age`) lên R2 — mất `.env` = mất `TOKEN_ENCRYPTION_KEY`.
@@ -442,7 +555,7 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 | Mục | Vì sao |
 |---|---|
 | **G3** — email trùng | Hệ cũ còn gửi thư; khi hệ mới chạy prod, thư nhắc/giao task có thể đi hai lần trong đêm chuyển. Tắt nguồn gửi của hệ cũ đúng lúc đóng băng |
-| Thư lúc boot | Từ log §7 bước 5: nếu boot đầu tiên gửi hàng loạt thư (deadline quá hạn…), quyết định chấp nhận / tạm tắt scheduler đó |
+| Thư lúc boot | Từ log §7 bước 5: nếu boot đầu tiên gửi hàng loạt thư (deadline quá hạn…), quyết định chấp nhận / tạm tắt scheduler đó. **Lần tập 3 (13/10, boot 05:45:56 → 06:07:46 UTC, đủ một vòng mọi job theo giờ):** 0 `[DEV EMAIL - NOT SENT]`, 0 `Notification` mới, 0 `Task` bị chạm, 0 ERROR (ngoài thông báo billing-mock). Đo lại ở lần tập cuối — cuối tháng có thể nhiều deadline hơn |
 | Kế hoạch review code + E2E | Plan Phase 2 + §8.3 — chưa bắt đầu |
 
 ---
@@ -458,6 +571,22 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 6. Thêm tạm `SPRING_FLYWAY_BASELINEONMIGRATE=true` + `SPRING_FLYWAY_BASELINEVERSION=1` vào `.env`, `up -d` cả stack
    (Caddy cần DNS đã trỏ về máy mới mới xin được cert — xem bước 8), đợi Flyway xong, xoá hai dòng.
 7. Runbook Bước 9: §1.7 ReviewFolder, `VALIDATE`, `updatedAt` khớp, schema khớp. Sao lưu ngay (`backup.sh`) — mốc "sau migrate".
+7b. **Ảnh Vercel Blob → R2** (hệ cũ lưu avatar / QR thanh toán / logo / banner ở Vercel Blob `umihqfq1tpwcul3m`, nằm trong
+    tài khoản Vercel đã bị suspend). 13/10 đã chép 43/43 file (sha256 khớp) vào `hustly-public/legacy-blob/<tên file>`.
+    Đêm cutover: chép lại phần mới (cùng vòng `rclone copyurl … P:hustly-public/legacy-blob/$n` trên danh sách URL lấy từ DB vừa
+    restore — file đã có thì ghi đè, vô hại), rồi đổi link:
+    ```sql
+    BEGIN;
+    UPDATE "User" SET "avatarUrl" = replace("avatarUrl", 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/', 'https://pub-3a1708b681d349f19f4e3e4b50883f37.r2.dev/legacy-blob/') WHERE "avatarUrl" LIKE 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/%';
+    UPDATE "User" SET "paymentQrUrl" = replace("paymentQrUrl", 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/', 'https://pub-3a1708b681d349f19f4e3e4b50883f37.r2.dev/legacy-blob/') WHERE "paymentQrUrl" LIKE 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/%';
+    UPDATE "Profile" SET "logoUrl" = replace("logoUrl", 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/', 'https://pub-3a1708b681d349f19f4e3e4b50883f37.r2.dev/legacy-blob/') WHERE "logoUrl" LIKE 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/%';
+    UPDATE "Profile" SET "bannerUrl" = replace("bannerUrl", 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/', 'https://pub-3a1708b681d349f19f4e3e4b50883f37.r2.dev/legacy-blob/') WHERE "bannerUrl" LIKE 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/%';
+    UPDATE "Notification" SET "avatarUrl" = replace("avatarUrl", 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/', 'https://pub-3a1708b681d349f19f4e3e4b50883f37.r2.dev/legacy-blob/') WHERE "avatarUrl" LIKE 'https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/%';
+    COMMIT;
+    ```
+    Kiểm: không còn cột nào chứa `blob.vercel-storage.com` (lúc tập 13/10: 27 QR + 13 avatar + 1 logo + 1 banner + 1657 Notification).
+    Đã kiểm 13/10: `User`/`Profile`/`Notification` không có trigger nào (7 trigger đều trên `Task`) ⇒ các UPDATE này không
+    đổi `updatedAt`. Thấy migration mới thêm trigger cho ba bảng này thì kiểm lại.
 8. **Đổi bản ghi A** `hustlytasker.xyz` (+ `www`) → `<NEW_IP>`. Caddy tự xin cert khi DNS tới (vài phút với TTL 300 s).
 9. Smoke test (runbook Bước 10) từ máy bạn và một mạng khác (4G).
 10. Mở lại: gỡ trang bảo trì của VPS cũ — **không** bật lại app cũ ghi vào Neon.

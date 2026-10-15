@@ -218,6 +218,10 @@ class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceInte
         savePreference(me, true, EmailDigestMode.HOURLY, null, null);
         Notification a = newNotification(me, "việc A");
         Notification b = newNotification(me, "việc B");
+        // createdAt là timestamp(3): hai dòng lưu liền nhau trên runner nhanh trùng mili-giây, khi đó vế phụ
+        // "id asc" (UUID ngẫu nhiên) quyết thứ tự ⇒ test chập chờn. Đặt giờ tách hẳn nhau.
+        backdate(a, LocalDateTime.now().minusMinutes(20));
+        backdate(b, LocalDateTime.now().minusMinutes(10));
 
         digestScheduler.sendDigest(EmailDigestMode.HOURLY);
 

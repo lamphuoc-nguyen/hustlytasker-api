@@ -2,14 +2,14 @@
 # Caddyfile — reverse proxy cho HustlyTasker (frontend + backend chung 1 domain)
 # Mount vào container caddy tại /etc/caddy/Caddyfile (xem docker-compose.yml).
 # Caddy TỰ xin + gia hạn cert Let's Encrypt cho domain bên dưới — điều kiện:
-#   1. DNS A record hustlytasker.xyz -> IP VPS (proxy CDN phải TẮT lúc xin cert lần đầu)
+#   1. DNS A record hustlytasker.com -> IP VPS (proxy CDN phải TẮT lúc xin cert lần đầu)
 #   2. Port 80 + 443 mở trên ufw (vps-setup.md mục 2)
 #
-# Chung 1 domain thay vì tách api.hustlytasker.xyz — lý do bảo mật: browser coi
+# Chung 1 domain thay vì tách api.hustlytasker.com — lý do bảo mật: browser coi
 # frontend gọi API là same-origin, nên KHÔNG có CORS nào để cấu hình sai (CWE-942).
 # Tách subdomain phải mở CORS cross-origin, tức thêm hẳn 1 lớp bề mặt tấn công không
 # cần thiết. Đổi lại: redirect URI đăng ký trong Google Cloud Console phải là
-# https://hustlytasker.xyz/login/oauth2/code/google (không phải api.hustlytasker.xyz).
+# https://hustlytasker.com/login/oauth2/code/google (không phải api.hustlytasker.com).
 # =============================================================================
 
 # Header bảo mật cho MỌI response (web lẫn API) — chỗ duy nhất thấy mọi response, đúng như FE/next.config.ts ghi.
@@ -28,9 +28,13 @@
 	}
 }
 
-hustlytasker.xyz {
+hustlytasker.com {
 	# Email nhận cảnh báo hết hạn cert từ Let's Encrypt
-	tls admin@hustlytasker.xyz
+	tls admin@hustlytasker.com
+
+	# Cắm thêm cấu hình tạm từ ./caddy.d (mount vào /etc/caddy/caddy.d). Hiện dùng cho CHẾ ĐỘ XEM TRƯỚC trước cutover
+	# (preview-readonly.caddy: chặn mọi thao tác ghi). Thư mục rỗng = không có gì — đêm cutover xoá file đó rồi reload.
+	import /etc/caddy/caddy.d/*.caddy
 
 	encode zstd gzip
 
@@ -66,4 +70,10 @@ hustlytasker.xyz {
 	}
 
 	import security_headers
+}
+
+# www -> domain chính (một địa chỉ duy nhất cho cookie/OAuth/CORS).
+www.hustlytasker.com {
+	tls admin@hustlytasker.com
+	redir https://hustlytasker.com{uri} permanent
 }

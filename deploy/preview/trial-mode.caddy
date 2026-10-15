@@ -1,0 +1,23 @@
+# CHẾ ĐỘ THỬ của hustlytasker.com (2026-10-13 → đêm cutover) — PREPARATION_RUNBOOK §6b. Thay preview-readonly.caddy.
+# Copy vào /opt/hustlytasker/caddy.d/ trên VPS; Caddyfile prod import nó vào site hustlytasker.com.
+#
+# Người dùng được ghi thoải mái (tạo task, comment, đổi trạng thái, chốt lương...) — DB bị neon-sync.sh ghi đè lúc 02:00
+# VN sáng Chủ nhật hằng tuần (trước 13/10 là mỗi đêm), web hiện banner báo điều đó (image web build với NEXT_PUBLIC_TRIAL_MODE=true). Kho video là THẬT
+# từ 2026-10-13 (REVIEW_MOCK=false: Mux + R2 hustly-review dùng chung với .xyz — xoá trên .com xoá file thật, upload trên
+# .com thành rác sau sync đêm; chủ dự án chấp nhận), ảnh là bản giả (MEDIA_MOCK=true), mọi kênh gửi tin đều giả lập.
+# Chặn riêng những thao tác mà mất đi là gây hại hoặc gây hiểu lầm:
+#   - tạo tài khoản / đổi hay đặt lại mật khẩu (mất sau một đêm, người dùng tưởng mật khẩu đã đổi);
+#   - tạo link / lời mời gửi cho KHÁCH hoặc thành viên (khách bấm link .com, góp ý, rồi góp ý biến mất);
+#   - mọi thao tác ghi của khách trên link chia sẻ / cổng khách (/api/v1/review/share/*, /api/v1/portal/share/*).
+# Đêm cutover: xoá file này khỏi caddy.d rồi `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`.
+
+@trial_blocked {
+	not method GET HEAD OPTIONS
+	path_regexp trial_blocked ^/api/(auth/(signup|forgot-password|verify-otp|reset-password)|v1/users/me/password|v1/admin/users/[^/]+/password-reset|v1/review/(assets/[^/]+/share|shares)|v1/workspaces/[^/]+/crm/clients/[^/]+/(share-links|links|contacts)|v1/tasks/[^/]+/client-invites|v1/workspaces/[^/]+/invitations|v1/profiles/[^/]+/workspaces/[^/]+/invitations|v1/review/share/|v1/portal/share/|v1/client-invites/)
+}
+handle @trial_blocked {
+	header Content-Type "application/json; charset=utf-8"
+	respond `{"code":4231,"message":"Bản dùng thử hustlytasker.com không cho thao tác này (tài khoản, mật khẩu, link hoặc lời mời gửi khách). Vui lòng làm trên hustlytasker.xyz."}` 423
+}
+
+header X-Robots-Tag "noindex, nofollow"

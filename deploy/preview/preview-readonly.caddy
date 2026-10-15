@@ -1,0 +1,17 @@
+# Chế độ XEM TRƯỚC của hustlytasker.com (2026-10-13 → đêm cutover) — PREPARATION_RUNBOOK §6b.
+# Copy vào /opt/hustlytasker/caddy.d/ trên VPS; Caddyfile prod import nó vào site hustlytasker.com.
+#
+# Dữ liệu ở đây là bản sao Neon làm mới MỖI ĐÊM (ghi đè toàn bộ) ⇒ mọi thao tác ghi sẽ mất. Chặn ghi ngay ở cửa để không
+# ai làm việc thật trên đây; chỉ mở đúng những POST cần để đăng nhập và chuyển Profile khi xem.
+# Đêm cutover: xoá file này khỏi caddy.d rồi `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`.
+
+@preview_write {
+	not method GET HEAD OPTIONS
+	not path /api/auth/login /api/auth/refresh /api/auth/logout /api/mobile/auth/login /api/mobile/auth/refresh /api/mobile/auth/logout /api/v1/profiles/select
+}
+handle @preview_write {
+	header Content-Type "application/json; charset=utf-8"
+	respond `{"code":4230,"message":"hustlytasker.com đang ở chế độ xem trước: chỉ xem, không lưu thay đổi. Vui lòng thao tác trên hustlytasker.xyz cho tới ngày chuyển hệ thống."}` 423
+}
+
+header X-Robots-Tag "noindex, nofollow"

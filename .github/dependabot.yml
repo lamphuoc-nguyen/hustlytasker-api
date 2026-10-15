@@ -1,14 +1,23 @@
 version: 2
+# -----------------------------------------------------------
+# TẠM DỪNG tới cutover 31/10/2026: open-pull-requests-limit: 0 = không mở PR nâng phiên bản
+# (dev đang đóng băng). Cảnh báo lỗ hổng (Dependabot alerts) bật riêng trong Settings, không bị ảnh hưởng.
+# Sau go-live: đổi 0 -> 5 ở cả ba khối.
+#
+# target-branch: "dev" — PR vào pre-prod, đi theo luồng dev -> main như mọi thay đổi khác
+# (mặc định Dependabot nhắm nhánh mặc định = main, bỏ qua dev).
+# Dependabot đọc file này từ nhánh mặc định ⇒ chỉ có hiệu lực khi đã lên main.
+# -----------------------------------------------------------
 updates:
   # -----------------------------------------------------------
   # Maven dependencies (pom.xml) - bổ trợ cho OWASP Dependency-Check
   # -----------------------------------------------------------
   - package-ecosystem: "maven"
     directory: "/"
+    target-branch: "dev"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 10
+      interval: "monthly"
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "deps"
     labels:
@@ -22,16 +31,23 @@ updates:
         patterns:
           - "org.springframework.boot:*"
           - "org.springframework.*:*"
+      # Mọi bản minor/patch còn lại: 1 PR. Bản major (đổi API) vẫn mỗi thư viện 1 PR để test riêng.
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   # -----------------------------------------------------------
   # Docker base images (Dockerfile)
   # -----------------------------------------------------------
   - package-ecosystem: "docker"
     directory: "/"
+    target-branch: "dev"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 10
+      interval: "monthly"
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "docker"
     labels:
@@ -45,12 +61,17 @@ updates:
   # -----------------------------------------------------------
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "dev"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 10
+      interval: "monthly"
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "ci"
     labels:
       - "dependencies"
       - "github-actions"
+    groups:
+      # Mọi action gộp 1 PR (chỉ ảnh hưởng CI, không ảnh hưởng app).
+      actions:
+        patterns:
+          - "*"

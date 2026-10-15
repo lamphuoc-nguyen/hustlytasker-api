@@ -194,10 +194,8 @@ class ProductionAnalyticsIntegrationTest extends AbstractIntegrationTest {
         task(ws, TaskStatusCatalog.REVIEW_A2, editor, null, past); // D2: flagged, counted
         task(ws, TaskStatusCatalog.OVERDUE, editor, null, past); // the status: always counted
         // Due "today" (date-only, 00:00:00): due at 23:59:59 tonight, so not late yet although its raw value has passed.
-        // "Today" in the deadlines' frame — Vietnam wall time (TaskDeadlines.now), not the container's zone: with the JVM on
-        // UTC, LocalDate.now() is "yesterday" in Vietnam from 17:00 to 24:00 UTC and the task was counted late (ka2-final).
-        task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null,
-                xyz.hustlytasker.task.util.TaskDeadlines.now(java.time.Clock.systemUTC()).toLocalDate().atStartOfDay());
+        // "Today" in the app's zone, not the JVM's: on a UTC runner after 17:00 the UTC date is already yesterday in VN.
+        task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, java.time.LocalDate.now(xyz.hustlytasker.task.util.TaskDeadlines.ZONE).atStartOfDay());
         task(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null, null, past); // the queue is never late
 
         String base = "/api/v1/workspaces/" + ws.getId() + "/production-analytics";
