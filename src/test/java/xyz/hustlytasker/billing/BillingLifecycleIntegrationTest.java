@@ -4,18 +4,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -48,6 +38,7 @@ import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.billing.service.QuotaService;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -89,29 +80,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code app.billing.enforcement-start} được bật/tắt qua setter của {@link BillingProperties} và trả về trạng thái ban
  * đầu ở {@link #restoreEnforcement()} — context được share giữa các test.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class BillingLifecycleIntegrationTest {
+class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
 
     private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
-
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean JavaMailSender javaMailSender;
 
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper objectMapper;

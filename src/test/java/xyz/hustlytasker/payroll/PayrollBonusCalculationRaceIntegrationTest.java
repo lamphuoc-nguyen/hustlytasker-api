@@ -2,18 +2,8 @@ package xyz.hustlytasker.payroll;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.payroll.entity.BonusTier;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
@@ -57,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * F13 Giai đoạn D, moved onto payroll periods in round A (plan §5 M2 "two tabs Lock at once"): N simultaneous
@@ -64,32 +55,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * call waits on the period's advisory lock, then reads LOCKED and gets 1197 — a 400, never a 500 — and the period holds ONE
  * snapshot: one item per task, one rank and one bonus per editor.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class PayrollBonusCalculationRaceIntegrationTest {
-    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+class PayrollBonusCalculationRaceIntegrationTest extends AbstractIntegrationTest {
     @org.springframework.beans.factory.annotation.Autowired
     org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;

@@ -1,20 +1,12 @@
 package xyz.hustlytasker.review;
 
+import xyz.hustlytasker.support.AbstractIntegrationTest;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.review.entity.ReviewAsset;
@@ -63,30 +55,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * unchanged; the drawing format (v1 freehand or v2 shapes) is opaque JSON to the server. The versions list carries the
  * frame rate the review page uses to nudge a range by one frame.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ReviewCommentRangeIntegrationTest {
+class ReviewCommentRangeIntegrationTest extends AbstractIntegrationTest {
 
     private static final int VIDEO_DURATION_MS = 20_000;
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;

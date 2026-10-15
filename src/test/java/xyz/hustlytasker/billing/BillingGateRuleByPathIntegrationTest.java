@@ -5,16 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.analytics.service.impl.AnalyticsCallerGuard;
 import xyz.hustlytasker.billing.config.BillingProperties;
 import xyz.hustlytasker.billing.entity.BillingInterval;
@@ -67,6 +58,7 @@ import xyz.hustlytasker.portal.dto.request.EditTaskCommentRequest;
 import xyz.hustlytasker.portal.entity.TaskComment;
 import xyz.hustlytasker.portal.repository.TaskCommentRepository;
 import xyz.hustlytasker.portal.service.TaskCommentActionsService;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.dto.request.CreateTagRequest;
 import xyz.hustlytasker.task.dto.request.SetTaskTagsRequest;
 import xyz.hustlytasker.task.dto.request.UpdateTagRequest;
@@ -185,28 +177,9 @@ import static org.junit.jupiter.api.Assertions.fail;
  * review comment/decision/restore, crm move/rename/reorder/swap/restore, finance void/payment, tenant invite/role/
  * settings/logo) đã được chạy ĐỎ với {@code git stash} trên {@code src/main} trước khi bật guard — xem checklist F.
  */
-@SpringBootTest
-@Testcontainers
-class BillingGateRuleByPathIntegrationTest {
+class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
 
     private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
-
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean JavaMailSender javaMailSender;
 
     @Autowired BillingProperties properties;
     @Autowired QuotaService quotaService;

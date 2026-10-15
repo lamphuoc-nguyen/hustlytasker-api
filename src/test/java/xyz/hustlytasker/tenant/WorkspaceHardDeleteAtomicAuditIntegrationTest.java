@@ -3,17 +3,9 @@ package xyz.hustlytasker.tenant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.portal.audit.AuditLogService;
+import xyz.hustlytasker.support.AbstractAuditLogServiceIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -50,31 +42,8 @@ import static org.mockito.Mockito.verify;
  * Bẫy treo (audit REQUIRES_NEW mang {@code workspaceId} thật chờ khoá hàng của transaction đang xoá) chỉ tái hiện được với audit
  * THẬT — ghim ở {@code WorkspaceHardDeleteAuditIntegrationTest} (timeout thread riêng).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
 @Timeout(value = 60, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-class WorkspaceHardDeleteAtomicAuditIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
-
-    @MockitoBean
-    private AuditLogService auditLogService;
+class WorkspaceHardDeleteAtomicAuditIntegrationTest extends AbstractAuditLogServiceIntegrationTest {
 
     @Autowired private WorkspaceService workspaceService;
     @Autowired private WorkspaceRepository workspaceRepository;

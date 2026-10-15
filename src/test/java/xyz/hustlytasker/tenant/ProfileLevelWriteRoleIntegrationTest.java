@@ -3,15 +3,6 @@ package xyz.hustlytasker.tenant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
@@ -39,6 +30,7 @@ import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -72,27 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>ĐỌC giữ nguyên Workspace ADMIN: người lập hoá đơn phải chọn được hồ sơ thanh toán và client.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class ProfileLevelWriteRoleIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean
-    private JavaMailSender javaMailSender;
+class ProfileLevelWriteRoleIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private UserRepository userRepository;
     @Autowired private ProfileRepository profileRepository;

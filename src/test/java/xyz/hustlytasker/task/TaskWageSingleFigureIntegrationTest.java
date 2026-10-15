@@ -3,18 +3,8 @@ package xyz.hustlytasker.task;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.task.entity.Task;
@@ -42,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * QA R3 VQ-05 (2026-10-09), real Postgres, through the HTTP routes — a task has ONE wage figure.
@@ -54,30 +45,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  *
  * <p>Written so it compiles against the code before the fix (codes compared as numbers): run there it is red.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class TaskWageSingleFigureIntegrationTest {
+class TaskWageSingleFigureIntegrationTest extends AbstractIntegrationTest {
 
     private static final int TASK_WAGE_MISMATCH = 1601;
 
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean
-    JavaMailSender javaMailSender;
 
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;

@@ -2,22 +2,12 @@ package xyz.hustlytasker.auth;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.dto.request.SignupRequest;
 import xyz.hustlytasker.auth.service.AuthService;
 import xyz.hustlytasker.common.exception.AppException;
@@ -45,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * QA R1 VQ-35 (ACC-29): two accounts could be stored with the same e-mail, after which {@code UserRepository.findByEmail} threw
@@ -54,26 +45,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * duplicate (including one that loses a race at the database) is the business error 1002, and V78 adds a UNIQUE index on
  * {@code lower(email)} without ever failing a deploy that already holds duplicates. Accounts are never merged or deleted.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 // print = NONE: a failing MockMvc call would otherwise dump request headers (session cookies, bearer tokens) into the log.
-@AutoConfigureMockMvc(print = org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint.NONE)
-@Testcontainers
-class EmailUniquenessIntegrationTest {
+class EmailUniquenessIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
     private static final String PASSWORD = "OldPass@2026x";
     private static final String INDEX = "User_email_lower_key";
@@ -81,7 +57,6 @@ class EmailUniquenessIntegrationTest {
     /** Signup is capped at 5 an hour per IP: every attempt comes from its own documentation address (RFC 5737). */
     private static final AtomicInteger NEXT_IP = new AtomicInteger();
 
-    @MockitoBean private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private AuthService authService;

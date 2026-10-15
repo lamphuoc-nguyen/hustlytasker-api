@@ -2,26 +2,15 @@ package xyz.hustlytasker.review;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import xyz.hustlytasker.auth.service.EmailService;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.clientchannel.api.ClientMessageKind;
 import xyz.hustlytasker.clientchannel.entity.ClientMessageDelivery;
@@ -97,6 +86,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractEmailServiceIntegrationTest;
 
 /**
  * Spec v2 §9.4 "Approve &amp; send", T1 (§7.2), R5/R6/R7/R11 on real Postgres (W3-A): the one send chain behind the
@@ -104,32 +94,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * delivery-link rule, T1 losing its CAS without undoing the approval, the parent sent whole by hand, "Copy client link"
  * never minting a link, and one guest email per person per send.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ClientSendIntegrationTest {
+class ClientSendIntegrationTest extends AbstractEmailServiceIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
     private static final String CLIENT_BOARD = "CLIENT_BOARD";
     private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 12, 31, 18, 0);
 
-    @MockitoBean private JavaMailSender javaMailSender;
     // §11: the guests' "ready for review" emails are counted here (one per person per send) — W5-D: the client message.
-    @MockitoBean private EmailService emailService;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;

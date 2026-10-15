@@ -3,15 +3,6 @@ package xyz.hustlytasker.auth;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.auth.entity.EmailVerificationToken;
 import xyz.hustlytasker.auth.entity.LoginAttempt;
 import xyz.hustlytasker.auth.entity.PasswordResetOTP;
@@ -19,6 +10,7 @@ import xyz.hustlytasker.auth.repository.EmailVerificationTokenRepository;
 import xyz.hustlytasker.auth.repository.LoginAttemptRepository;
 import xyz.hustlytasker.auth.repository.PasswordResetOTPRepository;
 import xyz.hustlytasker.auth.scheduler.AuthCleanupScheduler;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -52,33 +44,13 @@ import static org.mockito.ArgumentMatchers.any;
  * thêm một vế cho {@code usedAt}, {@link #aUsedButStillValidTokenIsLeftAloneUntilItExpires()} sẽ đỏ —
  * và đó đúng là lúc cần một quyết định, không phải một lần "dọn dẹp".
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class AuthCleanupSchedulerIntegrationTest {
+class AuthCleanupSchedulerIntegrationTest extends AbstractClockIntegrationTest {
 
     private static final int OTP_CONSUMED_RETENTION_DAYS = 7;
     private static final int LOGIN_ATTEMPT_RETENTION_DAYS = 90;
 
     /** Mốc đứng yên của mọi test trong class. Giá trị cụ thể không quan trọng; tính tất định thì có. */
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 9, 2, 3, 30);
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private Clock clock;
 
     @Autowired private AuthCleanupScheduler scheduler;
     @Autowired private EmailVerificationTokenRepository tokenRepository;

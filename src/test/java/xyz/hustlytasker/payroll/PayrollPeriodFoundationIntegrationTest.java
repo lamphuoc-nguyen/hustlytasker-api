@@ -2,17 +2,8 @@ package xyz.hustlytasker.payroll;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.payroll.entity.BonusTier;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
@@ -52,33 +43,18 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * Payroll period round A — the foundation the build agents code against, on a real Postgres migrated to V83: the
  * {@code payrollPeriodId} column of {@code Task} (written only by INSERT and the JPQL updates), the period CAS transitions, the
  * DB guards (name, PAID, one TASK item per task), the period aggregates, and the three {@code task.rank} adapters wired as beans.
  */
-@SpringBootTest
-@Testcontainers
-class PayrollPeriodFoundationIntegrationTest {
+class PayrollPeriodFoundationIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean
-    JavaMailSender javaMailSender;
 
     @Autowired ProfileRepository profileRepository;
     @Autowired WorkspaceRepository workspaceRepository;

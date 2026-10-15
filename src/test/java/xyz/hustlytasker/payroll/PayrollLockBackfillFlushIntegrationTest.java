@@ -2,17 +2,8 @@ package xyz.hustlytasker.payroll;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
@@ -35,6 +26,7 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * OC D8 (OPEN_ITEMS N22, OC-33), moved onto payroll periods in round A: the Lock writes its snapshot rows and ranks with
@@ -43,26 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * no exception, no log. The old D10 backfill on {@code PayrollLock} that this file used to pin is gone with PayrollLock.
  * Same shape for Close ({@code casClose}) after the relabel of unfinished tasks.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class PayrollLockBackfillFlushIntegrationTest {
+class PayrollLockBackfillFlushIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
-    @MockitoBean private JavaMailSender javaMailSender;
 
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private ProfileRepository profileRepository;

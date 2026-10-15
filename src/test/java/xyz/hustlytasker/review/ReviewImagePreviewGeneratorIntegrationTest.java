@@ -2,16 +2,7 @@ package xyz.hustlytasker.review;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.Limit;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.media.service.ImagePreviewOutcome;
 import xyz.hustlytasker.media.service.MediaService;
 import xyz.hustlytasker.review.entity.ReviewAsset;
@@ -26,6 +17,7 @@ import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.service.impl.ReviewImagePreviewGenerator;
 import xyz.hustlytasker.review.service.impl.ReviewImagePreviewGenerator.Result;
 import xyz.hustlytasker.review.storage.FakeR2Storage;
+import xyz.hustlytasker.support.AbstractMediaServiceIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -66,29 +58,9 @@ import static org.mockito.Mockito.when;
  *
  * <p>Gọi {@link ReviewImagePreviewGenerator#generate} ĐỒNG BỘ — executor chỉ là cách chạy nó; test qua executor sẽ phải chờ.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class ReviewImagePreviewGeneratorIntegrationTest {
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
+class ReviewImagePreviewGeneratorIntegrationTest extends AbstractMediaServiceIntegrationTest {
 
     private static final byte[] WEBP = "RIFF----WEBPVP8 preview".getBytes(StandardCharsets.US_ASCII);
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private MediaService mediaService;
 
     @Autowired private ReviewImagePreviewGenerator generator;
     @Autowired private UserRepository userRepository;

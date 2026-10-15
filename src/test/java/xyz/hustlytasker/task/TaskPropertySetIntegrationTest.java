@@ -1,17 +1,10 @@
 package xyz.hustlytasker.task;
 
+import xyz.hustlytasker.support.AbstractIntegrationTest;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.*;
 import xyz.hustlytasker.crm.service.impl.*;
 import xyz.hustlytasker.crm.dto.request.*;
 import xyz.hustlytasker.crm.entity.*;
@@ -35,18 +28,7 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** D2: property metadata does not change values, lifecycle, or update authorization. */
-@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class TaskPropertySetIntegrationTest {
-    @Container static PostgreSQLContainer<?> postgres=new PostgreSQLContainer<>("postgres:18-alpine");
-    @Container static GenericContainer<?> redis=new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-    @DynamicPropertySource static void properties(DynamicPropertyRegistry r) {
-        r.add("spring.datasource.url",postgres::getJdbcUrl); r.add("spring.datasource.username",postgres::getUsername);
-        r.add("spring.datasource.password",postgres::getPassword); r.add("spring.data.redis.host",redis::getHost);
-        r.add("spring.data.redis.port",()->redis.getMappedPort(6379)); r.add("app.review.mock",()->"true");
-    }
-    @MockitoBean JavaMailSender mail;
+class TaskPropertySetIntegrationTest extends AbstractIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired UserRepository users;
     @Autowired ProfileRepository profiles;

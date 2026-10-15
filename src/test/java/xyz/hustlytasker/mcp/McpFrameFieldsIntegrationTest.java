@@ -7,20 +7,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.json.JsonMapper;
 import xyz.hustlytasker.auth.security.CustomUserDetails;
 import xyz.hustlytasker.mcp.entity.McpAccessToken;
@@ -31,6 +21,7 @@ import xyz.hustlytasker.mcp.server.McpCaller;
 import xyz.hustlytasker.mcp.server.McpTool;
 import xyz.hustlytasker.mcp.server.McpToolInvoker;
 import xyz.hustlytasker.mcp.util.McpTokens;
+import xyz.hustlytasker.support.AbstractMcpIntegrationTest;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -67,31 +58,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * bao giờ ra qua MCP, kể cả khi app vẫn trả cho người gọi (admin, người nhận task): kết quả tool đi vào ngữ cảnh của AI và tới nhà
  * cung cấp mô hình. App không đổi — {@code TaskFrameCredentialMaskingIntegrationTest} vẫn ghim đường REST.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class McpFrameFieldsIntegrationTest {
+class McpFrameFieldsIntegrationTest extends AbstractMcpIntegrationTest {
 
     static final List<String> FRAME_FIELDS = List.of("framePassword", "frameUsername", "frameNote");
-
-    @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-        registry.add("app.mcp.calls-per-minute", () -> 1000);
-        registry.add("app.mcp.writes-per-minute", () -> 1000);
-    }
-
-    @MockitoBean JavaMailSender javaMailSender;
 
     @Autowired MockMvc mockMvc;
     @Autowired JsonMapper jsonMapper;

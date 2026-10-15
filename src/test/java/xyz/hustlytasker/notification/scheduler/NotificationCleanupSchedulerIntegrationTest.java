@@ -3,18 +3,10 @@ package xyz.hustlytasker.notification.scheduler;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -52,30 +44,10 @@ import static org.mockito.ArgumentMatchers.any;
  * Một cửa sổ lưu trữ sai một đơn vị <b>xoá dữ liệu thật và không báo lỗi gì</b>. Nên mỗi sweep được ghim
  * ở cả ba vị trí quanh ngưỡng: chưa tới, đúng ngưỡng, và qua ngưỡng một giây.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class NotificationCleanupSchedulerIntegrationTest {
+class NotificationCleanupSchedulerIntegrationTest extends AbstractClockIntegrationTest {
 
     private static final int ARCHIVED_RETENTION_DAYS = 30;
     private static final int READ_RETENTION_DAYS = 90;
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private Clock clock;
 
     @Autowired private NotificationCleanupScheduler scheduler;
     @Autowired private NotificationRepository notificationRepository;

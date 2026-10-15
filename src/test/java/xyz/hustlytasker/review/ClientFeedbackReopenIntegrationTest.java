@@ -2,20 +2,10 @@ package xyz.hustlytasker.review;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
@@ -35,7 +25,6 @@ import xyz.hustlytasker.review.repository.ReviewFolderRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.repository.ShareLinkItemRepository;
 import xyz.hustlytasker.review.repository.ShareLinkRepository;
-import xyz.hustlytasker.review.scheduler.ClientFeedbackReopenJob;
 import xyz.hustlytasker.review.service.ClientFeedbackReopenService;
 import xyz.hustlytasker.review.service.TaskSyncService;
 import xyz.hustlytasker.task.entity.Task;
@@ -79,6 +68,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import xyz.hustlytasker.support.AbstractIntegrationTest;
 
 /**
  * Spec v2 §7.2 T2 (V5a) end to end on Postgres: the client comments through the real {@code /r/} endpoints, the job's
@@ -91,31 +81,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * (switching T2 off cancels a pending window, and switching it back on does not revive it), staff comments not counting,
  * a comment on an older version not counting, the task leaving A5 / the link being revoked, and the §15 race (R8).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
-@Testcontainers
-class ClientFeedbackReopenIntegrationTest {
+class ClientFeedbackReopenIntegrationTest extends AbstractIntegrationTest {
 
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
 
     private static final String BASE = "/api/v1/review/share/";
     private static final String TITLE = "The client left feedback — the task reopened for changes"; // 11-8 via T2 (W5-A: English)
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
-    @MockitoBean private JavaMailSender javaMailSender;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
@@ -142,7 +116,6 @@ class ClientFeedbackReopenIntegrationTest {
      * the client clicks, then the timer fires — exactly that order). {@link #runJob} does the job's sweep in its place;
      * the job's own wiring is pinned by ClientFeedbackReopenJobTest and ReviewAutomationIntegrationTest.
      */
-    @MockitoBean private ClientFeedbackReopenJob reopenJob;
 
     /** One sweep of the job: every due window, each fired on its own. */
     private void runJob() {

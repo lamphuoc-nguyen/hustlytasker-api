@@ -4,15 +4,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import xyz.hustlytasker.billing.entity.BillingInterval;
 import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.billing.entity.PlanSubscription;
@@ -25,6 +16,7 @@ import xyz.hustlytasker.portal.config.AuditRetentionProperties.Mode;
 import xyz.hustlytasker.portal.entity.AuditLog;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
 import xyz.hustlytasker.portal.scheduler.AuditLogRetentionJanitor.Report;
+import xyz.hustlytasker.support.AbstractClockIntegrationTest;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
@@ -47,29 +39,9 @@ import static org.mockito.ArgumentMatchers.any;
  * BG4 / N18 — {@link AuditLogRetentionJanitor}: cửa sổ theo gói (Scale 365 · Studio 30), hai trục (profileId hoặc workspace của
  * profile), không đụng hàng hệ thống lẫn profile không gói, DRY_RUN mặc định (Q-BG-3 = (a)), sàn {@code min-days}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@Testcontainers
-class AuditLogRetentionJanitorIntegrationTest {
+class AuditLogRetentionJanitorIntegrationTest extends AbstractClockIntegrationTest {
 
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 9, 15, 3, 40);
-
-    @Container
-    public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Container
-    public static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-    }
-
-    @MockitoBean private JavaMailSender javaMailSender;
-    @MockitoBean private Clock clock;
 
     @Autowired private AuditLogRetentionJanitor janitor;
     @Autowired private AuditRetentionProperties properties;
