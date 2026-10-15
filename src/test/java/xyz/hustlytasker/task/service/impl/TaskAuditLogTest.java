@@ -102,6 +102,7 @@ class TaskAuditLogTest {
     // Payroll period round A: every create asks for the workspace's default period — a null field would NPE.
     @org.mockito.Mock private xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

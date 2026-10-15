@@ -225,6 +225,32 @@ public enum ErrorCode {
     // 1610 (PAYROLL_PERIOD_TASK_INVOICED, round D) was removed in round E (owner Q1=B of 2026-10-13: a task's payroll period and
     // its client invoice are independent — an invoiced task changes period freely, the invoice keeps its own). The number stays
     // retired: never reuse it (ErrorCodeRetiredNumbersTest).
+    // ---- Video review 2026-10-14, round R0 — member access (SPEC.md §3.1, D1 + D6). 1611-1626 are this plan's. ----
+    // Unknown permission or mode, OWN on a money/edit key, PROJECTS with an empty list, or a project outside the profile.
+    MEMBER_ACCESS_INVALID(1611, "Thiết lập quyền không hợp lệ — kiểm tra loại quyền, phạm vi và danh sách project", HttpStatus.BAD_REQUEST),
+    // The target is not a member, is an OWNER, is the caller, or is not ADMIN where a Supervisor is required.
+    MEMBER_ACCESS_TARGET_INVALID(1612, "Không đặt quyền được cho người này", HttpStatus.BAD_REQUEST),
+    // A Supervisor without an active delegation, or asking beyond it (key, editor group, ceiling) or beyond their own scope.
+    MEMBER_ACCESS_DELEGATION_DENIED(1613, "Bạn không được uỷ quyền cấp quyền này cho người này", HttpStatus.FORBIDDEN),
+    // The Owner's delegation itself is malformed: no key, unknown ceiling, PROJECTS without projects, editor not in workspace.
+    MEMBER_ACCESS_DELEGATION_INVALID(1614, "Thiết lập uỷ quyền không hợp lệ", HttpStatus.BAD_REQUEST),
+    // ---- Video review R2 (SPEC.md §3.2): a view that is OFF for the caller, a project/subfolder outside their grant (same
+    // answer: nothing to probe), or a money-only route (finance, the xlsx export) without VIEW_MONEY over the workspace.
+    VIEW_NOT_PERMITTED(1615, "Bạn không có quyền xem mục này trong phạm vi đang mở", HttpStatus.FORBIDDEN),
+    // Video review R3 (V01 autosave): a Brief save made on a revision that is no longer the stored one — nothing written; the
+    // response's data is the current brief (ClientController). Never overwrite newer content with an older draft.
+    BRIEF_REVISION_CONFLICT(1616, "Brief vừa được người khác lưu — tải lại hoặc lưu đè có chủ đích", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_NOT_ACTIVATED(1617, "Thư mục đang chờ thiết lập nội dung riêng", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_ALREADY_ACTIVATED(1618, "Thư mục đã có nội dung độc lập", HttpStatus.CONFLICT),
+    FOLDER_COPY_KEY_REUSED(1619, "Mã sao chép đã dùng cho lựa chọn khác", HttpStatus.CONFLICT),
+    FOLDER_COPY_NOT_PERMITTED(1620, "Không có quyền sao chép nội dung đã chọn", HttpStatus.FORBIDDEN),
+    FOLDER_COPY_NOT_REVERTIBLE(1621, "Lượt sao chép không thể phục hồi lần nữa", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_RESOURCE_NOT_FOUND(1622, "Nội dung không tồn tại trong thư mục này", HttpStatus.NOT_FOUND),
+    TASK_PROPERTY_UNKNOWN(1623, "Unknown task property", HttpStatus.BAD_REQUEST),
+    TASK_RESOURCE_INVALID(1624, "Invalid task resource", HttpStatus.BAD_REQUEST),
+    TASK_RESOURCE_FILE_NOT_READY(1625, "Resource file is not ready", HttpStatus.CONFLICT),
+    TASK_RESOURCE_LIMIT(1626, "Task resource limit exceeded", HttpStatus.BAD_REQUEST),
+    FOLDER_COPY_SOURCE_CHANGED(1627, "Nguồn sao chép đã thay đổi — xem trước lại", HttpStatus.CONFLICT),
     // D1 (Bước 8 bước 4, message #16 "editor nộp productLink (isUserDelivery)"): chuyển Đang thực
     // hiện → Revision mà không kèm productLink là "nộp bài" không có gì để nộp — admin nhận task ở
     // Revision sẽ không có link nào để duyệt. Bắt buộc ở đúng transition này, không phải mọi lần đổi status.

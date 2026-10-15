@@ -119,11 +119,15 @@ public class InvoiceServiceImpl implements InvoiceService {
     private final PaymentRepository paymentRepository;
     // Payroll period round B: periods of the workspace (owned by payroll) through task's port — finance -> task::rank.
     private final PayrollPeriodQuery payrollPeriodQuery;
+    // Video review R2 (SPEC.md §2.1.5 / §3.2): every finance read and write needs VIEW_MONEY over the workspace (1615).
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     public List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId,
                                                        String periodId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         // Round B: an id that is not a period of this workspace is 1603 (after the access check, so strangers learn nothing).
         PeriodFilter filter = periodFilter(periodId, workspaceId);
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
@@ -151,6 +155,8 @@ public class InvoiceServiceImpl implements InvoiceService {
     public InvoicePreviewResponse calculateInvoicePreview(String callerUserId, String workspaceId,
                                                             CreateInvoiceRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         // Round B: the period asked must be one of this workspace's (1603) — checked before any task is read.
         PayrollPeriodQuery.PeriodState askedPeriod = askedPeriod(request.getPayrollPeriodId(), workspaceId);
         // Audit 2026-09-12: load task CHỈ trong workspace của đường dẫn — bản cũ findAllById trần trả tiêu đề + giá task
@@ -200,6 +206,8 @@ public class InvoiceServiceImpl implements InvoiceService {
     public InvoiceResponse createInvoiceRecord(String callerUserId, String workspaceId,
                                                 CreateInvoiceRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         // Round B: an unknown period or another workspace's is 1603, before anything is read or written.
         PayrollPeriodQuery.PeriodState askedPeriod = askedPeriod(request.getPayrollPeriodId(), workspaceId);
         // msg#19-20 — pre-check NGOÀI phần claim, fail nhanh trước khi build bất kỳ thứ gì.
@@ -326,6 +334,8 @@ public class InvoiceServiceImpl implements InvoiceService {
     public List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId,
                                                    String periodId) {
         workspaceAccessService.verifyAccessIgnoringLock(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         // Round B: same period filter as the unbilled list (absent = every period, "none", or one period of this workspace).
         PeriodFilter filter = periodFilter(periodId, workspaceId);
         List<Invoice> invoices;
@@ -348,6 +358,8 @@ public class InvoiceServiceImpl implements InvoiceService {
     @Transactional
     public InvoiceResponse voidInvoice(String callerUserId, String workspaceId, String invoiceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         // F17 F: void là đường GHI lên sổ tiền — khoá theo gói (ô "voidInvoice" của bảng rule × path). Đặt TRƯỚC
         // advisory lock và entityManager.clear() để không chen vào điệu re-read có chủ ý bên dưới.
         entitlementsService.assertWriteAllowed(financeProfileResolver.resolveProfileId(workspaceId));

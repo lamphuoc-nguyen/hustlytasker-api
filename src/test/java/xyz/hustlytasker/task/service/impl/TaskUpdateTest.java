@@ -85,6 +85,7 @@ class TaskUpdateTest {
     // QA VQ-16: who may be picked as the task's Manager.
     @Mock private xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

@@ -73,6 +73,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class FinanceInvoicePdfVoidAndIssuerIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -123,8 +127,8 @@ class FinanceInvoicePdfVoidAndIssuerIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
         User admin = userRepository.save(User.builder().username("pdf_" + suffix)
                 .email("pdf_" + suffix + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         BillingProfile bp = billingProfileRepository.save(BillingProfile.builder().profileName("Default")
                 .beneficiaryName("NGUYEN VAN A").bankName("Vietcombank").accountNumber("0011223344")
                 .swiftCode("BFTVVNVX").currency("USD").profileId(profile.getId()).build());

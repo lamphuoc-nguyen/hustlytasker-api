@@ -82,6 +82,7 @@ class TaskRestoreTest {
     // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
     @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

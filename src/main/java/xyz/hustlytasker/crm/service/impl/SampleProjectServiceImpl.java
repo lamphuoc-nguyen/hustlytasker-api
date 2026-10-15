@@ -88,7 +88,8 @@ public class SampleProjectServiceImpl implements SampleProjectService {
         clientAdminService.markSample(brandId);
         Integer projectId = clientService.createClient(callerUserId, workspaceId,
                 CreateClientRequest.builder().name(PROJECT_NAME).parentId(brandId).build()).getId();
-        clientAdminService.setBrief(projectId, PROJECT_BRIEF, callerUserId);
+        clientService.setBrief(callerUserId, workspaceId, projectId,
+                xyz.hustlytasker.crm.dto.request.SetClientBriefRequest.builder().brief(PROJECT_BRIEF).baseRevision(0L).build());
         sampleTaskService.seed(callerUserId, workspaceId, projectId);
         return new SampleProjectResponse(brandId, projectId, true);
     }

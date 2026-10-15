@@ -103,6 +103,7 @@ class McpFrameFieldsIntegrationTest {
     @Autowired TaskRepository taskRepository;
     @Autowired McpAccessTokenRepository tokenRepository;
     @Autowired McpToolInvoker invoker;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     Profile profile;
     Workspace ws;
@@ -125,6 +126,7 @@ class McpFrameFieldsIntegrationTest {
         grant(admin, ProfileRole.ADMIN);
         grant(member, ProfileRole.USER);
         join(admin, WorkspaceRole.ADMIN);
+        xyz.hustlytasker.support.TestAccess.grant(jdbc, ws.getId(), admin.getId(), "VIEW_MONEY");
         join(member, WorkspaceRole.MEMBER);
         adminToken = token(admin);
         memberToken = token(member);

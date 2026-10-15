@@ -82,6 +82,7 @@ class PriceTemplateIntegrationTest {
     @MockitoBean
     JavaMailSender javaMailSender;
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;
     @Autowired JdbcTemplate jdbcTemplate;
@@ -282,7 +283,7 @@ class PriceTemplateIntegrationTest {
     }
 
     private void join(User user, Workspace ws, WorkspaceRole role) {
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build()));
     }
 
     private void seedSubscription(Profile profile, PlanCode plan, SubscriptionStatus status, LocalDateTime periodEnd) {

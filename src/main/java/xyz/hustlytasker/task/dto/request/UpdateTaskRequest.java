@@ -49,6 +49,8 @@ public class UpdateTaskRequest {
 
     private String resources;
 
+    private BulkTaskLinks links;
+
     @Size(max = 50_000, message = "Ghi chú tối đa 50.000 ký tự")
     private String notesVi;
 
@@ -79,7 +81,7 @@ public class UpdateTaskRequest {
      */
     public boolean touchesDetails() {
         return title != null || deadline != null || clearDeadline != null || type != null || value != null
-                || jobPriceUSD != null || wageVND != null || exchangeRate != null || references != null || resources != null
+                || jobPriceUSD != null || wageVND != null || exchangeRate != null || references != null || resources != null || links != null
                 || notesVi != null || notesEn != null || fileLink != null || collectFilesLink != null || managerId != null;
     }
 }

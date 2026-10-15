@@ -21,6 +21,8 @@ import java.time.LocalDateTime;
 @Builder
 public class TaskResponse {
     private String id;
+    private java.util.List<String> propertySet;
+    private String propertySetOrigin;
     private String title;
     private LocalDateTime deadline;
     private BigDecimal value;
@@ -48,6 +50,7 @@ public class TaskResponse {
     private TaskKind kind;
     private String references;
     private String resources;
+    private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Item> resourceItems;
     private String notesVi;
     private String notesEn;
     private String fileLink;
@@ -66,6 +69,7 @@ public class TaskResponse {
     private String editorCurrency;
     private BigDecimal editorAmount;
     private Integer clientId;
+    private String projectFolderId;
     private String collectFilesLink;
     private Integer version;
     private InvoiceTaskStatus invoiceStatus;
@@ -108,6 +112,8 @@ public class TaskResponse {
     public static TaskResponse fromEntity(Task task, LocalDateTime now, boolean c3) {
         return TaskResponse.builder()
                 .id(task.getId())
+                .propertySet(xyz.hustlytasker.task.util.TaskProperties.effective(task))
+                .propertySetOrigin(task.getPropertySetOrigin())
                 .title(task.getTitle())
                 .deadline(task.getDeadline())
                 .value(task.getValue())
@@ -134,6 +140,7 @@ public class TaskResponse {
                 .profitVND(task.getProfitVND())
                 .wageVND(task.getWageVND())
                 .clientId(task.getClientId())
+                .projectFolderId(task.getProjectFolderId())
                 .collectFilesLink(task.getCollectFilesLink())
                 .version(task.getVersion())
                 .invoiceStatus(task.getInvoiceStatus())

@@ -74,6 +74,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class MonthlyTaskExportIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
     private static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -255,7 +259,7 @@ class MonthlyTaskExportIntegrationTest {
     void memberIsForbiddenAndStudioIsGatedWhenEnforced() throws Exception {
         Tenant t = tenant("bg5_gate", "WS 9/2026");
         User member = newUser("bg5_member", null);
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(member.getId()).workspaceId(t.ws()).role(WorkspaceRole.MEMBER).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(member.getId()).workspaceId(t.ws()).role(WorkspaceRole.MEMBER).build()));
         export(member, t.ws(), "2026-09").andExpect(status().isForbidden());
 
         seedSubscription(t.profile(), PlanCode.STUDIO);
@@ -346,7 +350,7 @@ class MonthlyTaskExportIntegrationTest {
         Workspace ws = workspaceRepository.save(Workspace.builder().name(workspaceName)
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = newUser(tag + "_admin", null);
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         return new Tenant(profile, ws, admin);
     }
 

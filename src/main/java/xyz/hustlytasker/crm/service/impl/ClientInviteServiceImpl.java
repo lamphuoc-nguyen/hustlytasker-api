@@ -78,6 +78,7 @@ public class ClientInviteServiceImpl implements ClientInviteService {
         if (Boolean.TRUE.equals(task.getIsArchived())) {
             throw new AppException(ErrorCode.TASK_ARCHIVED);
         }
+        taskBrandScope.lockFolderForInvite(task);
         TaskBrandScope.TaskBrand scope = taskBrandScope.of(task, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CLIENT_INVITE_TASK_HAS_NO_BRAND));
         if (scope.brand().getBrandKind() == BrandKind.INTERNAL) {
@@ -88,7 +89,7 @@ public class ClientInviteServiceImpl implements ClientInviteService {
                 .collect(Collectors.toMap(ClientContact::getId, Function.identity()));
         for (String id : ids) {
             ClientContact contact = contacts.get(id);
-            if (contact == null) {
+            if (contact == null || !task.getWorkspaceId().equals(contact.getWorkspaceId())) {
                 throw new AppException(ErrorCode.CLIENT_CONTACT_NOT_FOUND);
             }
             if (!scope.admits(contact)) {
@@ -214,7 +215,7 @@ public class ClientInviteServiceImpl implements ClientInviteService {
         // The task may have moved to another brand since: the old brand's contact no longer belongs on it.
         boolean stillEligible = taskBrandScope.of(task, workspace.getProfileId())
                 .filter(scope -> scope.brand().getBrandKind() != BrandKind.INTERNAL)
-                .map(scope -> scope.admits(contact))
+                .map(scope -> scope.admitsExisting(contact, invite))
                 .orElse(false);
         if (!stillEligible) {
             throw unavailable();

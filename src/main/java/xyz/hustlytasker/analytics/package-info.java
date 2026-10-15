@@ -49,6 +49,8 @@
                 // `task.rank` port (`PayrollPeriodQuery.reportScope`) — the read-only window `task` already exposes on payroll's
                 // data, so `analytics -> payroll` stays forbidden (payroll implements the port).
                 "task::rank",
+                // Video review R2 (SPEC.md §3.2): task::scope — Workload / leaderboard / performance resolve the caller's view scope and money there. The API exposes no tenant::access type.
+                "task::scope",
                 // RateLimitService — trần cho heartbeat/trackEvent (P4 `D6`, SUY RA: diagram không vẽ
                 // con số nào, nhưng đây là hai endpoint client gọi 30 giây một lần).
                 "auth::service",

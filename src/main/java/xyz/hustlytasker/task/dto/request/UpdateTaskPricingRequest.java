@@ -2,7 +2,6 @@ package xyz.hustlytasker.task.dto.request;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -22,18 +21,15 @@ import java.math.BigDecimal;
 public class UpdateTaskPricingRequest {
 
     /** VND, USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP or CNY. */
-    @NotBlank
     private String clientCurrency;
 
-    @NotNull
     @DecimalMin("0")
     @Digits(integer = 15, fraction = 2)
     private BigDecimal clientPrice;
 
-    /** Same list; dong when absent. */
+    /** Same list. Omitted pricing fields preserve the task's stored agreement. */
     private String editorCurrency;
 
-    @NotNull
     @DecimalMin("0")
     @Digits(integer = 15, fraction = 2)
     private BigDecimal editorAmount;

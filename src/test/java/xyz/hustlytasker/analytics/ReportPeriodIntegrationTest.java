@@ -96,6 +96,7 @@ class ReportPeriodIntegrationTest {
 
     @MockitoBean JavaMailSender javaMailSender;
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;
     @Autowired JsonMapper jsonMapper;
@@ -218,7 +219,7 @@ class ReportPeriodIntegrationTest {
                 .andExpect(jsonPath("$.data.periodId").value(nullValue()))
                 .andExpect(jsonPath("$.data.periodDefaulted").value(true));
         // The whole-workspace board keeps the pre-period cache key.
-        assertNotNull(redisTemplate.opsForValue().get("leaderboard:" + s.ws().getId()));
+        assertNotNull(redisTemplate.opsForValue().get("leaderboard:v2:" + s.ws().getId()));
     }
 
     // ────────────────────────────────────────────── two periods, separate numbers, cache per period
@@ -236,8 +237,8 @@ class ReportPeriodIntegrationTest {
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].userId").value(s.ed1().getId()))
                 .andExpect(jsonPath("$.data[0].revenue").value(100));
-        assertNotNull(redisTemplate.opsForValue().get("leaderboard:" + ws + ":" + a.getId()));
-        assertNull(redisTemplate.opsForValue().get("leaderboard:" + ws + ":" + b.getId()));
+        assertNotNull(redisTemplate.opsForValue().get("leaderboard:v2:" + ws + ":" + a.getId()));
+        assertNull(redisTemplate.opsForValue().get("leaderboard:v2:" + ws + ":" + b.getId()));
         // B right after A: B's own numbers, never A's cached board.
         leaderboard(s, b.getId())
                 .andExpect(jsonPath("$.data.length()").value(1))
@@ -252,16 +253,16 @@ class ReportPeriodIntegrationTest {
         task(s, s.ed1(), TaskStatusCatalog.COMPLETED, "50", b);
         leaderboard(s, b.getId()).andExpect(jsonPath("$.data.length()").value(1));
         // A poisoned whole-workspace entry never leaks into a period's answer.
-        redisTemplate.opsForValue().set("leaderboard:" + ws, "[{\"userId\":\"poison\",\"revenue\":1,\"taskCount\":1}]");
+        redisTemplate.opsForValue().set("leaderboard:v2:" + ws, "[{\"userId\":\"poison\",\"revenue\":1,\"taskCount\":1}]");
         leaderboard(s, a.getId()).andExpect(jsonPath("$.data[0].userId").value(s.ed1().getId()));
 
         mockMvc.perform(post("/api/v1/workspaces/" + ws + "/leaderboard/refresh").with(csrf())
                         .header("Authorization", bearer(s.admin())))
                 .andExpect(status().isOk());
         // "Refresh" drops the board of EVERY period of the workspace and the whole-workspace one.
-        assertNull(redisTemplate.opsForValue().get("leaderboard:" + ws));
-        assertNull(redisTemplate.opsForValue().get("leaderboard:" + ws + ":" + a.getId()));
-        assertNull(redisTemplate.opsForValue().get("leaderboard:" + ws + ":" + b.getId()));
+        assertNull(redisTemplate.opsForValue().get("leaderboard:v2:" + ws));
+        assertNull(redisTemplate.opsForValue().get("leaderboard:v2:" + ws + ":" + a.getId()));
+        assertNull(redisTemplate.opsForValue().get("leaderboard:v2:" + ws + ":" + b.getId()));
         leaderboard(s, b.getId())
                 .andExpect(jsonPath("$.data.length()").value(2))
                 .andExpect(jsonPath("$.data[0].revenue").value(200))
@@ -289,7 +290,7 @@ class ReportPeriodIntegrationTest {
                 call.andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(1603));
             }
         }
-        assertNull(redisTemplate.opsForValue().get("leaderboard:" + mine.ws().getId() + ":" + foreign.getId()));
+        assertNull(redisTemplate.opsForValue().get("leaderboard:v2:" + mine.ws().getId() + ":" + foreign.getId()));
 
         // The admin of `other` asking about `mine` (not a member): 1103 / 403, never 1603 — even with mine's real period.
         mockMvc.perform(get("/api/v1/workspaces/" + mine.ws().getId() + "/analytics")
@@ -398,6 +399,11 @@ class ReportPeriodIntegrationTest {
 
     private void join(User user, Workspace ws, WorkspaceRole role) {
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        if (role == WorkspaceRole.ADMIN) {
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_WORKLOAD");
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_ANALYTICS");
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_MONEY");
+        }
     }
 
     private void grant(User user, Profile profile, ProfileRole role) {

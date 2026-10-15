@@ -47,6 +47,17 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "type", nullable = false, columnDefinition = "text")
     private String type = "Short form";
 
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "\"propertySet\"", columnDefinition = "text[]", updatable = false)
+    private String[] propertySet;
+
+    @Column(name = "\"propertySetOrigin\"", updatable = false)
+    private String propertySetOrigin;
+
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @org.hibernate.annotations.Formula("task_property_catalog(\"profileId\", \"clientId\")")
+    private String[] legacyPropertyCatalog;
+
     // V38 (VX-D26) — media / document / parent deliverable, chosen at creation.
     @Builder.Default
     @Enumerated(EnumType.STRING)

@@ -39,6 +39,7 @@ public class EditorFileScope {
     private final TaskRepository taskRepository;
     private final ClientRepository clientRepository;
     private final ReviewFolderRepository folderRepository;
+    private final xyz.hustlytasker.task.repository.ProjectFolderRepository projectFolderRepository;
 
     /**
      * What one editor may see in one workspace, worked out once per request: {@code open} folders (theirs, with
@@ -77,6 +78,9 @@ public class EditorFileScope {
             return Optional.empty();
         }
         Set<String> taskIds = new HashSet<>(taskRepository.findAssignedTaskIds(workspaceId, callerUserId));
+        Set<String> projectFolderIds = new HashSet<>(taskRepository.findAssignedProjectFolderIds(workspaceId, callerUserId));
+        projectFolderIds.removeIf(id -> projectFolderRepository.findByIdAndWorkspaceId(id, workspaceId)
+                .filter(f -> "INDEPENDENT".equals(f.getResourceMode())).isEmpty());
         Set<String> clientIds = new HashSet<>();
         List<Integer> assigned = taskRepository.findAssignedClientIds(workspaceId, callerUserId);
         for (Client client : clientRepository.findAllById(assigned)) {
@@ -94,7 +98,7 @@ public class EditorFileScope {
         Set<String> open = new HashSet<>();
         Set<String> navigable = new HashSet<>();
         for (ReviewFolder folder : folders) {
-            if (grantedThroughAncestors(folder, byId, taskIds, clientIds)) {
+            if (grantedThroughAncestors(folder, byId, taskIds, clientIds, projectFolderIds)) {
                 open.add(folder.getId());
                 // The way down: every folder above an open one can be entered, to list just this path.
                 String parent = folder.getParentId();
@@ -151,16 +155,21 @@ public class EditorFileScope {
     }
 
     private static boolean grantedThroughAncestors(ReviewFolder folder, Map<String, ReviewFolder> byId,
-                                                   Set<String> taskIds, Set<String> clientIds) {
+                                                   Set<String> taskIds, Set<String> clientIds, Set<String> projectFolderIds) {
         ReviewFolder current = folder;
         int guard = 0;
+        boolean granted = false;
         while (current != null && guard++ < 256) {
+            if (current.getProjectFolderId() != null) {
+                // D1/D6 grants and a readable project root do not open a sibling folder's raw files.
+                return projectFolderIds.contains(current.getProjectFolderId());
+            }
             if ((current.getTaskId() != null && taskIds.contains(current.getTaskId()))
                     || (current.getClientId() != null && clientIds.contains(current.getClientId()))) {
-                return true;
+                granted = true;
             }
             current = current.getParentId() == null ? null : byId.get(current.getParentId());
         }
-        return false;
+        return granted;
     }
 }

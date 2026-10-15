@@ -67,6 +67,8 @@ public class PaymentServiceImpl implements PaymentService {
     private final InvoiceRepository invoiceRepository;
     private final AuditLogService auditLogService;
     private final Clock clock;
+    // Video review R2 (SPEC.md §2.1.5 / §3.2): every finance read and write needs VIEW_MONEY over the workspace (1615).
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     @Transactional
@@ -94,6 +96,8 @@ public class PaymentServiceImpl implements PaymentService {
     public PaymentResponse recordPayment(String callerUserId, String workspaceId, RecordPaymentRequest request,
                                          String idempotencyKey) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
 
         // msg#46 — bean validation (@DecimalMin) đã chặn ở tầng request; giữ lại kiểm ở service cho path
         // gọi trực tiếp không qua controller (test, call site khác) — cùng nguyên tắc F12 B-2.
@@ -179,6 +183,8 @@ public class PaymentServiceImpl implements PaymentService {
     @Transactional
     public void deletePayment(String callerUserId, String workspaceId, String paymentId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         // F17 F: khoá ghi theo gói.
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
         entitlementsService.assertWriteAllowed(profileId);
@@ -204,6 +210,8 @@ public class PaymentServiceImpl implements PaymentService {
     @Override
     public List<PaymentResponse> getClientPayments(String callerUserId, String workspaceId, Integer clientId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         return paymentRepository.findByWorkspaceIdAndClientId(workspaceId, clientId).stream()
                 .map(PaymentServiceImpl::toResponse)
                 .toList();

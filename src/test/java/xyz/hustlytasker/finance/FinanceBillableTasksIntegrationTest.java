@@ -58,6 +58,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @Testcontainers
 class FinanceBillableTasksIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     private static final int FINANCE_TASK_NOT_BILLABLE = 1602;
 
@@ -108,8 +112,8 @@ class FinanceBillableTasksIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder().username("bill_" + tag + "_" + suffix)
                 .email("bill_" + tag + "_" + suffix + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         BillingProfile bp = billingProfileRepository.save(BillingProfile.builder().profileName("Default")
                 .beneficiaryName("ABC").bankName("VCB").accountNumber("123").currency("USD")
                 .profileId(profile.getId()).build());

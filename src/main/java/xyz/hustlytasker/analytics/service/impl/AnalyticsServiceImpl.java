@@ -14,6 +14,10 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.rank.PayrollPeriodQuery.ReportScope;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.scope.ResolvedViewScope;
+import xyz.hustlytasker.task.scope.ViewKey;
+import xyz.hustlytasker.task.scope.ViewLocation;
+import xyz.hustlytasker.task.scope.ViewScopeResolver;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
@@ -60,6 +64,11 @@ public class AnalyticsServiceImpl implements AnalyticsService {
     private final EntitlementsService entitlementsService;
     /** Round B (plan §4.6): the period a report covers — {@link PayrollPeriodQuery#reportScope}. */
     private final PayrollPeriodQuery payrollPeriodQuery;
+    /**
+     * Video review R2 (SPEC.md §3.2, D6): Workload is the caller's VIEW_WORKLOAD scope ∩ the project / subfolder open — the
+     * ADMIN-only guard is gone; an Editor sees their own row, a Supervisor their managed projects.
+     */
+    private final ViewScopeResolver viewScopeResolver;
 
     /**
      * {@code D3}/{@code D5}. Guard {@code ADMIN} (msg#15/#18) — <b>một cổng, không hai</b>: hệ cũ gọi
@@ -69,18 +78,23 @@ public class AnalyticsServiceImpl implements AnalyticsService {
      */
     @Override
     @Transactional(readOnly = true)
-    public List<AnalyticsEntryResponse> getAnalyticsData(String callerUserId, String workspaceId, String periodId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+    public List<AnalyticsEntryResponse> getAnalyticsData(String callerUserId, String workspaceId, String periodId,
+                                                         Integer clientId, String projectFolderId) {
+        // Video review R2: member + VIEW_WORKLOAD (1615 when OFF or the location is outside the grant), not ADMIN.
+        ResolvedViewScope view = viewScopeResolver.resolve(callerUserId, workspaceId, ViewKey.WORKLOAD,
+                ViewLocation.of(clientId, projectFolderId));
         requireAnalyticsFeature(workspaceId);
         // Round B: the period AFTER the access check and the plan gate — a stranger gets 1103, never 1603.
         ReportScope scope = payrollPeriodQuery.reportScope(workspaceId, periodId);
 
-        // D5 — TAI DUNG `sumValueByAssigneeIdForStatuses[InPeriod]` (F13): câu query đó trả `taskCount` trong CÙNG một lượt.
-        // `totalValue` bị bỏ qua có chủ đích — bảng phân tích không có cột tiền, khác hẳn bảng vàng.
-        List<TaskRepository.AssigneeRevenueProjection> rows = scope.wholeWorkspace()
-                ? taskRepository.sumValueByAssigneeIdForStatuses(workspaceId, TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES)
-                : taskRepository.sumValueByAssigneeIdForStatusesInPeriod(workspaceId, scope.periodId(),
-                        TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES);
+        // D5 — the F13 aggregate (`taskCount` in the same pass), now inside the resolved scope IN SQL (R2, P04): OWN = the
+        // caller's own row only, PROJECTS = those projects, a subfolder = that subfolder. `totalValue` is ignored on
+        // purpose — this table has no money column, unlike the leaderboard.
+        List<TaskRepository.AssigneeRevenueProjection> rows = taskRepository.sumValueByAssigneeInScope(workspaceId,
+                TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES, scope.wholeWorkspace(),
+                scope.wholeWorkspace() ? "" : scope.periodId(),
+                view.anyClient(), view.clientIdsParam(), view.anyOwner(), view.ownUserIdParam(),
+                view.anyFolder(), view.projectFolderIdParam());
         Map<String, Long> completedByUserId = new HashMap<>();
         for (TaskRepository.AssigneeRevenueProjection p : rows) {
             completedByUserId.put(p.getAssigneeId(), p.getTaskCount());
@@ -121,16 +135,17 @@ public class AnalyticsServiceImpl implements AnalyticsService {
     @Transactional(readOnly = true)
     public UserPerformanceResponse getUserPerformanceScore(String callerUserId, String workspaceId,
                                                             String targetUserId, String periodId) {
-        verifyAdminOrSelf(callerUserId, workspaceId, targetUserId);
+        ResolvedViewScope view = verifyAdminOrSelf(callerUserId, workspaceId, targetUserId);
         ReportScope scope = payrollPeriodQuery.reportScope(workspaceId, periodId);
 
         // `ANALYTICS_COMPLETED_STATUSES`, KHÔNG `SALARY_COMPLETED` — hợp đồng riêng (`P4-12`); spec v2 R10: chỉ Hoàn tất
         // là "đã hoàn tất", Revision không còn được đếm.
-        long taskCount = scope.wholeWorkspace()
-                ? taskRepository.countByWorkspaceIdAndAssigneeIdAndStatusIn(
-                        workspaceId, targetUserId, TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES)
-                : taskRepository.countByWorkspaceIdAndAssigneeIdAndPayrollPeriodIdAndStatusIn(
-                        workspaceId, targetUserId, scope.periodId(), TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES);
+        // The personal profile and MCP get_my_performance obey the same live Analytics grant as the charts.
+        long taskCount = taskRepository.sumValueByAssigneeInScope(workspaceId, TaskStatusCatalog.ANALYTICS_COMPLETED_STATUSES,
+                            scope.wholeWorkspace(), scope.wholeWorkspace() ? "" : scope.periodId(),
+                            view.anyClient(), view.clientIdsParam(), false, targetUserId,
+                            view.anyFolder(), view.projectFolderIdParam()).stream()
+                    .mapToLong(TaskRepository.AssigneeRevenueProjection::getTaskCount).sum();
 
         return UserPerformanceResponse.builder()
                 .taskCount(taskCount)
@@ -154,12 +169,19 @@ public class AnalyticsServiceImpl implements AnalyticsService {
      * trắng). Bản port khôi phục theo diagram msg#31 và theo đúng ghi chú sửa lỗi mà chính hệ cũ để
      * lại. Đọc finding đó trước khi "sửa cho khớp hệ cũ".
      */
-    private void verifyAdminOrSelf(String callerUserId, String workspaceId, String targetUserId) {
+    private ResolvedViewScope verifyAdminOrSelf(String callerUserId, String workspaceId, String targetUserId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        ResolvedViewScope view = viewScopeResolver.resolve(callerUserId, workspaceId, ViewKey.ANALYTICS, ViewLocation.none());
         if (!callerUserId.equals(targetUserId)) {
             workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+            // Video review R2 (D6): another person's figure is Analytics data — the caller's VIEW_ANALYTICS must reach other
+            // people (OWN never shows someone else: 1615), and it counts only inside that scope.
+            if (view.ownOnly()) {
+                throw new AppException(ErrorCode.VIEW_NOT_PERMITTED);
+            }
         }
         requireAnalyticsFeature(workspaceId);
+        return view;
     }
 
     /**

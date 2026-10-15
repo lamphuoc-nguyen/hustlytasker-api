@@ -31,7 +31,18 @@ public interface LeaderboardService {
      *                     cũ ({@code Leaderboard.tsx} hiện ở cả trang dashboard, admin lẫn editor)
      * @param periodId     kỳ cần xem; {@code null}/rỗng = mặc định, {@code "all"} = cả workspace
      */
-    LeaderboardReport getLeaderboard(String callerUserId, String workspaceId, String periodId);
+    default LeaderboardReport getLeaderboard(String callerUserId, String workspaceId, String periodId) {
+        return getLeaderboard(callerUserId, workspaceId, periodId, null, null);
+    }
+
+    /**
+     * Video review R2 (SPEC.md §3.2): the board inside the caller's VIEW_ANALYTICS scope ∩ the project / subfolder viewed
+     * (1615 when OFF or outside the grant). The three pay sums are other people's wages — money: shown only where the
+     * caller's VIEW_MONEY covers them; the caller's own row keeps their own pay. Without money the board ranks by task count,
+     * so the order never leaks what the figures hide.
+     */
+    LeaderboardReport getLeaderboard(String callerUserId, String workspaceId, String periodId, Integer clientId,
+                                     String projectFolderId);
 
     /**
      * {@code C5}/{@code C6} — nút "Làm mới": xoá cache của ĐÚNG workspace này (round B: bảng của MỌI kỳ của workspace và bảng cả

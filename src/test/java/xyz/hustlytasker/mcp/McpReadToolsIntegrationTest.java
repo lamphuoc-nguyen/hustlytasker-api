@@ -89,6 +89,7 @@ class McpReadToolsIntegrationTest {
 
     @MockitoBean JavaMailSender javaMailSender;
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired MockMvc mockMvc;
     @Autowired JsonMapper jsonMapper;
     @Autowired UserRepository userRepository;
@@ -341,13 +342,13 @@ class McpReadToolsIntegrationTest {
     }
 
     @Test
-    void getProductionAnalyticsIsForAdminsOnly() throws Exception {
+    void getProductionAnalyticsCountsTheGrantedScopeAndDefaultsToOwnForEditors() throws Exception {
         Map<String, Object> asAdmin = ok(adminToken, "get_production_analytics", Map.of("workspaceId", wsA.getId()));
         assertEquals(4, ((Number) asAdmin.get("tasks")).intValue());
         assertNotNull(ok(adminToken, "get_production_analytics", Map.of("workspaceId", wsA.getId(), "from", "2026-01-01", "to", "2026-12-31")));
 
-        Map<String, Object> denied = toolError(memberToken, "get_production_analytics", Map.of("workspaceId", wsA.getId()));
-        assertNotNull(denied.get("code"));
+        Map<String, Object> own = ok(memberToken, "get_production_analytics", Map.of("workspaceId", wsA.getId()));
+        assertEquals(1, ((Number) own.get("tasks")).intValue());
         toolError(adminToken, "get_production_analytics", Map.of("workspaceId", wsA.getId(), "from", "2026-13-45"));
     }
 
@@ -406,7 +407,7 @@ class McpReadToolsIntegrationTest {
     }
 
     private void join(User user, Workspace ws, WorkspaceRole role) {
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        xyz.hustlytasker.support.TestAccess.withPermissions(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build()), "VIEW_ANALYTICS", "VIEW_MONEY");
     }
 
     private Task task(Workspace ws, String assigneeId, String status, String title) {

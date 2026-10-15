@@ -6,9 +6,9 @@ import xyz.hustlytasker.crm.dto.response.ClientLinkResponse;
 import java.util.List;
 
 /**
- * The "Links & external resources" card of a project (a {@code Client} for now). Same access split as
- * {@link ClientService}: reading needs workspace ADMIN (same as {@code getClients}); writing needs profile
- * ADMIN and passes the plan write lock, because the client tree belongs to the whole profile.
+ * The "Links & external resources" card of a project (a {@code Client} for now). Video review R3 (owner answer Q1 = C):
+ * the links belong to the WORKSPACE — each workspace has its own list. Reading: a member who can see the project (or holds
+ * EDIT_LINKS on it). Writing (D1): the workspace Owner, or EDIT_LINKS covering the project in this workspace; plan write lock.
  */
 public interface ClientLinkService {
 

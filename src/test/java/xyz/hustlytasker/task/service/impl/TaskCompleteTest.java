@@ -94,6 +94,7 @@ class TaskCompleteTest {
     // W4 (§9.4/R5): an admin's manual move into A5–A7 asks the review module for a live client link — none by default.
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

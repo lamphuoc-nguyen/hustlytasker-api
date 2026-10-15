@@ -27,6 +27,10 @@ public record ReviewAssetVersionsResponse(ReviewExplorerAssetResponse asset, Lis
             Integer durationMs,
             Integer width,
             Integer height,
+            // Video-review R6 (spec §3.7): the frame rate Mux reported (null until READY / for images and PDFs) — the
+            // review page nudges a range by one frame and shows HH:MM:SS:FF with it; no frame-exact promise.
+            Integer fpsNumerator,
+            Integer fpsDenominator,
             String uploaderId,
             Integer commentCount,
             LocalDateTime createdAt,

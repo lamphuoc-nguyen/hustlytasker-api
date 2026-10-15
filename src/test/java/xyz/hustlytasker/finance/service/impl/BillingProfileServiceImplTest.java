@@ -54,7 +54,9 @@ class BillingProfileServiceImplTest {
         service = new BillingProfileServiceImpl(workspaceAccessService, financeProfileResolver,
                 billingProfileRepository, auditLogService, entitlementsService,
                 // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
-                mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class));
+                mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class),
+                // Video review R2: the VIEW_MONEY gate — mock no-op (pinned in MoneyVisibilityIntegrationTest).
+                org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(billingProfileRepository.save(any(BillingProfile.class))).thenAnswer(inv -> {
             BillingProfile p = inv.getArgument(0);

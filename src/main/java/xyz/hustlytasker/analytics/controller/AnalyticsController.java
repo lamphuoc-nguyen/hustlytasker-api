@@ -41,7 +41,7 @@ public class AnalyticsController {
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/analytics")
     @Operation(
-            summary = "D3/D5: bảng phân tích hiệu suất — số task hoàn tất của từng người, guard ADMIN",
+            summary = "D3/D5: Workload — số task hoàn tất của từng người trong phạm vi VIEW_WORKLOAD ∩ project/subfolder (R2)",
             description = """
                     Mỗi hàng: `id`, `username` (displayName → nickname → username), `completedTasks`
                     (status `Hoàn tất`).
@@ -57,13 +57,19 @@ public class AnalyticsController {
 
                     Round B (2026-10-13): `periodId` tuỳ chọn — chỉ đếm task của kỳ lương đó. Không truyền ⇒ kỳ OPEN
                     mới nhất; không có kỳ OPEN ⇒ kỳ LOCKED/CLOSED mới nhất; workspace chưa có kỳ nào ⇒ cả workspace.
-                    `periodId=all` ⇒ cả workspace. Kỳ không thuộc workspace ⇒ 404 / 1603.""")
+                    `periodId=all` ⇒ cả workspace. Kỳ không thuộc workspace ⇒ 404 / 1603.
+
+                    Video review R2 (SPEC.md §3.2): guard = VIEW_WORKLOAD of the caller (Owner: whole workspace; Supervisor:
+                    managed projects; Editor: own row only), intersected with `clientId` / `projectFolderId` — a location
+                    outside the grant, or the view OFF ⇒ 403 / 1615.""")
     public ResponseEntity<ApiResponse<List<AnalyticsEntryResponse>>> getAnalyticsData(
             @PathVariable String workspaceId,
             @RequestParam(required = false) String periodId,
+            @RequestParam(required = false) Integer clientId,
+            @RequestParam(required = false) String projectFolderId,
             @AuthenticationPrincipal(expression = "id") String userId) {
         return ResponseEntity.ok(ApiResponse.success(
-                analyticsService.getAnalyticsData(userId, workspaceId, periodId)));
+                analyticsService.getAnalyticsData(userId, workspaceId, periodId, clientId, projectFolderId)));
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/analytics/users/{targetUserId}/performance")

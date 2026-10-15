@@ -83,6 +83,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 @Testcontainers
 class PayrollPeriodLifecycleIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -469,8 +473,8 @@ class PayrollPeriodLifecycleIntegrationTest {
         Workspace ws = workspaceRepository.save(Workspace.builder().name(tag + "_ws_" + UUID.randomUUID())
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = user(tag + "_admin");
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
-                .role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
+                .role(WorkspaceRole.ADMIN).build()));
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
         return new Tenant(profile, ws, admin, bearer(admin));
@@ -478,8 +482,8 @@ class PayrollPeriodLifecycleIntegrationTest {
 
     private User editor(Tenant t, String tag) {
         User u = user(tag);
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(u.getId()).workspaceId(t.ws.getId())
-                .role(WorkspaceRole.MEMBER).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(u.getId()).workspaceId(t.ws.getId())
+                .role(WorkspaceRole.MEMBER).build()));
         return u;
     }
 

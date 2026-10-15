@@ -35,4 +35,11 @@ public class CreateClientRequest {
     private java.time.LocalDate startDate;
 
     private java.time.LocalDate endDate;
+
+    /**
+     * Video review R1 (V07) — the brand folder a NEW BRAND is filed in, set inside the create (a BrandFolder of the workspace's
+     * profile, else 1412 and nothing is created). Null or blank = no folder. Ignored for a campaign/project ({@code parentId}
+     * set): it follows its brand, as it always has.
+     */
+    private String brandFolderId;
 }

@@ -110,6 +110,7 @@ class AuditFailureRollbackIntegrationTest {
     @MockitoBean
     private AuditLogService auditLogService;
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired private PayrollPaymentService payrollPaymentService;
     @Autowired private PayrollAdjustmentService payrollAdjustmentService;
     @Autowired private PayrollPeriodRepository payrollPeriodRepository;
@@ -138,6 +139,7 @@ class AuditFailureRollbackIntegrationTest {
                 .role(UserRole.USER).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "VIEW_MONEY");
         User editor = userRepository.save(User.builder()
                 .username("p7f1_editor_" + UUID.randomUUID()).email("p7f1ed_" + UUID.randomUUID() + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());

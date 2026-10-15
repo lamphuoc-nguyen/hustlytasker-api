@@ -77,6 +77,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 @Testcontainers
 class FinanceDepositClampRaceIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -144,10 +148,10 @@ class FinanceDepositClampRaceIntegrationTest {
                 .email("f14clampa@example.com").role(UserRole.USER).sessionVersion(0).build());
         User adminB = userRepository.save(User.builder().username("f14_clamp_admin_b_" + UUID.randomUUID())
                 .email("f14clampb@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(adminA.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(adminB.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(adminA.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(adminB.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
 
         // Each admin requests 70 deposit deduction -> together 140, but only 100 is available.
         String bodyA = "{\"clientId\":" + clientId + ",\"taskIds\":[\"" + taskA.getId()

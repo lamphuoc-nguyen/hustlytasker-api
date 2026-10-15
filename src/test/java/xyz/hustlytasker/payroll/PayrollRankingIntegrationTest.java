@@ -83,6 +83,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 @Testcontainers
 class PayrollRankingIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -400,8 +404,8 @@ class PayrollRankingIntegrationTest {
 
         // A workspace ADMIN who is not a Profile ADMIN cannot read pay (the Salary page's rule).
         User wsAdmin = user("rk_wsadmin");
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(wsAdmin.getId()).workspaceId(mine.ws().getId())
-                .role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(wsAdmin.getId()).workspaceId(mine.ws().getId())
+                .role(WorkspaceRole.ADMIN).build()));
         expectError(get(ranking(mine, myPeriod)), bearer(wsAdmin), 403, 1103);
 
         // Another workspace: the generic 1103 for a real one and for a random id alike.
@@ -425,8 +429,8 @@ class PayrollRankingIntegrationTest {
         Workspace ws = workspaceRepository.save(Workspace.builder().name(tag + "_ws_" + UUID.randomUUID())
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = user(tag + "_admin");
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
-                .role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
+                .role(WorkspaceRole.ADMIN).build()));
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
         return new Tenant(profile, ws, admin, bearer(admin));
@@ -438,8 +442,8 @@ class PayrollRankingIntegrationTest {
             u.setNickname(nickname);
             u = userRepository.save(u);
         }
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(u.getId()).workspaceId(t.ws().getId())
-                .role(WorkspaceRole.MEMBER).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(u.getId()).workspaceId(t.ws().getId())
+                .role(WorkspaceRole.MEMBER).build()));
         return u;
     }
 

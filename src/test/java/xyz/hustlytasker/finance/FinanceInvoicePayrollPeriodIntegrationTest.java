@@ -78,6 +78,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 @Testcontainers
 class FinanceInvoicePayrollPeriodIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     private static final int PERIOD_NOT_FOUND = 1603;
     private static final int TASK_PERIOD_MISMATCH = 1608;
@@ -353,8 +357,8 @@ class FinanceInvoicePayrollPeriodIntegrationTest {
         User admin = userRepository.save(User.builder().username("kb_" + tag + "_" + suffix)
                 .email("kb_" + tag + "_" + suffix + "@example.com").role(UserRole.USER).sessionVersion(0)
                 .emailVerified(true).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
-                .role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
+                .role(WorkspaceRole.ADMIN).build()));
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
         BillingProfile bp = billingProfileRepository.save(BillingProfile.builder().profileName("Default")

@@ -55,6 +55,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class FinanceUnbilledTaskFamilyScopeIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -95,8 +99,8 @@ class FinanceUnbilledTaskFamilyScopeIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder().username("f14_family_admin_" + UUID.randomUUID())
                 .email("f14family@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
 
         int rootId = 400_000 + Math.abs(UUID.randomUUID().hashCode() % 100_000);
         int subBrandId = rootId + 1;

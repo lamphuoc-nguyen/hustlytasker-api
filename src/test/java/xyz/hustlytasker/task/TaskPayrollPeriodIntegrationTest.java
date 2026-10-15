@@ -147,6 +147,8 @@ class TaskPayrollPeriodIntegrationTest {
                 + "/accept"), null).andExpect(status().isOk()));
         assertEquals(october.getId(), task(JsonPath.read(accepted, "$.data.taskId")).getPayrollPeriodId());
 
+        // Creating the sample also writes its Brief; Profile ADMIN is no longer an implicit D1 grant.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "EDIT_BRIEF");
         String sample = json(send(t.admin(), post("/api/v1/workspaces/" + t.id() + "/crm/sample-project"), null)
                 .andExpect(status().isOk()));
         Integer projectId = JsonPath.read(sample, "$.data.projectId");

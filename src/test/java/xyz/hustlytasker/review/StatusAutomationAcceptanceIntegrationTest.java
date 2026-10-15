@@ -538,6 +538,7 @@ class StatusAutomationAcceptanceIntegrationTest {
         }
         User admin = newUser("w7_admin");
         member(ws, admin, WorkspaceRole.ADMIN);
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, ws.getId(), admin.getId(), "VIEW_MONEY");
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
         User editor = newUser("w7_editor");

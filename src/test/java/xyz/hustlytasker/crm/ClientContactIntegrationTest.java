@@ -64,6 +64,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class ClientContactIntegrationTest {
+    @Autowired org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -107,6 +108,9 @@ class ClientContactIntegrationTest {
         User admin = member(ws, WorkspaceRole.ADMIN, UserRole.USER);
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_BRIEF");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_LINKS");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_CONTACTS");
         return new Fixture(ws, profile, admin);
     }
 

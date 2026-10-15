@@ -98,7 +98,7 @@ class InvoiceServiceImplTest {
                 // F17 E: gate gói/quota — mock no-op
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class),
                 // OC F1 (BG6): thương hiệu thư gửi khách — mock trả null được thay bằng giá trị thật ở test email
-                agencyBrandService, paymentRepository, payrollPeriodQuery);
+                agencyBrandService, paymentRepository, payrollPeriodQuery, org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(agencyBrandService.forProfile(PROFILE_ID)).thenReturn(BRAND);
@@ -559,7 +559,7 @@ class InvoiceServiceImplTest {
                     Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneId.systemDefault()), entityManager,
                     mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                     mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository,
-                    payrollPeriodQuery);
+                    payrollPeriodQuery, org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
             when(taskRepository.countByIdInAndInvoiceStatus(anyList(), eq(InvoiceTaskStatus.INVOICED))).thenReturn(0L);
             when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1", "t2"), WORKSPACE_ID))
                     .thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(100)), task("t2", 1, BigDecimal.valueOf(200))));

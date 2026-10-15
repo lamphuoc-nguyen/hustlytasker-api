@@ -75,8 +75,12 @@ class TaskMarketplaceServiceImplTest {
     @BeforeEach
     void setUp() {
         clock = Clock.fixed(FIXED_NOW.atZone(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
-        service = new TaskMarketplaceServiceImpl(taskRepository, workspaceMemberRepository,
-                rateLimitService, taskAccessGuard, taskAdminNotifier, clock, entitlementsService, taskStatusRecorder);
+        service = new TaskMarketplaceServiceImpl(org.mockito.Mockito.mock(xyz.hustlytasker.task.resource.TaskResourceService.class), taskRepository, workspaceMemberRepository,
+                rateLimitService, taskAccessGuard, taskAdminNotifier, clock, entitlementsService, taskStatusRecorder,
+                // Video review R2: money by the caller's VIEW_MONEY — here nobody has any (only their own pay).
+                org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class, inv ->
+                        "money".equals(inv.getMethod().getName())
+                                ? xyz.hustlytasker.task.scope.MoneyVisibility.none(inv.getArgument(0)) : null));
 
         when(rateLimitService.isTaskClaimAllowed(anyString())).thenReturn(true);
     }

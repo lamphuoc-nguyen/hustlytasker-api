@@ -32,7 +32,17 @@ public interface AnalyticsService {
      * ({@code PayrollPeriodQuery.reportScope}: newest OPEN, else newest LOCKED/CLOSED, else the whole workspace);
      * {@code "all"} = the whole workspace. A period of another workspace / unknown id ⇒ 404 / 1603, after the access check.
      */
-    List<AnalyticsEntryResponse> getAnalyticsData(String callerUserId, String workspaceId, String periodId);
+    default List<AnalyticsEntryResponse> getAnalyticsData(String callerUserId, String workspaceId, String periodId) {
+        return getAnalyticsData(callerUserId, workspaceId, periodId, null, null);
+    }
+
+    /**
+     * Video review R2 (SPEC.md §3.2, D6 — the Workload view): guarded by the caller's VIEW_WORKLOAD, not ADMIN; the rows are
+     * that scope ∩ the project ({@code clientId}, a brand with its sub-projects) / subfolder ({@code projectFolderId}) being
+     * viewed, filtered in SQL. OWN = only the caller's own row. OFF, or a location outside the grant ⇒ 1615.
+     */
+    List<AnalyticsEntryResponse> getAnalyticsData(String callerUserId, String workspaceId, String periodId,
+                                                  Integer clientId, String projectFolderId);
 
     /**
      * {@code E1}/{@code E3} — con số đầu trang hồ sơ nhân sự: số task hoàn tất.

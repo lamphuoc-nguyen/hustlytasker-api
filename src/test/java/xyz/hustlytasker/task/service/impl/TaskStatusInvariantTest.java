@@ -89,6 +89,7 @@ class TaskStatusInvariantTest {
     // G4 (QA VQ-32): the editor taken off by a return to the queue hears it after commit.
     @org.mockito.Mock private xyz.hustlytasker.task.util.TaskStaffNotifier taskStaffNotifier;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

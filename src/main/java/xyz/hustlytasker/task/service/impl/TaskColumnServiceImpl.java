@@ -161,6 +161,7 @@ public class TaskColumnServiceImpl implements TaskColumnService {
         TaskColumn column = loadColumn(columnId, profileId);
         requireColumnCoversTask(column, task, profileId);
 
+        taskRepository.enableProperties(taskId, new String[]{"col:" + columnId});
         String raw = request.value() == null ? "" : request.value().trim();
         if (raw.isEmpty()) {
             valueRepository.findByColumnIdAndTaskId(columnId, taskId).ifPresent(valueRepository::delete);

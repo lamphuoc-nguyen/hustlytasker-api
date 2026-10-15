@@ -110,6 +110,7 @@ class TaskManualMoveServiceTest {
     // W3-A (§9.4): an admin's manual move into A5 is a send — the review module's chain, stubbed here.
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientSender clientSender;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

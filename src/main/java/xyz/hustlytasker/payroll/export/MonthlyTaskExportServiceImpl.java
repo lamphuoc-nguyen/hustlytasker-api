@@ -89,12 +89,17 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
     private final AgencyBrandService agencyBrandService;
     /** Round B (plan §4.6): the period to export when none / an id is named — {@link PayrollPeriodQuery#reportScope}. */
     private final PayrollPeriodQuery payrollPeriodQuery;
+    /** Video review R2: the money gate of the export (task::scope). */
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     @Transactional(readOnly = true)
     public ExportFile exportMonthlyTasks(String userId, String workspaceId, String periodId, YearMonth month) {
         // Thứ tự guard giống mọi đường payroll: quyền workspace TRƯỚC khi nạp bất cứ gì; rồi cổng gói (1272).
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §3.2): the workbook carries client prices, wages and profit — VIEW_MONEY over the whole
+        // workspace, else 1615 (Workspace ADMIN stays the base guard above).
+        viewScopeResolver.requireWorkspaceMoney(userId, workspaceId);
         Workspace workspace = workspaceRepository.findById(workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         String profileId = workspace.getProfileId();

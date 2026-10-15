@@ -48,6 +48,7 @@ public class PayrollAccessGuard {
     private final ProfileAccessService profileAccessService;
     private final EntitlementsService entitlementsService;
     private final PayrollPeriodRepository payrollPeriodRepository;
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     /** Every payroll write. Returns the ACTIVE workspace (its {@code profileId} is set — 1203 otherwise). */
     public Workspace requireWriter(String callerUserId, String workspaceId) {
@@ -55,6 +56,7 @@ public class PayrollAccessGuard {
         Workspace workspace = loadActiveWorkspace(workspaceId);
         String profileId = profileIdOf(workspace);
         profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         entitlementsService.assertWriteAllowed(profileId);
         entitlementsService.requireFeature(profileId, FEATURE);
         return workspace;
@@ -88,6 +90,7 @@ public class PayrollAccessGuard {
         if (workspace.getStatus() != ACTIVE) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
         }
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         entitlementsService.requireFeature(profileId, FEATURE);
         return workspace;
     }
@@ -102,7 +105,7 @@ public class PayrollAccessGuard {
         }
         try {
             profileAccessService.verifyAccessIgnoringLock(callerUserId, workspace.getProfileId(), ProfileRole.ADMIN);
-            return true;
+            return viewScopeResolver.money(callerUserId, workspace.getId()).workspaceWide();
         } catch (AppException e) {
             return false;
         }

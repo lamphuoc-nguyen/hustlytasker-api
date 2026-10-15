@@ -67,7 +67,7 @@ class ClientInviteAccess {
             Task task = taskRepository.findById(invite.getTaskId()).orElse(null);
             boolean eligible = who != null && task != null && taskBrandScope.of(task, profileId)
                     .filter(scope -> scope.brand().getBrandKind() != BrandKind.INTERNAL)
-                    .map(scope -> scope.admits(who))
+                    .map(scope -> scope.admitsExisting(who, invite))
                     .orElse(false);
             if (!eligible) {
                 ended.add(invite.getId());

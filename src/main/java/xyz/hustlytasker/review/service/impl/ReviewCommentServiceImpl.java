@@ -669,6 +669,12 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         if (timecodeMs < 0 || (version.getDurationMs() != null && timecodeMs > version.getDurationMs())) {
             throw new AppException(ErrorCode.REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE);
         }
+        // Video-review R6 (V12, spec §3.7): a range must end inside the video too — start + length ≤ the version's length
+        // when it is known. long arithmetic: two large ints must not wrap round into a "valid" negative end.
+        if (durationMs != null && version.getDurationMs() != null
+                && (long) timecodeMs + durationMs > version.getDurationMs()) {
+            throw new AppException(ErrorCode.REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE);
+        }
     }
 
     /** A document has pages, not a timeline — the upper bound of a PDF's own page count, far above any real review. */

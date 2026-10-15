@@ -41,12 +41,16 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
     private final InvoicePortalQuery invoicePortalQuery;
     // Jackson 3 (tools.jackson) — the bean Spring Boot 4 configures, the same one the portal reads snapshots with.
     private final ObjectMapper objectMapper;
+    // Video review R2 (SPEC.md §2.1.5 / §3.2): every finance read and write needs VIEW_MONEY over the workspace (1615).
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     /** AF A3 allowlist (Q-AF-7 = (b)): PDF hoá đơn là dữ liệu cần lấy về khi gói LOCKED — IgnoringLock. */
     public byte[] generateInvoicePDF(String callerUserId, GenerateInvoicePdfRequest request) {
         // msg#32-33 — verifyFinanceAccess(workspaceId), resolve về cùng WorkspaceAccessService (§0).
         workspaceAccessService.verifyAccessIgnoringLock(callerUserId, request.getWorkspaceId(), WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, request.getWorkspaceId());
 
         InvoicePdfData data = issued(request).orElseGet(() -> InvoicePdfData.builder()
                 // OC F1 (BG6) D-OC-4: tra từ workspace đã qua guard ADMIN, không tin một trường tên trong payload.

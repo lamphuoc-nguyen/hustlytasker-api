@@ -18,7 +18,14 @@ import java.time.LocalDateTime;
 @Builder
 public class TaskListItemResponse {
     private String id;
+    private java.util.List<String> propertySet;
+    private String propertySetOrigin;
     private String title;
+    private String notesEn;
+    private String notesVi;
+    private String fileLink;
+    private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Item> resourceItems;
+    private java.util.List<TagCategoryResponse> tags;
     private String status;
     /** Spec v2 §4 status group, same as {@link TaskResponse#getStatusGroup()}. */
     private String statusGroup;
@@ -67,6 +74,8 @@ public class TaskListItemResponse {
     private Integer version;
     /** The RAW link out of {@code Task.resources} (see {@link TaskResourceFormat}); {@code null} when none is set. */
     private String rawFootageUrl;
+    private int rawResourceCount;
+    private String rawResourceLabel;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -78,7 +87,12 @@ public class TaskListItemResponse {
     public static TaskListItemResponse fromEntity(Task task, LocalDateTime now, boolean c3) {
         return TaskListItemResponse.builder()
                 .id(task.getId())
+                .propertySet(xyz.hustlytasker.task.util.TaskProperties.effective(task))
+                .propertySetOrigin(task.getPropertySetOrigin())
                 .title(task.getTitle())
+                .notesEn(task.getNotesEn())
+                .notesVi(task.getNotesVi())
+                .fileLink(task.getFileLink())
                 .status(task.getStatus())
                 .statusGroup(TaskResponse.statusGroupOf(task.getStatus()))
                 .pendingPay(TaskStatusCatalog.pendingPay(task.getStatus()))

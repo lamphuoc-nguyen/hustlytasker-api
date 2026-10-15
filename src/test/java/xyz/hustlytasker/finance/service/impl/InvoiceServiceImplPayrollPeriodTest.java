@@ -97,7 +97,7 @@ class InvoiceServiceImplPayrollPeriodTest {
                 emailService, new ObjectMapper(), Clock.fixed(Instant.parse("2026-10-13T10:00:00Z"), ZoneId.systemDefault()),
                 entityManager, mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                 mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository,
-                payrollPeriodQuery);
+                payrollPeriodQuery, org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
         when(financeProfileResolver.resolveProfileId(WS)).thenReturn(PROFILE);
         when(clientRepository.findPortalScope(1, PROFILE)).thenReturn(
                 List.of(Client.builder().id(1).name("C").status("ACTIVE").profileId(PROFILE).build()));

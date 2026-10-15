@@ -17,7 +17,7 @@ import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.entity.ClientTier;
 import xyz.hustlytasker.client.repository.ClientRepository;
-import xyz.hustlytasker.crm.repository.ClientLinkRepository;
+import xyz.hustlytasker.crm.repository.ProjectWorkspaceLinkRepository;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -60,6 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class CrmClientLinkIntegrationTest {
+    @Autowired org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -87,7 +88,7 @@ class CrmClientLinkIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private ClientRepository clientRepository;
-    @Autowired private ClientLinkRepository clientLinkRepository;
+    @Autowired private ProjectWorkspaceLinkRepository clientLinkRepository;
     @Autowired private TaskRepository taskRepository;
 
     private record Fixture(Workspace workspace, Profile profile, User admin) {
@@ -109,6 +110,9 @@ class CrmClientLinkIntegrationTest {
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_BRIEF");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_LINKS");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_CONTACTS");
         return new Fixture(ws, profile, admin);
     }
 
@@ -212,7 +216,7 @@ class CrmClientLinkIntegrationTest {
 
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth)
                         .contentType("application/json")
-                        .content("{\"brief\":\"<h2>Goals</h2><p>Three cutdowns</p>\"}"))
+                        .content("{\"baseRevision\":0,\"brief\":\"<h2>Goals</h2><p>Three cutdowns</p>\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brief").value("<h2>Goals</h2><p>Three cutdowns</p>"))
                 .andExpect(jsonPath("$.data.updatedById").value(f.admin().getId()))
@@ -223,7 +227,7 @@ class CrmClientLinkIntegrationTest {
                 .andExpect(jsonPath("$.data[0].brief").doesNotExist());
 
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth)
-                        .contentType("application/json").content("{\"brief\":\"   \"}"))
+                        .contentType("application/json").content("{\"baseRevision\":1,\"brief\":\"   \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brief").doesNotExist());
     }

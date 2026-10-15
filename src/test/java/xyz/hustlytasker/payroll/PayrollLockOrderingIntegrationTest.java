@@ -56,6 +56,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @Testcontainers
 class PayrollLockOrderingIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -94,8 +98,8 @@ class PayrollLockOrderingIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).cycleMonth(9).cycleYear(2026).build());
         User admin = userRepository.save(User.builder().username("ra_order_admin_" + UUID.randomUUID())
                 .email("ra_order_admin@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
-                .role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
+                .role(WorkspaceRole.ADMIN).build()));
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
         User e1 = userRepository.save(User.builder().username("ra_order_e1_" + UUID.randomUUID()).email("ra_e1@example.com")

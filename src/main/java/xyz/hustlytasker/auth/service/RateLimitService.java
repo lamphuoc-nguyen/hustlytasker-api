@@ -114,6 +114,9 @@ public class RateLimitService {
     private static final int CRM_CLIENT_REORDER_LIMIT_PER_HOUR = 120;
     // Client rename (2026-09-09) — cùng trần 30/h/user, cùng lý do các stub CRM_CLIENT_* ở trên.
     private static final int CRM_CLIENT_RENAME_LIMIT_PER_HOUR = 30;
+    // Video review R3 (V01): the Brief autosaves after each short pause in typing, so it cannot share rename's 30/h. The
+    // revision check (1616) already stops a runaway client from overwriting anything; this only caps raw volume.
+    private static final int PROJECT_BRIEF_SAVE_LIMIT_PER_HOUR = 1200;
     // W5-C (2026-10-04) — client contact directory writes: an agency setting up its client list adds dozens in one sitting.
     private static final int CLIENT_CONTACT_WRITE_LIMIT_PER_HOUR = 120;
     // W5-C — invites send messages to people outside the agency (email / WhatsApp / Slack): a tighter, separate cap.
@@ -778,6 +781,12 @@ public class RateLimitService {
     public boolean isCrmClientRenameAllowed(String userId) {
         return checkRateLimit("ratelimit:crm:client-rename:" + userId,
                 CRM_CLIENT_RENAME_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
+    // Video review R3 (V01) — Brief autosave (one PUT per pause in typing, plus blur / close flushes).
+    public boolean isProjectBriefSaveAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:project-brief-save:" + userId,
+                PROJECT_BRIEF_SAVE_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
     // W5-C — create / update / archive a client contact.

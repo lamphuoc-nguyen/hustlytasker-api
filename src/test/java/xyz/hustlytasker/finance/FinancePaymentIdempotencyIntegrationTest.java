@@ -80,6 +80,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 @Testcontainers
 class FinancePaymentIdempotencyIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -121,8 +125,8 @@ class FinancePaymentIdempotencyIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder().username("idem_" + tag + "_" + suffix)
                 .email("idem_" + tag + "_" + suffix + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         BillingProfile bp = billingProfileRepository.save(BillingProfile.builder().profileName("Default")
                 .beneficiaryName("ABC").bankName("VCB").accountNumber("123").currency("USD")
                 .profileId(profile.getId()).build());

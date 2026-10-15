@@ -21,6 +21,8 @@ public class ProjectFolderResponse {
     private Integer clientId;
     private String name;
     private int sortOrder;
+    private String resourceMode;
+    private LocalDateTime activatedAt;
     /** Live tasks filed here — cancelled and archived ones don't count. */
     private long taskCount;
     /** The later of the folder's own change and its newest task change. */
@@ -37,6 +39,8 @@ public class ProjectFolderResponse {
                 .clientId(folder.getClientId())
                 .name(folder.getName())
                 .sortOrder(folder.getSortOrder())
+                .resourceMode(folder.getResourceMode())
+                .activatedAt(folder.getActivatedAt())
                 .taskCount(taskCount)
                 .updatedAt(updated)
                 .createdAt(folder.getCreatedAt())

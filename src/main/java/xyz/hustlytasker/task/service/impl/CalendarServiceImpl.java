@@ -1,0 +1,100 @@
+package xyz.hustlytasker.task.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
+import xyz.hustlytasker.task.dto.response.CalendarTasksResponse;
+import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.scope.ResolvedViewScope;
+import xyz.hustlytasker.task.scope.ViewKey;
+import xyz.hustlytasker.task.scope.ViewLocation;
+import xyz.hustlytasker.task.scope.ViewScopeResolver;
+import xyz.hustlytasker.task.service.CalendarService;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.user.entity.User;
+import xyz.hustlytasker.user.repository.UserRepository;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Video review R2 (SPEC.md §3.2) — the Calendar view. One scoped SQL read (VIEW_CALENDAR ∩ location, P04), capped, with no
+ * money in the payload (P05). Cancelled and archived tasks are left out, like the board.
+ */
+@Service
+@RequiredArgsConstructor
+public class CalendarServiceImpl implements CalendarService {
+
+    /** "No bound" for the date window: never compared (the any* flag is set), but typed, so the JDBC binding is too. */
+    private static final LocalDateTime NO_DATE = LocalDateTime.of(1970, 1, 1, 0, 0);
+
+    private final ViewScopeResolver viewScopeResolver;
+    private final TaskRepository taskRepository;
+    private final UserRepository userRepository;
+    private final PayrollPeriodQuery payrollPeriodQuery;
+
+    @Override
+    @Transactional(readOnly = true)
+    public CalendarTasksResponse getCalendarTasks(String callerUserId, String workspaceId, LocalDate from, LocalDate to,
+                                                  Integer clientId, String projectFolderId, Collection<String> assigneeIds,
+                                                  String periodId) {
+        ResolvedViewScope view = viewScopeResolver.resolve(callerUserId, workspaceId, ViewKey.CALENDAR,
+                ViewLocation.of(clientId, projectFolderId));
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new AppException(ErrorCode.BAD_REQUEST);
+        }
+        // The Calendar shows every period unless one is named; a named one must be this workspace's (1603), after the
+        // access check so a stranger never learns which ids exist.
+        String period = null;
+        if (periodId != null && !periodId.isBlank() && !PayrollPeriodQuery.ALL_PERIODS.equalsIgnoreCase(periodId.trim())) {
+            period = payrollPeriodQuery.reportScope(workspaceId, periodId).periodId();
+        }
+        List<String> assignees = assigneeIds == null ? List.of()
+                : assigneeIds.stream().filter(Objects::nonNull).map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
+
+        List<Task> rows = taskRepository.findForCalendar(workspaceId, TaskStatusCatalog.CANCELLED_ANY,
+                from == null, from == null ? NO_DATE : from.atStartOfDay(),
+                to == null, to == null ? NO_DATE : to.plusDays(1).atStartOfDay(),
+                assignees.isEmpty(), assignees.isEmpty() ? List.of("") : assignees,
+                period == null, period == null ? "" : period,
+                view.anyClient(), view.clientIdsParam(), view.anyOwner(), view.ownUserIdParam(),
+                view.anyFolder(), view.projectFolderIdParam(),
+                PageRequest.of(0, CalendarTasksResponse.MAX_ITEMS + 1));
+        boolean truncated = rows.size() > CalendarTasksResponse.MAX_ITEMS;
+        List<Task> shown = truncated ? rows.subList(0, CalendarTasksResponse.MAX_ITEMS) : rows;
+
+        Map<String, User> users = userRepository.findAllById(shown.stream().map(Task::getAssigneeId)
+                        .filter(Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+        List<CalendarTasksResponse.Item> items = shown.stream()
+                .map(t -> new CalendarTasksResponse.Item(t.getId(), t.getTitle(), t.getKind(), t.getStatus(), t.getDeadline(),
+                        t.getCompletedAt(), t.getAssigneeId(), nameOf(users.get(t.getAssigneeId())), t.getClientId(),
+                        t.getProjectFolderId(), t.getPayrollPeriodId()))
+                .toList();
+        return new CalendarTasksResponse(items, truncated, CalendarTasksResponse.MAX_ITEMS);
+    }
+
+    private static String nameOf(User user) {
+        if (user == null) {
+            return null;
+        }
+        if (user.getDisplayName() != null && !user.getDisplayName().isBlank()) {
+            return user.getDisplayName().trim();
+        }
+        if (user.getNickname() != null && !user.getNickname().isBlank()) {
+            return user.getNickname().trim();
+        }
+        return user.getUsername();
+    }
+}

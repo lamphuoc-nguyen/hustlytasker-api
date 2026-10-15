@@ -65,6 +65,12 @@ public interface ClientInviteRepository extends JpaRepository<ClientInvite, Stri
     List<ClientInvite> findByContactIdAndRevokedAtIsNull(String contactId);
 
     /**
+     * Video review R3 — one workspace's live invites of a contact. Archiving a workspace's contact copy ends the invites its
+     * shared original carried in that workspace (made before the conversion), and only there.
+     */
+    List<ClientInvite> findByWorkspaceIdAndContactIdAndRevokedAtIsNull(String workspaceId, String contactId);
+
+    /**
      * Inviting the same contact twice reuses the live invite: the partial unique index
      * ("contactId","taskId") WHERE "revokedAt" IS NULL decides under concurrent clicks — 0 = one already exists, re-read it.
      */

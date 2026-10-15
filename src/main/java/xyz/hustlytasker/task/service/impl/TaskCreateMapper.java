@@ -39,20 +39,20 @@ final class TaskCreateMapper {
     record Fields(String title, Integer clientId, String assigneeId, String managerId, LocalDateTime deadline, String type,
                   TaskKind kind, BigDecimal value, BigDecimal jobPriceUSD, BigDecimal wageVND, BigDecimal exchangeRate,
                   String references, String resources, BulkTaskLinks links, String notesVi, String notesEn,
-                  String collectFilesLink, String payrollPeriodId) {
+                  String collectFilesLink, String payrollPeriodId, String projectFolderId, Object propertySet, java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Input> resourceItems) {
 
         static Fields of(CreateTaskRequest r) {
             return new Fields(r.getTitle(), r.getClientId(), r.getAssigneeId(), r.getManagerId(), r.getDeadline(),
                     r.getType(), r.getKind(), r.getValue(), r.getJobPriceUSD(), r.getWageVND(), r.getExchangeRate(),
                     r.getReferences(), r.getResources(), r.getLinks(), r.getNotesVi(), r.getNotesEn(),
-                    r.getCollectFilesLink(), r.getPayrollPeriodId());
+                    r.getCollectFilesLink(), r.getPayrollPeriodId(), r.getProjectFolderId(), r.getPropertySet(), r.getResourceItems());
         }
 
         static Fields of(CreateTaskBatchRequest.Row r) {
             return new Fields(r.getTitle(), r.getClientId(), r.getAssigneeId(), r.getManagerId(), r.getDeadline(),
                     r.getType(), r.getKind(), r.getValue(), r.getJobPriceUSD(), r.getWageVND(), r.getExchangeRate(),
                     r.getReferences(), r.getResources(), r.getLinks(), r.getNotesVi(), r.getNotesEn(),
-                    r.getCollectFilesLink(), r.getPayrollPeriodId());
+                    r.getCollectFilesLink(), r.getPayrollPeriodId(), r.getProjectFolderId(), r.getPropertySet(), r.getResourceItems());
         }
 
         /** The picked Manager; absent or blank = none. */
@@ -63,6 +63,11 @@ final class TaskCreateMapper {
         /** The payroll period the request names; absent or blank = the default (the workspace's newest OPEN period). */
         String pickedPeriodId() {
             return payrollPeriodId == null || payrollPeriodId.isBlank() ? null : payrollPeriodId.trim();
+        }
+
+        /** Video review R1 (V08): the project subfolder the request names; absent or blank = the project's top level. */
+        String pickedProjectFolderId() {
+            return projectFolderId == null || projectFolderId.isBlank() ? null : projectFolderId.trim();
         }
     }
 
@@ -124,6 +129,9 @@ final class TaskCreateMapper {
                 // Payroll period round A (§4.4): written here, at INSERT, on every create path (Task.payrollPeriodId is
                 // updatable=false — only this and TaskRepository's period CAS write it).
                 .payrollPeriodId(f.pickedPeriodId() != null ? f.pickedPeriodId() : defaultPeriodId.get())
+                // Video review R1 (V08): filed at INSERT — no task of a subfolder ever exists at the project's top level, even
+                // for a moment. The caller checked the folder (same workspace, same project as clientId).
+                .projectFolderId(f.pickedProjectFolderId())
                 .isArchived(false)
                 .claimSource(ClaimSource.ADMIN)
                 .version(0);

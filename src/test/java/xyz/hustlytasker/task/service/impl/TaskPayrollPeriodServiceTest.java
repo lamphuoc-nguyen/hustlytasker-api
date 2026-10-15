@@ -107,6 +107,7 @@ class TaskPayrollPeriodServiceTest {
     @Mock private TaskPayrollPeriods taskPayrollPeriods;
     @Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

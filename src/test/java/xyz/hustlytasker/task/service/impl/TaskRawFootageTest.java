@@ -88,6 +88,7 @@ class TaskRawFootageTest {
     // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

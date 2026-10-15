@@ -22,6 +22,20 @@ import java.util.Optional;
 
 @Repository
 public interface TaskRepository extends JpaRepository<Task, String> {
+    @CrossWorkspaceQuery("Returns property keys, not Task rows; custom columns are restricted to the authorized profile and project/parent by task_property_catalog.")
+    @Query(value = "SELECT unnest(task_property_catalog(:profileId,:clientId))", nativeQuery = true)
+    List<String> propertyCatalog(@Param("profileId") String profileId, @Param("clientId") Integer clientId);
+
+    /** Joins an existing mutation's transaction/version step. NULL legacy selections stay legacy. */
+    @CrossWorkspaceQuery("Single primary-key update after the enclosing service authorized this task and its workspace; never a multi-task mutation or read.")
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(value = "UPDATE \"Task\" SET \"propertySet\"=task_property_add(\"propertySet\", CAST(:keys AS text[])) WHERE id=:id AND \"propertySet\" IS NOT NULL", nativeQuery = true)
+    int enableProperties(@Param("id") String id, @Param("keys") String[] keys);
+
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Task t set t.projectFolderId = null where t.workspaceId = :workspaceId and t.projectFolderId = :folderId")
+    int unfileProjectFolder(String workspaceId, String folderId);
 
     // Probe pattern IDOR: lọc workspaceId ngay trong WHERE, task thật khác workspace và id ngẫu
     // nhiên trả về cùng Optional.empty() — không cần check quyền sở hữu riêng ở service.
@@ -90,7 +104,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND (:anyAssignee = true OR t.assigneeId IN :assigneeIds OR (:unassigned = true AND t.assigneeId IS NULL)) " +
             "AND (:anyKind = true OR t.kind IN :kinds) " +
             // Payroll period round A (§4.4): one period ("" = no id: the sentinel never matches), or the tasks without one.
-            "AND (:anyPeriod = true OR (:withoutPeriod = true AND t.payrollPeriodId IS NULL) OR t.payrollPeriodId = :periodId)")
+            "AND (:anyPeriod = true OR (:withoutPeriod = true AND t.payrollPeriodId IS NULL) OR t.payrollPeriodId = :periodId) " +
+            // Video review R1 (V08): one project subfolder ("" = no id: the sentinel never matches).
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId)")
     Page<Task> findForTaskList(@Param("workspaceId") String workspaceId,
                                @Param("status") String status,
                                @Param("anyClient") boolean anyClient,
@@ -103,6 +119,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                @Param("anyPeriod") boolean anyPeriod,
                                @Param("withoutPeriod") boolean withoutPeriod,
                                @Param("periodId") String periodId,
+                               @Param("anyFolder") boolean anyFolder,
+                               @Param("projectFolderId") String projectFolderId,
                                Pageable pageable);
 
     // D4 getCancelledTasks — KHÔNG lọc isArchived=false như trên, vì task đã huỷ luôn có
@@ -871,4 +889,86 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                         @Param("document") String document,
                         @Param("userId") String userId,
                         @Param("now") LocalDateTime now);
+
+    // ---- Video review R2 (SPEC.md §3.2): the ONE scope predicate (ResolvedViewScope) every Workload / Calendar / Analytics
+    // read applies in SQL — the caller's effective scope ∩ the project / subfolder being viewed. Sentinels: an any* flag set
+    // goes with a never-matching value ([-1], "") so `IN` and `=` stay valid. ----
+
+    /**
+     * {@link #sumValueByAssigneeIdForStatuses} (and its period variant) inside a resolved view scope: per assignee, the sum
+     * of {@code value} and the count of tasks in {@code statuses}. Workload, the leaderboard and a person's performance.
+     */
+    @Query("SELECT t.assigneeId AS assigneeId, COALESCE(SUM(t.value), 0) AS totalValue, COUNT(t) AS taskCount " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.assigneeId IS NOT NULL AND t.status IN :statuses " +
+            "AND (:anyPeriod = true OR t.payrollPeriodId = :periodId) " +
+            "AND (:anyClient = true OR t.clientId IN :clientIds) " +
+            "AND (:anyOwner = true OR t.assigneeId = :ownUserId) " +
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " +
+            "GROUP BY t.assigneeId")
+    List<AssigneeRevenueProjection> sumValueByAssigneeInScope(@Param("workspaceId") String workspaceId,
+                                                             @Param("statuses") Collection<String> statuses,
+                                                             @Param("anyPeriod") boolean anyPeriod,
+                                                             @Param("periodId") String periodId,
+                                                             @Param("anyClient") boolean anyClient,
+                                                             @Param("clientIds") Collection<Integer> clientIds,
+                                                             @Param("anyOwner") boolean anyOwner,
+                                                             @Param("ownUserId") String ownUserId,
+                                                             @Param("anyFolder") boolean anyFolder,
+                                                             @Param("projectFolderId") String projectFolderId);
+
+    /**
+     * Production analytics: the live (not archived, not cancelled) tasks of a resolved view scope, optionally one period
+     * and one assignee. The date window is applied by the service on this already-scoped set.
+     */
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND t.status NOT IN :excludedStatuses " +
+            "AND (:anyPeriod = true OR t.payrollPeriodId = :periodId) " +
+            "AND (:anyAssignee = true OR t.assigneeId = :assigneeId) " +
+            "AND (:anyClient = true OR t.clientId IN :clientIds) " +
+            "AND (:anyOwner = true OR t.assigneeId = :ownUserId) " +
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId)")
+    List<Task> findForScopedReport(@Param("workspaceId") String workspaceId,
+                                   @Param("excludedStatuses") Collection<String> excludedStatuses,
+                                   @Param("anyPeriod") boolean anyPeriod,
+                                   @Param("periodId") String periodId,
+                                   @Param("anyAssignee") boolean anyAssignee,
+                                   @Param("assigneeId") String assigneeId,
+                                   @Param("anyClient") boolean anyClient,
+                                   @Param("clientIds") Collection<Integer> clientIds,
+                                   @Param("anyOwner") boolean anyOwner,
+                                   @Param("ownUserId") String ownUserId,
+                                   @Param("anyFolder") boolean anyFolder,
+                                   @Param("projectFolderId") String projectFolderId);
+
+    /**
+     * The Calendar view: live tasks with a deadline inside a resolved view scope, optionally a deadline window, a set of
+     * assignees and one period. Newest deadline first; the caller pages one row past its cap to know it truncated.
+     */
+    @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false AND t.deadline IS NOT NULL " +
+            "AND t.status NOT IN :excludedStatuses " +
+            "AND (:anyFrom = true OR t.deadline >= :from) " +
+            "AND (:anyTo = true OR t.deadline < :to) " +
+            "AND (:anyAssignee = true OR t.assigneeId IN :assigneeIds) " +
+            "AND (:anyPeriod = true OR t.payrollPeriodId = :periodId) " +
+            "AND (:anyClient = true OR t.clientId IN :clientIds) " +
+            "AND (:anyOwner = true OR t.assigneeId = :ownUserId) " +
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " +
+            "ORDER BY t.deadline DESC, t.id ASC")
+    List<Task> findForCalendar(@Param("workspaceId") String workspaceId,
+                               @Param("excludedStatuses") Collection<String> excludedStatuses,
+                               @Param("anyFrom") boolean anyFrom,
+                               @Param("from") LocalDateTime from,
+                               @Param("anyTo") boolean anyTo,
+                               @Param("to") LocalDateTime to,
+                               @Param("anyAssignee") boolean anyAssignee,
+                               @Param("assigneeIds") Collection<String> assigneeIds,
+                               @Param("anyPeriod") boolean anyPeriod,
+                               @Param("periodId") String periodId,
+                               @Param("anyClient") boolean anyClient,
+                               @Param("clientIds") Collection<Integer> clientIds,
+                               @Param("anyOwner") boolean anyOwner,
+                               @Param("ownUserId") String ownUserId,
+                               @Param("anyFolder") boolean anyFolder,
+                               @Param("projectFolderId") String projectFolderId,
+                               Pageable pageable);
 }

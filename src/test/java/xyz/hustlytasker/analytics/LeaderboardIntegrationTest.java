@@ -75,6 +75,7 @@ class LeaderboardIntegrationTest {
 
     @MockitoBean private JavaMailSender javaMailSender;
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
     @Autowired private UserRepository userRepository;
@@ -101,6 +102,10 @@ class LeaderboardIntegrationTest {
                 .role(role).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(user.getId()).workspaceId(ws.getId()).role(wsRole).build());
+        if (wsRole == WorkspaceRole.ADMIN) {
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_ANALYTICS");
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_MONEY");
+        }
         return user;
     }
 
@@ -259,7 +264,7 @@ class LeaderboardIntegrationTest {
 
     /**
      * {@code C4}/{@code C7} — {@code P4-8}: hệ cũ để tag cache TOÀN CỤC, một thành viên tenant A vô
-     * hiệu hoá được cache của tenant B. Bản port khoá {@code leaderboard:{workspaceId}} cho CẢ đọc lẫn
+     * hiệu hoá được cache của tenant B. Bản port khoá {@code leaderboard:v2:{workspaceId}} cho CẢ đọc lẫn
      * xoá — refresh workspace A KHÔNG được đụng tới cache của workspace B.
      */
     @Test
@@ -275,15 +280,15 @@ class LeaderboardIntegrationTest {
         mockMvc.perform(get("/api/v1/workspaces/" + wsB.getId() + "/leaderboard").header("Authorization", bearerFor(callerB)))
                 .andExpect(status().isOk());
 
-        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsA.getId()));
-        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsB.getId()));
+        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsA.getId()));
+        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsB.getId()));
 
         mockMvc.perform(post("/api/v1/workspaces/" + wsA.getId() + "/leaderboard/refresh")
                         .with(csrf()).header("Authorization", bearerFor(callerA)))
                 .andExpect(status().isOk());
 
-        assertNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsA.getId()));
-        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsB.getId()));
+        assertNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsA.getId()));
+        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsB.getId()));
     }
 
     // ────────────────────────────────────────────────── C6 · cooldown 30s, mã lỗi riêng

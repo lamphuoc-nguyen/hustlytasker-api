@@ -42,6 +42,74 @@ public class ProjectFolderServiceImpl implements ProjectFolderService {
     private final ProjectFolderRepository folderRepository;
     private final TaskRepository taskRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
+
+    @Override
+    @Transactional(readOnly = true)
+    public ProjectFolder requireReadable(String callerUserId, String workspaceId, String folderId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
+        taskAccessGuard.loadActiveWorkspace(workspaceId);
+        ProjectFolder folder = load(workspaceId, folderId);
+        if (!isAdmin(callerUserId, workspaceId)
+                && !taskRepository.findAssignedProjectFolderIds(workspaceId, callerUserId).contains(folderId)) {
+            var access = effectiveAccessService.effective(callerUserId, workspaceId);
+            boolean granted = java.util.Arrays.stream(xyz.hustlytasker.tenant.access.AccessPermission.values())
+                    .filter(key -> key != xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY)
+                    .anyMatch(key -> access.covers(key, folder.getClientId())
+                            && access.scope(key).mode() != xyz.hustlytasker.tenant.access.AccessMode.OWN);
+            if (!granted) throw new AppException(ErrorCode.PROJECT_FOLDER_NOT_FOUND);
+        }
+        return folder;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean canReadTeamContent(String callerUserId, String workspaceId, String folderId) {
+        requireReadable(callerUserId, workspaceId, folderId);
+        return isAdmin(callerUserId, workspaceId)
+                || taskRepository.findAssignedProjectFolderIds(workspaceId, callerUserId).contains(folderId);
+    }
+
+    @Override
+    @Transactional
+    public ProjectFolder lockForContent(String callerUserId, String workspaceId, String folderId) {
+        requireReadable(callerUserId, workspaceId, folderId);
+        return folderRepository.findLockedByIdAndWorkspaceId(folderId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROJECT_FOLDER_NOT_FOUND));
+    }
+
+    @Override
+    @Transactional
+    public void requireSetup(String callerUserId, String workspaceId, String folderId, boolean ownerOnly) {
+        authorizeWrite(callerUserId, workspaceId);
+        ProjectFolder folder = lockForContent(callerUserId, workspaceId, folderId);
+        var access = effectiveAccessService.effective(callerUserId, workspaceId);
+        if (access.isOwner()) return;
+        if (ownerOnly || !java.util.List.of(
+                xyz.hustlytasker.tenant.access.AccessPermission.EDIT_BRIEF,
+                xyz.hustlytasker.tenant.access.AccessPermission.EDIT_LINKS,
+                xyz.hustlytasker.tenant.access.AccessPermission.EDIT_CONTACTS)
+                .stream().allMatch(key -> access.covers(key, folder.getClientId()))) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
+    }
+
+    @Override
+    @Transactional
+    public void changeResourceMode(String callerUserId, String workspaceId, String folderId, boolean independent) {
+        requireSetup(callerUserId, workspaceId, folderId, !independent);
+        ProjectFolder folder = load(workspaceId, folderId);
+        if (independent && "INDEPENDENT".equals(folder.getResourceMode())) {
+            throw new AppException(ErrorCode.PROJECT_FOLDER_ALREADY_ACTIVATED);
+        }
+        folder.setResourceMode(independent ? "INDEPENDENT" : "PENDING");
+        if (independent) {
+            folder.setActivatedAt(LocalDateTime.now());
+            folder.setActivatedById(callerUserId);
+        }
+        folderRepository.saveAndFlush(folder);
+        audit(independent ? "PROJECT_FOLDER_ACTIVATED" : "PROJECT_FOLDER_DEACTIVATED", callerUserId, workspaceId, folderId);
+    }
 
     @Override
     @Transactional(readOnly = true)
@@ -55,7 +123,12 @@ public class ProjectFolderServiceImpl implements ProjectFolderService {
         if (editorId != null) {
             java.util.Set<String> mine = new java.util.HashSet<>(
                     taskRepository.findAssignedProjectFolderIds(workspaceId, editorId));
-            folders = folders.stream().filter(folder -> mine.contains(folder.getId())).toList();
+            var access = effectiveAccessService.effective(callerUserId, workspaceId);
+            folders = folders.stream().filter(folder -> mine.contains(folder.getId())
+                    || java.util.Arrays.stream(xyz.hustlytasker.tenant.access.AccessPermission.values())
+                    .filter(permission -> permission != xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY)
+                    .anyMatch(permission -> access.covers(permission, folder.getClientId())
+                            && access.scope(permission).mode() != xyz.hustlytasker.tenant.access.AccessMode.OWN)).toList();
         }
         if (folders.isEmpty()) {
             return List.of();
@@ -113,6 +186,8 @@ public class ProjectFolderServiceImpl implements ProjectFolderService {
                 .name(name)
                 .sortOrder((int) folderRepository.countByWorkspaceIdAndClientId(workspaceId, clientId))
                 .createdById(callerUserId)
+                .activatedAt(LocalDateTime.now())
+                .activatedById(callerUserId)
                 .build());
         audit("PROJECT_FOLDER_CREATED", callerUserId, workspaceId, saved.getId());
         return ProjectFolderResponse.of(saved, 0, null);
@@ -151,8 +226,13 @@ public class ProjectFolderServiceImpl implements ProjectFolderService {
     @Transactional
     public void delete(String callerUserId, String workspaceId, String folderId) {
         authorizeWrite(callerUserId, workspaceId);
-        // Tasks are un-filed by the FK (ON DELETE SET NULL) — they stay in the project.
-        folderRepository.delete(load(workspaceId, folderId));
+        ProjectFolder folder = folderRepository.findLockedByIdAndWorkspaceId(folderId, workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROJECT_FOLDER_NOT_FOUND));
+        folder.setDeletedAt(LocalDateTime.now());
+        folder.setDeletedById(callerUserId);
+        folderRepository.saveAndFlush(folder);
+        // Keep owned content and storage identity for restoration; tasks remain at the project level.
+        taskRepository.unfileProjectFolder(workspaceId, folderId);
         audit("PROJECT_FOLDER_DELETED", callerUserId, workspaceId, folderId);
     }
 

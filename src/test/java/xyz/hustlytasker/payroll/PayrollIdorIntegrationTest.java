@@ -54,6 +54,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class PayrollIdorIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -101,8 +105,8 @@ class PayrollIdorIntegrationTest {
         Workspace victimWs = workspaceRepository.save(Workspace.builder()
                 .name("Tháng 8/2026 F13IdorVictim_" + UUID.randomUUID()).profileId(victimProfile.getId())
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(victimAdmin.getId()).workspaceId(victimWs.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(victimAdmin.getId()).workspaceId(victimWs.getId()).role(WorkspaceRole.ADMIN).build()));
 
         String foreignWorkspaceId = victimWs.getId();
         String randomWorkspaceId = UUID.randomUUID().toString();

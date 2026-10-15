@@ -77,6 +77,11 @@ public class WorkspaceServiceImpl implements WorkspaceService {
      * without it ⇒ nobody objects.
      */
     private final java.util.List<xyz.hustlytasker.tenant.service.WorkspaceHardDeleteGuard> hardDeleteGuards;
+    /**
+     * Video review R0 (SPEC.md §2.1.4) — member access follows a role change: becoming a MEMBER revokes the person's
+     * delegation and managed projects. Null in unit tests that build this class without it ⇒ no hook.
+     */
+    private final xyz.hustlytasker.tenant.access.service.MemberAccessAdminService memberAccessAdminService;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -380,6 +385,9 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         target.setRole(newRole);
         workspaceMemberRepository.save(target);
+        if (memberAccessAdminService != null) {
+            memberAccessAdminService.onRoleChanged(callerId, workspaceId, targetUserId, newRole);
+        }
 
         AUDIT_LOG.info("event=MEMBER_ROLE_CHANGED userId={} workspaceId={} newRole={} by callerId={}",
                 targetUserId, workspaceId, newRole, callerId);

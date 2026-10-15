@@ -77,6 +77,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class PayrollPaidImmutabilityIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -120,15 +124,15 @@ class PayrollPaidImmutabilityIntegrationTest {
         User admin = userRepository.save(User.builder()
                 .username("vq04_admin_" + UUID.randomUUID()).email("vq04admin_" + UUID.randomUUID() + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
         User editor = userRepository.save(User.builder()
                 .username("vq04_editor_" + UUID.randomUUID()).email("vq04editor_" + UUID.randomUUID() + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(editor.getId()).workspaceId(ws.getId()).role(WorkspaceRole.MEMBER).build()));
         PayrollPeriod period = payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(ws.getId())
                 .profileId(profile.getId()).name("October 2026").status(PayrollPeriodStatus.LOCKED)
                 .lockedAt(LocalDateTime.now()).lockedById(admin.getId()).build());

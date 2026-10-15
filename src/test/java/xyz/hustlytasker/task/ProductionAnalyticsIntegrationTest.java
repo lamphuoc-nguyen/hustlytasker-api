@@ -71,6 +71,7 @@ class ProductionAnalyticsIntegrationTest {
     @MockitoBean
     private JavaMailSender javaMailSender;
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
     @Autowired private UserRepository userRepository;
@@ -87,6 +88,9 @@ class ProductionAnalyticsIntegrationTest {
         User user = userRepository.save(User.builder().username("pa_" + UUID.randomUUID()).displayName(name)
                 .email("pa" + UUID.randomUUID() + "@example.com").role(UserRole.USER).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        if (role == WorkspaceRole.ADMIN) {
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_ANALYTICS");
+        }
         return user;
     }
 
@@ -195,9 +199,12 @@ class ProductionAnalyticsIntegrationTest {
                 .andExpect(jsonPath("$.data.onTimeCompleted").value(1))
                 .andExpect(jsonPath("$.data.timeZone").isNotEmpty());
 
-        // Workspace managers only.
+        // D6: an Editor sees only their own three active tasks, never Minh's or the unassigned queue.
         String memberAuth = "Bearer " + jwtUtil.generateAccessToken(an.getId(), an.getRole().name(), an.getSessionVersion());
-        mockMvc.perform(get(base).header("Authorization", memberAuth)).andExpect(status().is4xxClientError());
+        mockMvc.perform(get(base).header("Authorization", memberAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks").value(3))
+                .andExpect(jsonPath("$.data.team.length()").value(1));
     }
 
     /**

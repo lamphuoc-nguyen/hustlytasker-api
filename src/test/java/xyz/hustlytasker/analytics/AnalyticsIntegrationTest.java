@@ -129,6 +129,7 @@ class AnalyticsIntegrationTest {
     void analytics_listsCompletedTaskPeople_countsOnlyCompleted_R10() throws Exception {
         Workspace ws = newWorkspace("d3");
         User admin = newMember(ws, "d3_admin", WorkspaceRole.ADMIN);
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, ws.getId(), admin.getId(), "VIEW_WORKLOAD");
         User busy = newMember(ws, "d3_busy", WorkspaceRole.MEMBER);
         User light = newMember(ws, "d3_light", WorkspaceRole.MEMBER);
         newMember(ws, "d3_nocompleted", WorkspaceRole.MEMBER);
@@ -179,14 +180,28 @@ class AnalyticsIntegrationTest {
      * không phân biệt được. Đây là chỗ bản port cố ý lệch — và test này là thứ giữ nó lệch.
      */
     @Test
-    void analytics_deniesPlainMember_withRealErrorNotEmptyArray() throws Exception {
+    void analytics_memberSeesOwnWork_thenOwnerOffReturnsRealError() throws Exception {
         Workspace ws = newWorkspace("d4");
         User member = newMember(ws, "d4_member", WorkspaceRole.MEMBER);
+        User other = newMember(ws, "d4_other", WorkspaceRole.MEMBER);
+        newTask(ws, member.getId(), TaskStatusCatalog.COMPLETED);
+        newTask(ws, other.getId(), TaskStatusCatalog.COMPLETED);
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/analytics")
+                        .header("Authorization", bearerFor(member)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(member.getId()));
+
+        jdbcTemplate.update("""
+                INSERT INTO "MemberAccessGrant" (id, "workspaceId", "userId", permission, mode, source)
+                VALUES (gen_random_uuid()::text, ?, ?, 'VIEW_WORKLOAD', 'OFF', 'OWNER_DIRECT')
+                """, ws.getId(), member.getId());
 
         mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/analytics")
                         .header("Authorization", bearerFor(member)))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value(1103))
+                .andExpect(jsonPath("$.code").value(1615))
                 .andExpect(jsonPath("$.data").doesNotExist());
     }
 

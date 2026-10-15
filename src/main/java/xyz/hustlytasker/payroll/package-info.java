@@ -32,6 +32,8 @@
                 "task::entity",
                 "task::repository",
                 "task::rank",
+                // Video review R2 (SPEC.md §3.2): task::scope — the monthly xlsx export carries money columns: VIEW_MONEY over the workspace (1615). The API exposes no tenant::access type.
+                "task::scope",
                 // TaskStatusCatalog.SALARY_COMPLETED/PENDING_PAY (spec v2 §4) — payroll không được tự định
                 // nghĩa lại tập status, phải đọc từ nguồn task sở hữu.
                 "task::util",

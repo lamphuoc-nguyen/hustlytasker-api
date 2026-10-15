@@ -30,6 +30,7 @@
                 "tenant::repository",
                 "tenant::service",
                 "task::entity",
+                "task::resource",
                 "task::repository",
                 "task::util",
                 // Status automation v2 W5-A (2026-10-04): review's Confirm fix done / T3 / confirm Hoàn tất publish the task-level

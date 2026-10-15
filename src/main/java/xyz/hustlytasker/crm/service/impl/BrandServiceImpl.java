@@ -43,6 +43,7 @@ public class BrandServiceImpl implements BrandService {
     private final ClientShareLinkAdminService clientShareLinkAdminService;
     private final MediaService mediaService;
     private final Clock clock;
+    private final xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
 
     @Override
     @Transactional
@@ -50,7 +51,7 @@ public class BrandServiceImpl implements BrandService {
         Client client = load(callerUserId, workspaceId, clientId);
         String url = mediaService.storeImage(ImageVariant.CLIENT_LOGO, String.valueOf(client.getId()), file);
         clientAdminService.setLogoUrl(client.getId(), url);
-        return reload(client);
+        return reload(client, callerUserId, workspaceId);
     }
 
     @Override
@@ -58,7 +59,7 @@ public class BrandServiceImpl implements BrandService {
     public ClientResponse removeLogo(String callerUserId, String workspaceId, Integer clientId) {
         Client client = load(callerUserId, workspaceId, clientId);
         clientAdminService.setLogoUrl(client.getId(), null);
-        return reload(client);
+        return reload(client, callerUserId, workspaceId);
     }
 
     @Override
@@ -75,7 +76,7 @@ public class BrandServiceImpl implements BrandService {
             throw new AppException(ErrorCode.CRM_BRAND_HAS_PORTAL_LINKS);
         }
         clientAdminService.setBrandKind(brand.getId(), kind);
-        return reload(brand);
+        return reload(brand, callerUserId, workspaceId);
     }
 
     /** Any unrevoked, unexpired portal link on the brand or one of its campaigns. */
@@ -108,7 +109,9 @@ public class BrandServiceImpl implements BrandService {
         return client;
     }
 
-    private ClientResponse reload(Client client) {
-        return ClientServiceImpl.toResponse(clientRepository.findById(client.getId()).orElse(client), null);
+    private ClientResponse reload(Client client, String callerUserId, String workspaceId) {
+        return ClientServiceImpl.toResponse(clientRepository.findById(client.getId()).orElse(client), null,
+                effectiveAccessService.effective(callerUserId, workspaceId)
+                        .covers(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY, client.getId()));
     }
 }

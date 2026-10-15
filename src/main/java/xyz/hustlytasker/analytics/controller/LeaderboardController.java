@@ -42,13 +42,19 @@ public class LeaderboardController {
 
                     Round B (2026-10-13): `periodId` tuỳ chọn — chỉ cộng task của kỳ lương đó. Không truyền ⇒ kỳ OPEN
                     mới nhất; không có kỳ OPEN ⇒ kỳ LOCKED/CLOSED mới nhất; workspace chưa có kỳ nào ⇒ cả workspace.
-                    `periodId=all` ⇒ cả workspace. Kỳ không thuộc workspace ⇒ 404 / 1603.""")
+                    `periodId=all` ⇒ cả workspace. Kỳ không thuộc workspace ⇒ 404 / 1603.
+
+                    Video review R2 (SPEC.md §3.2): guard = the caller's VIEW_ANALYTICS ∩ `clientId` / `projectFolderId`
+                    (OFF or outside ⇒ 403 / 1615; an Editor sees only their own row). The three sums are pay: shown only
+                    under VIEW_MONEY (their own row always); otherwise null and the board ranks by task count.""")
     public ResponseEntity<ApiResponse<List<LeaderboardEntryResponse>>> getLeaderboard(
             @PathVariable String workspaceId,
             @RequestParam(required = false) String periodId,
+            @RequestParam(required = false) Integer clientId,
+            @RequestParam(required = false) String projectFolderId,
             @AuthenticationPrincipal(expression = "id") String userId) {
         return ResponseEntity.ok(ApiResponse.success(
-                leaderboardService.getLeaderboard(userId, workspaceId, periodId).items()));
+                leaderboardService.getLeaderboard(userId, workspaceId, periodId, clientId, projectFolderId).items()));
     }
 
     @PostMapping("/api/v1/workspaces/{workspaceId}/leaderboard/refresh")

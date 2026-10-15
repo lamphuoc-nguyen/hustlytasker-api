@@ -58,6 +58,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class CrmSampleProjectIntegrationTest {
+    @Autowired org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -97,6 +98,7 @@ class CrmSampleProjectIntegrationTest {
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_BRIEF");
         String auth = "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion());
         String clients = "/api/v1/workspaces/" + ws.getId() + "/crm/clients";
         String sample = "/api/v1/workspaces/" + ws.getId() + "/crm/sample-project";

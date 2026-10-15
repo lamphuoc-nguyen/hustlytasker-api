@@ -52,6 +52,13 @@ public class InitiateUploadRequest {
      */
     private String assetId;
 
+    /**
+     * Video-review R6 (spec §3.7) — C1 only: {@link UploadIntent#NEW_ASSET} never stacks by name,
+     * {@link UploadIntent#NEW_VERSION} requires {@link #assetId}. Absent = the name-match behaviour above. On C2 the
+     * task's own asset is targeted by {@link #assetId} alone (an explicit new version of the task's output).
+     */
+    private UploadIntent intent;
+
     @NotBlank(message = "fileName không được để trống")
     private String fileName;
 

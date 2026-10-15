@@ -47,13 +47,16 @@ class PayrollAccessGuardTest {
     @Mock private ProfileAccessService profileAccessService;
     @Mock private EntitlementsService entitlementsService;
     @Mock private PayrollPeriodRepository payrollPeriodRepository;
+    @Mock private xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     private PayrollAccessGuard guard;
 
     @BeforeEach
     void setUp() {
         guard = new PayrollAccessGuard(workspaceRepository, workspaceAccessService, profileAccessService, entitlementsService,
-                payrollPeriodRepository);
+                payrollPeriodRepository, viewScopeResolver);
+        when(viewScopeResolver.money(anyString(), anyString())).thenAnswer(inv ->
+                xyz.hustlytasker.task.scope.MoneyVisibility.workspace(inv.getArgument(0)));
         doThrow(new AppException(ErrorCode.PROFILE_ACCESS_DENIED)).when(profileAccessService)
                 .verifyAccessIgnoringLock("stranger", PROFILE, ProfileRole.ADMIN);
     }
@@ -104,5 +107,17 @@ class PayrollAccessGuardTest {
         assertFalse(guard.canReadPayroll("stranger", active));
         assertFalse(guard.canReadPayroll("owner", Workspace.builder().id("x").build()));
         assertFalse(guard.canReadPayroll("owner", null));
+    }
+
+    @Test
+    void moneyRevocationAlsoHidesPayrollTotalsAndRefusesSalaryReads() {
+        Workspace active = workspace("ws-active", WorkspaceStatus.ACTIVE);
+        when(viewScopeResolver.money("supervisor", "ws-active")).thenReturn(
+                xyz.hustlytasker.task.scope.MoneyVisibility.none("supervisor"));
+        doThrow(new AppException(ErrorCode.VIEW_NOT_PERMITTED)).when(viewScopeResolver)
+                .requireWorkspaceMoney("supervisor", "ws-active");
+        assertFalse(guard.canReadPayroll("supervisor", active));
+        assertEquals(ErrorCode.VIEW_NOT_PERMITTED,
+                assertThrows(AppException.class, () -> guard.requirePayrollReader("supervisor", "ws-active")).getErrorCode());
     }
 }

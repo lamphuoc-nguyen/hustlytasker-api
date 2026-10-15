@@ -113,6 +113,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers
 class ClientInviteIntegrationTest {
+    @Autowired org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -176,16 +177,19 @@ class ClientInviteIntegrationTest {
         User admin = member(ws, WorkspaceRole.ADMIN);
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_BRIEF");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_LINKS");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_CONTACTS");
         User editor = member(ws, WorkspaceRole.MEMBER);
         Client brand = client(profile, "Northstar", null, BrandKind.CLIENT);
         Client spring = client(profile, "Spring", brand.getId(), BrandKind.CLIENT);
         Client autumn = client(profile, "Autumn", brand.getId(), BrandKind.CLIENT);
         Client lumen = client(profile, "Lumen", null, BrandKind.CLIENT);
         Task task = task(ws, spring, editor, admin);
-        ClientContact anna = contact(profile, brand, null, "Anna Nguyen", "Anna." + UUID.randomUUID().toString().substring(0, 8) + "@Client.Example", "+84901234567", WEBHOOK);
-        ClientContact bob = contact(profile, brand, spring.getId(), "Bob", "bob@client.example", null, null);
-        ClientContact carl = contact(profile, brand, autumn.getId(), "Carl", "carl@client.example", null, null);
-        ClientContact dave = contact(profile, lumen, null, "Dave", "dave@lumen.example", null, null);
+        ClientContact anna = contact(ws, profile, brand, null, "Anna Nguyen", "Anna." + UUID.randomUUID().toString().substring(0, 8) + "@Client.Example", "+84901234567", WEBHOOK);
+        ClientContact bob = contact(ws, profile, brand, spring.getId(), "Bob", "bob@client.example", null, null);
+        ClientContact carl = contact(ws, profile, brand, autumn.getId(), "Carl", "carl@client.example", null, null);
+        ClientContact dave = contact(ws, profile, lumen, null, "Dave", "dave@lumen.example", null, null);
         return new Scene(ws, profile, admin, editor, brand, spring, task, anna, bob, carl, dave);
     }
 
@@ -214,9 +218,9 @@ class ClientInviteIntegrationTest {
     }
 
     /** Saved straight through the repository — the directory's own API is tested in ClientContactIntegrationTest. */
-    private ClientContact contact(Profile profile, Client brand, Integer projectId, String name, String email,
+    private ClientContact contact(Workspace ws, Profile profile, Client brand, Integer projectId, String name, String email,
                                   String phone, String webhook) {
-        return contactRepository.saveAndFlush(ClientContact.builder().profileId(profile.getId()).clientId(brand.getId())
+        return contactRepository.saveAndFlush(ClientContact.builder().workspaceId(ws.getId()).profileId(profile.getId()).clientId(brand.getId())
                 .projectId(projectId).name(name).email(email == null ? null : email.toLowerCase())
                 .phoneE164(phone)
                 .slackWebhookEncrypted(webhook == null ? null : encryption.encryptToken(webhook))
@@ -365,7 +369,7 @@ class ClientInviteIntegrationTest {
                         .content("{\"contactIds\":[\"" + s.anna().getId() + "\"]}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1589));
         Client internal = client(s.profile(), "Our own reel", null, BrandKind.INTERNAL);
-        ClientContact colleague = contact(s.profile(), internal, null, "Colleague", "c@agency.example", null, null);
+        ClientContact colleague = contact(s.ws(), s.profile(), internal, null, "Colleague", "c@agency.example", null, null);
         Task internalTask = task(s.ws(), internal, s.editor(), s.admin());
         mockMvc.perform(post("/api/v1/tasks/" + internalTask.getId() + "/client-invites").with(csrf())
                         .header("Authorization", auth(s.admin())).contentType("application/json")
@@ -541,7 +545,7 @@ class ClientInviteIntegrationTest {
         link = shareLinkRepository.findById(link.getId()).orElseThrow();
         link.setPasswordHash(passwordEncoder.encode("secret-pass"));
         shareLinkRepository.saveAndFlush(link);
-        ClientContact phoneOnly = contact(s.profile(), s.brand(), null, "Phuong", null, "+84907654321", null);
+        ClientContact phoneOnly = contact(s.ws(), s.profile(), s.brand(), null, "Phuong", null, "+84907654321", null);
         invite(s, s.admin(), phoneOnly).andExpect(status().isOk());
 
         String body = open(tokenOf(liveInvite(s, phoneOnly)))

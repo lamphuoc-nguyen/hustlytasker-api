@@ -66,6 +66,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 @Testcontainers
 class FinanceVoidInvoiceRaceIntegrationTest {
+    // This suite exercises payroll/finance with an explicitly authorized Supervisor (D6).
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
+
 
     @Container
     public static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
@@ -132,8 +136,8 @@ class FinanceVoidInvoiceRaceIntegrationTest {
             User admin = userRepository.save(User.builder()
                     .username("f14_voidrace_admin_" + i + "_" + UUID.randomUUID())
                     .email("f14voidrace" + i + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-            workspaceMemberRepository.save(WorkspaceMember.builder()
-                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+            xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
             return bearerFor(admin);
         }).collect(Collectors.toList());
 

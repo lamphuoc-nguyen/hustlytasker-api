@@ -41,6 +41,8 @@
                 // Payroll period round B (KE-HOACH-KY-LUONG §4.3/§4.6): invoices by period read the workspace's periods
                 // through task's port `PayrollPeriodQuery` (payroll implements it) — no edge to `payroll` itself.
                 "task::rank",
+                // Video review R2 (SPEC.md §3.2): task::scope — invoices, payments, PDF and billing profiles need VIEW_MONEY over the workspace (1615). The API exposes no tenant::access type.
+                "task::scope",
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",

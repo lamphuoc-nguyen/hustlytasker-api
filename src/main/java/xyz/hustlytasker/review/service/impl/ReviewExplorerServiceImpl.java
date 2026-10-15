@@ -746,6 +746,8 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                 .durationMs(v.getDurationMs())
                 .width(v.getWidth())
                 .height(v.getHeight())
+                .fpsNumerator(v.getFpsNumerator())
+                .fpsDenominator(v.getFpsDenominator())
                 .uploaderId(v.getUploaderId())
                 .commentCount(v.getCommentCount())
                 .createdAt(v.getCreatedAt())

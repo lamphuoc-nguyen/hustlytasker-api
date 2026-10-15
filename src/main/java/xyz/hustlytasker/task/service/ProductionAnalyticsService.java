@@ -16,6 +16,16 @@ public interface ProductionAnalyticsService {
      *                  ({@code PayrollPeriodQuery.reportScope}: newest OPEN, else newest LOCKED/CLOSED, else the whole
      *                  workspace); {@code "all"} = the whole workspace; another workspace's / unknown ⇒ 404 / 1603
      */
+    default ProductionAnalyticsResponse get(String callerUserId, String workspaceId, LocalDate from, LocalDate to,
+                                            String assigneeId, Integer clientId, String periodId) {
+        return get(callerUserId, workspaceId, from, to, assigneeId, clientId, null, periodId);
+    }
+
+    /**
+     * Video review R2 (SPEC.md §3.2): the caller's VIEW_ANALYTICS scope ∩ the project ({@code clientId}) / subfolder
+     * ({@code projectFolderId}) — filtered in SQL. OFF or outside the grant ⇒ 1615. OWN = the caller's own tasks only (so
+     * per-member figures name only them). {@code assigneeId} outside the scope gives empty figures, never someone else's.
+     */
     ProductionAnalyticsResponse get(String callerUserId, String workspaceId, LocalDate from, LocalDate to,
-                                    String assigneeId, Integer clientId, String periodId);
+                                    String assigneeId, Integer clientId, String projectFolderId, String periodId);
 }

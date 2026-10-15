@@ -70,6 +70,7 @@ class StaffAnalyticsIntegrationTest {
 
     @MockitoBean private JavaMailSender javaMailSender;
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
     @Autowired private UserRepository userRepository;
@@ -97,8 +98,8 @@ class StaffAnalyticsIntegrationTest {
         User user = userRepository.save(User.builder()
                 .username(prefix + "_" + UUID.randomUUID()).email(prefix + "_" + UUID.randomUUID() + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(user.getId()).workspaceId(ws.getId()).role(wsRole).build());
+        xyz.hustlytasker.support.TestAccess.withPermissions(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(user.getId()).workspaceId(ws.getId()).role(wsRole).build()), "VIEW_ANALYTICS");
         return user;
     }
 
@@ -173,8 +174,8 @@ class StaffAnalyticsIntegrationTest {
         Workspace wsB = newWorkspace("perfscope_b");
         User admin = newMember(wsA, "perfscope_admin", WorkspaceRole.ADMIN);
         User staff = newMember(wsA, "perfscope_staff", WorkspaceRole.MEMBER);
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(staff.getId()).workspaceId(wsB.getId()).role(WorkspaceRole.MEMBER).build());
+        xyz.hustlytasker.support.TestAccess.withPermissions(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(staff.getId()).workspaceId(wsB.getId()).role(WorkspaceRole.MEMBER).build()), "VIEW_ANALYTICS");
 
         newTask(wsA, staff.getId(), TaskStatusCatalog.COMPLETED);
         for (int i = 0; i < 5; i++) {

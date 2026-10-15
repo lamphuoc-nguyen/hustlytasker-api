@@ -83,6 +83,7 @@ class TaskPricingTest {
     // W2/W4: every single-task write response passes through the C3-aware overdue flags — identity here.
     @org.mockito.Mock private xyz.hustlytasker.task.util.TaskDeadlineFlags taskDeadlineFlags;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 
@@ -187,5 +188,37 @@ class TaskPricingTest {
         verify(taskRepository).casUpdatePricing(TASK_ID, "VND", new BigDecimal("2600000.00"), "USD",
                 new BigDecimal("40.00"), new BigDecimal("100.00"), new BigDecimal("26000"), new BigDecimal("1040000"),
                 new BigDecimal("1560000.00"), 4);
+    }
+
+    @Test void clientCurrencyAlonePreservesBothAmountsAndEditorCurrency() {
+        givenTask("USD", "12.50", "12.50", "25300");
+        taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder().clientCurrency("AUD").version(4).build());
+        verify(taskRepository).casUpdatePricing(org.mockito.ArgumentMatchers.eq(TASK_ID), org.mockito.ArgumentMatchers.eq("AUD"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("12.50")), org.mockito.ArgumentMatchers.eq("VND"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("300000.00")), any(),any(),any(),any(),org.mockito.ArgumentMatchers.eq(4));
+    }
+    @Test void editorCurrencyAlonePreservesItsNumericAmountAndClientQuote() {
+        givenTask("AUD", "20.50", "13.40", "25300");
+        taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder().editorCurrency("USD").version(4).build());
+        verify(taskRepository).casUpdatePricing(org.mockito.ArgumentMatchers.eq(TASK_ID), org.mockito.ArgumentMatchers.eq("AUD"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("20.50")), org.mockito.ArgumentMatchers.eq("USD"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("300000.00")), org.mockito.ArgumentMatchers.eq(new BigDecimal("13.40")),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("25300")), any(),any(),org.mockito.ArgumentMatchers.eq(4));
+    }
+    @Test void zeroClientAmountIsAChangeAndDoesNotClearEditorPay() {
+        givenTask("USD", "50", "50", "25300");
+        taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder().clientPrice(BigDecimal.ZERO).version(4).build());
+        verify(taskRepository).casUpdatePricing(org.mockito.ArgumentMatchers.eq(TASK_ID), org.mockito.ArgumentMatchers.eq("USD"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("0.00")), org.mockito.ArgumentMatchers.eq("VND"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("300000.00")), any(),any(),any(),any(),org.mockito.ArgumentMatchers.eq(4));
+    }
+    @Test void omittedCurrencyPreservesNonDefaultEditorCurrency() {
+        givenTask("USD", "50", "50", "25300");
+        var stored = taskRepository.findById(TASK_ID).orElseThrow();
+        stored.setEditorCurrency("AUD"); stored.setEditorAmount(new BigDecimal("20"));
+        taskService.updatePricing(ADMIN_ID, TASK_ID, UpdateTaskPricingRequest.builder().editorAmount(new BigDecimal("25")).version(4).build());
+        verify(taskRepository).casUpdatePricing(org.mockito.ArgumentMatchers.eq(TASK_ID), org.mockito.ArgumentMatchers.eq("USD"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("50.00")), org.mockito.ArgumentMatchers.eq("AUD"),
+            org.mockito.ArgumentMatchers.eq(new BigDecimal("25.00")), any(),any(),any(),any(),org.mockito.ArgumentMatchers.eq(4));
     }
 }

@@ -69,7 +69,7 @@ class PaymentServiceImplTest {
     void setUp() {
         Clock clock = Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneId.systemDefault());
         service = new PaymentServiceImpl(workspaceAccessService, financeProfileResolver, entitlementsService, clientRepository,
-                paymentRepository, invoiceRepository, auditLogService, clock);
+                paymentRepository, invoiceRepository, auditLogService, clock, org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> {
