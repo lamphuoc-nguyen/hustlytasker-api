@@ -19,7 +19,6 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
-import java.math.BigDecimal;
 import java.util.Map;
 import java.util.UUID;
 
@@ -42,6 +41,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * normalization of {@code resolveProfileId}/{@code verifyAccess} failures, found writing this test.
  */
 class PayrollIdorIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -71,8 +72,8 @@ class PayrollIdorIntegrationTest extends AbstractIntegrationTest {
         Workspace victimWs = workspaceRepository.save(Workspace.builder()
                 .name("Tháng 8/2026 F13IdorVictim_" + UUID.randomUUID()).profileId(victimProfile.getId())
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(victimAdmin.getId()).workspaceId(victimWs.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(victimAdmin.getId()).workspaceId(victimWs.getId()).role(WorkspaceRole.ADMIN).build()));
 
         String foreignWorkspaceId = victimWs.getId();
         String randomWorkspaceId = UUID.randomUUID().toString();

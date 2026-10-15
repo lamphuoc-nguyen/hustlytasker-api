@@ -72,6 +72,7 @@ class McpFrameFieldsIntegrationTest extends AbstractMcpIntegrationTest {
     @Autowired TaskRepository taskRepository;
     @Autowired McpAccessTokenRepository tokenRepository;
     @Autowired McpToolInvoker invoker;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     Profile profile;
     Workspace ws;
@@ -94,6 +95,7 @@ class McpFrameFieldsIntegrationTest extends AbstractMcpIntegrationTest {
         grant(admin, ProfileRole.ADMIN);
         grant(member, ProfileRole.USER);
         join(admin, WorkspaceRole.ADMIN);
+        xyz.hustlytasker.support.TestAccess.grant(jdbc, ws.getId(), admin.getId(), "VIEW_MONEY");
         join(member, WorkspaceRole.MEMBER);
         adminToken = token(admin);
         memberToken = token(member);
@@ -213,7 +215,7 @@ class McpFrameFieldsIntegrationTest extends AbstractMcpIntegrationTest {
         return taskRepository.save(Task.builder().title(title).workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .assigneeId(assigneeId).status(status).value(new BigDecimal("1234567.89"))
                 .framePassword(secret("pw")).frameUsername(secret("user")).frameNote(secret("note"))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private Token token(User user) {

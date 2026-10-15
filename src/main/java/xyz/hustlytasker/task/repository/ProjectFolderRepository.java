@@ -15,6 +15,10 @@ public interface ProjectFolderRepository extends JpaRepository<ProjectFolder, St
 
     Optional<ProjectFolder> findByIdAndWorkspaceId(String id, String workspaceId);
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select f from ProjectFolder f where f.id = :id and f.workspaceId = :workspaceId")
+    Optional<ProjectFolder> findLockedByIdAndWorkspaceId(String id, String workspaceId);
+
     long countByWorkspaceIdAndClientId(String workspaceId, Integer clientId);
 
     boolean existsByWorkspaceIdAndClientIdAndNameIgnoreCase(String workspaceId, Integer clientId, String name);

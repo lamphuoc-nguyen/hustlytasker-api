@@ -38,7 +38,6 @@ import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
 import xyz.hustlytasker.task.repository.ProjectFolderRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -101,12 +100,12 @@ public class TaskServiceImpl implements TaskService {
     private final NotificationEmailGate notificationEmailGate;
     private final RateLimitService rateLimitService;
     private final xyz.hustlytasker.tenant.service.WorkspaceAccessService workspaceAccessService;
-    // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
-    private final MonthlyRankQuery monthlyRankQuery;
     // AF F4 (AF-16, Q-AF-8 = (a)): port sang payroll — sửa tiền task khi kỳ lương đã đóng. Unit test @InjectMocks không khai mock này
     // nhận null; updateTask chỉ gọi nó khi workspace có kỳ VÀ tiền thật sự đổi.
     private final xyz.hustlytasker.task.rank.PayrollCycleGateQuery payrollCycleGateQuery;
     private final xyz.hustlytasker.availability.service.AvailabilityCheckerService availabilityCheckerService;
+    private final xyz.hustlytasker.task.resource.TaskResourceService taskResources;
+    private final xyz.hustlytasker.task.service.TaskTableFieldsService tableFields;
     private final TaskRawFootageRepository taskRawFootageRepository;
     private final TaskAdminNotifier taskAdminNotifier;
     // Bean Spring auto-config (Jackson 3, `tools.jackson.databind.ObjectMapper`) — KHÔNG PHẢI
@@ -144,6 +143,8 @@ public class TaskServiceImpl implements TaskService {
     // moves and the list's period names — asked of payroll through the task.rank port. Unit tests built with @InjectMocks that
     // create tasks mock it; the guard is only reached for a task that has a period (TaskPayrollPeriods.guarded).
     private final xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
+    // Video review R2 (SPEC.md §3.2): money in every task payload follows the caller's VIEW_MONEY (task::scope).
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     @Transactional
@@ -169,6 +170,12 @@ public class TaskServiceImpl implements TaskService {
         // QA VQ-16: the one mapping shared with every batch row — and the picked Manager is checked like the editor below.
         TaskCreateMapper.Fields fields = TaskCreateMapper.Fields.of(request);
         requirePickableManager(fields.pickedManagerId(), workspaceId);
+        // Video review R1 (V08): created in a subfolder = filed in this transaction (1363 unknown / other workspace, 1366 other
+        // project) — the old follow-up "move to folder" call could fail and leave the task at the project's top level.
+        ErrorCode folderRefusal = projectFolderRefusal(fields.pickedProjectFolderId(), request.getClientId(), workspaceId);
+        if (folderRefusal != null) {
+            throw new AppException(folderRefusal);
+        }
         // Payroll period round A (§4.4): a named period must be an OPEN one of this workspace (1603/1604) — held (shared) first,
         // so a Lock cannot stamp it between this check and the INSERT (the default period is held the same way, defaultFor).
         if (fields.pickedPeriodId() != null) {
@@ -189,9 +196,14 @@ public class TaskServiceImpl implements TaskService {
         }
 
         String creatorAsManager = fields.pickedManagerId() == null ? creatorAsManager(callerUserId, workspaceId) : null;
-        Task task = taskRepository.save(TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
+        Task task = TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
                 workspace.getProfileId(), this::currentUsdRate, () -> taskPayrollPeriods.defaultFor(workspaceId),
-                LocalDateTime.now()).build());
+                LocalDateTime.now()).build();
+        xyz.hustlytasker.task.util.TaskProperties.initialise(task, fields.propertySet(), taskRepository.propertyCatalog(workspace.getProfileId(), fields.clientId()));
+        task = taskRepository.save(task);
+        taskRepository.flush();
+        taskResources.legacy(callerUserId, task, xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(task.getResources(),task.getReferences(),task.getCollectFilesLink(),task.getSubmissionFolder()));
+        taskResources.addCreated(callerUserId, task, fields.resourceItems());
 
         // F04-12 (audit half): B1 tạo task chưa từng có dòng audit nào, khác F02/F03 log mọi thay đổi
         // vòng đời. Đặt NGOÀI khối fire-and-forget bên dưới — cùng lý do E1 (§7.6 HISTORY_CODE_REVIEWS):
@@ -204,7 +216,7 @@ public class TaskServiceImpl implements TaskService {
             sendAssignmentNotificationAndEmail(task, workspace);
         }
 
-        return taskDeadlineFlags.apply(TaskResponse.fromEntity(task));
+        return taskDeadlineFlags.apply(masked(callerUserId, task, true));
     }
 
     @Override
@@ -225,7 +237,7 @@ public class TaskServiceImpl implements TaskService {
         }
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true));
+        return taskDeadlineFlags.apply(masked(callerUserId, updated, true));
     }
 
     @Override
@@ -237,7 +249,8 @@ public class TaskServiceImpl implements TaskService {
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         PeriodMove move = planPeriodMove(task, periodId);
         Task after = move == null ? task : movePayrollPeriod(callerUserId, task, move, version);
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(after), true, true));
+        if(move==null && periodId!=null && !periodId.isBlank()) taskRepository.enableProperties(taskId,new String[]{"PERIOD"});
+        return taskDeadlineFlags.apply(masked(callerUserId, after, true));
     }
 
     /** A checked period move: the task's current period (null = none) and the OPEN target of the same workspace. */
@@ -249,7 +262,10 @@ public class TaskServiceImpl implements TaskService {
      * see TaskPayrollPeriods). Null = nothing to do: the same period as now, or blank on a task without one. Blank on a task that
      * has a period is refused (400: a period is never cleared — the task would leave payroll unseen). Then: hold both periods
      * (shared), the target an OPEN period of the task's workspace (1603/1604), the source OPEN (1604) — a task never leaves a
-     * LOCKED/CLOSED period, its pay is in that snapshot.
+     * LOCKED period, nor a CLOSED one whose snapshot holds it: its pay is in that snapshot (round D: a CLOSED period lets go of
+     * a task its snapshot does not hold, so it can be paid elsewhere — TaskPayrollPeriods.requireSourceReleasable). Round E
+     * (owner Q1=B): a task's client invoice plays no part — an invoiced task moves like any other, its invoice keeps its own
+     * period.
      */
     private PeriodMove planPeriodMove(Task task, String requestedPeriodId) {
         String target = requestedPeriodId == null || requestedPeriodId.isBlank() ? null : requestedPeriodId.trim();
@@ -267,11 +283,7 @@ public class TaskServiceImpl implements TaskService {
         taskPayrollPeriods.requireOpen(target, task.getWorkspaceId());
         if (source != null) {
             // The source belongs to the task's workspace (it was stamped there); a missing or foreign one is drift — not OPEN.
-            try {
-                taskPayrollPeriods.requireOpen(source, task.getWorkspaceId());
-            } catch (AppException e) {
-                throw new AppException(ErrorCode.PAYROLL_PERIOD_NOT_OPEN);
-            }
+            taskPayrollPeriods.requireSourceReleasable(source, task);
         }
         return new PeriodMove(source, target);
     }
@@ -281,6 +293,7 @@ public class TaskServiceImpl implements TaskService {
         if (expectedVersion == null || taskRepository.casSetPayrollPeriod(task.getId(), move.toPeriodId(), expectedVersion) == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
+        taskRepository.enableProperties(task.getId(), new String[]{"PERIOD"});
         AUDIT_LOG.info("event=TASK_PAYROLL_PERIOD userId={} taskId={} workspaceId={} fromPeriodId={} toPeriodId={}",
                 callerUserId, task.getId(), task.getWorkspaceId(), move.fromPeriodId(), move.toPeriodId());
         return taskRepository.findById(task.getId())
@@ -302,7 +315,8 @@ public class TaskServiceImpl implements TaskService {
         if (request.getPayrollPeriodId() != null && !request.touchesDetails()) {
             // The task page's Period field: the move alone — one version step, no details write.
             Task after = periodMove == null ? task : movePayrollPeriod(callerUserId, task, periodMove, request.getVersion());
-            return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(after), true, true));
+            if(periodMove==null && !request.getPayrollPeriodId().isBlank()) taskRepository.enableProperties(taskId,new String[]{"PERIOD"});
+            return taskDeadlineFlags.apply(masked(callerUserId, after, true));
         }
 
         // "Field null = giữ nguyên" (partial update) — casUpdateDetails không có ngữ nghĩa đó ở tầng
@@ -338,7 +352,9 @@ public class TaskServiceImpl implements TaskService {
         BigDecimal exchangeRate = request.getExchangeRate() != null ? request.getExchangeRate() : task.getExchangeRate();
         BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, wageVND, value);
         String references = request.getReferences() != null ? request.getReferences() : task.getReferences();
+        if(request.getLinks()!=null && request.getLinks().touchesReferences()) references=request.getLinks().mergeIntoReferences(references);
         String resources = request.getResources() != null ? request.getResources() : task.getResources();
+        if(request.getLinks()!=null && request.getLinks().touchesResources()) resources=request.getLinks().mergeIntoResources(resources);
         String notesVi = request.getNotesVi() != null ? request.getNotesVi() : task.getNotesVi();
         String notesEn = request.getNotesEn() != null ? request.getNotesEn() : task.getNotesEn();
         String fileLink = request.getFileLink() != null ? request.getFileLink() : task.getFileLink();
@@ -366,14 +382,25 @@ public class TaskServiceImpl implements TaskService {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
 
+        var legacyChanges=xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(request.getResources(),request.getReferences(),request.getCollectFilesLink(),null);
+        var linkPatch=request.getLinks();
+        if(linkPatch!=null) {
+            if(linkPatch.getLinkRaw()!=null)legacyChanges.put("RAW_FOOTAGE",linkPatch.getLinkRaw());
+            if(linkPatch.getLinkBroll()!=null)legacyChanges.put("BROLLS",linkPatch.getLinkBroll());
+            if(linkPatch.getSubmissionFolder()!=null)legacyChanges.put("SUBMISSION_FOLDER",linkPatch.getSubmissionFolder());
+            if(linkPatch.getReferenceLink()!=null)legacyChanges.put("REFERENCES",linkPatch.getReferenceLink());
+            if(linkPatch.getScriptLink()!=null)legacyChanges.put("SCRIPT",linkPatch.getScriptLink());
+        }
+        taskResources.legacy(callerUserId,task,legacyChanges);
+        taskRepository.enableProperties(taskId, xyz.hustlytasker.task.util.TaskProperties.touched(request));
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
         if (periodMove != null) {
             // Same transaction, on the version the details write just produced (a lost race already failed above).
             updated = movePayrollPeriod(callerUserId, updated, periodMove, updated.getVersion());
         }
-        // Caller đã được xác nhận ADMIN ở loadTaskForCaller — không mask, isOwner không còn ý nghĩa.
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true));
+        // Caller đã được xác nhận ADMIN ở loadTaskForCaller. Video review R2: money still follows their VIEW_MONEY.
+        return taskDeadlineFlags.apply(masked(callerUserId, updated, true));
     }
 
     @Override
@@ -383,14 +410,17 @@ public class TaskServiceImpl implements TaskService {
         Workspace workspace = loadActiveWorkspace(task);
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
-        BillingCurrency currency = BillingCurrency.of(request.getClientCurrency())
+        BillingCurrency currency = BillingCurrency.of(request.getClientCurrency() != null ? request.getClientCurrency() : task.getClientCurrency() != null ? task.getClientCurrency() : "USD")
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
-        BillingCurrency editorCurrency = request.getEditorCurrency() == null
-                ? BillingCurrency.VND
-                : BillingCurrency.of(request.getEditorCurrency())
-                        .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
-        BigDecimal clientPrice = request.getClientPrice().setScale(2, RoundingMode.HALF_UP);
-        BigDecimal editorAmount = request.getEditorAmount().setScale(2, RoundingMode.HALF_UP);
+        BillingCurrency editorCurrency = BillingCurrency.of(request.getEditorCurrency() != null ? request.getEditorCurrency() : task.getEditorCurrency() != null ? task.getEditorCurrency() : "VND")
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
+        BigDecimal storedClient = task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD();
+        BigDecimal storedEditor = task.getEditorAmount() != null ? task.getEditorAmount()
+                : (task.getWageVND() != null ? task.getWageVND() : task.getValue());
+        BigDecimal clientPrice = (request.getClientPrice() != null ? request.getClientPrice()
+                : storedClient != null ? storedClient : BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal editorAmount = (request.getEditorAmount() != null ? request.getEditorAmount()
+                : storedEditor != null ? storedEditor : BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
         FxRates rates = null;
 
         // The quote unchanged (only the editor's pay edited) keeps the rate it was converted at — re-converting at
@@ -439,9 +469,10 @@ public class TaskServiceImpl implements TaskService {
         AUDIT_LOG.info("event=TASK_PRICING userId={} taskId={} workspaceId={} clientCurrency={} editorCurrency={}",
                 callerUserId, taskId, task.getWorkspaceId(), currency.name(), editorCurrency.name());
 
+        taskRepository.enableProperties(taskId, new String[]{"PRICING"});
         Task updated = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(updated), true, true));
+        return taskDeadlineFlags.apply(masked(callerUserId, updated, true));
     }
 
     /** VND per US dollar right now; the calculator's fallback if the rate service has nothing (a bare test mock). */
@@ -513,6 +544,17 @@ public class TaskServiceImpl implements TaskService {
         for (int i = 0; i < request.getRows().size(); i++) {
             CreateTaskBatchRequest.Row row = request.getRows().get(i);
             String reason = validateRow(row, workspaceId, workspace.getProfileId(), periodVerdicts);
+            if (reason == null) {
+                try {
+                    Task probe=TaskCreateMapper.toTask(TaskCreateMapper.Fields.of(row),callerUserId,null,workspaceId,
+                        workspace.getProfileId(),()->TaskProfitCalculator.DEFAULT_EXCHANGE_RATE,()->null,LocalDateTime.now(clock)).build();
+                    xyz.hustlytasker.task.util.TaskProperties.initialise(probe,row.getPropertySet(),taskRepository.propertyCatalog(workspace.getProfileId(),row.getClientId()));
+                    taskResources.validateCreated(callerUserId,probe,row.getResourceItems(),
+                        xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(probe.getResources(),probe.getReferences(),probe.getCollectFilesLink(),probe.getSubmissionFolder()));
+                } catch (AppException e) {
+                    reason=e.getErrorCode().getMessage();
+                }
+            }
             if (reason != null) {
                 if (Boolean.TRUE.equals(request.getSkipInvalid())) { // OC D7: null (trường vắng) = false
                     skipped.add(TaskBatchResultResponse.SkippedRow.builder()
@@ -532,6 +574,11 @@ public class TaskServiceImpl implements TaskService {
                         ? ErrorCode.PAYROLL_PERIOD_NOT_FOUND
                         : ErrorCode.PAYROLL_PERIOD_NOT_OPEN.getMessage().equals(reason)
                         ? ErrorCode.PAYROLL_PERIOD_NOT_OPEN
+                        // Video review R1 (V08): the scope's one subfolder for every row — named too.
+                        : ErrorCode.PROJECT_FOLDER_NOT_FOUND.getMessage().equals(reason)
+                        ? ErrorCode.PROJECT_FOLDER_NOT_FOUND
+                        : ErrorCode.PROJECT_FOLDER_CLIENT_MISMATCH.getMessage().equals(reason)
+                        ? ErrorCode.PROJECT_FOLDER_CLIENT_MISMATCH
                         : ErrorCode.TASK_BATCH_ROW_INVALID);
             }
             accepted.add(TaskCreateMapper.Fields.of(row));
@@ -552,13 +599,21 @@ public class TaskServiceImpl implements TaskService {
             }
             return defaultPeriod[0];
         };
+        List<Task> createdTasks = new ArrayList<>();
         for (TaskCreateMapper.Fields fields : accepted) {
             // The same mapping as createTask (TaskCreateMapper) — the two paths can no longer keep different fields.
-            Task task = taskRepository.save(TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
-                    workspace.getProfileId(), this::currentUsdRate, batchDefaultPeriod, LocalDateTime.now()).build());
+            Task task = TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
+                    workspace.getProfileId(), this::currentUsdRate, batchDefaultPeriod, LocalDateTime.now()).build();
+            xyz.hustlytasker.task.util.TaskProperties.initialise(task, fields.propertySet(), taskRepository.propertyCatalog(workspace.getProfileId(), fields.clientId()));
+            task = taskRepository.save(task);
+            taskRepository.flush();
+            taskResources.legacy(callerUserId, task, xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(task.getResources(),task.getReferences(),task.getCollectFilesLink(),task.getSubmissionFolder()));
+            taskResources.addCreated(callerUserId, task, fields.resourceItems());
             taskIds.add(task.getId());
-
-            // Notify and email
+            createdTasks.add(task);
+        }
+        // Resource validation/persistence for every row must succeed before any external notification.
+        for (Task task : createdTasks) {
             if (task.getAssigneeId() != null) {
                 sendAssignmentNotificationAndEmail(task, workspace);
             }
@@ -595,7 +650,9 @@ public class TaskServiceImpl implements TaskService {
             assigneeId = callerUserId;
             if (filter != null) {
                 // The period filter stays: an editor may look at their own tasks of one period (the period is not money).
-                filter = new TaskListFilter(java.util.Set.of(), false, filter.kinds(), filter.periodId(), filter.withoutPeriod());
+                // So does the subfolder (V08): it narrows their own tasks, it never widens them.
+                filter = new TaskListFilter(java.util.Set.of(), false, filter.kinds(), filter.periodId(), filter.withoutPeriod(),
+                        filter.projectFolderId());
             }
         }
 
@@ -610,10 +667,10 @@ public class TaskServiceImpl implements TaskService {
                     ? Page.empty(pageable)
                     : taskRepository.findByWorkspaceIdWithFiltersAndClientIds(workspaceId, status, assigneeId, clientIds, pageable);
         }
-        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task -> {
-            TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
-            return TaskFieldMasker.mask(res, isAdmin, callerUserId);
-        })));
+        // Video review R2 (SPEC.md §3.2): who sees which tasks is unchanged here; their money follows VIEW_MONEY.
+        xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
+        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
+                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
     }
 
     /**
@@ -637,6 +694,9 @@ public class TaskServiceImpl implements TaskService {
                 filter.kinds().isEmpty(), filter.kinds().isEmpty() ? List.of(TaskKind.MEDIA) : filter.kinds(),
                 // Payroll period round A: "" is the never-matching sentinel when no single period is asked for.
                 filter.anyPeriod(), filter.withoutPeriod(), filter.periodId() == null ? "" : filter.periodId(),
+                // Video review R1 (V08): the subfolder — "" never matches when none is asked for. A folder of another
+                // workspace matches nothing (the workspace clause above), so an unknown id is an empty page, not a probe.
+                filter.anyProjectFolder(), filter.projectFolderId() == null ? "" : filter.projectFolderId(),
                 pageable);
     }
 
@@ -661,8 +721,9 @@ public class TaskServiceImpl implements TaskService {
         Page<Task> found = isAdmin
                 ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
                 : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
+        xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
         return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
-                found.map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin, callerUserId))));
+                found.map(task -> resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -678,8 +739,8 @@ public class TaskServiceImpl implements TaskService {
         // là assignee — nên trước bản vá này MỌI member đọc được framePassword/frameUsername của MỌI
         // task trong workspace, kể cả task người khác đang giữ. isOwner = caller đúng là assignee HIỆN
         // TẠI; task chưa ai claim (assigneeId null) cũng không lộ credential cho ai xem trước.
-        boolean isOwner = callerUserId.equals(ctx.task().getAssigneeId());
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(ctx.task()), ctx.isAdmin(), isOwner));
+        // Video review R2: money by the caller's VIEW_MONEY (their own pay stays theirs); credentials as before.
+        return taskDeadlineFlags.apply(masked(callerUserId, ctx.task(), ctx.isAdmin()));
     }
 
     // G3 (IDOR): mọi endpoint /tasks/{taskId} phải trả về CÙNG một response cho "taskId không tồn tại"
@@ -695,6 +756,30 @@ public class TaskServiceImpl implements TaskService {
     // (8 test file dùng @InjectMocks sẽ null-hoá field mới, và tệ hơn là phải mock đi chính phần logic
     // IDOR mà chúng đang kiểm thật). Bản trước giữ 2 bản sao của cùng guard: cặp 404/403 này phải
     // giống nhau TỪNG mã lỗi ở mọi endpoint, lệch một lần là thành oracle dò taskId có thật.
+    /**
+     * Video review R2 (SPEC.md §2.1.3 / §3.2): a task as the caller may see it — money by their effective VIEW_MONEY (their
+     * own pay always theirs), the Frame.io login by the role rule ({@code isAdmin}) or being the assignee. Every single-task
+     * response of this service goes through here, the writes included: a Supervisor without Money who edits a task never
+     * gets its prices back in the answer.
+     */
+    private TaskListItemResponse resourceListItem(String caller,TaskListItemResponse response) {
+        taskResources.fill(response,caller);
+        if (tableFields != null) response.setTags(tableFields.tags(caller, response.getId()));
+        return response;
+    }
+
+    private TaskResponse masked(String callerUserId, Task task, boolean isAdmin) {
+        var response=TaskFieldMasker.mask(TaskResponse.fromEntity(task), moneyFor(callerUserId, task.getWorkspaceId()), isAdmin);
+        taskResources.fill(response,callerUserId);
+        return response;
+    }
+
+    /** The caller's money visibility, read on every request (P08). Unit tests built with @InjectMocks leave it unwired: none. */
+    private xyz.hustlytasker.task.scope.MoneyVisibility moneyFor(String callerUserId, String workspaceId) {
+        return viewScopeResolver == null ? xyz.hustlytasker.task.scope.MoneyVisibility.none(callerUserId)
+                : viewScopeResolver.money(callerUserId, workspaceId);
+    }
+
     private TaskAccessGuard.TaskContext loadTaskForCaller(String callerUserId, String taskId, WorkspaceRole minRole) {
         TaskAccessGuard.TaskContext ctx = TaskAccessGuard.resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole);
         assertStaffAccess(ctx.task().getWorkspaceId());
@@ -786,16 +871,13 @@ public class TaskServiceImpl implements TaskService {
         workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
         
-        String latestRank = monthlyRankQuery.latestRankFor(assigneeId, task.getWorkspaceId());
-        if (latestRank != null && "D".equalsIgnoreCase(latestRank)) {
-            throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
-        }
+        // Round A2 (owner Q6, 2026-10-12): rank grading is gone — no rank guard (its error code was retired in round E).
 
         LocalDateTime taskDate = task.getDeadline() != null ? task.getDeadline() : LocalDateTime.now(clock);
         if (!availabilityCheckerService.isAvailable(task.getWorkspaceId(), assigneeId, taskDate)) {
             // P1 Giai đoạn E. Trước đây `IllegalArgumentException` ⇒ không handler ⇒ **500**: một
             // lời từ chối nghiệp vụ bình thường ("người này đang bận") hiện ra với client như sự cố
-            // máy chủ. Cùng khuôn hai guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE / _RANK_BLOCKED).
+            // máy chủ. Cùng khuôn guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE).
             throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
         }
 
@@ -816,6 +898,7 @@ public class TaskServiceImpl implements TaskService {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
         
+        taskRepository.enableProperties(taskId, new String[]{"ASSIGNEE"});
         Task updatedTask = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
         // R4: giao lại có thể kéo status về "Nhận task" — đó cũng là một lần đổi status (§14).
@@ -826,7 +909,7 @@ public class TaskServiceImpl implements TaskService {
                 callerUserId, taskId, updatedTask.getWorkspaceId(), assigneeId, oldAssigneeId);
 
         sendAssignmentEvent(updatedTask, workspace, oldAssigneeId);
-        return taskDeadlineFlags.apply(TaskResponse.fromEntity(updatedTask));
+        return taskDeadlineFlags.apply(masked(callerUserId, updatedTask, true));
     }
 
     @Override
@@ -839,11 +922,12 @@ public class TaskServiceImpl implements TaskService {
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
         if (task.getAssigneeId() == null) {
-            return taskDeadlineFlags.apply(TaskResponse.fromEntity(task));
+            return taskDeadlineFlags.apply(masked(callerUserId, task, true));
         }
         Task updatedTask = returnToQueue(callerUserId, task, workspace, expectedVersion,
                 TaskStatusHistory.Trigger.ASSIGNMENT);
-        return taskDeadlineFlags.apply(TaskResponse.fromEntity(updatedTask));
+        taskRepository.enableProperties(taskId,new String[]{"ASSIGNEE"});
+        return taskDeadlineFlags.apply(masked(callerUserId, updatedTask, true));
     }
 
     /**
@@ -1004,6 +1088,12 @@ public class TaskServiceImpl implements TaskService {
                 return periodReason;
             }
         }
+        // Video review R1 (V08) — same rule as createTask; the message doubles as the batch's 1363/1366 marker.
+        ErrorCode folderRefusal = projectFolderRefusal(TaskCreateMapper.Fields.of(row).pickedProjectFolderId(),
+                row.getClientId(), workspaceId);
+        if (folderRefusal != null) {
+            return folderRefusal.getMessage();
+        }
         if (row.getAssigneeId() != null) {
             if (workspaceMemberRepository.findByUserIdAndWorkspaceId(row.getAssigneeId(), workspaceId).isEmpty()) {
                 return "Người được giao không thuộc Workspace này";
@@ -1017,6 +1107,24 @@ public class TaskServiceImpl implements TaskService {
             }
         }
         return null;
+    }
+
+    /**
+     * Video review R1 (V08): may a new task be created in this project subfolder? Null = yes (or no folder named). The folder
+     * must be one of this workspace ({@code PROJECT_FOLDER_NOT_FOUND} otherwise — the same answer as a made-up id, so nothing
+     * is probed) and of the task's own project ({@code PROJECT_FOLDER_CLIENT_MISMATCH}, the same rule as
+     * {@link #setProjectFolder}); a task without a project cannot be in a subfolder. When folders become soft-deleted
+     * (spec §2.3.1), a deleted folder belongs to the first branch.
+     */
+    private ErrorCode projectFolderRefusal(String folderId, Integer clientId, String workspaceId) {
+        if (folderId == null) {
+            return null;
+        }
+        java.util.Optional<ProjectFolder> folder = projectFolderRepository.findByIdAndWorkspaceId(folderId, workspaceId);
+        if (folder.isEmpty()) {
+            return ErrorCode.PROJECT_FOLDER_NOT_FOUND;
+        }
+        return folder.get().getClientId().equals(clientId) ? null : ErrorCode.PROJECT_FOLDER_CLIENT_MISMATCH;
     }
 
     private void sendAssignmentNotificationAndEmail(Task task, Workspace workspace) {
@@ -1137,7 +1245,7 @@ public class TaskServiceImpl implements TaskService {
             // G4 (QA VQ-31/32): one version-checked write, one history row (this move's trigger), the editor told after
             // commit. A closed task is refused like Unassign (restore / reopen it first: 1531 / 1548).
             Task queued = returnToQueue(callerUserId, task, workspace, request.getVersion(), trigger);
-            return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(queued), true, false));
+            return taskDeadlineFlags.apply(masked(callerUserId, queued, true));
         }
 
         // R3' (spec v2 Q5): chỉ Hoàn tất xoá hạn chót — Revision và A2..A7 giữ, trên mọi đường (menu, kéo thả, hàng loạt, MCP).
@@ -1235,11 +1343,9 @@ public class TaskServiceImpl implements TaskService {
 
         sendDeliveryOrStartEvents(callerUserId, task, updatedTask, request.getNotes(), TaskStatusOrigin.triggerOr(trigger));
 
-        TaskResponse res = TaskResponse.fromEntity(updatedTask);
         // C1-mask: caller ở đây có thể là chính assignee (MEMBER tự đổi status task của mình) — họ
-        // vẫn phải thấy credential của task họ đang làm, chỉ non-owner mới bị che.
-        boolean isOwner = callerUserId.equals(updatedTask.getAssigneeId());
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(res, isAdmin, isOwner));
+        // vẫn phải thấy credential của task họ đang làm, chỉ non-owner mới bị che. R2: money by VIEW_MONEY.
+        return taskDeadlineFlags.apply(masked(callerUserId, updatedTask, isAdmin));
     }
 
     @Override
@@ -1315,7 +1421,7 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // ADMIN-only path (loadTaskForCaller ADMIN ở đầu method) — isOwner không còn ý nghĩa.
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(restored), true, true));
+        return taskDeadlineFlags.apply(masked(callerUserId, restored, true));
     }
 
     @Override
@@ -1327,10 +1433,9 @@ public class TaskServiceImpl implements TaskService {
         // findByWorkspaceIdAndStatusIn. Thiếu chỗ này thì task di sản chính tả cũ không hiện trong
         // màn hình "task đã huỷ" dù đang thật sự bị huỷ.
         Page<Task> tasks = taskRepository.findByWorkspaceIdAndStatusIn(workspaceId, TaskStatusCatalog.CANCELLED_ANY, pageable);
-        return taskPayrollPeriods.withNames(workspaceId, tasks.map(task -> {
-            TaskListItemResponse res = TaskListItemResponse.fromEntity(task);
-            return TaskFieldMasker.mask(res, true);
-        }));
+        xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
+        return taskPayrollPeriods.withNames(workspaceId, tasks.map(task ->
+                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))));
     }
 
     /** Đã huỷ (cả hai chính tả) hoặc đang lưu trữ — hai cờ đi cùng nhau, kiểm cả hai cho row lệch. */
@@ -1524,8 +1629,7 @@ public class TaskServiceImpl implements TaskService {
         // The same side effects as the editor's own menu move to Đang thực hiện today: the manager hears about it.
         sendDeliveryOrStartEvents(callerUserId, task, started, null,
                 TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.GUIDED_BUTTON));
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(started), ctx.isAdmin(),
-                callerUserId.equals(started.getAssigneeId())));
+        return taskDeadlineFlags.apply(masked(callerUserId, started, ctx.isAdmin()));
     }
 
     @Override
@@ -1553,8 +1657,7 @@ public class TaskServiceImpl implements TaskService {
         // The same side effects as today's move to A2 by the editor: the manager is told (with the link, if one came).
         sendDeliveryOrStartEvents(callerUserId, task, submitted, request.getNotes(),
                 TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.GUIDED_BUTTON));
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(submitted), ctx.isAdmin(),
-                callerUserId.equals(submitted.getAssigneeId())));
+        return taskDeadlineFlags.apply(masked(callerUserId, submitted, ctx.isAdmin()));
     }
 
     @Override
@@ -1585,8 +1688,7 @@ public class TaskServiceImpl implements TaskService {
         } catch (RuntimeException e) {
             log.error("W4: could not queue the fix-confirmed notice for task {}", taskId, e);
         }
-        return taskDeadlineFlags.apply(TaskFieldMasker.mask(TaskResponse.fromEntity(fixed), ctx.isAdmin(),
-                callerUserId.equals(fixed.getAssigneeId())));
+        return taskDeadlineFlags.apply(masked(callerUserId, fixed, ctx.isAdmin()));
     }
 
     /**

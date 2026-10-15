@@ -23,7 +23,6 @@ import xyz.hustlytasker.task.dto.request.SaveHookGraphRequest;
 import xyz.hustlytasker.task.dto.response.TaskRawFootageResponse;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskRawFootage;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRawFootageRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
@@ -76,7 +75,6 @@ class TaskRawFootageTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
     @Mock private TaskRawFootageRepository taskRawFootageRepository;
 
@@ -90,6 +88,7 @@ class TaskRawFootageTest {
     // Spec v2 §14: mọi đường đổi status của TaskServiceImpl ghi lịch sử qua recorder — thiếu mock này thì @InjectMocks để field null và NPE.
     @Mock private xyz.hustlytasker.task.util.TaskStatusRecorder taskStatusRecorder;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

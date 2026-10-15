@@ -46,6 +46,10 @@ public class CreateTaskBatchRequest {
         @Size(max = 500, message = "Title tối đa 500 ký tự")
         private String title;
 
+        /** FULL (default), MINIMAL, or an explicit array of property keys. */
+        private Object propertySet;
+        private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Input> resourceItems;
+
         private Integer clientId;
 
         private String assigneeId;
@@ -91,5 +95,9 @@ public class CreateTaskBatchRequest {
         // The resource links, packed inside the batch's transaction (all-or-nothing) — see CreateTaskRequest.links.
         @Valid
         private BulkTaskLinks links;
+
+        // Video review R1 (V08) — same field and rule as CreateTaskRequest.projectFolderId (1363/1366 when skipInvalid is
+        // false; a skipped row otherwise), written in the batch's transaction.
+        private String projectFolderId;
     }
 }

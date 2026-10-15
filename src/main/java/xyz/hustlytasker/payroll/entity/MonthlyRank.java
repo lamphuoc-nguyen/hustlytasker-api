@@ -8,24 +8,27 @@ import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 import java.math.BigDecimal;
 
 /**
- * F13 · Payroll — bản đồ đầy đủ 14 cột ({@code V1__baseline.sql:907}). Dời từ
- * {@code task.rank.entity.MonthlyRank} (stopgap A7 của F04, chỉ map 6/14 cột, TODO(F13) "di dời sang
- * module payroll") — đóng OPEN_ITEMS N7. {@code task} giờ chỉ giữ port
- * {@code task.rank.MonthlyRankQuery}, không còn entity/repository nào.
+ * F13 · Payroll ({@code V1__baseline.sql:907}). Dời từ {@code task.rank.entity.MonthlyRank} (stopgap A7 của F04) — đóng
+ * OPEN_ITEMS N7.
  *
- * <p><b>{@code rank} là chữ cái</b> ({@code S/A/B/C/D/UNRANKED}, DB default {@code 'UNRANKED'}) —
- * KHÁC {@code MonthlyBonus.rank}, một {@code integer} (vị trí top-N), hai cột trùng tên nhưng khác
- * kiểu và khác nghĩa hoàn toàn. Xem {@code F13_PAYROLL_CHECKLIST.md} §0 review-pass Giai đoạn B.
+ * <p><b>Round A2 (owner Q3 + Q6, 2026-10-12): the per-editor PAY summary written at Lock</b> — {@code baseVnd},
+ * {@code totalTasks}, {@code payoutCurrency}; the top-N bonus is computed at Lock from the same figures ({@code BonusTierRanking}).
+ * Penalty points and the A/B/C/D grade are gone from the system; round E (owner decision 2026-10-13) dropped their columns
+ * {@code "totalPenalty"}, {@code "errorRate"} and {@code rank} (V86).
  *
- * <p><b>D8 (shadow mode):</b> Giai đoạn C tính {@code totalTasks}/{@code totalPenalty}/{@code errorRate}
- * thật nhưng ghi {@code rank = "UNRANKED"} trên mọi dòng cho tới khi ngưỡng letter được chốt bằng một
- * bảng viết ra, không phải số ma thuật trong service.
+ * <p><b>{@code payrollLockId}</b> — the legacy cycle lock this row was taken under. The {@code PayrollLock} table and the
+ * foreign key are gone (V86); the column stays with its legacy values and new rows leave it NULL.
  *
- * <p><b>{@code payrollLockId} luôn NULL lúc {@code createMany} (msg#25)</b> — FK thật trỏ tới
- * {@code PayrollLock(id)} ({@code ON DELETE SET NULL}), nhưng {@code PayrollLock} của cùng cycle chưa
- * tồn tại tại thời điểm đó (D10). Một {@code UPDATE} backfill riêng chạy SAU khi {@code PayrollLock}
- * được {@code upsert} (bước cuối transaction) mới gán giá trị này — xem
- * {@code PayrollRepository}/{@code MonthlyRankRepository} javadoc backfill method.
+ * <p><b>Round E (owner decision 2026-10-14): kept, and shown.</b> The Lock writes one row per snapshot editor, Revert bonuses
+ * and the workspace hard delete delete them, and {@code PayrollRankingServiceImpl} reads them for the "Monthly rank" view of
+ * the web's analytics area ({@code GET …/payroll/periods/{periodId}/ranking}, with the period's {@code MonthlyBonus}). Legacy
+ * rows (month/year of the old app, linked to their period by V81/V82) are shown too.
+ *
+ * <p><b>Round E2 (owner answers of 2026-10-14).</b> The view ranks every period — the old app's included — by money:
+ * {@code baseVnd}, plus the editor's ADJUSTMENT items of the period when the workspace switch
+ * {@code WorkspaceSettings.monthlyRankCountsAdjustments} is on (off by default); ties by {@code totalTasks}, then userId (the
+ * bonus calculation's order). This row is never rewritten for that: the switch is applied when the ranking is read, and the
+ * bonus given at Lock ({@code MonthlyBonus}) stays as it is.
  */
 @Entity
 @Table(name = "\"MonthlyRank\"", schema = "public")
@@ -46,7 +49,7 @@ public class MonthlyRank extends BaseEntity implements WorkspaceScopedEntity {
 
     /**
      * Payroll period round A (V81) — unique (payrollPeriodId, userId): this row is the editor's summary taken at the period's
-     * Lock. {@code MonthlyRankQuery.latestRankFor} reads the row of the workspace's newest LOCKED/CLOSED period.
+     * Lock.
      */
     @Column(name = "\"payrollPeriodId\"", columnDefinition = "text")
     private String payrollPeriodId;
@@ -75,22 +78,10 @@ public class MonthlyRank extends BaseEntity implements WorkspaceScopedEntity {
     private Integer totalTasks = 0;
 
     @Builder.Default
-    @Column(name = "\"totalPenalty\"", nullable = false)
-    private Integer totalPenalty = 0;
-
-    @Builder.Default
-    @Column(name = "\"errorRate\"", nullable = false)
-    private Double errorRate = 0d;
-
-    @Builder.Default
-    @Column(name = "rank", nullable = false, columnDefinition = "text")
-    private String rank = "UNRANKED";
-
-    @Builder.Default
     @Column(name = "\"isLocked\"", nullable = false)
     private Boolean isLocked = false;
 
-    // D10: NULL lúc create (msg#25), backfill bằng UPDATE riêng SAU khi PayrollLock tồn tại.
+    // Legacy only (V86 dropped PayrollLock and this column's foreign key); NULL on every row written since round A.
     @Column(name = "\"payrollLockId\"", columnDefinition = "text")
     private String payrollLockId;
 

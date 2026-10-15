@@ -52,6 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** AF Giai đoạn G4 (OPEN_ITEMS N48 (4), D-AF-34) — mẫu giá {@code PriceTemplate}. Seed/kiểm bằng JDBC (lượt đỏ: mọi route 404). */
 class PriceTemplateIntegrationTest extends AbstractIntegrationTest {
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;
     @Autowired JdbcTemplate jdbcTemplate;
@@ -252,7 +253,7 @@ class PriceTemplateIntegrationTest extends AbstractIntegrationTest {
     }
 
     private void join(User user, Workspace ws, WorkspaceRole role) {
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build()));
     }
 
     private void seedSubscription(Profile profile, PlanCode plan, SubscriptionStatus status, LocalDateTime periodEnd) {

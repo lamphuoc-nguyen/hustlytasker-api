@@ -114,6 +114,9 @@ public class RateLimitService {
     private static final int CRM_CLIENT_REORDER_LIMIT_PER_HOUR = 120;
     // Client rename (2026-09-09) — cùng trần 30/h/user, cùng lý do các stub CRM_CLIENT_* ở trên.
     private static final int CRM_CLIENT_RENAME_LIMIT_PER_HOUR = 30;
+    // Video review R3 (V01): the Brief autosaves after each short pause in typing, so it cannot share rename's 30/h. The
+    // revision check (1616) already stops a runaway client from overwriting anything; this only caps raw volume.
+    private static final int PROJECT_BRIEF_SAVE_LIMIT_PER_HOUR = 1200;
     // W5-C (2026-10-04) — client contact directory writes: an agency setting up its client list adds dozens in one sitting.
     private static final int CLIENT_CONTACT_WRITE_LIMIT_PER_HOUR = 120;
     // W5-C — invites send messages to people outside the agency (email / WhatsApp / Slack): a tighter, separate cap.
@@ -780,6 +783,12 @@ public class RateLimitService {
                 CRM_CLIENT_RENAME_LIMIT_PER_HOUR, Duration.ofHours(1));
     }
 
+    // Video review R3 (V01) — Brief autosave (one PUT per pause in typing, plus blur / close flushes).
+    public boolean isProjectBriefSaveAllowed(String userId) {
+        return checkRateLimit("ratelimit:crm:project-brief-save:" + userId,
+                PROJECT_BRIEF_SAVE_LIMIT_PER_HOUR, Duration.ofHours(1));
+    }
+
     // W5-C — create / update / archive a client contact.
     public boolean isClientContactWriteAllowed(String userId) {
         return checkRateLimit("ratelimit:crm:client-contact-write:" + userId,
@@ -827,7 +836,7 @@ public class RateLimitService {
      * bảng vàng, KEY THEO {@code workspaceId}, không theo {@code userId}.
      *
      * <p>Key theo workspace, không theo người gọi, là có chủ đích: tài nguyên đang được bảo vệ là
-     * <b>chi phí tính lại</b> của một workspace (hai truy vấn tổng hợp trên {@code Task} +
+     * <b>chi phí tính lại</b> của một workspace (hai truy vấn tổng hợp trên {@code Task}; round A2 bỏ lượt đọc
      * {@code ErrorLog}), không phải hành vi của một cá nhân. Key theo {@code userId} sẽ cho phép hai
      * admin khác nhau của CÙNG workspace mỗi người bấm một lần trong 30 giây và vẫn buộc tính lại hai
      * lần — đúng chi phí mà cooldown này tồn tại để chặn. Cùng trục khoá với cache đọc ở {@code C4}

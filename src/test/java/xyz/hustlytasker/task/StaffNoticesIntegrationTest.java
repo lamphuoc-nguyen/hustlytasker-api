@@ -114,7 +114,7 @@ class StaffNoticesIntegrationTest extends AbstractIntegrationTest {
         Task own = taskRepository.save(Task.builder().title("Own_" + UUID.randomUUID()).workspaceId(s.workspace().getId())
                 .profileId(s.profile().getId()).status(TaskStatusCatalog.REVIEW_A2).kind(TaskKind.MEDIA)
                 .assigneeId(s.admin().getId()).assignedById(s.admin().getId()).value(BigDecimal.ZERO)
-                .wageVND(new BigDecimal("100000")).isArchived(false).isPenalized(false).version(0).build());
+                .wageVND(new BigDecimal("100000")).isArchived(false).version(0).build());
 
         move(s.admin(), own, TaskStatusCatalog.COMPLETED, null).andExpect(status().isOk());
 
@@ -168,7 +168,7 @@ class StaffNoticesIntegrationTest extends AbstractIntegrationTest {
         Task task = taskRepository.save(Task.builder().title("Both_" + UUID.randomUUID()).workspaceId(s.workspace().getId())
                 .profileId(s.profile().getId()).status(TaskStatusCatalog.REVIEW_A3).kind(TaskKind.MEDIA)
                 .assigneeId(both.getId()).assignedById(both.getId()).deadline(DEADLINE).value(BigDecimal.ZERO)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
 
         move(s.admin(), task, TaskStatusCatalog.REVIEW_A4, null).andExpect(status().isOk());
 
@@ -231,7 +231,7 @@ class StaffNoticesIntegrationTest extends AbstractIntegrationTest {
         Task task = taskRepository.save(customize.apply(Task.builder().title("Cut_" + UUID.randomUUID())
                 .workspaceId(ws.getId()).profileId(profile.getId()).status(status).kind(TaskKind.MEDIA)
                 .assigneeId(editor.getId()).assignedById(admin.getId()).deadline(DEADLINE).value(BigDecimal.ZERO)
-                .isArchived(false).isPenalized(false).version(0)).build());
+                .isArchived(false).version(0)).build());
         return new Scene(profile, ws, admin, editor, task);
     }
 

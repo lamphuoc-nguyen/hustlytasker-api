@@ -1,3 +1,7 @@
+// Round A2 (owner Q3, 2026-10-12): the analytics screen this interface was opened for ("Hồ sơ vi phạm", error logs) is gone
+// with penalty points, and `analytics -> crm::repository` with it. The interface stays open for `payroll` (BG5 XLSX export
+// reads Project names). The history below explains why it was opened at the repository level.
+//
 // P4 Giai đoạn E (2026-09-06) — NamedInterface ĐẦU TIÊN của module `crm`. Trước lượt này `crm` không
 // mở gì cả: nó sở hữu đúng một bảng (`Project`) và không module nào cần đọc bảng đó.
 //

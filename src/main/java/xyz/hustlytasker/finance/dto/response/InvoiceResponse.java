@@ -34,4 +34,8 @@ public class InvoiceResponse {
     private BigDecimal clientDepositDeducted;
     private BigDecimal totalDue;
     private String status;
+    /** Payroll period round B (V85) — the period this invoice bills; null = none. */
+    private String payrollPeriodId;
+    /** The period's current name (a label: renaming the period renames it here); null when {@link #payrollPeriodId} is. */
+    private String payrollPeriodName;
 }

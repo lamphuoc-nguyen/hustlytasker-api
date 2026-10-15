@@ -7,7 +7,6 @@ import org.springframework.stereotype.Component;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
@@ -22,9 +21,8 @@ import java.util.Optional;
  * caught {@code DataIntegrityViolationException} per workspace with a comment naming {@code Payroll}
  * explicitly and deferring to "module tương ứng xử lý". This is that module.
  *
- * <p>{@code Payroll}/{@code MonthlyBonus}/{@code PayrollLock} all carry {@code workspaceId} FKs with
- * {@code ON DELETE RESTRICT} — the hard-delete cron cannot remove a workspace that still has any of
- * these rows.
+ * <p>{@code Payroll}/{@code MonthlyBonus} carry {@code workspaceId} FKs with {@code ON DELETE RESTRICT} — the hard-delete
+ * cron cannot remove a workspace that still has any of these rows.
  *
  * <p><b>Deliberately NOT {@code @Transactional}</b> — same reasoning as
  * {@code TaskEventListener.onWorkspaceHardDeleted}: {@code WorkspaceServiceImpl.hardDeleteExpiredWorkspaces}
@@ -41,11 +39,13 @@ import java.util.Optional;
  *       paid rows survive either way.</li>
  *   <li><b>Order otherwise:</b> {@code PayrollPeriod} (FK RESTRICT to Workspace) is referenced with RESTRICT by {@code Task},
  *       {@code Payroll}, {@code MonthlyBonus}, {@code MonthlyRank} and {@code PayrollPeriodItem}: items (one statement, the
- *       adjustment self-FK is checked at its end), payroll rows, bonuses, ranks, the legacy {@code PayrollLock} rows, the
- *       tasks let go of their period (the ones {@code TaskEventListener} could not delete, whichever listener runs first),
+ *       adjustment self-FK is checked at its end), payroll rows, bonuses, ranks, the tasks let go of their period (the ones
+ *       {@code TaskEventListener} could not delete, whichever listener runs first),
  *       then the periods.</li>
  *   <li>{@code BonusTier} belongs to the PROFILE (FK to Profile, ON DELETE CASCADE), shared by all its workspaces: a
  *       workspace's hard delete leaves it alone.</li>
+ *   <li>Round E (owner decision 2026-10-13, V86): the legacy tables {@code PayrollLock}, {@code ErrorLog},
+ *       {@code ErrorDictionary} and {@code BonusConfig} are dropped, so there is nothing of theirs to clean here any more.</li>
  * </ul>
  */
 @Slf4j
@@ -55,7 +55,6 @@ public class PayrollWorkspaceEventListener implements WorkspaceHardDeleteGuard {
 
     private final PayrollRepository payrollRepository;
     private final MonthlyBonusRepository monthlyBonusRepository;
-    private final PayrollLockRepository payrollLockRepository;
     private final PayrollPeriodItemRepository payrollPeriodItemRepository;
     private final MonthlyRankRepository monthlyRankRepository;
     private final PayrollPeriodRepository payrollPeriodRepository;
@@ -83,7 +82,6 @@ public class PayrollWorkspaceEventListener implements WorkspaceHardDeleteGuard {
         payrollRepository.deleteByWorkspaceId(workspaceId);
         monthlyBonusRepository.deleteByWorkspaceId(workspaceId);
         monthlyRankRepository.deleteByWorkspaceId(workspaceId);
-        payrollLockRepository.deleteByWorkspaceId(workspaceId);
         taskRepository.detachPayrollPeriodsByWorkspaceId(workspaceId);
         payrollPeriodRepository.deleteByWorkspaceId(workspaceId);
 

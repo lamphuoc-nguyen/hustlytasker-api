@@ -110,6 +110,30 @@ public class ClientContact implements ProfileScopedEntity {
     @Column(name = "\"archivedAt\"")
     private LocalDateTime archivedAt;
 
+    /**
+     * Video review R3 (V91, owner answer Q1 = C) — the workspace whose contact list this row belongs to. {@code null} = an
+     * ORIGINAL SHARED row from before the conversion: never listed or edited any more, kept as the conversion's source and
+     * because personal-link invites made before the conversion still point at it (they keep their exact audience).
+     */
+    @Column(name = "\"workspaceId\"", updatable = false, columnDefinition = "text")
+    private String workspaceId;
+
+    /** The shared row this workspace copy was converted from (V91 / restore); provenance only. */
+    @Column(name = "\"legacyContactId\"", updatable = false, columnDefinition = "text")
+    private String legacyContactId;
+
+    @Column(name = "\"convertedAt\"", updatable = false)
+    private LocalDateTime convertedAt;
+
+    @Column(name = "\"projectFolderId\"", updatable = false, columnDefinition = "text")
+    private String projectFolderId;
+
+    @Column(name = "\"copiedFromContactId\"", updatable = false, columnDefinition = "text")
+    private String copiedFromContactId;
+
+    @Column(name = "\"copyOperationId\"", updatable = false, columnDefinition = "text")
+    private String copyOperationId;
+
     @PrePersist
     void onCreate() {
         LocalDateTime now = LocalDateTime.now();
@@ -126,5 +150,10 @@ public class ClientContact implements ProfileScopedEntity {
 
     public boolean isArchived() {
         return archivedAt != null;
+    }
+
+    /** A pre-conversion shared row (see {@link #workspaceId}). */
+    public boolean isShared() {
+        return workspaceId == null;
     }
 }

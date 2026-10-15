@@ -42,6 +42,10 @@ class TestContextHygieneTest {
                     "PayrollPeriodLegacyMigrationIntegrationTest", "V80–V83 trên dữ liệu trước V80",
                     "AutomationSwitchesDefaultOffMigrationIntegrationTest", "V70 trên workspace có sẵn",
                     "SwitchOnSinceAndLegacySendsMigrationIntegrationTest", "V75 trên công tắc + task cũ",
+                    "InvoicePayrollPeriodMigrationIntegrationTest", "V85 trên hoá đơn và kỳ lương trước chuyển đổi",
+                    "LegacyDataDropMigrationIntegrationTest", "V86 kiểm chứng xoá bảng cũ trên schema trước V86",
+                    "TaskUpdatedAtMigrationChainIntegrationTest", "Chuỗi V62 đến mới nhất giữ updatedAt, cần schema cũ",
+                    "ProjectWorkspaceMigrationIntegrationTest", "V89 đến V91 và phục hồi snapshot, cần schema trước chuyển đổi",
                     "TaskBackfillKeepsUpdatedAtMigrationIntegrationTest", "V63/V64/V72 giữ updatedAt của task cũ")),
             "@DynamicPropertySource", new Rule(Pattern.compile(FQ + "DynamicPropertySource\\b"), Map.of(
                     "OAuth2LoginIntegrationTest", "client-id/secret Google OAuth2",

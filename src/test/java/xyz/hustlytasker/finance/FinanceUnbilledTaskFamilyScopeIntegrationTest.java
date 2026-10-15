@@ -43,6 +43,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code GET /unbilled-tasks} endpoint, and only the first two must come back.
  */
 class FinanceUnbilledTaskFamilyScopeIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -65,8 +67,8 @@ class FinanceUnbilledTaskFamilyScopeIntegrationTest extends AbstractIntegrationT
                 .status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder().username("f14_family_admin_" + UUID.randomUUID())
                 .email("f14family@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
 
         int rootId = 400_000 + Math.abs(UUID.randomUUID().hashCode() % 100_000);
         int subBrandId = rootId + 1;
@@ -83,16 +85,16 @@ class FinanceUnbilledTaskFamilyScopeIntegrationTest extends AbstractIntegrationT
 
         Task rootTask = taskRepository.save(Task.builder().title("Root's own task").workspaceId(ws.getId())
                 .clientId(rootId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(50))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         Task subBrandTask = taskRepository.save(Task.builder().title("Sub-brand's own task").workspaceId(ws.getId())
                 .clientId(subBrandId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(75))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         taskRepository.save(Task.builder().title("Unrelated root's task").workspaceId(ws.getId())
                 .clientId(otherRootId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(999))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         taskRepository.save(Task.builder().title("Merged-away sibling's task").workspaceId(ws.getId())
                 .clientId(mergedAwayId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(999))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
 
         mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/finance/unbilled-tasks")
                         .with(csrf()).header("Authorization", bearerFor(admin))

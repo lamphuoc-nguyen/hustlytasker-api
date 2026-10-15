@@ -24,6 +24,19 @@ public class ClientLinkResponse {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    /** Video review R3 (Q1 = C) — a workspace's own link; same shape as before, so the card needs no change. */
+    public static ClientLinkResponse fromEntity(xyz.hustlytasker.crm.entity.ProjectWorkspaceLink link) {
+        return ClientLinkResponse.builder()
+                .id(link.getId())
+                .clientId(link.getClientId())
+                .url(link.getUrl())
+                .label(link.getLabel())
+                .access(link.getAccess().name())
+                .createdAt(link.getCreatedAt())
+                .updatedAt(link.getUpdatedAt())
+                .build();
+    }
+
     public static ClientLinkResponse fromEntity(ClientLink link) {
         return ClientLinkResponse.builder()
                 .id(link.getId())

@@ -12,8 +12,8 @@ import java.math.BigDecimal;
  * ranked {@link #rank} in a period (by completed pay at Lock; ties: more tasks first, then userId) gets {@link #percent}
  * of their base as bonus when {@link #enabled}. Rank 1..10, each rank once per profile, percent 0..100 (1596).
  *
- * <p>Replaces the three fixed cells of {@link BonusConfig} (kept for rollback; V83 copied each config into tiers 1..3).
- * Profile-scoped like {@code BonusConfig}: no {@code workspaceId}.
+ * <p>Replaces the three fixed cells of the legacy {@code BonusConfig} (V83 copied each config into tiers 1..3; round E's V86
+ * dropped that table). Profile-scoped like it was: no {@code workspaceId}.
  */
 @Entity
 @Table(name = "\"BonusTier\"", schema = "public")

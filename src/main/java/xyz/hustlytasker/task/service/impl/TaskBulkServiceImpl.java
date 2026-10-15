@@ -129,19 +129,7 @@ public class TaskBulkServiceImpl implements TaskBulkService {
                     // Payroll period round A: MCP bulk_update's period — updateTask's move (checked per row).
                     .payrollPeriodId(request.getPayrollPeriodId())
                     .version(item.getVersion());
-            if (touchesResources || touchesReferences) {
-                // Đọc NGAY trước đường lẻ, không dùng bản nạp ở đầu lô: gốc merge phải là đúng trạng thái ở version client gửi. Một lượt
-                // ghi chen sau lần đọc này đã tăng version ⇒ CAS của đường lẻ thua ⇒ dòng 1128, không ghi đè link của lượt kia.
-                Task current = taskRepository.findById(item.getTaskId())
-                        .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
-                // The same merge create uses for its `links` (QA VQ-16) — one owner of the packing.
-                if (touchesResources) {
-                    patch.resources(links.mergeIntoResources(current.getResources()));
-                }
-                if (touchesReferences) {
-                    patch.references(links.mergeIntoReferences(current.getReferences()));
-                }
-            }
+            if (touchesResources || touchesReferences) patch.links(links);
             return taskService.updateTask(callerUserId, item.getTaskId(), patch.build());
         });
     }

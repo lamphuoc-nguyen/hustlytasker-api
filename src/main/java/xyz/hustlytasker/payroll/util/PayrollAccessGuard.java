@@ -48,6 +48,7 @@ public class PayrollAccessGuard {
     private final ProfileAccessService profileAccessService;
     private final EntitlementsService entitlementsService;
     private final PayrollPeriodRepository payrollPeriodRepository;
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     /** Every payroll write. Returns the ACTIVE workspace (its {@code profileId} is set — 1203 otherwise). */
     public Workspace requireWriter(String callerUserId, String workspaceId) {
@@ -55,6 +56,7 @@ public class PayrollAccessGuard {
         Workspace workspace = loadActiveWorkspace(workspaceId);
         String profileId = profileIdOf(workspace);
         profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         entitlementsService.assertWriteAllowed(profileId);
         entitlementsService.requireFeature(profileId, FEATURE);
         return workspace;
@@ -70,9 +72,14 @@ public class PayrollAccessGuard {
      * Salary-page reads: Profile ADMIN of the workspace's profile. Unresolved profile and denied profile access both become
      * the generic 1103 (a foreign-but-real workspace must look like a random id); {@code PAYROLL_FULL} is checked after,
      * outside that normalisation, so a LOCKED plan still answers 1271 (reads: GRACE passes — D6).
+     *
+     * <p>Round D (review finding): access is decided BEFORE the workspace's status is looked at — a stranger asking for a real
+     * SUSPENDED / SOFT_DELETED workspace used to get 1109 while a random id got 1103 (an existence oracle). Now both get 1103;
+     * only a Profile ADMIN learns that the workspace is not active (1109).
      */
     public Workspace requirePayrollReader(String callerUserId, String workspaceId) {
-        Workspace workspace = loadActiveWorkspace(workspaceId);
+        Workspace workspace = workspaceRepository.findById(workspaceId)
+                .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         String profileId;
         try {
             profileId = profileIdOf(workspace);
@@ -80,8 +87,28 @@ public class PayrollAccessGuard {
         } catch (AppException e) {
             throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
         }
+        if (workspace.getStatus() != ACTIVE) {
+            throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);
+        }
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         entitlementsService.requireFeature(profileId, FEATURE);
         return workspace;
+    }
+
+    /**
+     * Round D (review finding): may this caller see payroll money of the workspace — the {@link #requirePayrollReader} rule
+     * (Profile ADMIN of its profile) as a yes/no, for reads that show money only to such readers (the period list's totals).
+     */
+    public boolean canReadPayroll(String callerUserId, Workspace workspace) {
+        if (workspace == null || workspace.getProfileId() == null) {
+            return false;
+        }
+        try {
+            profileAccessService.verifyAccessIgnoringLock(callerUserId, workspace.getProfileId(), ProfileRole.ADMIN);
+            return viewScopeResolver.money(callerUserId, workspace.getId()).workspaceWide();
+        } catch (AppException e) {
+            return false;
+        }
     }
 
     public Workspace loadActiveWorkspace(String workspaceId) {

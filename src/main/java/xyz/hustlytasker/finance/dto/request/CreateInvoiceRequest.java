@@ -58,4 +58,12 @@ public class CreateInvoiceRequest {
      * best-effort thật sự chứ không phải lỗi.
      */
     private String clientEmail;
+
+    /**
+     * Payroll period round B (KE-HOACH-KY-LUONG §2.5/§4.6) — optional: the period this invoice bills. Absent/blank = no
+     * period asked: the invoice then gets the one period ALL its tasks share, else none. Named: a period of THIS workspace
+     * (any status — a closed period is billed too; unknown or another workspace's → 1603), and every task must be in it
+     * (1608 {@code FINANCE_TASK_PERIOD_MISMATCH}, checked by the preview, by create and again by the atomic claim).
+     */
+    private String payrollPeriodId;
 }

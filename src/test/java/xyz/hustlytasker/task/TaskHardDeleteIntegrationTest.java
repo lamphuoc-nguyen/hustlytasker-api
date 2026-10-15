@@ -53,7 +53,7 @@ class TaskHardDeleteIntegrationTest extends AbstractIntegrationTest {
 
     private Task newTask(Workspace ws, String status, boolean archived) {
         return taskRepository.save(Task.builder()
-                .title("F2 task").workspaceId(ws.getId()).status(status).isArchived(archived).isPenalized(false).version(0).build());
+                .title("F2 task").workspaceId(ws.getId()).status(status).isArchived(archived).version(0).build());
     }
 
     private void insertRating(String taskId, String staffId) {

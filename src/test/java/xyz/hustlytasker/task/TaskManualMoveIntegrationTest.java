@@ -517,7 +517,7 @@ class TaskManualMoveIntegrationTest extends AbstractIntegrationTest {
         Task task = taskRepository.save(Task.builder().title("Cut_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .profileId(profile.getId()).status(status).kind(kind).assigneeId(editor.getId()).assignedById(admin.getId())
                 .deadline(DEADLINE).value(BigDecimal.ZERO).isArchived(TaskStatusCatalog.CANCELLED_ANY.contains(status))
-                .isPenalized(false).version(0).build());
+                .version(0).build());
         return new Scene(ws, admin, editor, other, task);
     }
 

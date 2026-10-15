@@ -63,6 +63,7 @@ class McpReadToolsIntegrationTest extends AbstractMcpIntegrationTest {
 
 
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired MockMvc mockMvc;
     @Autowired JsonMapper jsonMapper;
     @Autowired UserRepository userRepository;
@@ -295,7 +296,15 @@ class McpReadToolsIntegrationTest extends AbstractMcpIntegrationTest {
         Map<String, Object> own = ok(memberToken, "get_my_performance", Map.of("workspaceId", wsA.getId()));
         assertEquals(member.getId(), own.get("userId"));
         assertNotNull(own.get("performance"));
-        assertNotNull(own.get("errors"));
+        // Round A2 (owner Q3): penalty points / error logs are gone — no `errors`, and the performance carries only taskCount.
+        // Round B (kb-analytics): plus the payroll period it counted (this workspace has none ⇒ the whole workspace, null).
+        assertFalse(own.containsKey("errors"), own.toString());
+        Map<String, Object> performance = castMap(own.get("performance"));
+        assertTrue(java.util.Set.of("taskCount", "periodId", "periodName", "periodStatus", "periodDefaulted")
+                .containsAll(performance.keySet()), own.toString());
+        assertTrue(performance.containsKey("taskCount"), own.toString());
+        assertNull(performance.get("periodId"), own.toString());
+        assertEquals(Boolean.TRUE, performance.get("periodDefaulted"), own.toString());
 
         toolError(memberToken, "get_my_performance", Map.of("workspaceId", wsA.getId(), "userId", admin.getId()));
         assertEquals(member.getId(), ok(adminToken, "get_my_performance", Map.of("workspaceId", wsA.getId(), "userId", member.getId())).get("userId"));
@@ -307,13 +316,13 @@ class McpReadToolsIntegrationTest extends AbstractMcpIntegrationTest {
     }
 
     @Test
-    void getProductionAnalyticsIsForAdminsOnly() throws Exception {
+    void getProductionAnalyticsCountsTheGrantedScopeAndDefaultsToOwnForEditors() throws Exception {
         Map<String, Object> asAdmin = ok(adminToken, "get_production_analytics", Map.of("workspaceId", wsA.getId()));
         assertEquals(4, ((Number) asAdmin.get("tasks")).intValue());
         assertNotNull(ok(adminToken, "get_production_analytics", Map.of("workspaceId", wsA.getId(), "from", "2026-01-01", "to", "2026-12-31")));
 
-        Map<String, Object> denied = toolError(memberToken, "get_production_analytics", Map.of("workspaceId", wsA.getId()));
-        assertNotNull(denied.get("code"));
+        Map<String, Object> own = ok(memberToken, "get_production_analytics", Map.of("workspaceId", wsA.getId()));
+        assertEquals(1, ((Number) own.get("tasks")).intValue());
         toolError(adminToken, "get_production_analytics", Map.of("workspaceId", wsA.getId(), "from", "2026-13-45"));
     }
 
@@ -372,14 +381,14 @@ class McpReadToolsIntegrationTest extends AbstractMcpIntegrationTest {
     }
 
     private void join(User user, Workspace ws, WorkspaceRole role) {
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        xyz.hustlytasker.support.TestAccess.withPermissions(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build()), "VIEW_ANALYTICS", "VIEW_MONEY");
     }
 
     private Task task(Workspace ws, String assigneeId, String status, String title) {
         return taskRepository.save(Task.builder().title(title).workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .assigneeId(assigneeId).status(status).value(BigDecimal.ZERO)
                 .jobPriceUSD(new BigDecimal("120")).profitVND(new BigDecimal("900000")).wageVND(new BigDecimal("500000"))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private String token(User user, Profile profile, McpTokenScope scope) {
@@ -436,6 +445,11 @@ class McpReadToolsIntegrationTest extends AbstractMcpIntegrationTest {
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> castList(Object value) {
         return (List<Map<String, Object>>) value;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Object value) {
+        return (Map<String, Object>) value;
     }
 
     private static List<Object> ids(List<Map<String, Object>> items) {

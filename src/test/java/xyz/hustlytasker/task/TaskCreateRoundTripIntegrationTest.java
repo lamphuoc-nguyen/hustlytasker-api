@@ -66,6 +66,7 @@ class TaskCreateRoundTripIntegrationTest extends AbstractIntegrationTest {
 
 
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;
     @Autowired ObjectMapper objectMapper;
@@ -434,6 +435,7 @@ class TaskCreateRoundTripIntegrationTest extends AbstractIntegrationTest {
         User admin = newUser(tag + "_admin");
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, workspace.getId(), admin.getId(), "VIEW_MONEY");
         Ws partial = new Ws(profile, workspace, admin, null, null, null);
         User manager = newMember(partial, tag + "_manager", WorkspaceRole.OWNER);
         User editor = newMember(partial, tag + "_editor", WorkspaceRole.MEMBER);

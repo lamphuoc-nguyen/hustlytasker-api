@@ -31,6 +31,29 @@ public class EditorClientScope {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final TaskRepository taskRepository;
     private final ClientRepository clientRepository;
+    private final xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
+
+    /** Navigation includes explicitly granted projects; opening their content still uses each resource's own guard. */
+    public Optional<Set<Integer>> navigationClientIds(String callerUserId, String workspaceId, WorkspaceRole role,
+                                                      String profileId) {
+        Optional<Set<Integer>> assigned = visibleClientIds(callerUserId, workspaceId, role, profileId);
+        if (assigned.isEmpty()) return assigned;
+        Set<Integer> visible = new HashSet<>(assigned.get());
+        var access = effectiveAccessService.effective(callerUserId, workspaceId);
+        Set<Integer> granted = new HashSet<>();
+        for (var permission : xyz.hustlytasker.tenant.access.AccessPermission.values()) {
+            if (permission == xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY) continue;
+            var scope = access.scope(permission);
+            if (scope.mode() == xyz.hustlytasker.tenant.access.AccessMode.WORKSPACE) return Optional.empty();
+            if (scope.mode() == xyz.hustlytasker.tenant.access.AccessMode.PROJECTS) granted.addAll(scope.clientIds());
+        }
+        for (Client client : clientRepository.findAllById(granted)) {
+            if (!profileId.equals(client.getProfileId())) continue;
+            visible.add(client.getId());
+            if (client.getParentId() != null) visible.add(client.getParentId());
+        }
+        return Optional.of(visible);
+    }
 
     /**
      * The caller's role in the workspace, MEMBER+ required — the same generic WORKSPACE_ACCESS_DENIED as

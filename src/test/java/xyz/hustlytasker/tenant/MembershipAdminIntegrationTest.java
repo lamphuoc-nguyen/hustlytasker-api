@@ -203,6 +203,8 @@ class MembershipAdminIntegrationTest extends AbstractIntegrationTest {
         String p = f.profile().getId();
         String a = f.admin().getId();
         String ws = f.workspace().getId();
+        // R2: financial writes also require an explicit workspace Money grant, independent of the Profile role.
+        xyz.hustlytasker.support.TestAccess.grant(new org.springframework.jdbc.core.JdbcTemplate(dataSource), ws, a, "VIEW_MONEY");
 
         changeProfileRole(f.owner(), p, a, "ADMIN").andExpect(status().isOk());
         assertEquals(ProfileRole.ADMIN, profileRole(a, p));

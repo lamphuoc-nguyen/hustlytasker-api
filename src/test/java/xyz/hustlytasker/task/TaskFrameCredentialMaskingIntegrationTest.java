@@ -48,6 +48,7 @@ class TaskFrameCredentialMaskingIntegrationTest extends AbstractIntegrationTest 
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
@@ -86,7 +87,6 @@ class TaskFrameCredentialMaskingIntegrationTest extends AbstractIntegrationTest 
                 .frameUsername("frame_login")
                 .wageVND(new BigDecimal("800000"))
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 
@@ -107,7 +107,6 @@ class TaskFrameCredentialMaskingIntegrationTest extends AbstractIntegrationTest 
                 .frameUsername("pool_login")
                 .wageVND(new BigDecimal("700000"))
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
         mockMvc.perform(get("/api/v1/tasks/" + pooled.getId())
@@ -151,7 +150,6 @@ class TaskFrameCredentialMaskingIntegrationTest extends AbstractIntegrationTest 
                 .frameUsername("admin-visible-user")
                 .wageVND(new BigDecimal("900000"))
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 
@@ -160,7 +158,7 @@ class TaskFrameCredentialMaskingIntegrationTest extends AbstractIntegrationTest 
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.framePassword").value("admin-visible-pass"))
                 .andExpect(jsonPath("$.data.frameUsername").value("admin-visible-user"))
-                .andExpect(jsonPath("$.data.wageVND").value(900000));
+                .andExpect(jsonPath("$.data.wageVND").value(nullValue())); // New Supervisor: credentials stay accessible; money needs a separate grant.
     }
 
     @Test
@@ -189,9 +187,13 @@ class TaskFrameCredentialMaskingIntegrationTest extends AbstractIntegrationTest 
                 .frameUsername("frame_login")
                 .submissionFolder("https://drive.example.com/folder")
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
+
+        // This fixture is inserted after Flyway. V97 retains legacy columns for recovery;
+        // reads now use the canonical item which the migration/create service would write.
+        jdbc.update("INSERT INTO \"TaskResourceItem\" (id,\"taskId\",\"workspaceId\",slot,kind,url) VALUES (?,?,?,'SUBMISSION_FOLDER','URL',?)",
+                UUID.randomUUID().toString(),task.getId(),workspace.getId(),"https://drive.example.com/folder");
 
         mockMvc.perform(get("/api/v1/tasks/" + task.getId())
                         .header("Authorization", bearerFor(bystander)))

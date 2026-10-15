@@ -70,6 +70,13 @@ public interface PayrollPeriodItemRepository extends JpaRepository<PayrollPeriod
     boolean existsByWorkspaceIdAndPayrollPeriodId(String workspaceId, String payrollPeriodId);
 
     /**
+     * Round E (Monthly rank): does the period hold a snapshot row of {@code kind} that V82 rebuilt from the old app's data
+     * ({@code reconstructed}) — i.e. was the period locked in the old app.
+     */
+    boolean existsByWorkspaceIdAndPayrollPeriodIdAndKindAndReconstructedTrue(String workspaceId, String payrollPeriodId,
+                                                                              PayrollPeriodItemKind kind);
+
+    /**
      * Lock guard (plan §4.5, §5 first row): which of {@code taskIds} already hold a TASK item — in ANY period. Should be none
      * when everything goes through the API (a snapshotted task never leaves its LOCKED/CLOSED period); the Lock refuses
      * rather than trip the global partial unique {@code PayrollPeriodItem_taskId_task_key} with a 500.

@@ -23,9 +23,9 @@ import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 
 /**
- * BG5 (D-BG-9, D-BG-12) — {@code GET /api/v1/workspaces/{workspaceId}/tasks/export/monthly.xlsx?month=YYYY-MM}. Trả file, không
- * bọc {@code ApiResponse} (khuôn {@code FinanceInvoiceController.generateInvoicePDF}). Guard nằm trong service; ở đây chỉ rate limit
- * và parse tham số.
+ * BG5 (D-BG-9, D-BG-12) — {@code GET /api/v1/workspaces/{workspaceId}/tasks/export/monthly.xlsx?periodId=…} (round B; the
+ * legacy {@code ?month=YYYY-MM} stays one release). Trả file, không bọc {@code ApiResponse} (khuôn
+ * {@code FinanceInvoiceController.generateInvoicePDF}). Guard nằm trong service; ở đây chỉ rate limit và parse tham số.
  */
 @RestController
 @RequiredArgsConstructor
@@ -38,10 +38,13 @@ public class TaskExportController {
     private final RateLimitService rateLimitService;
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/tasks/export/monthly.xlsx")
-    @Operation(summary = "Hệ cũ GET /api/exports/monthly-tasks-xlsx — workspace ADMIN + gói có PAYROLL_EXPORT; "
-            + "month=YYYY-MM tuỳ chọn (thiếu ⇒ đọc M/YYYY từ tên workspace, không có ⇒ 1359)")
+    @Operation(summary = "Hệ cũ GET /api/exports/monthly-tasks-xlsx — workspace ADMIN + gói có PAYROLL_EXPORT. Round B: "
+            + "periodId (mọi task của kỳ lương đó; thiếu ⇒ kỳ OPEN mới nhất, rồi LOCKED/CLOSED mới nhất, workspace chưa có kỳ "
+            + "⇒ toàn bộ workspace; periodId=all ⇒ toàn bộ; kỳ của workspace khác ⇒ 1603). month=YYYY-MM (luật tháng cũ) còn nhận "
+            + "một bản phát hành, không đi cùng periodId (400)")
     public ResponseEntity<byte[]> exportMonthlyTasks(
             @PathVariable String workspaceId,
+            @RequestParam(required = false) String periodId,
             @RequestParam(required = false) String month,
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
@@ -56,7 +59,7 @@ public class TaskExportController {
                 throw new AppException(ErrorCode.BAD_REQUEST);
             }
         }
-        ExportFile file = exportService.exportMonthlyTasks(userId, workspaceId, target);
+        ExportFile file = exportService.exportMonthlyTasks(userId, workspaceId, periodId, target);
         return ResponseEntity.ok()
                 .contentType(XLSX)
                 // filename + filename* (RFC 5987) — tên workspace tiếng Việt vẫn đúng trên mọi trình duyệt.

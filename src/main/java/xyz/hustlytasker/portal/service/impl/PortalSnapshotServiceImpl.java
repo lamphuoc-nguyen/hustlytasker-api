@@ -16,17 +16,23 @@ import xyz.hustlytasker.portal.service.ShareLinkScope;
 import xyz.hustlytasker.portal.util.PortalDerive;
 import xyz.hustlytasker.task.entity.ProductLinkSource;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.PortalAppearance;
 import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -55,12 +61,15 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
     private final ClientDeliverableQuery clientDeliverableQuery;
     private final ProfileRepository profileRepository;
     private final AgencyBrandService agencyBrandService;
+    // Payroll period round B: the period names the client sees — task's port (portal -> task::rank), payroll implements it.
+    private final PayrollPeriodQuery payrollPeriodQuery;
 
     @Override
     public PortalSnapshotResponse build(ShareLinkScope scope) {
         // The new-request wizard's two pickers. Sent even when there are no tasks/invoices yet — a brand-new
         // client with nothing shared is exactly who needs to file their first request.
-        List<PortalSnapshotResponse.PortalPeriod> periods = toPeriods(scope);
+        List<Workspace> workspaces = coveredActiveWorkspaces(scope);
+        List<PortalSnapshotResponse.PortalWorkspace> workspacePicker = toWorkspaces(workspaces);
         List<PortalSnapshotResponse.PortalBrand> brands = toBrands(scope);
         PortalSnapshotResponse.PortalAppearanceView appearance = toAppearance(scope.profileId());
         PortalSnapshotResponse.PortalAccessView access =
@@ -72,7 +81,9 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
             return PortalSnapshotResponse.builder()
                     .tasks(List.of())
                     .invoices(List.of())
-                    .periods(periods)
+                    // Round B: no task and no invoice ⇒ no period to name.
+                    .periods(List.of())
+                    .workspaces(workspacePicker)
                     .brands(brands)
                     .appearance(appearance)
                     .access(access)
@@ -101,12 +112,21 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 scope.workspaceIds(),
                 visible.stream().filter(t -> clientStatus(t) != PortalTaskStatus.IN_PROGRESS).map(Task::getId).toList());
 
+        // Round B: the periods named by what this snapshot shows — its visible tasks and its invoices — each one only inside
+        // the workspace of the row that names it (workspaceId -> period ids).
+        Map<String, Set<String>> shownPeriodIds = new HashMap<>();
+        visible.stream().filter(t -> t.getPayrollPeriodId() != null && t.getWorkspaceId() != null)
+                .forEach(t -> shownPeriodIds.computeIfAbsent(t.getWorkspaceId(), ws -> new HashSet<>()).add(t.getPayrollPeriodId()));
+        invoices.stream().filter(i -> i.payrollPeriodId() != null && i.workspaceId() != null)
+                .forEach(i -> shownPeriodIds.computeIfAbsent(i.workspaceId(), ws -> new HashSet<>()).add(i.payrollPeriodId()));
+
         return PortalSnapshotResponse.builder()
                 .tasks(visible.stream().map(t -> toPortalTask(t, previews.get(t.getId()))).toList())
                 .invoices(invoices.stream()
                         .map(i -> invoiceService.toPortalInvoice(i, itemsByInvoice.getOrDefault(i.id(), List.of())))
                         .toList())
-                .periods(periods)
+                .periods(toPeriods(workspaces, shownPeriodIds))
+                .workspaces(workspacePicker)
                 .brands(brands)
                 .appearance(appearance)
                 .access(access)
@@ -114,11 +134,11 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
     }
 
     /**
-     * msg#39 "period" picker — the scope's ACTIVE workspaces, newest first. Filtered through
-     * {@code scope.coversWorkspace} rather than re-deriving the set, so the list can never offer a workspace
-     * that {@code ClientTaskRequestService#submit} would then reject as out of scope.
+     * The scope's ACTIVE workspaces, newest first. Filtered through {@code scope.coversWorkspace} rather than re-deriving the
+     * set, so the wizard can never offer a workspace that {@code ClientTaskRequestService#submit} would then reject as out of
+     * scope, and the period list never reaches a workspace the link does not cover.
      */
-    private List<PortalSnapshotResponse.PortalPeriod> toPeriods(ShareLinkScope scope) {
+    private List<Workspace> coveredActiveWorkspaces(ShareLinkScope scope) {
         if (scope.workspaceIds().isEmpty()) {
             return List.of();
         }
@@ -126,8 +146,47 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .findByProfileIdAndStatusOrderByCreatedAtDesc(scope.profileId(), WorkspaceStatus.ACTIVE)
                 .stream()
                 .filter(w -> scope.coversWorkspace(w.getId()))
-                .map(w -> PortalSnapshotResponse.PortalPeriod.builder().id(w.getId()).name(w.getName()).build())
                 .toList();
+    }
+
+    /** msg#39 picker of the new-request wizard (the {@code periods} field before round B): the covered ACTIVE workspaces. */
+    private static List<PortalSnapshotResponse.PortalWorkspace> toWorkspaces(List<Workspace> workspaces) {
+        return workspaces.stream()
+                .map(w -> PortalSnapshotResponse.PortalWorkspace.builder().id(w.getId()).name(w.getName()).build())
+                .toList();
+    }
+
+    /**
+     * Payroll period round B (KE-HOACH-KY-LUONG §2.5, §10.3) — the payroll periods the client sees: those named by at least
+     * one task or invoice of THIS snapshot ({@code shownPeriodIds}), as (id, name, workspaceId), workspaces newest first and
+     * each workspace's periods newest first.
+     * <ul>
+     *   <li>Not every period of the agency's workspaces: a period name is a free label of the agency ("Oct 2026 (Ronda)"),
+     *       so listing them all would show one client the names written for another.</li>
+     *   <li>Resolved through the link's covered workspaces only ({@code PayrollPeriodQuery.listPeriods} of each), and a
+     *       period counts only in the workspace of the task/invoice that names it — so a period of another workspace or
+     *       agency never appears, even if a row pointed at one.</li>
+     * </ul>
+     */
+    private List<PortalSnapshotResponse.PortalPeriod> toPeriods(List<Workspace> workspaces,
+                                                                Map<String, Set<String>> shownPeriodIds) {
+        if (shownPeriodIds.isEmpty()) {
+            return List.of();
+        }
+        List<PortalSnapshotResponse.PortalPeriod> periods = new ArrayList<>();
+        for (Workspace w : workspaces) {
+            Set<String> shownHere = shownPeriodIds.get(w.getId());
+            if (shownHere == null) {
+                continue;
+            }
+            for (PayrollPeriodQuery.PeriodRef p : payrollPeriodQuery.listPeriods(w.getId())) {
+                if (shownHere.contains(p.id())) {
+                    periods.add(PortalSnapshotResponse.PortalPeriod.builder()
+                            .id(p.id()).name(p.name()).workspaceId(w.getId()).build());
+                }
+            }
+        }
+        return periods;
     }
 
     /**
@@ -212,6 +271,7 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                         .playbackId(preview.playbackId())
                         .thumbnailToken(preview.thumbnailToken())
                         .build())
+                .payrollPeriodId(t.getPayrollPeriodId())
                 .build();
     }
 

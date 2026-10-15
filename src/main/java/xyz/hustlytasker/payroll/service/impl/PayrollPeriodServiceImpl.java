@@ -55,7 +55,7 @@ import java.util.stream.Collectors;
  * Payroll period round A (KE-HOACH-KY-LUONG §2.1, §4.5) — list, create, rename, delete and Close of a workspace's periods.
  *
  * <p><b>Guards.</b> List: any member ({@link PayrollAccessGuard#requireMember}); money in the quick totals only for workspace
- * ADMIN/OWNER (the B5 rule that masks task money from editors). Writes: {@link PayrollAccessGuard#requireWriter}. Rename,
+ * ADMIN/OWNER who are also Profile ADMIN (round D: the Salary page's read rule, {@link PayrollAccessGuard#canReadPayroll}). Writes: {@link PayrollAccessGuard#requireWriter}. Rename,
  * delete and Close take the period's advisory lock (the one Lock/Unlock take) before reading it.
  *
  * <p><b>Names</b> are labels, trimmed, unique per workspace ignoring case (1606, backed by the V80 index — a race surfaces as
@@ -94,21 +94,24 @@ public class PayrollPeriodServiceImpl implements PayrollPeriodService {
     @Override
     @Transactional(readOnly = true)
     public PayrollPeriodListResponse listPeriods(String callerUserId, String workspaceId) {
-        accessGuard.requireMember(callerUserId, workspaceId);
+        Workspace workspace = accessGuard.requireMember(callerUserId, workspaceId);
         boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
                 .map(member -> member.getRole().isAtLeast(WorkspaceRole.ADMIN))
                 .orElse(false);
+        // Round D (review finding): the money totals follow the Salary page's read rule (workspace ADMIN who is also Profile
+        // ADMIN) — a workspace ADMIN refused the Salary page (1103) must not read its totals here. Counts stay with admins.
+        boolean money = admin && accessGuard.canReadPayroll(callerUserId, workspace);
 
         List<PayrollPeriod> periods = payrollPeriodRepository.findByWorkspaceIdOrderByCreatedAtDescIdDesc(workspaceId);
         Map<String, TaskRepository.PeriodTaskStats> taskStats = taskRepository
                 .payrollPeriodTaskStats(workspaceId, TaskStatusCatalog.SALARY_COMPLETED).stream()
                 .collect(Collectors.toMap(TaskRepository.PeriodTaskStats::getPayrollPeriodId, Function.identity(), (a, b) -> a));
-        Map<String, PayrollPeriodItemRepository.PeriodItemTotals> itemTotals = admin
+        Map<String, PayrollPeriodItemRepository.PeriodItemTotals> itemTotals = money
                 ? payrollPeriodItemRepository.sumByPeriodForWorkspace(workspaceId).stream()
                 .collect(Collectors.toMap(PayrollPeriodItemRepository.PeriodItemTotals::getPayrollPeriodId, Function.identity(),
                         (a, b) -> a))
                 : Map.of();
-        Map<String, BigDecimal> bonusTotals = admin
+        Map<String, BigDecimal> bonusTotals = money
                 ? monthlyBonusRepository.sumBonusByPeriodForWorkspace(workspaceId).stream()
                 .collect(Collectors.toMap(MonthlyBonusRepository.PeriodBonusTotal::getPayrollPeriodId,
                         MonthlyBonusRepository.PeriodBonusTotal::getBonusTotal, (a, b) -> a))
@@ -117,7 +120,7 @@ public class PayrollPeriodServiceImpl implements PayrollPeriodService {
 
         List<PayrollPeriodResponse> rows = periods.stream()
                 .map(period -> withTotals(period, taskStats.get(period.getId()), unfinished.getOrDefault(period.getId(), 0L),
-                        admin, itemTotals.get(period.getId()), bonusTotals.get(period.getId())))
+                        money, itemTotals.get(period.getId()), bonusTotals.get(period.getId())))
                 .toList();
         String defaultPeriodId = periods.stream()
                 .filter(period -> period.getStatus() == PayrollPeriodStatus.OPEN)
@@ -268,6 +271,8 @@ public class PayrollPeriodServiceImpl implements PayrollPeriodService {
         int moved = 0;
         String movedTo = null;
         if (!unfinished.isEmpty()) {
+            // Round E (owner Q1=B): a task on a client invoice of this period moves like any other — the invoice keeps the
+            // period it was issued for, the editor is paid in the task's new period.
             if (targetId == null) {
                 throw new AppException(ErrorCode.PAYROLL_PERIOD_HAS_UNFINISHED_TASKS, unfinished.size() + " task");
             }
@@ -360,7 +365,7 @@ public class PayrollPeriodServiceImpl implements PayrollPeriodService {
     }
 
     private PayrollPeriodResponse withTotals(PayrollPeriod period, TaskRepository.PeriodTaskStats stats, long unfinished,
-                                             boolean admin, PayrollPeriodItemRepository.PeriodItemTotals items,
+                                             boolean money, PayrollPeriodItemRepository.PeriodItemTotals items,
                                              BigDecimal bonusTotal) {
         PayrollPeriodResponse response = PayrollPeriodResponse.fromEntity(period);
         long taskCount = stats != null && stats.getTaskCount() != null ? stats.getTaskCount() : 0L;
@@ -368,7 +373,7 @@ public class PayrollPeriodServiceImpl implements PayrollPeriodService {
         response.setTaskCount(taskCount);
         response.setCompletedTaskCount(completed);
         response.setUnfinishedTaskCount(unfinished);
-        if (admin) {
+        if (money) {
             BigDecimal adjustments = items != null ? PayrollAmounts.orZero(items.getAdjustmentTotal()) : BigDecimal.ZERO;
             BigDecimal pay = period.getStatus() == PayrollPeriodStatus.OPEN
                     ? (stats != null ? PayrollAmounts.orZero(stats.getCompletedValue()) : BigDecimal.ZERO)

@@ -43,7 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * F05 Giai đoạn C (danh sách) + D (claim) — MockMvc end-to-end trên Postgres/Redis thật (Testcontainers).
  * A2 (CAS 4 điều kiện), A3 (thông báo mọi ADMIN/OWNER khi assignedById=null), A7 (rate limit
- * 60/giờ/user), A8 (Rank D guard), C1-C3 (danh sách, mask jobPriceUSD, lọc workspaceId), D2
+ * 60/giờ/user), A8 (Rank D guard — gỡ ở round A2, Q6), C1-C3 (danh sách, mask jobPriceUSD, lọc workspaceId), D2
  * (framePassword hiện ra sau claim). Cửa sổ 10 phút của E1 nằm riêng ở
  * {@link TaskMarketplaceReturnWindowIntegrationTest} (cần Clock tiêm được); guard trạng thái của E1
  * (isArchived/status, thêm sau review 2026-08-21) nằm ở cuối file này vì chạy được với đồng hồ thật.
@@ -334,32 +334,8 @@ class TaskMarketplaceIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.code").value(1139));
     }
 
-    @Test
-    void claimingIsBlockedForRankDEditor() throws Exception {
-        Workspace ws = newWorkspace(true);
-        User editor = newUser("d1_rankd_" + UUID.randomUUID());
-        addMember(ws, editor, WorkspaceRole.MEMBER);
-        Task task = newWaitingTask(ws, "Rank D target");
-        // MonthlyRank.entity không map "updatedAt" (stopgap read-only — module task không bao giờ ghi
-        // bảng này, xem MonthlyRank.java) nhưng cột DB là NOT NULL không default ⇒ repository.save()
-        // 500 ở đây (chỉ ở test, production không có path nào ghi bảng này). Insert thẳng qua JDBC để
-        // né đúng phần entity cố ý không map, không sửa entity chỉ vì 1 test.
-        // Payroll period round A: the rank row belongs to a period; the guard reads the workspace's newest LOCKED/CLOSED one.
-        String periodId = UUID.randomUUID().toString();
-        jdbcTemplate.update("INSERT INTO \"PayrollPeriod\" (id, \"workspaceId\", name, status, \"lockedAt\") "
-                + "VALUES (?, ?, 'August 2026', 'LOCKED', now())", periodId, ws.getId());
-        jdbcTemplate.update(
-                "INSERT INTO \"MonthlyRank\" (id, \"userId\", month, year, \"workspaceId\", rank, \"updatedAt\", \"payrollPeriodId\") " +
-                        "VALUES (?, ?, ?, ?, ?, ?, now(), ?)",
-                UUID.randomUUID().toString(), editor.getId(), 8, 2026, ws.getId(), "D", periodId);
-
-        String body = objectMapper.writeValueAsString(Map.of("version", 0));
-        mockMvc.perform(post("/api/v1/tasks/" + task.getId() + "/claim")
-                        .with(csrf()).header("Authorization", bearerFor(editor))
-                        .contentType("application/json").content(body))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(1132));
-    }
+    // Round A2 (owner Q6, 2026-10-12): rank grading and A8's rank D guard are gone; round E (owner decision 2026-10-13) dropped
+    // the grade columns too (V86), so the old "a legacy rank D editor claims" case has no data left to express.
 
     /**
      * A3: task claim từ chợ không có assignedById ⇒ mọi ADMIN/OWNER của workspace phải nhận được

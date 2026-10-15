@@ -4,7 +4,9 @@
 // F13 dời cả hai sang `payroll.entity`/`payroll.repository`, package này giờ CHỈ còn interface port.
 //
 // KHÔNG thêm entity/repository nào khác vào package này — nếu `task` cần đọc thêm dữ liệu do `payroll`
-// sở hữu, thêm method vào `MonthlyRankQuery` (hoặc một port mới, named interface mới), không phải mở
-// lại toàn bộ package cho `payroll` xuyên thủng.
+// sở hữu, thêm một port mới (named interface này), không phải mở lại toàn bộ package cho `payroll` xuyên thủng.
+//
+// Round A2 (owner Q6, 2026-10-12): `MonthlyRankQuery` (guard Rank D) đã gỡ cùng việc xếp hạng A/B/C/D. Package còn hai port:
+// `PayrollCycleGateQuery` (khoá tiền task theo kỳ) và `PayrollPeriodQuery` (kỳ lương của task).
 @org.springframework.modulith.NamedInterface("rank")
 package xyz.hustlytasker.task.rank;

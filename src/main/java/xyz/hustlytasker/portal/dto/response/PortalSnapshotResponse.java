@@ -54,8 +54,17 @@ import java.util.List;
 public record PortalSnapshotResponse(
         List<PortalTask> tasks,
         List<PortalInvoice> invoices,
-        /** msg#39 "period" picker of the new-request wizard — the link's ACTIVE workspaces, newest first. */
+        /**
+         * Payroll period round B (plan §2.5, §10.3: the client sees period names, because invoices go by period) — the payroll
+         * periods of the tasks and invoices in this snapshot, newest first. Until round B this field was the new-request
+         * wizard's picker (the link's workspaces): that list is {@link #workspaces} now.
+         */
         List<PortalPeriod> periods,
+        /**
+         * msg#39 picker of the new-request wizard — the link's ACTIVE workspaces, newest first ({@code periods} before round
+         * B). {@code submitClientRequest.workspaceId} must be one of these ids.
+         */
+        List<PortalWorkspace> workspaces,
         /** msg#39 "brand" picker — the link's own client first (parentId null), then its sub-clients. */
         List<PortalBrand> brands,
         /** Velox (VX-D20): the agency's portal look — see {@link PortalAppearanceView}. */
@@ -69,11 +78,24 @@ public record PortalSnapshotResponse(
     }
 
     /**
-     * A workspace a new request can be filed under. Name only — no cycle, member or marketplace fields: the
-     * client picks a label, and {@code workspaceId} is all {@code submitClientRequest} takes.
+     * Payroll period round B — a payroll period the client sees on its tasks/invoices: id, the agency's label for it, and
+     * the workspace it belongs to. No status, dates or money: how the agency runs its payroll is internal.
      */
     @Builder
     public record PortalPeriod(
+            String id,
+            String name,
+            String workspaceId
+    ) {
+    }
+
+    /**
+     * A workspace a new request can be filed under (the {@code PortalPeriod} of before round B). Name only — no cycle,
+     * member or marketplace fields: the client picks a label, and {@code workspaceId} is all {@code submitClientRequest}
+     * takes.
+     */
+    @Builder
+    public record PortalWorkspace(
             String id,
             String name
     ) {
@@ -108,7 +130,9 @@ public record PortalSnapshotResponse(
             String workspaceId,
             Integer clientId,
             /** The latest output as sent to the client — null while the task hasn't reached the client, or has no output. */
-            PortalDeliverable deliverable
+            PortalDeliverable deliverable,
+            /** Payroll period round B — the task's period (its name is in {@code periods}); null = none. */
+            String payrollPeriodId
     ) {
     }
 
@@ -174,7 +198,10 @@ public record PortalSnapshotResponse(
             List<PortalInvoiceItem> items,
             boolean downloadable,
             String workspaceId,
-            Integer clientId
+            Integer clientId,
+            /** Payroll period round B (V85) — the period the invoice bills (null = none) and its current name. */
+            String payrollPeriodId,
+            String payrollPeriodName
     ) {
     }
 

@@ -26,6 +26,10 @@ public class CreateTaskRequest {
     @Size(max = 500, message = "Title tối đa 500 ký tự")
     private String title;
 
+        /** FULL (default), MINIMAL, or an explicit array of property keys. */
+        private Object propertySet;
+        private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Input> resourceItems;
+
     private Integer clientId;
 
     private String assigneeId;
@@ -84,4 +88,8 @@ public class CreateTaskRequest {
     // POST /tasks/bulk/update (BulkTaskLinks.mergeInto*). Merged OVER `resources`/`references` above when both are sent.
     @Valid
     private BulkTaskLinks links;
+
+    // Video review R1 (V08): the project subfolder the task is created in — a ProjectFolder of this workspace whose project is
+    // the task's clientId (else 1363 / 1366), written inside the create transaction. Absent or blank = the project's top level.
+    private String projectFolderId;
 }

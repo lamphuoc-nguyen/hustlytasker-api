@@ -217,6 +217,94 @@ class WorkspaceSettingsIntegrationTest extends AbstractIntegrationTest {
         assertTrue(auditRows(ws).isEmpty());
     }
 
+    /**
+     * Payroll round E2 (owner answer of 2026-10-14, V87) — "Count adjustments in the Monthly rank": off by default for every
+     * member (with and without a settings row; the column is NOT NULL DEFAULT false), a MEMBER cannot change it (the same 403
+     * and code as any other setting), an admin of another workspace cannot either, the OWNER and an ADMIN can, and each
+     * change is one admin-log row named after the setting.
+     */
+    @Test
+    void monthlyRankCountsAdjustments_offByDefault_onlyOwnerOrAdminChangeIt_strangersRefused_audited() throws Exception {
+        Workspace ws = newWorkspace();
+        User owner = member(ws, WorkspaceRole.OWNER);
+        User admin = member(ws, WorkspaceRole.ADMIN);
+        User editor = member(ws, WorkspaceRole.MEMBER);
+        Workspace other = newWorkspace();
+        User otherAdmin = member(other, WorkspaceRole.ADMIN);
+
+        mockMvc.perform(get(url(ws)).header("Authorization", bearer(editor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.monthlyRankCountsAdjustments").value(false));
+
+        // A member: refused exactly like a change to any other setting.
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(editor))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"lockStatusForEditors\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1103));
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(editor))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyRankCountsAdjustments\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1103));
+        // An admin of another workspace: the generic 1103, for writing and for reading.
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(otherAdmin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyRankCountsAdjustments\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1103));
+        mockMvc.perform(get(url(ws)).header("Authorization", bearer(otherAdmin)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(1103));
+        assertTrue(workspaceSettingsRepository.findById(ws.getId()).isEmpty(), "nothing was written");
+        assertTrue(auditRows(ws).isEmpty());
+
+        // The OWNER switches it on; every member reads it; an ADMIN switches it off again.
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyRankCountsAdjustments\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.monthlyRankCountsAdjustments").value(true))
+                .andExpect(jsonPath("$.data.lockStatusForEditors").value(false));
+        mockMvc.perform(get(url(ws)).header("Authorization", bearer(editor)))
+                .andExpect(jsonPath("$.data.monthlyRankCountsAdjustments").value(true));
+        mockMvc.perform(patch(url(ws)).with(csrf()).header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyRankCountsAdjustments\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.monthlyRankCountsAdjustments").value(false));
+
+        List<Map<String, Object>> rows = auditRows(ws);
+        assertEquals(2, rows.size(), rows.toString());
+        assertEquals(owner.getId(), rows.get(0).get("actorUserId"));
+        assertTrue(rows.get(0).get("after").toString().contains("\"setting\": \"monthlyRankCountsAdjustments\""), rows.toString());
+        assertTrue(rows.get(0).get("before").toString().contains("\"value\": false"), rows.toString());
+        assertTrue(rows.get(0).get("after").toString().contains("\"value\": true"), rows.toString());
+        assertFalse(rows.get(0).get("after").toString().contains("\"switch\""), "no switch code: audited by its name");
+        assertEquals(admin.getId(), rows.get(1).get("actorUserId"));
+        assertTrue(rows.get(1).get("after").toString().contains("\"value\": false"), rows.toString());
+
+        // V87: the column is NOT NULL with a false default — a bare row (another workspace's first save) reads off.
+        Map<String, Object> column = jdbc.queryForMap("SELECT is_nullable, column_default FROM information_schema.columns "
+                + "WHERE table_name = 'WorkspaceSettings' AND column_name = 'monthlyRankCountsAdjustments'");
+        assertEquals("NO", column.get("is_nullable"));
+        assertEquals("false", column.get("column_default"));
+        jdbc.update("INSERT INTO \"WorkspaceSettings\" (\"workspaceId\") VALUES (?)", other.getId());
+        mockMvc.perform(get(url(other)).header("Authorization", bearer(otherAdmin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.monthlyRankCountsAdjustments").value(false));
+
+        // V87 is IF NOT EXISTS: run again on a database that already has the column, it passes and changes nothing.
+        String v87;
+        try (java.io.InputStream in = getClass().getClassLoader()
+                .getResourceAsStream("db/migration/V87__monthly_rank_counts_adjustments.sql")) {
+            assertNotNull(in, "V87 is on the classpath");
+            v87 = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        jdbc.update("UPDATE \"WorkspaceSettings\" SET \"monthlyRankCountsAdjustments\" = true WHERE \"workspaceId\" = ?",
+                other.getId());
+        jdbc.execute(v87);
+        assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT \"monthlyRankCountsAdjustments\" FROM \"WorkspaceSettings\" "
+                + "WHERE \"workspaceId\" = ?", Boolean.class, other.getId()), "a saved ON is kept");
+        assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '87'",
+                Boolean.class));
+    }
+
     // AC34 — T2 saved on while C2 is off: stored, but not in effect.
     @Test
     void t2OnWithC2OffIsStoredButInactive() throws Exception {

@@ -17,7 +17,7 @@ import java.time.LocalDateTime;
  * NHẬP của {@code auth}.
  *
  * <h2>Đây là bảng DUY NHẤT P4 tạo mới ({@code V15__analytics_session_split.sql})</h2>
- * Bốn bảng còn lại của P4 ({@code UserPresence}, {@code Event}, {@code ErrorDictionary},
+ * Bốn bảng còn lại của P4 ({@code UserPresence}, {@code Event}, {@code ErrorDictionary} — V86 xoá ở round E —,
  * {@code PerformanceMetric}) đã có DDL từ {@code V1__baseline.sql}. Bảng này tồn tại không phải vì
  * thiếu một bảng mà vì {@code "Session"} đang mang <b>hai nghĩa</b>: baseline định nghĩa nó là phiên
  * phân tích, rồi F01 {@code ALTER} chính nó thành bảng refresh token. Đọc phần đầu của

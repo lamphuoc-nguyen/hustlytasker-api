@@ -14,7 +14,6 @@ import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.TaskMarketplaceService;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
@@ -46,10 +45,9 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
     // cùng khuôn MARKETPLACE_TOGGLE_LIMIT_PER_HOUR/isTaskCreateAllowed đã hardcode trong RateLimitService.
     private static final Duration RETURN_WINDOW = Duration.ofMinutes(10);
 
+    private final xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     private final TaskRepository taskRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
-    // D1 (F13): port sang module payroll, sở hữu MonthlyRank thật — xem javadoc MonthlyRankQuery.
-    private final MonthlyRankQuery monthlyRankQuery;
     private final RateLimitService rateLimitService;
     private final TaskAccessGuard taskAccessGuard;
     private final TaskAdminNotifier taskAdminNotifier;
@@ -59,6 +57,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
     private final EntitlementsService entitlementsService;
     // Spec v2 §14: claim/return move the status (Đang đợi giao <-> Nhận task) — one history row each, same transaction.
     private final TaskStatusRecorder taskStatusRecorder;
+    // Video review R2 (SPEC.md §3.2): money in these payloads follows the caller's VIEW_MONEY.
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     @Transactional(readOnly = true)
@@ -80,12 +80,13 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
             return Page.empty(pageable);
         }
 
-        boolean isAdmin = TaskAccessGuard.isAdmin(member.getRole());
         // C3: WHERE workspaceId tường minh (legacy có getWorkspacePrisma scope sẵn, bản Spring không có
         // tương đương). status=WAITING_FOR_ASSIGN cùng lý do R5 (row legacy mồ côi assignee qua ON
         // DELETE SET NULL vẫn có thể mang status khác "Đang đợi giao").
         Page<Task> tasks = taskRepository.findMarketplaceTasks(workspaceId, TaskStatusCatalog.WAITING_FOR_ASSIGN, pageable);
-        return tasks.map(task -> TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), isAdmin));
+        // R2: an open task's pay and price follow VIEW_MONEY (nobody's own yet: no assignee).
+        xyz.hustlytasker.task.scope.MoneyVisibility money = viewScopeResolver.money(callerUserId, workspaceId);
+        return tasks.map(task -> {var response=TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money);taskResources.fill(response,callerUserId);return response;});
     }
 
     @Override
@@ -109,12 +110,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
             throw new AppException(ErrorCode.TASK_MARKETPLACE_CLOSED);
         }
 
-        // A8: lỗ hổng diagram không hề nhắc — Rank D áp dụng cho claim giống C1 assignTask (F04), nếu
-        // không thì editor bị "phạt thẻ đỏ" chỉ cần vào phiên chợ tự nhận task là lách xong án phạt.
-        String latestRank = monthlyRankQuery.latestRankFor(callerUserId, task.getWorkspaceId());
-        if (latestRank != null && "D".equalsIgnoreCase(latestRank)) {
-            throw new AppException(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED);
-        }
+        // Round A2 (owner Q6, 2026-10-12): rank grading is gone — claim no longer checks a rank (A8's rank D guard removed).
 
         // A2: CAS 4 điều kiện (version + assigneeId IS NULL + isArchived=false + status=Đang đợi giao).
         // 0 row ⇒ umbrella TASK_ALREADY_CLAIMED (khớp message #32, gộp chung mọi lý do task không còn
@@ -136,6 +132,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
             throw new AppException(ErrorCode.TASK_ALREADY_CLAIMED);
         }
 
+        taskRepository.enableProperties(taskId,new String[]{"ASSIGNEE"});
         Task claimed = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
         recordStatusChange(task, claimed, callerUserId);
@@ -157,10 +154,12 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
                 "\"" + claimed.getTitle() + "\" was claimed from the marketplace in " + workspace.getName() + ".",
                 callerUserId);
 
-        // D2: claim thành công ⇒ caller LÀ assignee ngay trong transaction này ⇒ isOwner=true ⇒
-        // framePassword/frameUsername hiện ra tự động qua overload 3-tham số (A11).
-        boolean isOwner = callerUserId.equals(claimed.getAssigneeId());
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(claimed), ctx.isAdmin(), isOwner);
+        // D2: claim thành công ⇒ caller LÀ assignee ngay trong transaction này ⇒ framePassword/frameUsername và tiền công
+        // của chính họ hiện ra (A11). R2: client money by VIEW_MONEY.
+        var response=TaskFieldMasker.mask(TaskResponse.fromEntity(claimed),
+                viewScopeResolver.money(callerUserId, claimed.getWorkspaceId()), ctx.isAdmin());
+        taskResources.fill(response,callerUserId);
+        return response;
     }
 
     @Override
@@ -234,8 +233,11 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
                 "\"" + returned.getTitle() + "\" was returned to the marketplace in " + workspace.getName() + ".",
                 callerUserId);
 
-        // Caller vừa trả task ⇒ không còn là assignee ⇒ isOwner=false.
-        return TaskFieldMasker.mask(TaskResponse.fromEntity(returned), ctx.isAdmin(), false);
+        // Caller vừa trả task ⇒ không còn là assignee ⇒ không còn thấy tiền công / credential của nó (R2: money by VIEW_MONEY).
+        var response=TaskFieldMasker.mask(TaskResponse.fromEntity(returned),
+                viewScopeResolver.money(callerUserId, returned.getWorkspaceId()), ctx.isAdmin());
+        taskResources.fill(response,callerUserId);
+        return response;
     }
 
     /** Spec v2 §14 — cùng khuôn {@code TaskServiceImpl.recordStatusChange}; AI (MCP claim/return) tự khai qua TaskStatusOrigin. */

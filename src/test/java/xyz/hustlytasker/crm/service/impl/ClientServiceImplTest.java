@@ -65,6 +65,7 @@ class ClientServiceImplTest {
     // Editor scope: who the caller is in the workspace, and which projects their tasks are in.
     @Mock private xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
     @Mock private xyz.hustlytasker.task.repository.TaskRepository taskRepository;
+    @Mock private xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
 
     /**
      * P7 F3 — mốc cố định cho cổng cửa sổ khôi phục ({@code restoreClient}).
@@ -83,6 +84,9 @@ class ClientServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        when(effectiveAccessService.effective(anyString(), anyString())).thenAnswer(inv ->
+                new xyz.hustlytasker.tenant.access.EffectiveAccess(inv.getArgument(0), inv.getArgument(1), WorkspaceRole.MEMBER,
+                        new java.util.EnumMap<>(xyz.hustlytasker.tenant.access.AccessPermission.class), java.util.Set.of()));
         service = new ClientServiceImpl(workspaceRepository, workspaceAccessService, clientRepository,
                 clientAdminService,
                 // V57 — brand folders; this class tests none of them, so both are plain no-op mocks.
@@ -93,9 +97,12 @@ class ClientServiceImplTest {
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
                 // AF B2 (N46): ghi đòi Profile ADMIN — mock no-op, luật được ghim ở ProfileLevelWriteRoleIntegrationTest
                 org.mockito.Mockito.mock(xyz.hustlytasker.tenant.service.ProfileAccessService.class),
-                new EditorClientScope(workspaceAccessService, workspaceMemberRepository, taskRepository, clientRepository),
+                new EditorClientScope(workspaceAccessService, workspaceMemberRepository, taskRepository, clientRepository,
+                        effectiveAccessService),
                 // W5 review fix: a moved client's personal-link access — pinned by ClientInviteIntegrationTest.
-                org.mockito.Mockito.mock(ClientInviteAccess.class));
+                org.mockito.Mockito.mock(ClientInviteAccess.class),
+                mock(xyz.hustlytasker.crm.repository.ProjectWorkspaceBriefRepository.class),
+                mock(ProjectEditGuard.class), effectiveAccessService);
         // Default caller: a workspace admin — no editor scope applies.
         when(workspaceMemberRepository.findByUserIdAndWorkspaceId(ADMIN_ID, WORKSPACE_ID)).thenReturn(Optional.of(
                 xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(ADMIN_ID).workspaceId(WORKSPACE_ID)

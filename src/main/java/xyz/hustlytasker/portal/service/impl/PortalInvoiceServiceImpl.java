@@ -97,6 +97,9 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
                 .items(rawItems == null ? List.of() : rawItems.stream().map(this::toItem).toList())
                 .workspaceId(i.workspaceId())
                 .clientId(i.clientId())
+                // Payroll period round B: the period the invoice bills, named inside its own workspace (InvoicePortalQuery).
+                .payrollPeriodId(i.payrollPeriodId())
+                .payrollPeriodName(i.payrollPeriodName())
                 .build();
     }
 

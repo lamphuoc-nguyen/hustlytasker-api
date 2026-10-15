@@ -52,6 +52,13 @@ public interface InvoiceRepository extends JpaRepository<Invoice, String> {
     // cho một client/workspace cụ thể thay vì tập hợp nhiều.
     List<Invoice> findByWorkspaceIdAndClientIdOrderByIssueDateDesc(String workspaceId, Integer clientId);
 
+    /** Payroll period round B — {@code GET …/finance/invoices?clientId=&periodId=<id>}: the client's invoices of ONE period. */
+    List<Invoice> findByWorkspaceIdAndClientIdAndPayrollPeriodIdOrderByIssueDateDesc(String workspaceId, Integer clientId,
+                                                                                   String payrollPeriodId);
+
+    /** Payroll period round B — {@code …?periodId=none}: the client's invoices without a period. */
+    List<Invoice> findByWorkspaceIdAndClientIdAndPayrollPeriodIdIsNullOrderByIssueDateDesc(String workspaceId, Integer clientId);
+
     /**
      * voidInvoice (§4 state diagram) — {@code pg_advisory_xact_lock}: tự giải phóng khi transaction hiện
      * tại commit/rollback. Tiền tố key {@code "finance:invoice:"} riêng của module này, theo đúng cảnh báo

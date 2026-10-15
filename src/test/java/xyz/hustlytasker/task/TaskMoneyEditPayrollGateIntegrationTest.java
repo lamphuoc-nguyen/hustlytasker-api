@@ -7,11 +7,9 @@ import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.exception.ErrorCode;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.entity.Payroll;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.task.entity.Task;
@@ -66,7 +64,6 @@ class TaskMoneyEditPayrollGateIntegrationTest extends AbstractIntegrationTest {
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
     @Autowired PayrollPeriodRepository payrollPeriodRepository;
-    @Autowired PayrollLockRepository payrollLockRepository;
     @Autowired PayrollRepository payrollRepository;
 
     @Test
@@ -136,12 +133,8 @@ class TaskMoneyEditPayrollGateIntegrationTest extends AbstractIntegrationTest {
 
     @Test
     void noPeriodAnOpenPeriodOrARevertedPaymentFreezeNothing() throws Exception {
-        // A task without a period: nothing to close — even with a locked legacy PayrollLock row on the workspace's cycle,
-        // which the gate no longer reads.
+        // A task without a period: nothing to close (the legacy PayrollLock table the gate once read is gone, V86).
         Fixture noPeriod = fixture("gate_noperiod", PayrollPeriodStatus.OPEN);
-        payrollLockRepository.save(PayrollLock.builder().month(9).year(2026).workspaceId(noPeriod.ws().getId())
-                .profileId(noPeriod.profile().getId()).isLocked(true).lockedBy(noPeriod.admin().getId())
-                .lockedAt(LocalDateTime.now()).build());
         Task a = newTask(noPeriod, noPeriod.editor().getId(), null);
         editOne(noPeriod.admin(), a, Map.of("value", 300, "version", 0)).andExpect(status().isOk());
 
@@ -204,7 +197,7 @@ class TaskMoneyEditPayrollGateIntegrationTest extends AbstractIntegrationTest {
                 .profileId(f.profile().getId()).assigneeId(assigneeId).payrollPeriodId(payrollPeriodId)
                 .status(assigneeId == null ? TaskStatusCatalog.WAITING_FOR_ASSIGN : TaskStatusCatalog.IN_PROGRESS)
                 .value(new BigDecimal("100")).jobPriceUSD(new BigDecimal("10")).wageVND(new BigDecimal("100"))
-                .exchangeRate(new BigDecimal("25300")).isArchived(false).isPenalized(false).version(0).build());
+                .exchangeRate(new BigDecimal("25300")).isArchived(false).version(0).build());
     }
 
     private Task reload(Task task) {

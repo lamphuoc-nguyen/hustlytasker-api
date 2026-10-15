@@ -48,6 +48,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * <p>Written so it compiles against the code before the fix (codes compared as numbers): run there it is red.
  */
 class FinanceBillableTasksIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     private static final int FINANCE_TASK_NOT_BILLABLE = 1602;
 
@@ -84,8 +86,8 @@ class FinanceBillableTasksIntegrationTest extends AbstractIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder().username("bill_" + tag + "_" + suffix)
                 .email("bill_" + tag + "_" + suffix + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         BillingProfile bp = billingProfileRepository.save(BillingProfile.builder().profileName("Default")
                 .beneficiaryName("ABC").bankName("VCB").accountNumber("123").currency("USD")
                 .profileId(profile.getId()).build());
@@ -99,7 +101,7 @@ class FinanceBillableTasksIntegrationTest extends AbstractIntegrationTest {
     private String task(Fixture f, String status, boolean archived) {
         return taskRepository.save(Task.builder().title("BILL task " + UUID.randomUUID()).workspaceId(f.workspaceId())
                 .clientId(f.clientId()).status(status).jobPriceUSD(new BigDecimal("100"))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(archived).isPenalized(false).version(0)
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(archived).version(0)
                 .build()).getId();
     }
 

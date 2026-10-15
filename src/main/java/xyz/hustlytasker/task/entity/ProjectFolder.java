@@ -18,12 +18,12 @@ import xyz.hustlytasker.common.entity.WorkspaceScopedEntity;
 import java.time.LocalDateTime;
 
 /**
- * V32 — a subfolder inside a Velox project that groups its tasks ("Production", "Client revisions"). Not a Storage
- * folder: it holds no files. Per workspace (like the tasks) and per project ({@code clientId}); tasks point at it through
- * {@code Task.projectFolderId}, which the DB nulls when the folder is deleted.
+ * A workspace project's task grouping and independent content scope. V93 adds staged legacy setup, own CRM content
+ * and an ID-bound Storage root. Soft deletion preserves those resources and unfiles tasks in one transaction.
  */
 @Entity
 @Table(name = "\"ProjectFolder\"", schema = "public")
+@org.hibernate.annotations.SQLRestriction("\"deletedAt\" IS NULL")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -51,6 +51,22 @@ public class ProjectFolder implements WorkspaceScopedEntity {
 
     @Column(name = "\"createdById\"", columnDefinition = "text")
     private String createdById;
+
+    @Builder.Default
+    @Column(name = "\"resourceMode\"", nullable = false, columnDefinition = "text")
+    private String resourceMode = "INDEPENDENT";
+
+    @Column(name = "\"activatedAt\"")
+    private LocalDateTime activatedAt;
+
+    @Column(name = "\"activatedById\"", columnDefinition = "text")
+    private String activatedById;
+
+    @Column(name = "\"deletedAt\"")
+    private LocalDateTime deletedAt;
+
+    @Column(name = "\"deletedById\"", columnDefinition = "text")
+    private String deletedById;
 
     @Column(name = "\"createdAt\"", nullable = false, updatable = false)
     private LocalDateTime createdAt;

@@ -36,6 +36,8 @@ class WorkspaceSettingsTest {
         assertEquals(true, s.isIdleClientEnabled());
         assertEquals(3, s.getIdleClientDays());
         assertNull(s.getReopenAfterClientFeedbackSince());
+        // V87 (payroll round E2, owner answer 2026-10-14): the Monthly rank does not count adjustments until switched on.
+        assertEquals(false, s.isMonthlyRankCountsAdjustments());
     }
 
     @Test

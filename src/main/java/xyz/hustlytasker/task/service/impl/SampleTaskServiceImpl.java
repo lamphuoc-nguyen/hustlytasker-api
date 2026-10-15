@@ -93,7 +93,6 @@ public class SampleTaskServiceImpl implements SampleTaskService {
                     // C4: no assignee means waiting, whatever the example would show.
                     .status(assignee == null ? TaskStatusCatalog.WAITING_FOR_ASSIGN : s.status())
                     .isArchived(false)
-                    .isPenalized(false)
                     .claimSource(ClaimSource.ADMIN)
                     .version(0);
             if (assignee != null) {

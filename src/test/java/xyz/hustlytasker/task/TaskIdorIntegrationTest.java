@@ -82,7 +82,6 @@ class TaskIdorIntegrationTest extends AbstractIntegrationTest {
                 .profileId(profileVictim.getId())
                 .status(TaskStatusCatalog.ASSIGNED)
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
 
@@ -327,7 +326,6 @@ class TaskIdorIntegrationTest extends AbstractIntegrationTest {
                 .assigneeId(assigneeId)
                 .status(status)
                 .isArchived(false)
-                .isPenalized(false)
                 .version(0)
                 .build());
     }

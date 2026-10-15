@@ -16,8 +16,8 @@ import java.util.List;
  * (KE-HOACH-KY-LUONG §2.3, §4.5). Replaces the cycle page {@code PayrollDataResponse}.
  *
  * <p>{@code source}: {@code LIVE} for an OPEN period (figures read from the period's tasks now), {@code SNAPSHOT} for a
- * LOCKED/CLOSED one (base, breakdown and recipients from the {@code PayrollPeriodItem} rows taken at Lock, penalty and rank
- * from {@code MonthlyRank}, bonus from {@code MonthlyBonus}). Recipients of a snapshot are the people in it — NOT the
+ * LOCKED/CLOSED one (base, breakdown and recipients from the {@code PayrollPeriodItem} rows taken at Lock, bonus from
+ * {@code MonthlyBonus}; round A2: no penalty points, no rank letter). Recipients of a snapshot are the people in it — NOT the
  * current members (plan §5 H2): a removed editor still has a row ({@code member = false}).
  *
  * <p>Amounts are dong unless named {@code payout…}; a payout figure is in the editor's payout currency at
@@ -37,7 +37,10 @@ public class PayrollPeriodDetailResponse {
     private Boolean reconstructed;
     /** What Close must move ({@code PayrollCloseRule}): tasks not cancelled and not paid by the snapshot. */
     private Long unfinishedTaskCount;
-    /** Snapshotted tasks changed after Lock (see {@code …/discrepancies}); 0 for an OPEN period. */
+    /**
+     * Snapshotted tasks changed after Lock (see {@code …/discrepancies}), plus (round D) made-up changes that were undone since
+     * ({@code CHANGE_UNDONE}); 0 for an OPEN period.
+     */
     private Integer discrepancyCount;
     private Totals totals;
     private List<EditorRow> editors;
@@ -115,11 +118,6 @@ public class PayrollPeriodDetailResponse {
         private Long overdueExcludedCount;
         private BigDecimal overdueExcludedRevenue;
 
-        /** Penalty points (ErrorLog score) — the Lock snapshot in MonthlyRank, live for an OPEN period. Not money. */
-        private Integer totalPenalty;
-        /** MonthlyRank letter of the Lock (null when not graded / OPEN). */
-        private String rank;
-
         /** The tier this editor reached at Lock; null when outside the bonus tiers or OPEN. */
         private Bonus bonus;
         /** bonus.amount, or 0. */
@@ -148,7 +146,8 @@ public class PayrollPeriodDetailResponse {
         private List<PayrollResponse> payments;
         /**
          * Why the editor is not (yet) paid, empty when PAID: PERIOD_OPEN, PAYMENT_REVERTED, NOTHING_TO_PAY, NEGATIVE_BASE,
-         * CHANGED_AFTER_LOCK, NOT_A_MEMBER (informational: still payable).
+         * CHANGED_AFTER_LOCK, NOT_A_MEMBER (informational: still payable). NOTHING_TO_PAY (round A2): a person listed only for a
+         * payment row (legacy) with nothing in the snapshot — penalty-only editors are no longer listed at all.
          */
         private List<String> unpaidReasons;
 

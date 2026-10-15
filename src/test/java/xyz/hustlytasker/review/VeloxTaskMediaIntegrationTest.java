@@ -49,7 +49,7 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
 /**
  * Velox Phase 4 against real Postgres: the task-row media summary (output count, latest version, poster only for a READY
  * video, workspace-scoped), the project folder (idempotent by clientId, survives a rename, "/" in the name), and
- * {@code rawFootageUrl} parsed out of {@code Task.resources} on the task list.
+ * {@code rawFootageUrl} read from canonical resource items on the task list (legacy import is covered by V97).
  */
 class VeloxTaskMediaIntegrationTest extends AbstractIntegrationTest {
 
@@ -64,6 +64,7 @@ class VeloxTaskMediaIntegrationTest extends AbstractIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Autowired private ReviewFolderRepository folderRepository;
     @Autowired private ReviewAssetRepository assetRepository;
     @Autowired private ReviewVersionRepository versionRepository;
@@ -90,7 +91,7 @@ class VeloxTaskMediaIntegrationTest extends AbstractIntegrationTest {
 
     private Task newTask(String ws, String resources) {
         return taskRepository.save(Task.builder().title("T").workspaceId(ws).resources(resources)
-                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).isPenalized(false).version(0).build());
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).version(0).build());
     }
 
     /** Editor scope: the tenant's member is an editor (MEMBER), so the tasks they read have to be assigned to them. */
@@ -230,12 +231,18 @@ class VeloxTaskMediaIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void taskList_rawFootageUrl_parsedFromResources() throws Exception {
+    void taskList_rawFootageUrl_usesMigratedItems_andDoesNotResurrectDeletedLegacyValues() throws Exception {
         Tenant t = newTenant("raw");
         // Editor scope: the member's task list is their own tasks, so these are assigned to them.
         Task packed = newTask(t.ws(), "RAW: https://drive.example.com/raw | BROLL:  | SUBMISSION: ", t.member());
         Task legacy = newTask(t.ws(), "https://legacy.example.com/raw", t.member());
         Task none = newTask(t.ws(), null, t.member());
+        // These rows are inserted after Flyway. Reproduce V97's imported items; retained legacy columns are
+        // recovery evidence, never a read fallback after an item has been removed.
+        jdbc.update("INSERT INTO \"TaskResourceItem\" (id,\"taskId\",\"workspaceId\",slot,kind,url) VALUES (?,?,?,'RAW_FOOTAGE','URL',?)",
+                UUID.randomUUID().toString(), packed.getId(), t.ws(), "https://drive.example.com/raw");
+        jdbc.update("INSERT INTO \"TaskResourceItem\" (id,\"taskId\",\"workspaceId\",slot,kind,url) VALUES (?,?,?,'RAW_FOOTAGE','URL',?)",
+                UUID.randomUUID().toString(), legacy.getId(), t.ws(), "https://legacy.example.com/raw");
 
         String url = "/api/v1/workspaces/" + t.ws() + "/tasks";
         mockMvc.perform(get(url).header("Authorization", auth(t.member())))
@@ -245,6 +252,11 @@ class VeloxTaskMediaIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data.content[?(@.id == '" + legacy.getId() + "')].rawFootageUrl")
                         .value("https://legacy.example.com/raw"))
                 .andExpect(jsonPath("$.data.content[?(@.id == '" + none.getId() + "')].rawFootageUrl").value(
+                        org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
+        jdbc.update("DELETE FROM \"TaskResourceItem\" WHERE \"taskId\"=?", packed.getId());
+        mockMvc.perform(get(url).header("Authorization", auth(t.member())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[?(@.id == '" + packed.getId() + "')].rawFootageUrl").value(
                         org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
     }
 }

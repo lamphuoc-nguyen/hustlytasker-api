@@ -14,6 +14,7 @@
                 "client::repository",
                 "task::entity",
                 "task::repository",
+                "task::service",
                 "notification::entity",
                 "notification::service",
                 "common::entity",

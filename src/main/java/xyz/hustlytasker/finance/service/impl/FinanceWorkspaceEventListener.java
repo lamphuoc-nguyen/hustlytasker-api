@@ -3,6 +3,7 @@ package xyz.hustlytasker.finance.service.impl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import xyz.hustlytasker.finance.repository.InvoiceRepository;
 import xyz.hustlytasker.finance.repository.PaymentRepository;
@@ -13,7 +14,7 @@ import xyz.hustlytasker.tenant.event.WorkspaceHardDeletedEvent;
  * {@code Invoice_workspaceId_fkey ON DELETE SET NULL} nêu ở đó.
  *
  * <p><b>Khác {@code PayrollWorkspaceEventListener} (F13) ở ĐỘNG CƠ, giống ở CƠ CHẾ.</b> FK của
- * {@code Payroll}/{@code MonthlyBonus}/{@code PayrollLock} là {@code RESTRICT} — không dọn thì hard-delete
+ * {@code Payroll}/{@code MonthlyBonus} (và {@code PayrollLock} trước khi V86 xoá bảng đó) là {@code RESTRICT} — không dọn thì hard-delete
  * workspace THẤT BẠI. FK của {@code Invoice}/{@code Payment} KHÔNG chặn gì (Invoice là {@code SET NULL},
  * Payment không có FK nào tới Workspace) — hard-delete vẫn thành công dù không có listener này. Nhưng
  * không dọn thì {@code Invoice.workspaceId} bị null hoá âm thầm, để lại một hàng
@@ -33,10 +34,19 @@ import xyz.hustlytasker.tenant.event.WorkspaceHardDeletedEvent;
 @RequiredArgsConstructor
 public class FinanceWorkspaceEventListener {
 
+    /**
+     * Payroll period round B (V85): {@code Invoice_payrollPeriodId_fkey} is ON DELETE RESTRICT, so the workspace's invoices
+     * must be gone BEFORE {@code PayrollWorkspaceEventListener} deletes its periods. Listeners without {@code @Order} run
+     * last ({@code LOWEST_PRECEDENCE}), so this one runs first. Nothing else needs finance to wait: {@code Task.invoiceId}
+     * and {@code InvoiceItem.taskId} are SET NULL either way.
+     */
+    public static final int ORDER = 0;
+
     private final InvoiceRepository invoiceRepository;
     private final PaymentRepository paymentRepository;
 
     @EventListener
+    @Order(ORDER)
     public void onWorkspaceHardDeleted(WorkspaceHardDeletedEvent event) {
         String workspaceId = event.getWorkspaceId();
         log.info("[EVENT] Cleaning finance rows for hard-deleted workspace {}", workspaceId);

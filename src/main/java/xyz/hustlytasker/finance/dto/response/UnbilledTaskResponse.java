@@ -25,4 +25,7 @@ public class UnbilledTaskResponse {
     private String title;
     private Integer clientId;
     private BigDecimal jobPriceUSD;
+    /** Payroll period round B — the task's period (null = "Tasks without a period") and that period's current name. */
+    private String payrollPeriodId;
+    private String payrollPeriodName;
 }

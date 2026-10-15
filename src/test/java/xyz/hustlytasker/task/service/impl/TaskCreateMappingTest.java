@@ -100,6 +100,7 @@ class TaskCreateMappingTest {
     // Payroll period round A: every create path asks it for the default period (null = none open).
     @Mock private xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

@@ -71,7 +71,7 @@ public class ClientRecipientDirectoryImpl implements ClientRecipientDirectory {
         for (ClientInvite invite : invites.stream().filter(i -> contacts.containsKey(i.getContactId()))
                 .sorted(ClientInviteServiceImpl.listOrder(contacts)).toList()) {
             ClientContact contact = contacts.get(invite.getContactId());
-            if (scope.admits(contact)) {
+            if (scope.admitsExisting(contact, invite)) {
                 out.add(links.recipient(contact, links.personalLink(invite)));
             }
         }
@@ -117,7 +117,7 @@ public class ClientRecipientDirectoryImpl implements ClientRecipientDirectory {
         String profileId = workspaceRepository.findById(task.getWorkspaceId()).map(Workspace::getProfileId).orElse(null);
         return taskBrandScope.of(task, profileId)
                 .filter(s -> s.brand().getBrandKind() != BrandKind.INTERNAL)
-                .map(s -> s.admits(contact))
+                .map(s -> s.admitsExisting(contact, invite))
                 .orElse(false);
     }
 }

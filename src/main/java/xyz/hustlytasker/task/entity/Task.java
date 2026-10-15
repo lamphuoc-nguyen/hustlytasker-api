@@ -47,6 +47,17 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "type", nullable = false, columnDefinition = "text")
     private String type = "Short form";
 
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "\"propertySet\"", columnDefinition = "text[]", updatable = false)
+    private String[] propertySet;
+
+    @Column(name = "\"propertySetOrigin\"", updatable = false)
+    private String propertySetOrigin;
+
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @org.hibernate.annotations.Formula("task_property_catalog(\"profileId\", \"clientId\")")
+    private String[] legacyPropertyCatalog;
+
     // V38 (VX-D26) — media / document / parent deliverable, chosen at creation.
     @Builder.Default
     @Enumerated(EnumType.STRING)
@@ -95,9 +106,7 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"productLinkSource\"", columnDefinition = "text")
     private ProductLinkSource productLinkSource;
 
-    @Builder.Default
-    @Column(name = "\"isPenalized\"", nullable = false)
-    private Boolean isPenalized = false;
+    // Round E (owner decision 2026-10-13): the legacy penalty flag "isPenalized" is gone — V86 drops the column.
 
     @Builder.Default
     @Column(name = "\"exchangeRate\"", precision = 65, scale = 30)

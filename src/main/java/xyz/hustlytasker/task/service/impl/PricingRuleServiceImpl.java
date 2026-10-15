@@ -29,7 +29,6 @@ import xyz.hustlytasker.task.service.PricingRuleService;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
-import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
@@ -57,7 +56,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
 
     private final WorkspaceAccessService workspaceAccessService;
     private final WorkspaceRepository workspaceRepository;
-    private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
     private final EntitlementsService entitlementsService;
     private final ClientRepository clientRepository;
     private final PricingRuleRepository pricingRuleRepository;
@@ -65,7 +64,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
     private final AuditPort taskAuditPort;
     private final ObjectMapper objectMapper;
 
-    private record Access(Workspace workspace, boolean admin) {
+    private record Access(Workspace workspace, xyz.hustlytasker.task.scope.MoneyVisibility money) {
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -79,7 +78,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
         List<PricingRule> rules = pricingRuleRepository.findByWorkspaceIdOrderByIsDefaultDescSortOrderAscCreatedAtAsc(workspaceId);
         Map<Integer, String> clientNames = clientNames(rules);
         return rules.stream()
-                .map(rule -> toResponse(rule, access.admin(), rule.getClientId() == null ? null : clientNames.get(rule.getClientId())))
+                .map(rule -> toResponse(rule, access.money().clientMoney(rule.getClientId()), rule.getClientId() == null ? null : clientNames.get(rule.getClientId())))
                 .toList();
     }
 
@@ -111,7 +110,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
                 .ruleName(rule.getName())
                 .ruleType(rule.getRuleType())
                 .durationSeconds(config.needsDuration() ? duration : null)
-                .priceUSD(access.admin() ? quote.priceUSD() : null)
+                .priceUSD(access.money().clientMoney(rule.getClientId()) ? quote.priceUSD() : null)
                 .wageVND(quote.wageVND())
                 .build();
     }
@@ -154,7 +153,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
         }
         PricingRule saved = flushOrDefaultConflict(() -> pricingRuleRepository.saveAndFlush(rule));
         audit(workspace, callerUserId, "pricing_rule.created", saved.getId());
-        return toResponse(saved, true, clientName(clientId));
+        return toResponse(saved, viewScopeResolver.money(callerUserId, workspaceId).clientMoney(saved.getClientId()), clientName(clientId));
     }
 
     @Override
@@ -203,7 +202,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
         }
         PricingRule saved = flushOrDefaultConflict(() -> pricingRuleRepository.saveAndFlush(rule));
         audit(workspace, callerUserId, "pricing_rule.updated", saved.getId());
-        return toResponse(saved, true, clientName(saved.getClientId()));
+        return toResponse(saved, viewScopeResolver.money(callerUserId, workspaceId).clientMoney(saved.getClientId()), clientName(saved.getClientId()));
     }
 
     @Override
@@ -226,7 +225,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
         rule.setIsDefault(true);
         PricingRule saved = flushOrDefaultConflict(() -> pricingRuleRepository.saveAndFlush(rule));
         audit(workspace, callerUserId, "pricing_rule.set_default", saved.getId());
-        return toResponse(saved, true, clientName(saved.getClientId()));
+        return toResponse(saved, viewScopeResolver.money(callerUserId, workspaceId).clientMoney(saved.getClientId()), clientName(saved.getClientId()));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -238,11 +237,7 @@ public class PricingRuleServiceImpl implements PricingRuleService {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
         Workspace workspace = workspaceRepository.findById(workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
-        // AF-5: admin = role WorkspaceMember, không suy từ Profile role như hệ cũ (cùng vị ngữ TaskFieldMasker).
-        boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
-                .map(member -> member.getRole().isAtLeast(WorkspaceRole.ADMIN))
-                .orElse(false);
-        return new Access(workspace, admin);
+        return new Access(workspace, viewScopeResolver.money(callerUserId, workspaceId));
     }
 
     /** Thứ tự chốt ở G2: rate limit → ADMIN → workspace ACTIVE → khoá ghi gói → gate VELOX. */

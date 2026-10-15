@@ -44,10 +44,14 @@ public class BillingProfileServiceImpl implements BillingProfileService {
     private final AuditLogService auditLogService;
     private final EntitlementsService entitlementsService;
     private final ProfileAccessService profileAccessService;
+    // Video review R2 (SPEC.md §2.1.5 / §3.2): every finance read and write needs VIEW_MONEY over the workspace (1615).
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     public List<BillingProfileResponse> getBillingProfiles(String callerUserId, String workspaceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
         return billingProfileRepository.findByProfileId(profileId).stream()
                 .map(BillingProfileServiceImpl::toResponse)
@@ -61,6 +65,8 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
         // AF B2 (OPEN_ITEMS N46 (a)): số tài khoản in lên MỌI hoá đơn của profile — ghi đòi Profile ADMIN, đọc giữ Workspace ADMIN.
         profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         entitlementsService.assertWriteAllowed(profileId); // AF A2.3 (OPEN_ITEMS N44 (3)): CRUD hồ sơ thanh toán là đường ghi
 
         BillingProfile profile = BillingProfile.builder()
@@ -86,6 +92,8 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
         // AF B2 (OPEN_ITEMS N46 (a)): số tài khoản in lên MỌI hoá đơn của profile — ghi đòi Profile ADMIN, đọc giữ Workspace ADMIN.
         profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         entitlementsService.assertWriteAllowed(profileId); // AF A2.3 (OPEN_ITEMS N44 (3)): CRUD hồ sơ thanh toán là đường ghi
         BillingProfile profile = loadScopedOrThrow(billingProfileId, profileId);
 
@@ -115,6 +123,8 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         String profileId = financeProfileResolver.resolveProfileId(workspaceId);
         // AF B2 (OPEN_ITEMS N46 (a)): số tài khoản in lên MỌI hoá đơn của profile — ghi đòi Profile ADMIN, đọc giữ Workspace ADMIN.
         profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, workspaceId);
         entitlementsService.assertWriteAllowed(profileId); // AF A2.3 (OPEN_ITEMS N44 (3)): CRUD hồ sơ thanh toán là đường ghi
         BillingProfile profile = loadScopedOrThrow(billingProfileId, profileId);
         // Invoice.billingSnapshot đã đông cứng lúc phát hành (A6) — xoá BillingProfile không đụng hoá đơn

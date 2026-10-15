@@ -59,6 +59,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class PricingRuleIntegrationTest extends AbstractIntegrationTest {
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired MockMvc mockMvc;
     @Autowired JwtUtil jwtUtil;
     @Autowired JdbcTemplate jdbcTemplate;
@@ -472,7 +473,7 @@ class PricingRuleIntegrationTest extends AbstractIntegrationTest {
     }
 
     private void join(User user, Workspace ws, WorkspaceRole role) {
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build()));
     }
 
     private Client newClient(Profile profile, String name, String status) {

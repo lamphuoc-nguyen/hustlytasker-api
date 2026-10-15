@@ -11,6 +11,20 @@ import java.util.List;
  */
 public interface ProjectFolderService {
 
+    /** Same membership, task and effective-view/edit scope as the folder tree; never grants Storage access. */
+    xyz.hustlytasker.task.entity.ProjectFolder requireReadable(String callerUserId, String workspaceId, String folderId);
+
+    /** Base team content access: an assigned editor or a workspace administrator. View grants only open navigation. */
+    boolean canReadTeamContent(String callerUserId, String workspaceId, String folderId);
+
+    /** Serializes setup/copy with folder removal. Caller must still check each selected content edit permission. */
+    xyz.hustlytasker.task.entity.ProjectFolder lockForContent(String callerUserId, String workspaceId, String folderId);
+
+    /** Owner, or Supervisor with all three D1 edits. Deactivation is Owner-only. */
+    void requireSetup(String callerUserId, String workspaceId, String folderId, boolean ownerOnly);
+
+    void changeResourceMode(String callerUserId, String workspaceId, String folderId, boolean independent);
+
     /** {@code clientId} null = every folder in the workspace (the sidebar tree); otherwise one project's. */
     List<ProjectFolderResponse> list(String callerUserId, String workspaceId, Integer clientId);
 

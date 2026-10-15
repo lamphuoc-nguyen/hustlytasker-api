@@ -13,8 +13,20 @@ import java.util.List;
  */
 public interface InvoiceService {
 
-    /** msg#2-10 — gom task chưa bill trên toàn client family (root + sub-client) trong một workspace. */
-    List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId);
+    /** msg#2-10 — gom task chưa bill trên toàn client family (root + sub-client) trong một workspace. Every period. */
+    default List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId) {
+        return getUnbilledTasks(callerUserId, workspaceId, clientId, null);
+    }
+
+    /**
+     * Payroll period round B (KE-HOACH-KY-LUONG §4.6) — {@code periodId}: null/blank or {@code all} (any case) = every
+     * period (as before); {@value #WITHOUT_PERIOD} (any case) = the tasks without a period; an id = that period's tasks only, and the id must
+     * name a period of this workspace (1603 otherwise, after the access check).
+     */
+    List<UnbilledTaskResponse> getUnbilledTasks(String callerUserId, String workspaceId, Integer clientId, String periodId);
+
+    /** The {@code periodId} filter value that asks for the rows WITHOUT a period (same word as the task list filter). */
+    String WITHOUT_PERIOD = "none";
 
     /**
      * D8 — đọc-only, dùng CHUNG {@link CreateInvoiceRequest} và CÙNG công thức mà {@link #createInvoiceRecord} sẽ
@@ -30,8 +42,17 @@ public interface InvoiceService {
      */
     InvoiceResponse createInvoiceRecord(String callerUserId, String workspaceId, CreateInvoiceRequest request);
 
-    /** D8 — danh sách hoá đơn của một client trong workspace. */
-    List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId);
+    /** D8 — danh sách hoá đơn của một client trong workspace. Every period. */
+    default List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId) {
+        return getClientInvoices(callerUserId, workspaceId, clientId, null);
+    }
+
+    /**
+     * Payroll period round B — the client's invoices, filtered like {@link #getUnbilledTasks(String, String, Integer, String)}:
+     * null/blank or {@code all} = every period; {@value #WITHOUT_PERIOD} = invoices without a period; an id = that period's invoices (1603
+     * when the id is not a period of this workspace).
+     */
+    List<InvoiceResponse> getClientInvoices(String callerUserId, String workspaceId, Integer clientId, String periodId);
 
     /**
      * D8, xây từ ba annotation của state diagram (§3.5/§4) — KHÔNG có sequence coverage. Đảo ngược

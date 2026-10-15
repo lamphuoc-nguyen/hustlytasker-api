@@ -74,6 +74,10 @@ public class ReviewFolder extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"taskId\"", columnDefinition = "text")
     private String taskId;
 
+    /** Stable boundary of a project subfolder's independent raw files; never inferred from its name. */
+    @Column(name = "\"projectFolderId\"", columnDefinition = "text")
+    private String projectFolderId;
+
     // Counter phi chuẩn hoá (R5). F06 cập nhật 2 cột này trong CÙNG transaction với việc tạo asset,
     // qua CAS trên rowVersion — xem ReviewFolderRepository.casAddItem.
     @Builder.Default

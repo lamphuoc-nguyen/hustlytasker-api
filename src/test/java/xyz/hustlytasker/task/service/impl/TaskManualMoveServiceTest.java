@@ -27,7 +27,6 @@ import xyz.hustlytasker.task.entity.TaskDocumentComment;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskDocumentCommentRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskManagerResolver;
@@ -94,7 +93,6 @@ class TaskManualMoveServiceTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     @Mock private AgencyNotificationDefaults agencyNotificationDefaults;
     @Mock private TaskStatusRecorder taskStatusRecorder;
@@ -112,6 +110,7 @@ class TaskManualMoveServiceTest {
     // W3-A (§9.4): an admin's manual move into A5 is a send — the review module's chain, stubbed here.
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientSender clientSender;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

@@ -36,7 +36,7 @@ public class VeloxHelperController {
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/assignee-suggestion")
-    @Operation(summary = "Gợi ý MEMBER ít task mở nhất mà việc giao sẽ được chấp nhận (không khoá, không rank D, rảnh lúc deadline; "
+    @Operation(summary = "Gợi ý MEMBER ít task mở nhất mà việc giao sẽ được chấp nhận (không khoá, rảnh lúc deadline; "
             + "yêu cầu ADMIN+, gói có VELOX)")
     public ResponseEntity<ApiResponse<AssigneeSuggestionResponse>> suggestAssignee(
             @PathVariable String workspaceId,

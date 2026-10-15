@@ -7,8 +7,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import xyz.hustlytasker.auth.util.JwtUtil;
-import xyz.hustlytasker.payroll.entity.ErrorLog;
-import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -26,7 +24,6 @@ import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,6 +47,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class LeaderboardIntegrationTest extends AbstractIntegrationTest {
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired private MockMvc mockMvc;
     @Autowired private JwtUtil jwtUtil;
     @Autowired private UserRepository userRepository;
@@ -57,9 +55,7 @@ class LeaderboardIntegrationTest extends AbstractIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
-    @Autowired private ErrorLogRepository errorLogRepository;
     @Autowired private StringRedisTemplate stringRedisTemplate;
-    @Autowired private JdbcTemplate jdbcTemplate;
 
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
@@ -78,6 +74,10 @@ class LeaderboardIntegrationTest extends AbstractIntegrationTest {
                 .role(role).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(user.getId()).workspaceId(ws.getId()).role(wsRole).build());
+        if (wsRole == WorkspaceRole.ADMIN) {
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_ANALYTICS");
+            xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), user.getId(), "VIEW_MONEY");
+        }
         return user;
     }
 
@@ -86,39 +86,12 @@ class LeaderboardIntegrationTest extends AbstractIntegrationTest {
                 .title("leaderboard-task-" + UUID.randomUUID())
                 .workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .assigneeId(assigneeId).status(status).value(value)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
-    /**
-     * {@code ErrorLog} mang 3 FK thật ({@code taskId}, {@code errorId}, {@code userId}) — tạo một
-     * {@code Task} trạng thái {@code CANCELLED} (NGOÀI cả {@code LEADERBOARD_REVENUE_STATUSES} lẫn
-     * {@code PENDING_PAY}, nên không lẫn vào hai aggregate doanh thu) và một hàng
-     * {@code ErrorDictionary} tối thiểu chỉ để thoả FK, KHÔNG map entity (bảng đó thuộc Giai đoạn D,
-     * chưa build).
-     */
-    private void newErrorLog(Workspace ws, String userId) {
-        Task task = taskRepository.save(Task.builder()
-                .title("errorlog-task-" + UUID.randomUUID())
-                .workspaceId(ws.getId()).profileId(ws.getProfileId())
-                .assigneeId(userId).status(TaskStatusCatalog.CANCELLED).value(BigDecimal.ZERO)
-                .isArchived(false).isPenalized(false).version(0).build());
-
-        String errorDictionaryId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "INSERT INTO \"ErrorDictionary\" (id, code, description, \"updatedAt\") VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
-                errorDictionaryId, "TEST_ERR_" + errorDictionaryId, "test-only error dictionary row");
-
-        errorLogRepository.save(ErrorLog.builder()
-                .id(UUID.randomUUID().toString())
-                .taskId(task.getId())
-                .userId(userId)
-                .errorId(errorDictionaryId)
-                .frequency(1)
-                .calculatedScore(5)
-                .detectedById(userId)
-                .createdAt(LocalDateTime.now())
-                .workspaceId(ws.getId())
-                .build());
+    /** A {@code CANCELLED} task: outside both {@code LEADERBOARD_REVENUE_STATUSES} and {@code PENDING_PAY}. */
+    private void newCancelledTask(Workspace ws, String userId) {
+        newTask(ws, userId, TaskStatusCatalog.CANCELLED, new BigDecimal("90"));
     }
 
     // ────────────────────────────────────────────────── C2/C2b · sắp xếp + ba con số doanh thu
@@ -173,21 +146,29 @@ class LeaderboardIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data[0].taskCount").value(0));
     }
 
-    /** {@code C2b} — {@code errorLog.groupBy} chỉ MỞ RỘNG tập userId, người chỉ có lỗi vẫn lên bảng với doanh thu 0. */
+    /**
+     * Round A2 (owner Q3, 2026-10-12; replaces C2b "an error-only person is on the board"): error logs are gone from the system
+     * (round E's V86 dropped their tables). The board lists the people with revenue or pending pay only: a person whose only
+     * task is cancelled is NOT listed, and an editor's cancelled tasks change nothing in the figures.
+     */
     @Test
-    void leaderboard_includesUserWithOnlyErrorLog_atZeroRevenue() throws Exception {
+    void leaderboard_ignoresCancelledOnlyPeople_andCancelledTasks() throws Exception {
         Workspace ws = newWorkspace("errlog");
         User caller = newMember(ws, "errlog_caller", UserRole.USER, WorkspaceRole.ADMIN);
         User errorOnly = newMember(ws, "errlog_only", UserRole.USER, WorkspaceRole.MEMBER);
-        newErrorLog(ws, errorOnly.getId());
+        User editor = newMember(ws, "errlog_editor", UserRole.USER, WorkspaceRole.MEMBER);
+        newCancelledTask(ws, errorOnly.getId());
+        newTask(ws, editor.getId(), TaskStatusCatalog.COMPLETED, new BigDecimal("120"));
+        newCancelledTask(ws, editor.getId());
+        newCancelledTask(ws, editor.getId());
 
         mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/leaderboard")
                         .header("Authorization", bearerFor(caller)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].userId").value(errorOnly.getId()))
-                .andExpect(jsonPath("$.data[0].revenue").value(0))
-                .andExpect(jsonPath("$.data[0].taskCount").value(0));
+                .andExpect(jsonPath("$.data[0].userId").value(editor.getId()))
+                .andExpect(jsonPath("$.data[0].revenue").value(120))
+                .andExpect(jsonPath("$.data[0].taskCount").value(1));
     }
 
     /** Hệ cũ: {@code user.findMany({ role: 'USER' } })} — ADMIN/CLIENT có task vẫn không lên bảng. */
@@ -255,7 +236,7 @@ class LeaderboardIntegrationTest extends AbstractIntegrationTest {
 
     /**
      * {@code C4}/{@code C7} — {@code P4-8}: hệ cũ để tag cache TOÀN CỤC, một thành viên tenant A vô
-     * hiệu hoá được cache của tenant B. Bản port khoá {@code leaderboard:{workspaceId}} cho CẢ đọc lẫn
+     * hiệu hoá được cache của tenant B. Bản port khoá {@code leaderboard:v2:{workspaceId}} cho CẢ đọc lẫn
      * xoá — refresh workspace A KHÔNG được đụng tới cache của workspace B.
      */
     @Test
@@ -271,15 +252,15 @@ class LeaderboardIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/v1/workspaces/" + wsB.getId() + "/leaderboard").header("Authorization", bearerFor(callerB)))
                 .andExpect(status().isOk());
 
-        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsA.getId()));
-        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsB.getId()));
+        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsA.getId()));
+        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsB.getId()));
 
         mockMvc.perform(post("/api/v1/workspaces/" + wsA.getId() + "/leaderboard/refresh")
                         .with(csrf()).header("Authorization", bearerFor(callerA)))
                 .andExpect(status().isOk());
 
-        assertNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsA.getId()));
-        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:" + wsB.getId()));
+        assertNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsA.getId()));
+        assertNotNull(stringRedisTemplate.opsForValue().get("leaderboard:v2:" + wsB.getId()));
     }
 
     // ────────────────────────────────────────────────── C6 · cooldown 30s, mã lỗi riêng

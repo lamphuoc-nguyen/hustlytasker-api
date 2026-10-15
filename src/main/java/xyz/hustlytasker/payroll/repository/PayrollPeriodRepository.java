@@ -37,7 +37,7 @@ public interface PayrollPeriodRepository extends JpaRepository<PayrollPeriod, St
 
     /**
      * The newest period of a workspace in one of {@code statuses}: {@code [OPEN]} = the default period of new tasks;
-     * {@code [LOCKED, CLOSED]} = the period {@code MonthlyRankQuery.latestRankFor} reads.
+     * other status sets as needed (round A2: the rank D guard that read {@code [LOCKED, CLOSED]} is gone).
      */
     Optional<PayrollPeriod> findFirstByWorkspaceIdAndStatusInOrderByCreatedAtDescIdDesc(String workspaceId,
                                                                                        Collection<PayrollPeriodStatus> statuses);

@@ -27,8 +27,6 @@ import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
@@ -82,7 +80,7 @@ class ProfileLevelWriteRoleIntegrationTest extends AbstractIntegrationTest {
     @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private PayrollBonusService payrollBonusService;
     @Autowired private PayrollRepository payrollRepository;
-    @Autowired private PayrollLockRepository payrollLockRepository;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Test
     void aWorkspaceAdminWhoIsNotProfileAdminIsDeniedOnEveryProfileLevelWriteAndLeavesNothingBehind() {
@@ -118,8 +116,10 @@ class ProfileLevelWriteRoleIntegrationTest extends AbstractIntegrationTest {
         denied(leaks, "crm.renameBrandFolder", () -> clientService.renameBrandFolder(a, ws, "nope",
                 BrandFolderRequest.builder().name("Renamed").build()));
         denied(leaks, "crm.deleteBrandFolder", () -> clientService.deleteBrandFolder(a, ws, "nope"));
-        denied(leaks, "crm.setBrief", () -> clientService.setBrief(a, ws, other,
-                SetClientBriefRequest.builder().brief("<p>x</p>").build()));
+        // D1 now checks the workspace's explicit Brief permission, independently of Profile admin status.
+        AppException briefDenied = assertThrows(AppException.class, () -> clientService.setBrief(a, ws, other,
+                SetClientBriefRequest.builder().brief("<p>x</p>").baseRevision(0L).build()));
+        assertEquals(ErrorCode.WORKSPACE_ACCESS_DENIED, briefDenied.getErrorCode());
         denied(leaks, "crm.reorderClients", () -> clientService.reorderClients(a, ws, List.of(other, root)));
         denied(leaks, "crm.swapWithParent", () -> clientService.swapWithParent(a, ws, child));
         denied(leaks, "crm.moveClient", () -> clientService.moveClient(a, ws, other, MoveClientRequest.builder().parentId(root).build()));
@@ -148,7 +148,10 @@ class ProfileLevelWriteRoleIntegrationTest extends AbstractIntegrationTest {
         assertTrue(payrollRepository.findByWorkspaceIdAndPayrollPeriodIdAndUserIdOrderByCreatedAtDesc(ws, period, a).isEmpty(),
                 "Workspace ADMIN không được tự đánh dấu lương của mình PAID");
 
-        // Đọc không đổi: người lập hoá đơn vẫn chọn được hồ sơ thanh toán và client.
+        // R2/Q2: billing-profile reads now need Money too; ordinary CRM navigation remains readable.
+        assertEquals(ErrorCode.VIEW_NOT_PERMITTED,
+                assertThrows(AppException.class, () -> billingProfileService.getBillingProfiles(a, ws)).getErrorCode());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws, a, "VIEW_MONEY");
         assertDoesNotThrow(() -> billingProfileService.getBillingProfiles(a, ws));
         assertDoesNotThrow(() -> clientService.getClients(a, ws));
     }
@@ -163,6 +166,7 @@ class ProfileLevelWriteRoleIntegrationTest extends AbstractIntegrationTest {
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(profileAdmin.getId()).workspaceId(ws)
                 .role(WorkspaceRole.ADMIN).build());
         String p = profileAdmin.getId();
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws, p, "VIEW_MONEY");
 
         assertDoesNotThrow(() -> billingProfileService.createBillingProfile(p, ws, billingRequest("Admin account")));
         assertDoesNotThrow(() -> clientService.createClient(p, ws, clientRequest("Admin client", null)));
@@ -223,9 +227,6 @@ class ProfileLevelWriteRoleIntegrationTest extends AbstractIntegrationTest {
                 .status(WorkspaceStatus.ACTIVE).cycleMonth(8).cycleYear(2026).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(owner.getId()).workspaceId(ws.getId()).role(WorkspaceRole.OWNER).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(workspaceAdmin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
-        // Payments are only recordable in a locked cycle — lock it so the payroll cells reach the guards they measure.
-        payrollLockRepository.save(PayrollLock.builder().month(8).year(2026).workspaceId(ws.getId()).profileId(profile.getId())
-                .isLocked(true).lockedBy(owner.getId()).lockedAt(LocalDateTime.now()).build());
         return new Fixture(owner, workspaceAdmin, profile, ws);
     }
 

@@ -47,11 +47,15 @@
                 // W5-C — see the note above.
                 "task::util",
                 "review::contact",
+                "review::foldercopy",
                 "clientchannel::api",
                 "integration::crypto",
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",
+                // Video review R3 (D1): the Brief / Links / Client contacts edit grants (EDIT_*) are read through
+                // EffectiveAccessService (ProjectEditGuard). One-way: tenant never depends on crm.
+                "tenant::access",
                 "auth::service",
                 // F17 Giai đoạn E (2026-09-09): gate quota/feature/khoá ghi — chiều X -> billing, không vòng.
                 "billing::service",

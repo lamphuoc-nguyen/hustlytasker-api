@@ -17,14 +17,14 @@ import xyz.hustlytasker.user.entity.User;
  *       <td>{@link #displayNameFirst} — cùng {@code [L17]}, cùng một lượt sửa của hệ cũ</td></tr>
  *   <tr><td>Bảng "đang online" (Giai đoạn B)</td><td><b>{@code nickname → username → "Unknown"}</b></td>
  *       <td><b>KHÔNG ở đây</b> — {@code LivePresenceResponse.fromProjection}</td></tr>
- *   <tr><td>"Ghi nhận bởi" trên hồ sơ vi phạm (Giai đoạn E)</td>
- *       <td><b>{@code nickname → username → "Hệ thống"}</b></td>
- *       <td>{@link #nicknameFirstOrSystem}</td></tr>
  *   <tr><td>Nhật ký sự kiện (Giai đoạn F)</td>
  *       <td><b>{@code nickname → username → "Guest"}</b></td>
  *       <td>{@link #nicknameFirstOrGuest}</td></tr>
  * </table>
 
+ * <p>Round A2 (owner Q3, 2026-10-12): màn "Hồ sơ vi phạm" (Giai đoạn E, luật {@code nickname → username → "Hệ thống"},
+ * {@code nicknameFirstOrSystem}) đã gỡ cùng sổ ghi lỗi; ba luật còn lại không đổi.
+ *
  * <p>⚠️ <b>BỐN luật, và ba trong bốn khác nhau đúng một chuỗi dự phòng.</b> Giai đoạn F thêm luật
  * thứ tư ({@code "Guest"}) và nó làm cho cám dỗ gộp mạnh hơn hẳn — ba method chỉ khác nhau một hằng
  * số thì "rõ ràng" nên thành một method có tham số. <b>Đừng.</b> Xem {@code P4-30}: bốn luật này
@@ -66,36 +66,10 @@ public final class UserDisplayName {
     }
 
     /**
-     * Hệ cũ ({@code getStaffErrorLogsDetail}): {@code log.detectedBy?.nickname ||
-     * log.detectedBy?.username || 'Hệ thống'}.
-     *
-     * <p>⚠️ <b>KHÔNG {@code .trim()}</b>, khác {@link #displayNameFirst} — hệ cũ chỉ dùng {@code ||}
-     * trần ở đây. Chuỗi rỗng vẫn falsy trong JS nên nó rơi xuống bậc sau; một chuỗi toàn khoảng trắng
-     * thì KHÔNG, và sẽ hiện ra một ô trống. Đó là hành vi đang chạy.
-     *
-     * <p><b>Chuỗi "Hệ thống" gần như không bao giờ hiện ra</b>: {@code ErrorLog.detectedById} là
-     * {@code NOT NULL} với FK {@code ON DELETE RESTRICT}, nên người phát hiện luôn tồn tại. Nó chỉ
-     * còn là bậc cuối cho trường hợp cả {@code nickname} lẫn {@code username} đều rỗng. Giữ lại vì
-     * bỏ đi thì bậc cuối thành {@code null} và UI hiện chữ "null" — dở hơn hẳn.
-     *
-     * @param nickname có thể {@code null}
-     * @param username có thể {@code null} về mặt kiểu, tuy cột là {@code NOT NULL}
-     */
-    public static String nicknameFirstOrSystem(String nickname, String username) {
-        if (nickname != null && !nickname.isEmpty()) {
-            return nickname;
-        }
-        if (username != null && !username.isEmpty()) {
-            return username;
-        }
-        return "Hệ thống";
-    }
-
-    /**
      * Hệ cũ ({@code getRecentEventLogs}): {@code l.user?.nickname || l.user?.username || 'Guest'}.
      *
-     * <p>⚠️ <b>KHÔNG {@code .trim()}</b>, cùng lý do {@link #nicknameFirstOrSystem}: hệ cũ dùng
-     * {@code ||} trần ở đây.
+     * <p>⚠️ <b>KHÔNG {@code .trim()}</b>, khác {@link #displayNameFirst}: hệ cũ dùng {@code ||} trần ở đây. Chuỗi rỗng vẫn
+     * falsy trong JS nên nó rơi xuống bậc sau; một chuỗi toàn khoảng trắng thì KHÔNG.
      *
      * <p><b>Khác ba luật kia, bậc dự phòng của luật này CHẠY THẬT và chạy thường xuyên.</b>
      * {@code Event.userId} nullable với FK {@code ON DELETE SET NULL}, và đo trên Neon 2026-09-06:

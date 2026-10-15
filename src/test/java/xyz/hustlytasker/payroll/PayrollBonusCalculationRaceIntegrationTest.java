@@ -56,6 +56,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * snapshot: one item per task, one rank and one bonus per editor.
  */
 class PayrollBonusCalculationRaceIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
 
 
@@ -95,7 +97,7 @@ class PayrollBonusCalculationRaceIntegrationTest extends AbstractIntegrationTest
             User editor = editors.get(i % editors.size());
             taskRepository.save(Task.builder().title("RA race task " + i).workspaceId(ws.getId()).profileId(profile.getId())
                     .payrollPeriodId(period.getId()).assigneeId(editor.getId()).status(TaskStatusCatalog.COMPLETED)
-                    .value(BigDecimal.valueOf(100L * (i + 1))).isArchived(false).isPenalized(false).version(0).build());
+                    .value(BigDecimal.valueOf(100L * (i + 1))).isArchived(false).version(0).build());
         }
 
         int concurrency = 5;
@@ -103,8 +105,8 @@ class PayrollBonusCalculationRaceIntegrationTest extends AbstractIntegrationTest
             User admin = userRepository.save(User.builder()
                     .username("ra_race_admin_" + i + "_" + UUID.randomUUID()).email("ra_race_admin" + i + "@example.com")
                     .role(UserRole.USER).sessionVersion(0).build());
-            workspaceMemberRepository.save(WorkspaceMember.builder()
-                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+            xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
             profileAccessRepository.save(ProfileAccess.builder()
                     .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
             return bearerFor(admin);

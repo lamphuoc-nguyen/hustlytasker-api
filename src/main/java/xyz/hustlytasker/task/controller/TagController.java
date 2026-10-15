@@ -32,6 +32,17 @@ import java.util.List;
 public class TagController {
 
     private final TagService tagService;
+    private final xyz.hustlytasker.task.service.TaskTableFieldsService tableFields;
+
+    public record TagChange(@jakarta.validation.constraints.NotNull Boolean present) {}
+
+    @PatchMapping("/api/v1/tasks/{taskId}/tags/{tagId}")
+    public ResponseEntity<ApiResponse<List<TagCategoryResponse>>> changeTag(
+            @PathVariable String taskId, @PathVariable String tagId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @jakarta.validation.Valid @RequestBody TagChange request) {
+        return ResponseEntity.ok(ApiResponse.success(tableFields.changeTag(userId, taskId, tagId, request.present())));
+    }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/tags")
     @Operation(summary = "E6: Thư viện tag của chính mình trong workspace (MEMBER trở lên), cũ nhất trước")

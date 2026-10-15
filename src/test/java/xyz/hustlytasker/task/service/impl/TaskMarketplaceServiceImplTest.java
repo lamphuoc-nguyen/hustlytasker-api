@@ -21,7 +21,6 @@ import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.task.util.TaskAdminNotifier;
@@ -47,7 +46,7 @@ import static org.mockito.Mockito.*;
 /**
  * F05 Giai đoạn C/D/E (pure Mockito — không cần Docker/Testcontainers, khác các *IntegrationTest
  * dùng MockMvc/Postgres thật). Trọng tâm: A2 (4 điều kiện CAS claim), A3 (thông báo mọi ADMIN/OWNER
- * khi assignedById=null), A5 (chỉ claimSource=MARKET được return), A8 (Rank D guard trên claim), A9
+ * khi assignedById=null), A5 (chỉ claimSource=MARKET được return), A8 (Rank D guard trên claim — gỡ ở round A2, Q6), A9
  * (Clock tiêm được cho cửa sổ 10 phút — Clock.fixed thay Thread.sleep).
  */
 @ExtendWith(MockitoExtension.class)
@@ -65,7 +64,6 @@ class TaskMarketplaceServiceImplTest {
 
     @Mock private TaskRepository taskRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private RateLimitService rateLimitService;
     @Mock private TaskAccessGuard taskAccessGuard;
     @Mock private TaskAdminNotifier taskAdminNotifier;
@@ -77,12 +75,14 @@ class TaskMarketplaceServiceImplTest {
     @BeforeEach
     void setUp() {
         clock = Clock.fixed(FIXED_NOW.atZone(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
-        service = new TaskMarketplaceServiceImpl(taskRepository, workspaceMemberRepository, monthlyRankQuery,
-                rateLimitService, taskAccessGuard, taskAdminNotifier, clock, entitlementsService, taskStatusRecorder);
+        service = new TaskMarketplaceServiceImpl(org.mockito.Mockito.mock(xyz.hustlytasker.task.resource.TaskResourceService.class), taskRepository, workspaceMemberRepository,
+                rateLimitService, taskAccessGuard, taskAdminNotifier, clock, entitlementsService, taskStatusRecorder,
+                // Video review R2: money by the caller's VIEW_MONEY — here nobody has any (only their own pay).
+                org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class, inv ->
+                        "money".equals(inv.getMethod().getName())
+                                ? xyz.hustlytasker.task.scope.MoneyVisibility.none(inv.getArgument(0)) : null));
 
         when(rateLimitService.isTaskClaimAllowed(anyString())).thenReturn(true);
-        when(monthlyRankQuery.latestRankFor(anyString(), anyString()))
-                .thenReturn(null);
     }
 
     private Workspace openWorkspace() {
@@ -178,23 +178,8 @@ class TaskMarketplaceServiceImplTest {
         verify(taskRepository, never()).casClaim(anyString(), anyString(), anyString(), any(), any(), anyInt(), anyString());
     }
 
-    /**
-     * A8: lỗ hổng diagram không hề nhắc — editor bị Rank D (thẻ đỏ) không được lách án phạt bằng cách
-     * tự claim từ phiên chợ, đúng guard mà C1 (assignTask, F04) đã có.
-     */
-    @Test
-    void claimIsBlockedForRankDAssignee() {
-        Task task = waitingTask();
-        when(taskAccessGuard.loadTaskForCaller(EDITOR_ID, TASK_ID, WorkspaceRole.MEMBER)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
-        when(taskAccessGuard.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(openWorkspace());
-        when(monthlyRankQuery.latestRankFor(EDITOR_ID, WORKSPACE_ID))
-                .thenReturn("D");
-
-        AppException ex = assertThrows(AppException.class, () -> service.claimTask(EDITOR_ID, TASK_ID, 3));
-
-        assertEquals(ErrorCode.TASK_ASSIGNEE_RANK_BLOCKED, ex.getErrorCode());
-        verify(taskRepository, never()).casClaim(anyString(), anyString(), anyString(), any(), any(), anyInt(), anyString());
-    }
+    // Round A2 (owner Q6, 2026-10-12): `claimIsBlockedForRankDAssignee` removed with the rank D guard (A8) — the claim no longer
+    // reads any rank (round E dropped the legacy grade columns, V86).
 
     /**
      * A2: CAS trả 0 row (đã có người khác nhận / đã huỷ / status lệch / version cũ) ⇒ 1 lỗi umbrella

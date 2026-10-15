@@ -21,6 +21,8 @@ import java.time.LocalDateTime;
 @Builder
 public class TaskResponse {
     private String id;
+    private java.util.List<String> propertySet;
+    private String propertySetOrigin;
     private String title;
     private LocalDateTime deadline;
     private BigDecimal value;
@@ -48,12 +50,14 @@ public class TaskResponse {
     private TaskKind kind;
     private String references;
     private String resources;
+    private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Item> resourceItems;
     private String notesVi;
     private String notesEn;
     private String fileLink;
     private String assigneeId;
     private String productLink;
-    private Boolean isPenalized;
+    // Round A2 (owner Q3, 2026-10-12): no "isPenalized" any more — penalty points are out of the system; round E's V86 drops
+    // the Task column (owner decision 2026-10-13).
     private BigDecimal exchangeRate;
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
@@ -65,6 +69,7 @@ public class TaskResponse {
     private String editorCurrency;
     private BigDecimal editorAmount;
     private Integer clientId;
+    private String projectFolderId;
     private String collectFilesLink;
     private Integer version;
     private InvoiceTaskStatus invoiceStatus;
@@ -107,6 +112,8 @@ public class TaskResponse {
     public static TaskResponse fromEntity(Task task, LocalDateTime now, boolean c3) {
         return TaskResponse.builder()
                 .id(task.getId())
+                .propertySet(xyz.hustlytasker.task.util.TaskProperties.effective(task))
+                .propertySetOrigin(task.getPropertySetOrigin())
                 .title(task.getTitle())
                 .deadline(task.getDeadline())
                 .value(task.getValue())
@@ -124,7 +131,6 @@ public class TaskResponse {
                 .fileLink(task.getFileLink())
                 .assigneeId(task.getAssigneeId())
                 .productLink(task.getProductLink())
-                .isPenalized(task.getIsPenalized())
                 .exchangeRate(task.getExchangeRate())
                 .jobPriceUSD(task.getJobPriceUSD())
                 .clientCurrency(task.getClientCurrency())
@@ -134,6 +140,7 @@ public class TaskResponse {
                 .profitVND(task.getProfitVND())
                 .wageVND(task.getWageVND())
                 .clientId(task.getClientId())
+                .projectFolderId(task.getProjectFolderId())
                 .collectFilesLink(task.getCollectFilesLink())
                 .version(task.getVersion())
                 .invoiceStatus(task.getInvoiceStatus())

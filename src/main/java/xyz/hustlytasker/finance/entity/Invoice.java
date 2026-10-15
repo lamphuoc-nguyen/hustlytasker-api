@@ -129,4 +129,13 @@ public class Invoice extends BaseEntity implements WorkspaceScopedEntity {
 
     @Column(name = "\"clientDepositDeducted\"")
     private BigDecimal clientDepositDeducted;
+
+    /**
+     * V85 (payroll period round B, KE-HOACH-KY-LUONG §2.5/§4.6) — the {@code PayrollPeriod} this invoice bills; null = no
+     * period. {@code createInvoiceRecord} writes it once, on INSERT: the period the admin picked (every task must be in
+     * it, 1608), else the one period all the invoice's tasks share, else null. {@code updatable = false}: a later save of
+     * the row (deposit, totals, void) never moves it. FK RESTRICT to {@code PayrollPeriod} (see V85).
+     */
+    @Column(name = "\"payrollPeriodId\"", columnDefinition = "text", updatable = false)
+    private String payrollPeriodId;
 }

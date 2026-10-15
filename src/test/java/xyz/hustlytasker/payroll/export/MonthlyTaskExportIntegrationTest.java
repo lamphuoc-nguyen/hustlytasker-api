@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
@@ -23,6 +24,9 @@ import xyz.hustlytasker.client.entity.ClientTier;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.crm.entity.Project;
 import xyz.hustlytasker.crm.repository.ProjectRepository;
+import xyz.hustlytasker.payroll.entity.PayrollPeriod;
+import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
+import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.portal.repository.AuditLogRepository;
 import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
@@ -58,6 +62,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * file đọc lại được với Client Path / Project / Assignee đúng, audit {@code task.exported}. Lượt đỏ: mọi route 404.
  */
 class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
     private static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -75,6 +81,8 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
     @Autowired BillingProperties billingProperties;
     @Autowired PlanSubscriptionRepository subscriptionRepository;
     @Autowired PlanSubscriptionMemberRepository subscriptionMemberRepository;
+    @Autowired PayrollPeriodRepository payrollPeriodRepository;
+    @Autowired JdbcTemplate jdbcTemplate;
 
     @AfterEach
     void restore() {
@@ -120,16 +128,90 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
                 t.ws(), "Workspace", t.ws()).stream().filter(a -> "task.exported".equals(a.getAction())).count());
     }
 
+    /**
+     * Round B (kb-analytics, 2026-10-13; replaces "missing month is read from the workspace name, otherwise 1359"): a workspace
+     * is no longer a month. With no parameter and no payroll period, the export holds every task of the workspace (Filter Basis
+     * {@code workspace}) — the name "Velox 9/2026" is not read any more, and 1359 is never returned.
+     */
     @Test
-    void missingMonthIsReadFromTheWorkspaceNameOtherwise1359() throws Exception {
+    void noParameterAndNoPeriodExportsTheWholeWorkspace_theNameIsNoLongerReadAsAMonth() throws Exception {
         Tenant named = tenant("bg5_name", "Velox 9/2026");
-        task(named, "x", LocalDateTime.of(2026, 9, 10, 3, 0), null, null, null);
-        export(named.admin(), named.ws(), null).andExpect(status().isOk());
+        task(named, "in September", LocalDateTime.of(2026, 9, 10, 3, 0), null, null, null);
+        task(named, "in October", LocalDateTime.of(2026, 10, 10, 3, 0), null, null, null);
+        MvcResult result = export(named.admin(), named.ws(), null).andExpect(status().isOk()).andReturn();
+        byte[] bytes = result.getResponse().getContentAsByteArray();
+        assertEquals(3, readSheet(bytes, "Tasks").size(), "header + both tasks: no month filter any more");
+        assertEquals("workspace", value(readSheet(bytes, "Summary"), "Filter Basis"));
+        assertEquals("Whole workspace", value(readSheet(bytes, "Summary"), "Payroll Period"));
+        assertTrue(result.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION).contains("_all-tasks_backup.xlsx"));
 
         Tenant unnamed = tenant("bg5_noname", "Velox chung");
-        export(unnamed.admin(), unnamed.ws(), null)
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(1359));
+        export(unnamed.admin(), unnamed.ws(), null).andExpect(status().isOk());
+    }
+
+    /**
+     * Round B: {@code periodId} replaces {@code month} — every task of that period (archived and cancelled included, a backup),
+     * nothing of another period or without one. Without a parameter: the newest OPEN period; none open ⇒ the newest
+     * LOCKED/CLOSED; {@code periodId=all} ⇒ the whole workspace.
+     */
+    @Test
+    void periodIdExportsExactlyThatPeriodsTasks_andTheDefaultIsTheNewestOpenThenTheNewestClosed() throws Exception {
+        Tenant t = tenant("rb_exp", "Velox");
+        PayrollPeriod september = period(t, "September 2026", PayrollPeriodStatus.CLOSED, 40);
+        PayrollPeriod october = period(t, "October 2026", PayrollPeriodStatus.OPEN, 10);
+        Task sepDone = task(t, "sep done", null, null, null, null);
+        Task octDone = task(t, "oct done", null, null, null, null);
+        Task octArchived = task(t, "oct archived", null, null, null, null);
+        task(t, "no period", null, null, null, null);
+        label(sepDone, september);
+        label(octDone, october);
+        label(octArchived, october);
+        jdbcTemplate.update("UPDATE \"Task\" SET \"isArchived\" = true WHERE id = ?", octArchived.getId());
+
+        MvcResult explicit = exportPeriod(t.admin(), t.ws(), september.getId()).andExpect(status().isOk()).andReturn();
+        assertEquals(List.of("sep done"), titles(explicit));
+        List<Row> summary = readSheet(explicit.getResponse().getContentAsByteArray(), "Summary");
+        assertEquals("September 2026", value(summary, "Payroll Period"));
+        assertEquals("payroll-period", value(summary, "Filter Basis"));
+        assertEquals(september.getId(), value(summary, "Payroll Period ID"));
+        assertEquals("CLOSED", value(summary, "Payroll Period Status"));
+        assertTrue(explicit.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION).contains("_September_2026_backup.xlsx"));
+
+        // Default = the newest OPEN period (October), archived/cancelled included.
+        MvcResult byDefault = export(t.admin(), t.ws(), null).andExpect(status().isOk()).andReturn();
+        assertEquals(java.util.Set.of("oct done", "oct archived"), new java.util.HashSet<>(titles(byDefault)));
+        // No OPEN period left ⇒ the newest LOCKED/CLOSED one (October, closed after September was created).
+        jdbcTemplate.update("UPDATE \"PayrollPeriod\" SET status = 'CLOSED', \"lockedAt\" = now(), \"closedAt\" = now() "
+                + "WHERE id = ?", october.getId());
+        assertEquals(java.util.Set.of("oct done", "oct archived"),
+                new java.util.HashSet<>(titles(export(t.admin(), t.ws(), null).andExpect(status().isOk()).andReturn())));
+        // periodId=all ⇒ every task of the workspace.
+        assertEquals(4, titles(exportPeriod(t.admin(), t.ws(), "all").andExpect(status().isOk()).andReturn()).size());
+    }
+
+    /** Round B: another workspace's period (or an unknown id) is 404 / 1603 and exports nothing; month + periodId is 400. */
+    @Test
+    void aForeignPeriodIs1603_andMonthWithPeriodIdIs400() throws Exception {
+        Tenant mine = tenant("rb_exp_a", "A");
+        Tenant other = tenant("rb_exp_b", "B");
+        PayrollPeriod foreign = period(other, "October 2026", PayrollPeriodStatus.OPEN, 1);
+        Task secret = task(other, "secret of B", null, null, null, null);
+        label(secret, foreign);
+
+        exportPeriod(mine.admin(), mine.ws(), foreign.getId())
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1603));
+        exportPeriod(mine.admin(), mine.ws(), UUID.randomUUID().toString())
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(1603));
+        // The owner of the period cannot be probed by a stranger either: access check first (1103, 403).
+        exportPeriod(mine.admin(), other.ws(), foreign.getId()).andExpect(status().isForbidden());
+
+        PayrollPeriod own = period(mine, "October 2026", PayrollPeriodStatus.OPEN, 1);
+        mockMvc.perform(get("/api/v1/workspaces/" + mine.ws() + "/tasks/export/monthly.xlsx")
+                        .header("Authorization", bearer(mine.admin()))
+                        .param("periodId", own.getId()).param("month", "2026-10"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -146,7 +228,7 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
     void memberIsForbiddenAndStudioIsGatedWhenEnforced() throws Exception {
         Tenant t = tenant("bg5_gate", "WS 9/2026");
         User member = newUser("bg5_member", null);
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(member.getId()).workspaceId(t.ws()).role(WorkspaceRole.MEMBER).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(member.getId()).workspaceId(t.ws()).role(WorkspaceRole.MEMBER).build()));
         export(member, t.ws(), "2026-09").andExpect(status().isForbidden());
 
         seedSubscription(t.profile(), PlanCode.STUDIO);
@@ -195,11 +277,41 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
 
     private ResultActions export(User caller, String ws, String month) throws Exception {
         var req = get("/api/v1/workspaces/" + ws + "/tasks/export/monthly.xlsx")
-                .header("Authorization", "Bearer " + jwtUtil.generateAccessToken(caller.getId(), caller.getRole().name(), caller.getSessionVersion()));
+                .header("Authorization", bearer(caller));
         if (month != null) {
             req = req.param("month", month);
         }
         return mockMvc.perform(req);
+    }
+
+    private ResultActions exportPeriod(User caller, String ws, String periodId) throws Exception {
+        return mockMvc.perform(get("/api/v1/workspaces/" + ws + "/tasks/export/monthly.xlsx")
+                .header("Authorization", bearer(caller)).param("periodId", periodId));
+    }
+
+    private String bearer(User caller) {
+        return "Bearer " + jwtUtil.generateAccessToken(caller.getId(), caller.getRole().name(), caller.getSessionVersion());
+    }
+
+    /** A payroll period created {@code daysAgo} days ago ("newest" = greatest createdAt). */
+    private PayrollPeriod period(Tenant t, String name, PayrollPeriodStatus status, int daysAgo) {
+        LocalDateTime now = LocalDateTime.now();
+        PayrollPeriod period = payrollPeriodRepository.save(PayrollPeriod.builder().workspaceId(t.ws())
+                .profileId(t.profile().getId()).name(name).status(status)
+                .lockedAt(status == PayrollPeriodStatus.OPEN ? null : now)
+                .closedAt(status == PayrollPeriodStatus.CLOSED ? now : null).build());
+        jdbcTemplate.update("UPDATE \"PayrollPeriod\" SET \"createdAt\" = ? WHERE id = ?", now.minusDays(daysAgo), period.getId());
+        return period;
+    }
+
+    /** {@code Task.payrollPeriodId} is updatable=false on the entity — set it the way V80 / the JPQL CAS do, in SQL. */
+    private void label(Task task, PayrollPeriod period) {
+        jdbcTemplate.update("UPDATE \"Task\" SET \"payrollPeriodId\" = ? WHERE id = ?", period.getId(), task.getId());
+    }
+
+    private static List<String> titles(MvcResult result) throws Exception {
+        List<Row> rows = readSheet(result.getResponse().getContentAsByteArray(), "Tasks");
+        return rows.subList(1, rows.size()).stream().map(r -> r.getCellAsString(2).orElse("")).toList();
     }
 
     private Tenant tenant(String tag, String workspaceName) {
@@ -207,7 +319,7 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
         Workspace ws = workspaceRepository.save(Workspace.builder().name(workspaceName)
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = newUser(tag + "_admin", null);
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         return new Tenant(profile, ws, admin);
     }
 
@@ -240,7 +352,7 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
                 .title(title).workspaceId(t.ws()).profileId(t.profile().getId())
                 .deadline(deadline).clientId(clientId).projectId(projectId).assigneeId(assigneeId)
                 .status("Hoàn tất").value(new BigDecimal("1518000")).wageVND(new BigDecimal("1500000")).jobPriceUSD(new BigDecimal("60"))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private static List<Row> readSheet(byte[] bytes, String name) throws Exception {

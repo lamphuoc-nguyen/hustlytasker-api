@@ -77,6 +77,11 @@ public class WorkspaceServiceImpl implements WorkspaceService {
      * without it ⇒ nobody objects.
      */
     private final java.util.List<xyz.hustlytasker.tenant.service.WorkspaceHardDeleteGuard> hardDeleteGuards;
+    /**
+     * Video review R0 (SPEC.md §2.1.4) — member access follows a role change: becoming a MEMBER revokes the person's
+     * delegation and managed projects. Null in unit tests that build this class without it ⇒ no hook.
+     */
+    private final xyz.hustlytasker.tenant.access.service.MemberAccessAdminService memberAccessAdminService;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -380,6 +385,9 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         target.setRole(newRole);
         workspaceMemberRepository.save(target);
+        if (memberAccessAdminService != null) {
+            memberAccessAdminService.onRoleChanged(callerId, workspaceId, targetUserId, newRole);
+        }
 
         AUDIT_LOG.info("event=MEMBER_ROLE_CHANGED userId={} workspaceId={} newRole={} by callerId={}",
                 targetUserId, workspaceId, newRole, callerId);
@@ -401,7 +409,8 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         workspaceMemberGuard.ensureNotLastOwner(target);
 
         // Payroll period round A (plan §5, H2): read before the removal — never a refusal, the editor is paid from the snapshot.
-        xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse unpaid = unpaidPayOf(workspaceId, targetUserId);
+        // Round D: the amounts only for a caller who may read payroll (Profile ADMIN), like the pre-check below.
+        xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse unpaid = unpaidPayFor(callerId, workspaceId, targetUserId);
 
         workspaceMemberRepository.delete(target);
 
@@ -420,14 +429,38 @@ public class WorkspaceServiceImpl implements WorkspaceService {
                                                                                        String targetUserId) {
         // Same door as removeMember (the pre-check of that button): ADMIN+, allowed while LOCKED, the target a member (1117).
         workspaceAccessService.verifyAccessIgnoringLock(callerId, workspaceId, WorkspaceRole.ADMIN);
-        workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
+        WorkspaceMember target = workspaceMemberRepository.findByUserIdAndWorkspaceId(targetUserId, workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_MEMBER_NOT_FOUND));
-        return unpaidPayOf(workspaceId, targetUserId);
+        // Round D (review finding): never wider than the Remove button it belongs to — an ADMIN cannot read an OWNER's (1338).
+        workspaceMemberGuard.ensureCanActOn(loadCallerMember(callerId, workspaceId), target);
+        return unpaidPayFor(callerId, workspaceId, targetUserId);
     }
 
-    private xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse unpaidPayOf(String workspaceId, String userId) {
-        return xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse.of(userId,
-                memberUnpaidPayQuery == null ? null : memberUnpaidPayQuery.unpaidPayOf(workspaceId, userId));
+    /**
+     * The unpaid-pay warning of {@code userId}, as {@code callerId} may see it. Round D (review finding): the amounts are payroll
+     * money, so they follow the payroll read rule — Profile ADMIN of the workspace's profile (the Salary page's 1103 rule). Any
+     * other workspace ADMIN still gets {@code hasUnpaidPay} and the task counts (enough to warn before a removal), with every
+     * {@code amountVnd} null.
+     */
+    private xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse unpaidPayFor(String callerId, String workspaceId,
+                                                                                     String userId) {
+        xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse response =
+                xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse.of(userId,
+                        memberUnpaidPayQuery == null ? null : memberUnpaidPayQuery.unpaidPayOf(workspaceId, userId));
+        return mayReadPayroll(callerId, workspaceId) ? response : response.withoutAmounts();
+    }
+
+    private boolean mayReadPayroll(String callerId, String workspaceId) {
+        String profileId = workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).orElse(null);
+        if (profileId == null) {
+            return false;
+        }
+        try {
+            profileAccessService.verifyAccessIgnoringLock(callerId, profileId, ProfileRole.ADMIN);
+            return true;
+        } catch (AppException e) {
+            return false;
+        }
     }
 
     // verifyAccess đã chứng minh caller là member; đọc lại hàng để có role cho guard hạng (verifyAccess trả void).
