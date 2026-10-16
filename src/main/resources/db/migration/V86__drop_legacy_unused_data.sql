@@ -1,36 +1,41 @@
--- Payroll period, round E (QA-OUTPUT/BAO-CAO-KY-LUONG.md §8 question 2 = B, owner decision of 2026-10-13): the legacy data
--- that nothing reads any more is dropped for good. V84 stays unused (a version gap is fine for Flyway).
---
--- What goes:
---   - "ErrorLog" and "ErrorDictionary": the error log and its dictionary (penalty points). Removed from the app in round A2
---     (owner Q3 of 2026-10-12): no entity, no route, no report reads them.
---   - "PayrollLock": the lock of the old "workspace = month" cycle. V80 turned it into "PayrollPeriod" (a locked row makes
---     its period LOCKED, "lockedAt" / "lockedById" copied); nothing has read or written it since round A. Its only
---     dependent, the foreign key "MonthlyRank_payrollLockId_fkey", goes first. The column "MonthlyRank"."payrollLockId" stays
---     (not part of the decision): legacy values keep the old lock ids, new rows leave it NULL.
---   - "BonusConfig": the three fixed top-1/2/3 cells. V83 copied each row into "BonusTier" (tiers 1-3, switches and percents
---     as they were); the "Bonus tiers" screen reads and writes "BonusTier" only.
---   - "MonthlyRank"."totalPenalty", "errorRate" and rank (the A-D grade), with the index "MonthlyRank_rank_idx": unmapped since
---     round A2 (owner Q3 + Q6), new rows only got the column defaults. The rest of "MonthlyRank" (the pay summary a Lock
---     writes: "baseVnd", "totalTasks", "payoutCurrency" ...) stays.
---   - "Task"."isPenalized": the per-task penalty flag, never read or returned since round A2.
---
--- What stays, untouched: "Payroll" (every legacy PAID row exactly as it is, amounts included), "MonthlyBonus", the other
--- "MonthlyRank" columns, "PayrollPeriod", "PayrollPeriodItem", "BonusTier", and the "AuditLog" rows that name these tables
--- or actions (history: the audit screen still labels them).
---
--- IRREVERSIBLE. The dropped rows are not copied anywhere: the production backup taken right before the deploy (deploy step 1)
--- is the only copy left afterwards. There is no manual undo; the way back is restoring that backup.
---
--- Runs in both deploy paths: inside the cutover chain (V2..V86 on the legacy Prisma schema, first boot with the Flyway
--- baseline) and on a database already at V85. Every statement is IF EXISTS, so a database that never had one of these objects
--- passes. No CASCADE on purpose: an unknown dependent (a view or a foreign key created outside the migrations) stops the
--- migration with an error instead of being dropped silently.
---
--- Lock footprint: one transaction, metadata only. DROP COLUMN rewrites no row and fires no trigger, so no "Task"."updatedAt"
--- moves (the V51 touch trigger stays as it is). DROP TABLE / DROP CONSTRAINT also lock, briefly, the tables the dropped
--- foreign keys point at ("Task", "User", "Workspace", "Profile", "MonthlyRank"): run with the app stopped, as planned for the
--- cutover. The space of the dropped columns is reclaimed as rows are rewritten later (or by VACUUM FULL), not here.
+-- Preserve the legacy values before retiring their active schema.
+-- Deploy only where V86 has NOT been applied. Never repair an existing V86 checksum.
+-- Flyway executes this PostgreSQL migration in one transaction: any copy/drop failure
+-- rolls back both the archive and the schema changes. Stop application writes first.
+-- Copying needs disk space and takes time proportional to the legacy tables and Task.
+-- This archive is not an automatic rollback and does not replace a verified backup.
+-- No foreign keys: later application deletes must not cascade into this snapshot.
+-- Deliberately fail on an existing archive or missing source instead of silently
+-- accepting a partial snapshot or overwriting an earlier recovery copy.
+LOCK TABLE "ErrorLog", "ErrorDictionary", "PayrollLock", "BonusConfig", "MonthlyRank", "Task"
+    IN ACCESS EXCLUSIVE MODE;
+
+CREATE TABLE "LegacyV86Archive" (
+    "sourceTable" text NOT NULL,
+    "sourceId" text NOT NULL,
+    "rowData" jsonb NOT NULL,
+    PRIMARY KEY ("sourceTable", "sourceId")
+);
+
+INSERT INTO "LegacyV86Archive" ("sourceTable", "sourceId", "rowData")
+SELECT 'ErrorLog', id::text, to_jsonb(source) FROM "ErrorLog" source;
+
+INSERT INTO "LegacyV86Archive" ("sourceTable", "sourceId", "rowData")
+SELECT 'ErrorDictionary', id::text, to_jsonb(source) FROM "ErrorDictionary" source;
+
+INSERT INTO "LegacyV86Archive" ("sourceTable", "sourceId", "rowData")
+SELECT 'PayrollLock', id::text, to_jsonb(source) FROM "PayrollLock" source;
+
+INSERT INTO "LegacyV86Archive" ("sourceTable", "sourceId", "rowData")
+SELECT 'BonusConfig', id::text, to_jsonb(source) FROM "BonusConfig" source;
+
+INSERT INTO "LegacyV86Archive" ("sourceTable", "sourceId", "rowData")
+SELECT 'MonthlyRank', id::text,
+    jsonb_build_object('id', id, 'totalPenalty', "totalPenalty", 'errorRate', "errorRate", 'rank', rank)
+FROM "MonthlyRank";
+
+INSERT INTO "LegacyV86Archive" ("sourceTable", "sourceId", "rowData")
+SELECT 'Task', id::text, jsonb_build_object('id', id, 'isPenalized', "isPenalized") FROM "Task";
 
 -- 1) Error log and its dictionary ("ErrorLog"."errorId" points at "ErrorDictionary": the log goes first).
 DROP TABLE IF EXISTS "ErrorLog";
