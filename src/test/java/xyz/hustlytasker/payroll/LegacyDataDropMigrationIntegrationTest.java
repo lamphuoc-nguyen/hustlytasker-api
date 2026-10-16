@@ -3,6 +3,10 @@ package xyz.hustlytasker.payroll;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.MethodOrderer;
+import org.flywaydb.core.api.FlywayException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -28,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Round E (owner decision 2026-10-13, BAO-CAO-KY-LUONG.md §8 question 2 = B) — V86 on the real migration chain (Flyway + JDBC,
@@ -40,13 +45,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code BonusTier}), everything the app reads is recorded, then V86 runs. Proves: exactly the decided objects are gone; every
  * other row and column reads back identical — the legacy PAID row, the period the lock became, the bonus tiers, the rest of
  * the rank row (its {@code payrollLockId} value too), the snapshot items, the task (its {@code updatedAt} included: DROP
- * COLUMN fires no trigger) —; the script passes again on a database without those objects (IF EXISTS).
+ * COLUMN fires no trigger) —; retired data is archived exactly, and manual replay cannot replace the archive.
  */
 @Testcontainers
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class LegacyDataDropMigrationIntegrationTest {
 
     @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:18-alpine");
 
     private static final Timestamp OLD = Timestamp.valueOf("2026-10-01 08:00:00");
     private static final Timestamp LOCKED_AT = Timestamp.valueOf("2026-10-02 10:00:00");
@@ -57,6 +63,7 @@ class LegacyDataDropMigrationIntegrationTest {
             "BonusTier", "Workspace", "Profile", "Invoice");
 
     private static final Map<String, List<Map<String, Object>>> BEFORE = new HashMap<>();
+    private static final Map<String, String> ARCHIVE_BEFORE = new HashMap<>();
     private static List<Map<String, Object>> rankBefore;
     private static List<Map<String, Object>> taskBefore;
 
@@ -103,8 +110,21 @@ class LegacyDataDropMigrationIntegrationTest {
             exec(c, "SET session_replication_role = origin");
         }
 
+        flyway("83").migrate();
+        assertDoesNotThrow(() -> flyway("83").validate());
+        try (Connection c = connect()) {
+            assertEquals(300665571, one(c, "SELECT checksum FROM flyway_schema_history WHERE version = '63'"));
+            assertEquals(-1850195853, one(c, "SELECT checksum FROM flyway_schema_history WHERE version = '64'"));
+        }
         flyway("85").migrate();
         try (Connection c = connect()) {
+            for (String table : List.of("ErrorLog", "ErrorDictionary", "PayrollLock", "BonusConfig")) {
+                ARCHIVE_BEFORE.put(table, (String) one(c, "SELECT to_jsonb(source)::text FROM \"" + table + "\" source"));
+            }
+            ARCHIVE_BEFORE.put("MonthlyRank", (String) one(c,
+                    "SELECT jsonb_build_object('id', id, 'totalPenalty', \"totalPenalty\", 'errorRate', \"errorRate\", 'rank', rank)::text FROM \"MonthlyRank\""));
+            ARCHIVE_BEFORE.put("Task", (String) one(c,
+                    "SELECT jsonb_build_object('id', id, 'isPenalized', \"isPenalized\")::text FROM \"Task\""));
             for (String table : KEPT_TABLES) {
                 BEFORE.put(table, sorted(rows(c, "SELECT * FROM \"" + table + "\"")));
             }
@@ -119,6 +139,17 @@ class LegacyDataDropMigrationIntegrationTest {
             assertEquals(1L, count(c, "SELECT count(*) FROM \"ErrorLog\""), "fixture sanity");
         }
 
+        // An unexpected dependent must abort the whole transaction, including the archive.
+        try (Connection c = connect()) {
+            exec(c, "CREATE VIEW legacy_v86_test_dependency AS SELECT * FROM \"ErrorLog\"");
+        }
+        assertThrows(FlywayException.class, () -> flyway("86").migrate());
+        try (Connection c = connect()) {
+            assertNull(one(c, "SELECT to_regclass('public.\"LegacyV86Archive\"')::text"));
+            assertEquals(1L, count(c, "SELECT count(*) FROM \"ErrorLog\""));
+            assertEquals(0L, count(c, "SELECT count(*) FROM flyway_schema_history WHERE version = '86'"));
+            exec(c, "DROP VIEW legacy_v86_test_dependency");
+        }
         flyway("86").migrate();
     }
 
@@ -180,7 +211,7 @@ class LegacyDataDropMigrationIntegrationTest {
     }
 
     @Test
-    void v86_isRecorded_andTheScriptPassesAgainOnADatabaseWithoutTheObjects() throws Exception {
+    void v86_isRecorded_andManualReplayCannotOverwriteTheArchive() throws Exception {
         assertEquals("86", flyway("86").info().current().getVersion().getVersion());
         assertDoesNotThrow(() -> flyway("86").validate());
         String script;
@@ -190,8 +221,33 @@ class LegacyDataDropMigrationIntegrationTest {
         }
         try (Connection c = connect(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
-            assertDoesNotThrow(() -> st.execute(script), "every statement is IF EXISTS");
+            assertThrows(SQLException.class, () -> st.execute(script), "manual replay must fail without replacing the archive");
             c.rollback();
+        }
+    }
+
+    @Test
+    void v86_preservesEveryRetiredValueIncludingNulls() throws Exception {
+        try (Connection c = connect()) {
+            assertEquals(6L, count(c, "SELECT count(*) FROM \"LegacyV86Archive\""));
+            for (Map.Entry<String, String> entry : ARCHIVE_BEFORE.entrySet()) {
+                assertEquals(entry.getValue(), one(c, "SELECT \"rowData\"::text FROM \"LegacyV86Archive\" WHERE \"sourceTable\" = '" + entry.getKey() + "'"), entry.getKey());
+            }
+        }
+    }
+
+    @Test
+    @Order(Integer.MAX_VALUE)
+    void v83_fixtureCanReachLatestSchemaWithoutChangingArchiveOrPaidAmounts() throws Exception {
+        flyway("97").migrate();
+        assertDoesNotThrow(() -> flyway("97").validate());
+        assertEquals("97", flyway("97").info().current().getVersion().getVersion());
+        v86_preservesEveryRetiredValueIncludingNulls();
+        try (Connection c = connect()) {
+            assertEquals("PAID", one(c, "SELECT status FROM \"Payroll\" WHERE id = 'pay1'"));
+            assertEquals(0, new BigDecimal("160").compareTo((BigDecimal) one(c,
+                    "SELECT \"totalAmount\" FROM \"Payroll\" WHERE id = 'pay1'")));
+            assertEquals(OLD, one(c, "SELECT \"updatedAt\" FROM \"Task\" WHERE id = 't1'"));
         }
     }
 
