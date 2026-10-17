@@ -211,6 +211,8 @@ class CrmClientLifecycleIntegrationTest extends AbstractIntegrationTest {
         String auth = bearerFor(f.admin());
         Client root = insertClient(f.profile().getId(), "Root", null);
         Client child = insertClient(f.profile().getId(), "Child", root.getId());
+        mockMvc.perform(post(clients + child.getId() + "/include").with(csrf()).header("Authorization", auth))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
 
         String created = mockMvc.perform(post(folders).with(csrf()).header("Authorization", auth)
                         .contentType("application/json").content("{\"name\":\"Retainer clients\"}"))

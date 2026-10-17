@@ -41,7 +41,7 @@ public enum ErrorCode {
     WORKSPACE_RESTORE_WINDOW_EXPIRED(1105, "Đã quá thời hạn khôi phục Workspace (30 ngày)", HttpStatus.BAD_REQUEST),
     // 1106 (Roll over) retired in round E (owner decision 2026-10-13): never reuse the number (ErrorCodeRetiredNumbersTest).
     WORKSPACE_ALREADY_EXISTS(1107, "Workspace đã tồn tại", HttpStatus.BAD_REQUEST),
-    WORKSPACE_LIMIT_REACHED(1108, "Bạn đã đạt giới hạn 10 Workspace", HttpStatus.BAD_REQUEST),
+    WORKSPACE_LIMIT_REACHED(1108, "Bạn đã đạt giới hạn 50 thư mục", HttpStatus.BAD_REQUEST),
 
     // Lỗi Membership & Invite (F03 Giai đoạn B) - Bắt đầu từ 1109
     // B2 bước 2: business info hợp lệ để lộ cho ADMIN đã có quyền truy cập Workspace (không phải IDOR).

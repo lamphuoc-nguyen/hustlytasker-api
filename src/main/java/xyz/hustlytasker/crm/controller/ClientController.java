@@ -52,6 +52,22 @@ public class ClientController {
         return ResponseEntity.ok(ApiResponse.success(clientService.getClients(userId, workspaceId)));
     }
 
+    @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/available")
+    @Operation(summary = "Add existing picker: the profile directory, including empty unfiled projects; ADMIN + Profile ADMIN")
+    public ResponseEntity<ApiResponse<List<ClientResponse>>> availableClients(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.getAvailableClients(userId, workspaceId)));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/include")
+    @Operation(summary = "Include one existing brand/project in this folder, preserving the original identity and content")
+    public ResponseEntity<ApiResponse<ClientResponse>> includeClient(
+            @PathVariable String workspaceId, @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.includeClient(userId, workspaceId, clientId)));
+    }
+
     @PostMapping("/api/v1/workspaces/{workspaceId}/crm/clients")
     @Operation(summary = "msg#9-19: tạo Client mới (root hoặc sub-client), khoá advisory + chống trùng tên")
     public ResponseEntity<ApiResponse<ClientResponse>> createClient(

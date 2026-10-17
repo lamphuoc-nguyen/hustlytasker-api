@@ -66,6 +66,7 @@ class ClientServiceImplTest {
     @Mock private xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
     @Mock private xyz.hustlytasker.task.repository.TaskRepository taskRepository;
     @Mock private xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
+    @Mock private xyz.hustlytasker.crm.repository.WorkspaceClientMembershipRepository workspaceClients;
 
     /**
      * P7 F3 — mốc cố định cho cổng cửa sổ khôi phục ({@code restoreClient}).
@@ -102,7 +103,8 @@ class ClientServiceImplTest {
                 // W5 review fix: a moved client's personal-link access — pinned by ClientInviteIntegrationTest.
                 org.mockito.Mockito.mock(ClientInviteAccess.class),
                 mock(xyz.hustlytasker.crm.repository.ProjectWorkspaceBriefRepository.class),
-                mock(ProjectEditGuard.class), effectiveAccessService);
+                mock(ProjectEditGuard.class), effectiveAccessService, workspaceClients);
+        when(workspaceClients.visibleClientIds(WORKSPACE_ID, PROFILE_ID)).thenReturn(java.util.Set.of(1, 2, 3, 4));
         // Default caller: a workspace admin — no editor scope applies.
         when(workspaceMemberRepository.findByUserIdAndWorkspaceId(ADMIN_ID, WORKSPACE_ID)).thenReturn(Optional.of(
                 xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(ADMIN_ID).workspaceId(WORKSPACE_ID)
@@ -213,6 +215,19 @@ class ClientServiceImplTest {
     }
 
     // ---- createClient -------------------------------------------------------------------------------
+
+    @Test
+    void getClients_adminDoesNotSeeUnfiledProfileProjects() {
+        Client root = client(1, "Brand", null);
+        Client present = client(2, "This month", 1);
+        Client elsewhere = client(4, "Another month", 1);
+        when(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(PROFILE_ID, "ACTIVE")).thenReturn(List.of(root));
+        when(clientRepository.findByProfileIdAndParentIdIsNotNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of(present, elsewhere));
+        when(workspaceClients.visibleClientIds(WORKSPACE_ID, PROFILE_ID)).thenReturn(java.util.Set.of(1, 2));
+        var result = service.getClients(ADMIN_ID, WORKSPACE_ID);
+        assertEquals(List.of(2), result.getFirst().getSubsidiaries().stream().map(ClientResponse::getId).toList());
+    }
 
     @Test
     void createClient_notWorkspaceAdmin_throwsAndNeverAcquiresLock() {

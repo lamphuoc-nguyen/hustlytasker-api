@@ -266,7 +266,7 @@ public class WorkspaceCrudIntegrationTest extends AbstractIntegrationTest {
         Profile profile = profileRepository.save(Profile.builder().name("F023Profile").build());
         profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
 
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < xyz.hustlytasker.tenant.util.WorkspaceLimitGuard.MAX_OWNED_ACTIVE_WORKSPACES_PER_PROFILE; i++) {
             Workspace ws = workspaceRepository.save(Workspace.builder()
                     .name("F023Ws" + i).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
             workspaceMemberRepository.save(WorkspaceMember.builder()

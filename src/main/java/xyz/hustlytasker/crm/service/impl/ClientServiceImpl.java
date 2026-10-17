@@ -123,9 +123,32 @@ public class ClientServiceImpl implements ClientService {
     private final xyz.hustlytasker.crm.repository.ProjectWorkspaceBriefRepository projectBriefRepository;
     private final ProjectEditGuard projectEditGuard;
     private final xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
+    private final xyz.hustlytasker.crm.repository.WorkspaceClientMembershipRepository workspaceClients;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
+        return clientTree(callerUserId, workspaceId, false);
+    }
+
+    @Override
+    public List<ClientResponse> getAvailableClients(String callerUserId, String workspaceId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        requireProfileAdmin(callerUserId, resolveProfileId(loadActiveWorkspace(workspaceId)));
+        return clientTree(callerUserId, workspaceId, true);
+    }
+
+    @Override
+    @Transactional
+    public ClientResponse includeClient(String callerUserId, String workspaceId, Integer clientId) {
+        String profileId = requireFolderWriter(callerUserId, workspaceId);
+        Client client = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .filter(c -> ACTIVE_STATUS.equals(c.getStatus()))
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        workspaceClients.include(workspaceId, clientId, profileId, callerUserId, "EXPLICIT_ADD");
+        return visibleResponse(client, null, callerUserId, workspaceId);
+    }
+
+    private List<ClientResponse> clientTree(String callerUserId, String workspaceId, boolean available) {
         // msg#3 — "verifyFinanceAccess" trên diagram, nhưng cùng một cuộc gọi WorkspaceAccessService
         // .verifyAccess(ADMIN) mà createClient dùng qua tên "verifyWorkspaceAccess" (checklist §3 note:
         // hai tên của cùng một guard trong thư viện component dùng chung, không phải hai quyền khác nhau).
@@ -143,7 +166,9 @@ public class ClientServiceImpl implements ClientService {
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
         java.util.Optional<Set<Integer>> scope =
                 editorClientScope.navigationClientIds(callerUserId, workspaceId, role, profileId);
-        java.util.function.Predicate<Client> inScope = c -> scope.map(ids -> ids.contains(c.getId())).orElse(true);
+        Set<Integer> present = available ? null : workspaceClients.visibleClientIds(workspaceId, profileId);
+        java.util.function.Predicate<Client> inScope = c -> (present == null || present.contains(c.getId()))
+                && scope.map(ids -> ids.contains(c.getId())).orElse(true);
 
         var money = effectiveAccessService.effective(callerUserId, workspaceId);
         List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS)
@@ -214,6 +239,7 @@ public class ClientServiceImpl implements ClientService {
         }
 
         Client created = clientAdminService.createClient(request.getName(), parentId, profileId);
+        workspaceClients.include(workspaceId, created.getId(), profileId, callerUserId, "USER_CREATED");
         if (request.getStartDate() != null) {
             clientAdminService.setTimeline(created.getId(), request.getStartDate(), request.getEndDate());
             created.setStartDate(request.getStartDate());
