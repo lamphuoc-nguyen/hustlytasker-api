@@ -13,6 +13,9 @@ import java.time.LocalDateTime;
 public class MyWorkspaceResponse {
     private String id;
     private String name;
+    private String profileId;
+    private String description;
+    private xyz.hustlytasker.tenant.entity.WorkspaceStatus status;
     private WorkspaceRole myRole;
     private Boolean marketplaceOpen;
     private Integer cycleMonth;
@@ -23,6 +26,9 @@ public class MyWorkspaceResponse {
         return MyWorkspaceResponse.builder()
                 .id(workspace.getId())
                 .name(workspace.getName())
+                .profileId(workspace.getProfileId())
+                .description(workspace.getDescription())
+                .status(workspace.getStatus())
                 .myRole(myRole)
                 .marketplaceOpen(workspace.getMarketplaceOpen())
                 .cycleMonth(workspace.getCycleMonth())

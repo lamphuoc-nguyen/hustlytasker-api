@@ -46,6 +46,7 @@ class TestContextHygieneTest {
                     "LegacyDataDropMigrationIntegrationTest", "V86 kiểm chứng xoá bảng cũ trên schema trước V86",
                     "TaskUpdatedAtMigrationChainIntegrationTest", "Chuỗi V62 đến mới nhất giữ updatedAt, cần schema cũ",
                     "ProjectWorkspaceMigrationIntegrationTest", "V89 đến V91 và phục hồi snapshot, cần schema trước chuyển đổi",
+                    "WorkspaceClientMembershipMigrationIntegrationTest", "V97 to V98 navigation membership and replay against prior schema",
                     "TaskBackfillKeepsUpdatedAtMigrationIntegrationTest", "V63/V64/V72 giữ updatedAt của task cũ")),
             "@DynamicPropertySource", new Rule(Pattern.compile(FQ + "DynamicPropertySource\\b"), Map.of(
                     "OAuth2LoginIntegrationTest", "client-id/secret Google OAuth2",
