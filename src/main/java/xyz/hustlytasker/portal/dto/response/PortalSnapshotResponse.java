@@ -201,8 +201,42 @@ public record PortalSnapshotResponse(
             Integer clientId,
             /** Payroll period round B (V85) — the period the invoice bills (null = none) and its current name. */
             String payrollPeriodId,
-            String payrollPeriodName
+            String payrollPeriodName,
+            // ---- Invoice editor (2026-10-17, V99): the sheet as edited and frozen at issue. Every field null on invoices
+            // issued before, where the portal renders exactly what it rendered until then. ----
+            /** The heading; null = "Invoice". */
+            String title,
+            /** The label next to the due date; null = "Due". */
+            String dueDateLabel,
+            String poReference,
+            String notes,
+            String terms,
+            /** An http(s) link, validated at issue; null = none. */
+            String paymentLink,
+            BigDecimal discountPercent,
+            /** The invoice-level discount applied; 0/null = no row. */
+            BigDecimal discountAmount,
+            BigDecimal taxPercent,
+            /** 0/null = no tax row (A13). */
+            BigDecimal taxAmount,
+            /**
+             * The "Less Deposit" figure, exactly as the PDF prints it ({@code portal.pdf.InvoiceFigures.printedDeposit}: the
+             * deposit recorded at issue when the figures add up with it, else the printed gap); 0 = no deposit row. Null only
+             * when the invoice has no subtotal/total.
+             */
+            BigDecimal depositApplied,
+            /** The decimals the amounts are rounded to for {@link #currency}: 0 for the dong, 2 otherwise. */
+            Integer currencyScale,
+            /** The BILL TO block frozen at issue; null on invoices issued before. */
+            PortalParty billTo,
+            /** The issuer block frozen at issue (name = the snapshot's issuerName, QA R3 VQ-07). */
+            PortalParty issuer
     ) {
+    }
+
+    /** Invoice editor (V99) — a name / address / email block of an issued invoice, read from its frozen snapshots. */
+    @Builder
+    public record PortalParty(String name, String address, String email) {
     }
 
     /**
@@ -219,8 +253,12 @@ public record PortalSnapshotResponse(
             Integer quantity,
             /** Cột RATE trên hoá đơn. */
             BigDecimal unitPrice,
-            /** Cột AMOUNT trên hoá đơn. */
-            BigDecimal amount
+            /** Cột AMOUNT trên hoá đơn (already net of the line discount). */
+            BigDecimal amount,
+            /** Invoice editor (V99) — per-line discount in percent; null = none. */
+            BigDecimal discountPercent,
+            /** Invoice editor (V99) — the heading of the group the line prints under; null = none. */
+            String groupLabel
     ) {
     }
 }

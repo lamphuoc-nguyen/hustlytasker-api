@@ -138,4 +138,49 @@ public class Invoice extends BaseEntity implements WorkspaceScopedEntity {
      */
     @Column(name = "\"payrollPeriodId\"", columnDefinition = "text", updatable = false)
     private String payrollPeriodId;
+
+    // ---- Invoice editor (V99, 2026-10-17) — what the admin edited on the sheet, frozen at issue. NULL on invoices issued
+    // before V99: every reader (PDF, portal, admin list) renders a NULL exactly as it rendered the invoice until then.
+
+    /** The heading of the sheet; null = "INVOICE". */
+    @Column(name = "\"title\"", columnDefinition = "text")
+    private String title;
+
+    /** The label printed next to the due date; null = "DUE DATE". */
+    @Column(name = "\"dueDateLabel\"", columnDefinition = "text")
+    private String dueDateLabel;
+
+    /** The client's PO / reference; null = no such line. */
+    @Column(name = "\"poReference\"", columnDefinition = "text")
+    private String poReference;
+
+    @Column(name = "\"notes\"", columnDefinition = "text")
+    private String notes;
+
+    @Column(name = "\"terms\"", columnDefinition = "text")
+    private String terms;
+
+    /** An http(s) link printed with the payment information; null = none. */
+    @Column(name = "\"paymentLink\"", columnDefinition = "text")
+    private String paymentLink;
+
+    /** The invoice-level discount as entered when it was a percentage; null = entered as an amount, or no discount. */
+    @Column(name = "\"discountPercent\"")
+    private BigDecimal discountPercent;
+
+    /** The invoice-level discount actually applied (0 = none). {@code totalDue = subtotal − discount + tax − deposit}. */
+    @Builder.Default
+    @Column(name = "\"discountAmount\"", nullable = false)
+    private BigDecimal discountAmount = BigDecimal.ZERO;
+
+    /**
+     * The {@code Idempotency-Key} header of the create that issued this invoice (trimmed); null when none was sent (every
+     * invoice before V99, and old clients). {@code UNIQUE ("workspaceId", "idempotencyKey") WHERE NOT NULL} (V99).
+     */
+    @Column(name = "\"idempotencyKey\"", columnDefinition = "text", updatable = false)
+    private String idempotencyKey;
+
+    /** SHA-256 (hex) of that create's request body — "the same submission" for a retry with the same key; null without key. */
+    @Column(name = "\"requestHash\"", columnDefinition = "text", updatable = false)
+    private String requestHash;
 }

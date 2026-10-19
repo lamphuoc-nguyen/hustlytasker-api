@@ -81,8 +81,9 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
     @Override
     public PortalSnapshotResponse.PortalInvoice toPortalInvoice(InvoicePortalQuery.InvoiceView i,
                                                                  List<InvoicePortalQuery.InvoiceItemView> rawItems) {
-        PortalBillingInfo billing = whitelistBilling(i.billingSnapshot());
-        return PortalSnapshotResponse.PortalInvoice.builder()
+        IssuedInvoiceSnapshot snapshot = IssuedInvoiceSnapshot.read(i.billingSnapshot(), objectMapper);
+        PortalBillingInfo billing = snapshot.billing();
+        PortalSnapshotResponse.PortalInvoice.PortalInvoiceBuilder b = PortalSnapshotResponse.PortalInvoice.builder()
                 .id(i.id())
                 .invoiceNumber(i.invoiceNumber())
                 .issueDate(i.issueDate())
@@ -100,7 +101,35 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
                 // Payroll period round B: the period the invoice bills, named inside its own workspace (InvoicePortalQuery).
                 .payrollPeriodId(i.payrollPeriodId())
                 .payrollPeriodName(i.payrollPeriodName())
-                .build();
+                // V99: the issuer block from the same frozen snapshot the PDF prints (never the live agency profile).
+                .issuer(snapshot.issuerName() == null && snapshot.issuerAddress() == null && snapshot.issuerEmail() == null
+                        ? null
+                        : PortalSnapshotResponse.PortalParty.builder().name(snapshot.issuerName())
+                                .address(snapshot.issuerAddress()).email(snapshot.issuerEmail()).build());
+        // V99: the edited sheet — read by key from the two snapshots, like the bank whitelist; null before V99.
+        InvoicePortalQuery.Sheet sheet = i.sheet();
+        // V99: the deposit row exactly as the PDF prints it (one rule, InvoiceFigures), and the currency's rounding.
+        b.depositApplied(money(xyz.hustlytasker.portal.pdf.InvoiceFigures.printedDeposit(i.subtotalAmount(),
+                        sheet == null ? null : sheet.discountAmount(), sheet == null ? null : sheet.taxAmount(),
+                        sheet == null ? null : sheet.depositApplied(), i.totalDue())))
+                .currencyScale(xyz.hustlytasker.portal.pdf.InvoiceFigures.scaleOf(billing == null ? null : billing.currency()));
+        if (sheet != null) {
+            xyz.hustlytasker.portal.pdf.IssuedClientSnapshot billTo =
+                    xyz.hustlytasker.portal.pdf.IssuedClientSnapshot.read(sheet.clientSnapshot(), objectMapper);
+            b.title(sheet.title())
+                    .dueDateLabel(sheet.dueDateLabel())
+                    .poReference(sheet.poReference())
+                    .notes(sheet.notes())
+                    .terms(sheet.terms())
+                    .paymentLink(sheet.paymentLink())
+                    .discountPercent(money(sheet.discountPercent()))
+                    .discountAmount(money(sheet.discountAmount()))
+                    .taxPercent(money(sheet.taxPercent()))
+                    .taxAmount(money(sheet.taxAmount()))
+                    .billTo(billTo == null ? null : PortalSnapshotResponse.PortalParty.builder()
+                            .name(billTo.name()).address(billTo.address()).email(billTo.email()).build());
+        }
+        return b.build();
     }
 
     private PortalSnapshotResponse.PortalInvoiceItem toItem(InvoicePortalQuery.InvoiceItemView it) {
@@ -109,23 +138,9 @@ public class PortalInvoiceServiceImpl implements PortalInvoiceService {
                 .quantity(it.quantity())
                 .unitPrice(money(it.unitPrice()))
                 .amount(money(it.amount()))
+                .discountPercent(money(it.discountPercent()))
+                .groupLabel(it.groupLabel())
                 .build();
-    }
-
-    /**
-     * msg#11 {@code invoices (bank whitelist)} — lọc {@code billingSnapshot} xuống đúng 6 trường khách
-     * cần để chuyển tiền. Bốn trường bị chặn và lý do: xem {@link PortalBillingInfo}.
-     *
-     * <p><b>Đọc theo tên khoá, không map cả object.</b> Bind nguyên khối vào một record rồi trông cậy
-     * Jackson bỏ phần thừa là để cửa mở: thêm một trường vào record là dữ liệu nội bộ chảy ra, và không
-     * test nào đang chạy sẽ đỏ.
-     *
-     * <p>Snapshot hỏng hoặc null không được làm sập cả trang — hoá đơn vẫn hiện, chỉ thiếu khối ngân hàng.
-     */
-    private PortalBillingInfo whitelistBilling(String snapshotJson) {
-        // QA R3 VQ-07: the key-by-key whitelist moved to IssuedInvoiceSnapshot (portal.pdf) so the admin PDF route reads the
-        // snapshot through the very same code — still one whitelist, same six fields, same "unreadable ⇒ no bank block".
-        return IssuedInvoiceSnapshot.read(snapshotJson, objectMapper).billing();
     }
 
     /**

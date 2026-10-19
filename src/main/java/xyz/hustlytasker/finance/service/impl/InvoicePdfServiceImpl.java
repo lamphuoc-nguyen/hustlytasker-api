@@ -63,11 +63,21 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
                 .currency(request.getCurrency())
                 .billing(toBillingInfo(request.getBilling()))
                 .items(toItems(request.getItems()))
+                // Final review 2026-10-19: no editor sheet field from the payload — see GenerateInvoicePdfRequest.
                 .build());
 
         // msg#36-37 — lỗi render (renderer đã tự bắt và ném PORTAL_INVOICE_PDF_RENDER_FAILED, cùng thất
         // bại mode với đường portal, tái dùng chứ không mint mã Finance-riêng).
         return invoicePdfRenderer.render(data);
+    }
+
+    @Override
+    public byte[] renderPreview(InvoicePdfData previewData) {
+        if (previewData == null || !previewData.preview()) {
+            // Never a way to print an unstamped sheet from arbitrary data: only the editor's preview goes through here.
+            throw new IllegalArgumentException("not a preview sheet");
+        }
+        return invoicePdfRenderer.render(previewData);
     }
 
     /** QA R3 VQ-07 — the stored invoice this number names in the caller's workspace, as its PDF prints it. */
@@ -105,6 +115,8 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
                         .quantity(it.getQuantity())
                         .unitPrice(it.getUnitPrice())
                         .amount(it.getAmount())
+                        .discountPercent(it.getDiscountPercent())
+                        .groupLabel(it.getGroupLabel())
                         .build())
                 .toList();
     }

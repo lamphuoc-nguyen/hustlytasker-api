@@ -13,7 +13,9 @@ import java.util.List;
  *   <li>issuer and payment information from the snapshot frozen at issue ({@link IssuedInvoiceSnapshot}) — renaming the
  *       agency or editing its bank details later changes nothing on an issued invoice;</li>
  *   <li>{@code voided} from the status — a VOID invoice prints VOID and no amount due ({@code OpenPdfInvoiceRenderer});</li>
- *   <li>figures and lines as saved (subtotal and total due as fixed at issue, never re-added from the lines).</li>
+ *   <li>figures and lines as saved (subtotal and total due as fixed at issue, never re-added from the lines);</li>
+ *   <li>Invoice editor (V99): the edited sheet ({@link InvoicePortalQuery.Sheet}) and the BILL TO block frozen in
+ *       {@code clientSnapshot} ({@link IssuedClientSnapshot}) — null on invoices issued before, which print as they did.</li>
  * </ul>
  */
 public final class IssuedInvoicePdf {
@@ -28,8 +30,11 @@ public final class IssuedInvoicePdf {
                                     List<InvoicePortalQuery.InvoiceItemView> items,
                                     ObjectMapper objectMapper) {
         IssuedInvoiceSnapshot snapshot = IssuedInvoiceSnapshot.read(invoice.billingSnapshot(), objectMapper);
-        return InvoicePdfData.builder()
+        InvoicePortalQuery.Sheet sheet = invoice.sheet();
+        InvoicePdfData.InvoicePdfDataBuilder b = InvoicePdfData.builder()
                 .issuerName(snapshot.issuerName())
+                .issuerAddress(snapshot.issuerAddress())
+                .issuerEmail(snapshot.issuerEmail())
                 .invoiceNumber(invoice.invoiceNumber())
                 .issueDate(invoice.issueDate())
                 .dueDate(invoice.dueDate())
@@ -44,8 +49,24 @@ public final class IssuedInvoicePdf {
                                 .quantity(it.quantity())
                                 .unitPrice(it.unitPrice())
                                 .amount(it.amount())
+                                .discountPercent(it.discountPercent())
+                                .groupLabel(it.groupLabel())
                                 .build())
-                        .toList())
-                .build();
+                        .toList());
+        if (sheet != null) {
+            b.title(sheet.title())
+                    .dueDateLabel(sheet.dueDateLabel())
+                    .poReference(sheet.poReference())
+                    .notes(sheet.notes())
+                    .terms(sheet.terms())
+                    .paymentLink(sheet.paymentLink())
+                    .discountPercent(sheet.discountPercent())
+                    .discountAmount(sheet.discountAmount())
+                    .taxPercent(sheet.taxPercent())
+                    .taxAmount(sheet.taxAmount())
+                    .depositApplied(sheet.depositApplied())
+                    .billTo(IssuedClientSnapshot.read(sheet.clientSnapshot(), objectMapper));
+        }
+        return b.build();
     }
 }

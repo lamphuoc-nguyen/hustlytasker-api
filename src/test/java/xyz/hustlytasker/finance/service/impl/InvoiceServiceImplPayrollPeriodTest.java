@@ -99,6 +99,8 @@ class InvoiceServiceImplPayrollPeriodTest {
                 mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository,
                 payrollPeriodQuery, org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
         when(financeProfileResolver.resolveProfileId(WS)).thenReturn(PROFILE);
+        when(clientRepository.findByIdAndProfileId(1, PROFILE)).thenReturn(Optional.of(
+                Client.builder().id(1).name("C").status("ACTIVE").profileId(PROFILE).build()));
         when(clientRepository.findPortalScope(1, PROFILE)).thenReturn(
                 List.of(Client.builder().id(1).name("C").status("ACTIVE").profileId(PROFILE).build()));
         when(payrollPeriodQuery.stateOf(OCT.id(), WS)).thenReturn(Optional.of(OCT));

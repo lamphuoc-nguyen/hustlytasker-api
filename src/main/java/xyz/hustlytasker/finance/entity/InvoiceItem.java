@@ -58,4 +58,20 @@ public class InvoiceItem {
 
     @Column(name = "amount", nullable = false)
     private BigDecimal amount;
+
+    /** Invoice editor (V99) — the line's position on the sheet, 0-based. Lines issued before V99 are all 0 (id order). */
+    @Builder.Default
+    @Column(name = "\"sortOrder\"", nullable = false)
+    private Integer sortOrder = 0;
+
+    /** Invoice editor (V99) — a per-line discount in percent; null = none. {@link #amount} is already net of it. */
+    @Column(name = "\"discountPercent\"")
+    private BigDecimal discountPercent;
+
+    /**
+     * Invoice editor (V99) — the heading of the group this line is printed under (a project, a brand, any text); null = no
+     * group. Consecutive lines with the same label form one group on the sheet.
+     */
+    @Column(name = "\"groupLabel\"", columnDefinition = "text")
+    private String groupLabel;
 }

@@ -91,12 +91,17 @@ public class InvoicePortalQueryAdapter implements InvoicePortalQuery {
                 i.getFilePath(),
                 i.getBillingSnapshot(),
                 i.getPayrollPeriodId(),
-                Objects.isNull(i.getPayrollPeriodId()) ? null : periodName
+                Objects.isNull(i.getPayrollPeriodId()) ? null : periodName,
+                // V99: the edited sheet. clientDepositDeducted is null on rows that never recorded it (pre-VQ-01 app rows) —
+                // readers then infer the deposit from the two printed figures, as before.
+                new InvoicePortalQuery.Sheet(i.getTitle(), i.getDueDateLabel(), i.getPoReference(), i.getNotes(), i.getTerms(),
+                        i.getPaymentLink(), i.getDiscountPercent(), i.getDiscountAmount(), i.getTaxPercent(), i.getTaxAmount(),
+                        i.getClientDepositDeducted(), i.getClientSnapshot())
         );
     }
 
     private static InvoiceItemView toItemView(InvoiceItem it) {
         return new InvoiceItemView(it.getInvoiceId(), it.getDescription(), it.getQuantity(),
-                it.getUnitPrice(), it.getAmount());
+                it.getUnitPrice(), it.getAmount(), it.getDiscountPercent(), it.getSortOrder(), it.getGroupLabel());
     }
 }
