@@ -89,17 +89,17 @@ class OpenPdfInvoiceRendererUnicodeTest {
                 "Công ty TNHH Ánh Dương", "12 Lý Thường Kiệt", "Quận Hoàn Kiếm, Hà Nội", "HOÁ ĐƠN DỊCH VỤ",
                 // BILL TO and the dates block (the due label is upper-cased: Unicode upper case, Vietnamese kept)
                 "Nguyễn Thị Phương Thảo", "Số 1 Phố Huế", "Đống Đa, Hà Nội", "HẠN THANH TOÁN", "Đơn hàng số 47",
-                // the table: group heading, descriptions, the dong sign before every figure
+                // the table: group heading, descriptions; a dong figure prints "1.500.000 đ" (owner decision 2026-10-20)
                 "Thương hiệu Phở Ngon", "Dựng phim quảng cáo — bản cuối", "Chỉnh màu & âm thanh (đợt 2)",
-                "₫1000000.00", "₫250000.00", "₫500000.00",
+                "1.000.000 đ", "250.000 đ", "500.000 đ",
                 // totals
-                "₫1500000.00", "Discount (10%)", "-₫150000.00", "Tax (8%)", "₫108000.00", "Less Deposit", "-₫458000.00",
+                "1.500.000 đ", "Discount (10%)", "-150.000 đ", "Tax (8%)", "108.000 đ", "Less Deposit", "-458.000 đ",
                 "Total Due",
                 // free text and payment information
                 "Cảm ơn quý khách đã tin tưởng — hẹn gặp lại!", "Thanh toán trong vòng 30 ngày. Quá hạn tính phí 2%/tháng.",
                 "Beneficiary: NGUYỄN VĂN ĐỨC", "Bank: Ngân hàng Ngoại thương Việt Nam", "Bank Address: 198 Trần Quang Khải, Hà Nội");
         // Every accented letter survived: nothing was dropped and nothing was decomposed into base + mark.
-        for (String word : List.of("ệ", "ố", "đ", "Đ", "ư", "ơ", "ạ", "ả", "ặ", "ợ", "Ứ", "₫")) {
+        for (String word : List.of("ệ", "ố", "đ", "Đ", "ư", "ơ", "ạ", "ả", "ặ", "ợ", "Ứ")) {
             assertThat(text).as("\"" + word + "\" printed").contains(word);
         }
         assertThat(text).doesNotContain("Nguy n").doesNotContain("Thng hiu");
@@ -304,7 +304,7 @@ class OpenPdfInvoiceRendererUnicodeTest {
             }
             for (int i = 0; i < results.size(); i++) {
                 assertThat(results.get(i).get(60, TimeUnit.SECONDS))
-                        .contains("Khách hàng số " + i + " — Đặng Thị Hồng", "HOÁ ĐƠN DỊCH VỤ", "₫1500000.00");
+                        .contains("Khách hàng số " + i + " — Đặng Thị Hồng", "HOÁ ĐƠN DỊCH VỤ", "1.500.000 đ");
             }
         } finally {
             pool.shutdownNow();

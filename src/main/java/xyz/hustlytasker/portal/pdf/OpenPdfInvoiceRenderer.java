@@ -44,7 +44,8 @@ import java.util.List;
  * text next to them in {@code OFL.txt}; source, size and SHA-256 in {@code QA-OUTPUT/invoice-editor/FONT-SOURCE.md}),
  * encoded IDENTITY_H and embedded as a subset (only the glyphs the sheet uses travel in the file, with a ToUnicode map so
  * the text can be searched and copied). Sizes, weights, colours and the layout are the ones Helvetica had, except the
- * title's line spacing ({@link #TITLE_LEADING}: room for the marks above and below Vietnamese capitals). Every text is
+ * line spacing: since 2026-10-20 every line is {@link #LINE_HEIGHT_EM} × its size apart, read from the fonts' metrics (room
+ * for the marks above and below Vietnamese letters), and every figure in dong prints "1.500.000 đ". Every text is
  * printed composed (NFC, {@link #phrase}), since OpenPDF does not position combining marks. A character outside Noto Sans
  * (emoji, CJK, Thai, ...) is still dropped — the editor warns about exactly that set
  * ({@code sheet-format.ts firstUnprintableChar}).
@@ -77,6 +78,17 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     static final BaseFont REGULAR = embedded(REGULAR_FONT);
     static final BaseFont BOLD = embedded(BOLD_FONT);
 
+    /**
+     * Owner decision 2026-10-20 — the distance between two lines of text, as a multiple of the font size, read from the
+     * embedded faces' own metrics instead of fixed multipliers: ascent + descent + line gap, the larger of the hhea and the
+     * OS/2 typo values, over both faces (Noto Sans 2.015: 1069 + 293 + 0 units per 1000 = 1.362). Noto Sans's ascent and
+     * descent are drawn to hold the Vietnamese marks (an accented capital, a dot below), so lines this far apart never let a
+     * tone mark touch the line above. Applied to every text of the sheet ({@link #leading}): table cells (descriptions,
+     * group headings, totals), the issuer / BILL TO / dates blocks, NOTES, TERMS, PAYMENT INFORMATION and the title. The
+     * editor's paper uses the same line height ({@code FE paper-metrics.ts PAPER.lineHeight}) so it wraps the same way.
+     */
+    static final float LINE_HEIGHT_EM = lineHeightEm(REGULAR, BOLD);
+
     private static final Font H1 = new Font(BOLD, 22, Font.NORMAL, Color.BLACK);
     private static final Font LABEL = new Font(BOLD, 9, Font.NORMAL, new Color(110, 110, 110));
     private static final Font BODY = new Font(REGULAR, 10, Font.NORMAL, Color.BLACK);
@@ -93,14 +105,6 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     /** V99 — the stamp across the editor's PDF preview (an invoice not issued yet). */
     static final String PREVIEW = "PREVIEW";
     private static final Font WATERMARK_PREVIEW = new Font(BOLD, 110, Font.NORMAL, new Color(120, 120, 120));
-    /**
-     * Review 2026-10-19 — line spacing of the 22 pt title, as a multiple of its size. Noto Sans prints the Vietnamese marks
-     * Helvetica dropped: an accented capital reaches ~0.98 em above the baseline and a dot below ~0.21 em under it, so at
-     * 1.0 (the cell default) a wrapped title ("HOÁ ĐƠN GIÁ TRỊ GIA TĂNG") stacked the dot of "Ị" on the breve of "Ă". At
-     * 1.35 the lines (and VOID under the title) clear each other; the first line starts at the font's ascender, so a
-     * one-line title moves ~1.5 pt.
-     */
-    static final float TITLE_LEADING = 1.35f;
 
     /** One face from the classpath, Unicode (IDENTITY_H) and embedded; OpenPDF subsets it per document. */
     private static BaseFont embedded(String resource) {
@@ -117,6 +121,27 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             throw new UncheckedIOException("Invoice PDF font unreadable: " + resource, e);
         }
     }
+    /** {@link #LINE_HEIGHT_EM} from the faces: max over them of max(hhea, typo) ascent − descent (+ line gap), in em. */
+    static float lineHeightEm(BaseFont... faces) {
+        float em = 0f;
+        for (BaseFont f : faces) {
+            float typo = f.getFontDescriptor(BaseFont.ASCENT, 1f) - f.getFontDescriptor(BaseFont.DESCENT, 1f);
+            float hhea = f.getFontDescriptor(BaseFont.AWT_ASCENT, 1f) - f.getFontDescriptor(BaseFont.AWT_DESCENT, 1f)
+                    + Math.max(0f, f.getFontDescriptor(BaseFont.AWT_LEADING, 1f));
+            em = Math.max(em, Math.max(typo, hhea));
+        }
+        if (!(em > 1f && em < 2f)) {
+            // A face without usable metrics would make the sheet unreadable: fail the class load (the application start).
+            throw new IllegalStateException("Invoice PDF font metrics out of range: " + em);
+        }
+        return em;
+    }
+
+    /** The line distance (pt) for text of {@code size} pt — see {@link #LINE_HEIGHT_EM}. */
+    static float leading(float size) {
+        return LINE_HEIGHT_EM * size;
+    }
+
     /** What a voided invoice says where the amount due was — no figure at all. */
     static final String NOTHING_DUE = "Voided — nothing is due";
 
@@ -189,29 +214,18 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             issuer.add(phrase("\n" + inv.issuerEmail().trim(), BODY));
         }
         issuer.setAlignment(Element.ALIGN_LEFT);
-        PdfPCell left = new PdfPCell();
-        left.addElement(withBodyFont(issuer));
-        left.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
-        t.addCell(left);
+        t.addCell(composite(withLeading(withBodyFont(issuer), BODY.getSize())));
         if (inv.voided()) {
             // QA R3 VQ-07: the title itself says the invoice is void — not only the watermark, which a printer may drop.
             Paragraph title = new Paragraph();
             title.add(phrase(title(inv) + "\n", H1));
             title.add(phrase(VOID, H1_VOID));
             title.setAlignment(Element.ALIGN_RIGHT);
-            // Review 2026-10-19: room for the Vietnamese marks (see TITLE_LEADING) — the paragraph's default leading was
-            // 16 pt, so VOID sat 16 pt under the 22 pt title and the dot under "Ụ" landed on it.
-            title.setLeading(0f, TITLE_LEADING);
-            PdfPCell cell = new PdfPCell();
-            cell.addElement(withBodyFont(title));
-            cell.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
-            cell.setUseAscender(true);
-            t.addCell(cell);
+            // Review 2026-10-19: the paragraph's default leading was 16 pt, so VOID sat 16 pt under the 22 pt title and the
+            // dot under "Ụ" landed on it. 2026-10-20: the 22 pt line distance of the font's metrics (LINE_HEIGHT_EM).
+            t.addCell(composite(withLeading(withBodyFont(title), H1.getSize())));
         } else {
-            PdfPCell cell = borderless(phrase(title(inv), H1), Element.ALIGN_RIGHT);
-            cell.setLeading(0f, TITLE_LEADING);
-            cell.setUseAscender(true);
-            t.addCell(cell);
+            t.addCell(borderless(phrase(title(inv), H1), Element.ALIGN_RIGHT));
         }
         t.setSpacingAfter(18f);
         return t;
@@ -298,15 +312,8 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         left.setAlignment(Element.ALIGN_LEFT);
         right.setAlignment(Element.ALIGN_RIGHT);
 
-        PdfPCell lc = new PdfPCell();
-        lc.addElement(withBodyFont(left));
-        lc.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
-        PdfPCell rc = new PdfPCell();
-        rc.addElement(withBodyFont(right));
-        rc.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
-
-        t.addCell(lc);
-        t.addCell(rc);
+        t.addCell(composite(withLeading(withBodyFont(left), BODY.getSize())));
+        t.addCell(composite(withLeading(withBodyFont(right), BODY.getSize())));
         t.setSpacingAfter(24f);
         return t;
     }
@@ -357,7 +364,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
 
     /** V99 — the bold row naming a group of lines (project / brand / free text). */
     private PdfPCell groupHeader(String label, int columns) {
-        PdfPCell header = new PdfPCell(phrase(label, BODY_BOLD));
+        PdfPCell header = textCell(phrase(label, BODY_BOLD));
         header.setColspan(columns);
         header.setBorder(com.lowagie.text.Rectangle.BOTTOM);
         header.setBorderColor(new Color(235, 235, 235));
@@ -487,7 +494,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             }
             p.add(chunk);
         }
-        return withBodyFont(p);
+        return withLeading(withBodyFont(p), BODY.getSize());
     }
 
     /** V99 — a labelled free-text block (NOTES / TERMS), line breaks kept. */
@@ -501,7 +508,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             p.add(phrase((first ? "" : "\n") + line, BODY));
             first = false;
         }
-        return withBodyFont(p);
+        return withLeading(withBodyFont(p), BODY.getSize());
     }
 
     /** V99 — the label next to the due date, upper-cased like the sheet's other labels; "DUE DATE" by default. */
@@ -544,6 +551,43 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         return p;
     }
 
+    /**
+     * 2026-10-20 — every line of a multi-line block {@link #leading} apart for its largest font ({@code size}: the body's
+     * 10 pt, the title's 22 pt). A fixed leading: the same distance whether the paragraph is laid out in a cell (ColumnText)
+     * or straight on the page (PdfDocument), so what OpenPDF measures to paginate is what it draws.
+     */
+    private static Paragraph withLeading(Paragraph p, float size) {
+        p.setLeading(leading(size), 0f);
+        return p;
+    }
+
+    /** A borderless cell holding one paragraph (composite mode), lines spaced by the font's metrics. */
+    private static PdfPCell composite(Paragraph p) {
+        PdfPCell c = new PdfPCell();
+        c.addElement(p);
+        c.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
+        fromFontMetrics(c);
+        return c;
+    }
+
+    /**
+     * A text cell: its lines {@link #leading} apart for the phrase's size, the first one placed by the font's ascent and
+     * the cell closed by its descent — so a cell is exactly padding + lines × leading tall, and that height (which OpenPDF
+     * also uses to break pages: repeated headings, a heading kept with its first line, the totals kept together) holds the
+     * marks above and below every line.
+     */
+    private static PdfPCell textCell(Phrase phrase) {
+        PdfPCell c = new PdfPCell(phrase);
+        c.setLeading(leading(phrase.getFont().getSize()), 0f);
+        fromFontMetrics(c);
+        return c;
+    }
+
+    private static void fromFontMetrics(PdfPCell c) {
+        c.setUseAscender(true);
+        c.setUseDescender(true);
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------
 
     /**
@@ -568,7 +612,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     }
 
     private PdfPCell borderless(Phrase phrase, int align) {
-        PdfPCell c = new PdfPCell(phrase);
+        PdfPCell c = textCell(phrase);
         c.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
         c.setHorizontalAlignment(align);
         c.setPaddingBottom(3f);
@@ -576,7 +620,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     }
 
     private PdfPCell headerCell(String text, int align) {
-        PdfPCell c = new PdfPCell(phrase(text, LABEL));
+        PdfPCell c = textCell(phrase(text, LABEL));
         c.setBorder(com.lowagie.text.Rectangle.BOTTOM);
         c.setBorderColor(new Color(190, 190, 190));
         c.setHorizontalAlignment(align);
@@ -585,7 +629,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     }
 
     private PdfPCell bodyCell(String text, int align) {
-        PdfPCell c = new PdfPCell(phrase(text, BODY));
+        PdfPCell c = textCell(phrase(text, BODY));
         c.setBorder(com.lowagie.text.Rectangle.BOTTOM);
         c.setBorderColor(new Color(235, 235, 235));
         c.setHorizontalAlignment(align);
@@ -596,14 +640,11 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
 
     /**
      * Hoá đơn thật in "$45.00". {@code currency} lấy từ {@code billingSnapshot}; khi thiếu thì in số trần
-     * chứ KHÔNG đoán ký hiệu — in nhầm đơn vị tiền trên một hoá đơn tệ hơn hẳn là không in gì.
+     * chứ KHÔNG đoán ký hiệu — in nhầm đơn vị tiền trên một hoá đơn tệ hơn hẳn là không in gì. Owner decision 2026-10-20:
+     * the dong prints "1.500.000 đ" ({@link InvoiceFigures#formatAmount}); every other currency as before.
      */
     private String amount(String currency, BigDecimal v) {
-        if (v == null) {
-            return "";
-        }
-        String n = v.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
-        return (currency == null || currency.isBlank()) ? n : currency + n;
+        return InvoiceFigures.formatAmount(currency, v);
     }
 
     private String nz(String s) {

@@ -92,6 +92,7 @@ class FinanceInvoiceEditorIntegrationTest extends AbstractIntegrationTest {
     @Autowired private InvoicePortalQuery invoicePortalQuery;
     @Autowired private PortalInvoiceService portalInvoiceService;
     @Autowired private InvoicePdfRenderer invoicePdfRenderer;
+    @Autowired private xyz.hustlytasker.finance.service.InvoicePdfService invoicePdfService;
     @Autowired private UserRepository userRepository;
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
@@ -435,7 +436,7 @@ class FinanceInvoiceEditorIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void inDong_everyFigureIsWholeUnits() {
+    void inDong_everyFigureIsWholeUnits() throws Exception {
         Fixture f = fixture("vnd", "0", "VND");
         InvoiceResponse created = invoiceService.createInvoiceRecord(f.adminId(), f.workspaceId(), base(f)
                 .items(List.of(line(null, "Edit", 3, "333333.5", null, null)))
@@ -445,6 +446,55 @@ class FinanceInvoiceEditorIntegrationTest extends AbstractIntegrationTest {
         assertMoney("80000", created.getTaxAmount(), "tax");
         assertMoney("1080001", created.getTotalDue(), "total");
         assertEquals(0, created.getCurrencyScale());
+
+        // Owner decision 2026-10-20: the code stays VND in the data; the PDF prints "đ" after the amount, dots every three.
+        assertEquals("VND", created.getCurrency());
+        assertEquals("VND", jdbc.queryForObject("SELECT \"billingSnapshot\"->>'currency' FROM \"Invoice\" WHERE id = ?",
+                String.class, created.getId()));
+        InvoicePortalQuery.InvoiceView view = invoicePortalQuery.findById(created.getId()).orElseThrow();
+        assertEquals("VND", portalInvoiceService.toPortalInvoice(view, List.of()).currency());
+        String text = pdfText(portalInvoiceService.loadForPdf(view));
+        for (String expected : List.of("333.334 đ", "1.000.001 đ", "Tax (8%)", "80.000 đ", "1.080.001 đ")) {
+            assertTrue(text.contains(expected), "PDF lacks \"" + expected + "\":\n" + text);
+        }
+        assertTrue(!text.contains("VND"), "no VND prefix any more:\n" + text);
+    }
+
+    /**
+     * Owner decision 2026-10-20 — the agency's name fills itself in. An invoice created without an issuer name (an older web
+     * app, an API call, the admin clearing the field) is frozen with the agency's name (Profile.name): the preview names it,
+     * and the admin's list, the client portal and both PDF routes print it.
+     */
+    @Test
+    void withoutAnIssuerName_theAgencysNameIsFrozen_andPrintedEverywhere() throws Exception {
+        Fixture f = fixture("agency");
+        String agency = profileRepository.findById(f.profileId()).orElseThrow().getName();
+        CreateInvoiceRequest req = base(f).items(List.of(line(null, "Rush fee", 1, "50", null, null)))
+                .issuer(CreateInvoiceRequest.Party.builder().name("   ").address("12 Studio Lane").build())
+                .build();
+
+        assertEquals(agency, invoiceService.calculateInvoicePreview(f.adminId(), f.workspaceId(), req).getDefaultIssuerName());
+        InvoiceResponse created = invoiceService.createInvoiceRecord(f.adminId(), f.workspaceId(), req);
+        assertEquals(agency, created.getIssuer().getName());
+        assertEquals(agency, jdbc.queryForObject("SELECT \"billingSnapshot\"->>'issuerName' FROM \"Invoice\" WHERE id = ?",
+                String.class, created.getId()));
+        assertEquals(agency, invoiceService.getClientInvoices(f.adminId(), f.workspaceId(), f.clientId()).stream()
+                .filter(i -> i.getId().equals(created.getId())).findFirst().orElseThrow().getIssuer().getName());
+
+        InvoicePortalQuery.InvoiceView view = invoicePortalQuery.findById(created.getId()).orElseThrow();
+        assertEquals(agency, portalInvoiceService.toPortalInvoice(view, List.of()).issuer().name());
+        assertTrue(pdfText(portalInvoiceService.loadForPdf(view)).contains(agency), "portal PDF");
+        byte[] adminPdf = invoicePdfService.generateInvoicePDF(f.adminId(), xyz.hustlytasker.finance.dto.request
+                .GenerateInvoicePdfRequest.builder().workspaceId(f.workspaceId()).invoiceNumber(created.getInvoiceNumber())
+                .build());
+        String adminText = new PdfTextExtractor(new PdfReader(adminPdf)).getTextFromPage(1);
+        assertTrue(adminText.contains(agency) && adminText.contains("12 Studio Lane"), "admin PDF:\n" + adminText);
+
+        // An explicit name on the sheet wins over the agency's.
+        InvoiceResponse named = invoiceService.createInvoiceRecord(f.adminId(), f.workspaceId(), base(f)
+                .items(List.of(line(null, "Grade", 1, "10", null, null)))
+                .issuer(CreateInvoiceRequest.Party.builder().name("Lumen Films (trading name)").build()).build());
+        assertEquals("Lumen Films (trading name)", named.getIssuer().getName());
     }
 
     @Test
