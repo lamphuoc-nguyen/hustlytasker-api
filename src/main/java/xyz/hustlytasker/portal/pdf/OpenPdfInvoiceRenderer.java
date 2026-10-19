@@ -3,10 +3,10 @@ package xyz.hustlytasker.portal.pdf;
 import com.lowagie.text.Document;
 import com.lowagie.text.Element;
 import com.lowagie.text.Font;
-import com.lowagie.text.FontFactory;
 import com.lowagie.text.PageSize;
 import com.lowagie.text.Paragraph;
 import com.lowagie.text.Phrase;
+import com.lowagie.text.pdf.BaseFont;
 import com.lowagie.text.pdf.PdfPCell;
 import com.lowagie.text.pdf.PdfPTable;
 import com.lowagie.text.pdf.PdfWriter;
@@ -17,6 +17,9 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 
 import java.awt.Color;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -34,12 +37,17 @@ import java.util.List;
  * gave a tax rate prints "Tax (x%)" — and a discount prints "Discount" — between Subtotal and Total Due; a sheet without
  * them prints no such row, so every invoice without tax still reads exactly as A13 asked.
  *
- * <p><b>Font: dùng font chuẩn PDF (Helvetica), KHÔNG nhúng font.</b> Hệ quả phải biết: Helvetica là
- * WinAnsi, nên <b>không hiển thị được tiếng Việt có dấu</b>. Hiện tại chấp nhận được vì mọi chữ trên tờ
- * hoá đơn thật đều là tiếng Anh/không dấu (mô tả dịch vụ, tên ngân hàng, tên người nhận viết hoa không
- * dấu). Nếu sau này có khách hoặc mô tả mang dấu tiếng Việt, PHẢI nhúng một font Unicode (vd DejaVuSans)
- * — chữ sẽ mất dấu chứ không nổ lỗi, nên lỗi này im lặng và chỉ khách nhìn thấy. Đã ghi thành rủi ro ở
- * checklist Giai đoạn E.
+ * <p><b>Font: Noto Sans Regular + Bold, embedded</b> (owner decision 2026-10-19, release report question 1). Until then the
+ * sheet used the standard Helvetica (WinAnsi, not embedded), which silently dropped every Vietnamese letter (ệ, ố, đ, ...)
+ * and the "₫" sign from the client's PDF. Every text this renderer prints — headings, table, totals, free text, the
+ * VOID / PREVIEW stamps — now uses the two faces in {@code src/main/resources/fonts} (SIL Open Font License 1.1, licence
+ * text next to them in {@code OFL.txt}; source, size and SHA-256 in {@code QA-OUTPUT/invoice-editor/FONT-SOURCE.md}),
+ * encoded IDENTITY_H and embedded as a subset (only the glyphs the sheet uses travel in the file, with a ToUnicode map so
+ * the text can be searched and copied). Sizes, weights, colours and the layout are the ones Helvetica had, except the
+ * title's line spacing ({@link #TITLE_LEADING}: room for the marks above and below Vietnamese capitals). Every text is
+ * printed composed (NFC, {@link #phrase}), since OpenPDF does not position combining marks. A character outside Noto Sans
+ * (emoji, CJK, Thai, ...) is still dropped — the editor warns about exactly that set
+ * ({@code sheet-format.ts firstUnprintableChar}).
  *
  * <p>F14 Giai đoạn C (2026-09-01): dời từ {@code portal.service.impl} sang {@code portal.pdf} và đổi
  * input từ {@code PortalSnapshotResponse.PortalInvoice} sang {@link InvoicePdfData} — LOGIC RENDER KHÔNG
@@ -57,22 +65,58 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
-    private static final Font H1 = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 22, Color.BLACK);
-    private static final Font LABEL = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 9, new Color(110, 110, 110));
-    private static final Font BODY = FontFactory.getFont(FontFactory.HELVETICA, 10, Color.BLACK);
-    private static final Font BODY_BOLD = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10, Color.BLACK);
-    private static final Font TOTAL = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, Color.BLACK);
+    /** Classpath location of the two embedded faces (and of their licence, {@code fonts/OFL.txt}). */
+    static final String REGULAR_FONT = "fonts/NotoSans-Regular.ttf";
+    static final String BOLD_FONT = "fonts/NotoSans-Bold.ttf";
+    /**
+     * Owner decision 2026-10-19: Noto Sans, embedded (IDENTITY_H, subset), for every text of the sheet — see the class
+     * comment. Loaded once from the jar: a {@link BaseFont} holds no per-document state (each {@code PdfWriter} records the
+     * glyphs it used and writes its own subset), so concurrent renders share it safely. A missing or unreadable font file
+     * fails the class load, i.e. the application start — never a PDF that silently drops the Vietnamese letters again.
+     */
+    static final BaseFont REGULAR = embedded(REGULAR_FONT);
+    static final BaseFont BOLD = embedded(BOLD_FONT);
+
+    private static final Font H1 = new Font(BOLD, 22, Font.NORMAL, Color.BLACK);
+    private static final Font LABEL = new Font(BOLD, 9, Font.NORMAL, new Color(110, 110, 110));
+    private static final Font BODY = new Font(REGULAR, 10, Font.NORMAL, Color.BLACK);
+    private static final Font BODY_BOLD = new Font(BOLD, 10, Font.NORMAL, Color.BLACK);
+    private static final Font TOTAL = new Font(BOLD, 12, Font.NORMAL, Color.BLACK);
     /** V99 — the payment link (blue, underlined). */
-    private static final Font LINK = FontFactory.getFont(FontFactory.HELVETICA, 10, Font.UNDERLINE, new Color(20, 90, 200));
+    private static final Font LINK = new Font(REGULAR, 10, Font.UNDERLINE, new Color(20, 90, 200));
     // QA R3 VQ-07 — a voided invoice.
     private static final Color VOID_RED = new Color(190, 30, 45);
-    private static final Font H1_VOID = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 22, VOID_RED);
-    private static final Font WATERMARK = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 140, VOID_RED);
-    private static final Font TOTAL_VOID = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, VOID_RED);
+    private static final Font H1_VOID = new Font(BOLD, 22, Font.NORMAL, VOID_RED);
+    private static final Font WATERMARK = new Font(BOLD, 140, Font.NORMAL, VOID_RED);
+    private static final Font TOTAL_VOID = new Font(BOLD, 12, Font.NORMAL, VOID_RED);
     static final String VOID = "VOID";
     /** V99 — the stamp across the editor's PDF preview (an invoice not issued yet). */
     static final String PREVIEW = "PREVIEW";
-    private static final Font WATERMARK_PREVIEW = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 110, new Color(120, 120, 120));
+    private static final Font WATERMARK_PREVIEW = new Font(BOLD, 110, Font.NORMAL, new Color(120, 120, 120));
+    /**
+     * Review 2026-10-19 — line spacing of the 22 pt title, as a multiple of its size. Noto Sans prints the Vietnamese marks
+     * Helvetica dropped: an accented capital reaches ~0.98 em above the baseline and a dot below ~0.21 em under it, so at
+     * 1.0 (the cell default) a wrapped title ("HOÁ ĐƠN GIÁ TRỊ GIA TĂNG") stacked the dot of "Ị" on the breve of "Ă". At
+     * 1.35 the lines (and VOID under the title) clear each other; the first line starts at the font's ascender, so a
+     * one-line title moves ~1.5 pt.
+     */
+    static final float TITLE_LEADING = 1.35f;
+
+    /** One face from the classpath, Unicode (IDENTITY_H) and embedded; OpenPDF subsets it per document. */
+    private static BaseFont embedded(String resource) {
+        try (InputStream in = OpenPdfInvoiceRenderer.class.getClassLoader().getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IllegalStateException("Invoice PDF font missing from the classpath: " + resource);
+            }
+            byte[] ttf = in.readAllBytes();
+            // cached=false: this class keeps the one instance itself (OpenPDF's cache would key it by name for the JVM).
+            BaseFont font = BaseFont.createFont(resource, BaseFont.IDENTITY_H, BaseFont.EMBEDDED, false, ttf, null);
+            font.setSubset(true);
+            return font;
+        } catch (IOException e) {
+            throw new UncheckedIOException("Invoice PDF font unreadable: " + resource, e);
+        }
+    }
     /** What a voided invoice says where the amount due was — no figure at all. */
     static final String NOTHING_DUE = "Voided — nothing is due";
 
@@ -137,30 +181,37 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         PdfPTable t = fullWidth(new float[]{1f, 1f});
         // V99: the issuer block — name, then the address and email lines the admin wrote (none before V99).
         Paragraph issuer = new Paragraph();
-        issuer.add(new Phrase(issuer(inv), BODY_BOLD));
+        issuer.add(phrase(issuer(inv), BODY_BOLD));
         for (String line : lines(inv.issuerAddress())) {
-            issuer.add(new Phrase("\n" + line, BODY));
+            issuer.add(phrase("\n" + line, BODY));
         }
         if (hasText(inv.issuerEmail())) {
-            issuer.add(new Phrase("\n" + inv.issuerEmail().trim(), BODY));
+            issuer.add(phrase("\n" + inv.issuerEmail().trim(), BODY));
         }
         issuer.setAlignment(Element.ALIGN_LEFT);
         PdfPCell left = new PdfPCell();
-        left.addElement(issuer);
+        left.addElement(withBodyFont(issuer));
         left.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
         t.addCell(left);
         if (inv.voided()) {
             // QA R3 VQ-07: the title itself says the invoice is void — not only the watermark, which a printer may drop.
             Paragraph title = new Paragraph();
-            title.add(new Phrase(title(inv) + "\n", H1));
-            title.add(new Phrase(VOID, H1_VOID));
+            title.add(phrase(title(inv) + "\n", H1));
+            title.add(phrase(VOID, H1_VOID));
             title.setAlignment(Element.ALIGN_RIGHT);
+            // Review 2026-10-19: room for the Vietnamese marks (see TITLE_LEADING) — the paragraph's default leading was
+            // 16 pt, so VOID sat 16 pt under the 22 pt title and the dot under "Ụ" landed on it.
+            title.setLeading(0f, TITLE_LEADING);
             PdfPCell cell = new PdfPCell();
-            cell.addElement(title);
+            cell.addElement(withBodyFont(title));
             cell.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
+            cell.setUseAscender(true);
             t.addCell(cell);
         } else {
-            t.addCell(borderless(new Phrase(title(inv), H1), Element.ALIGN_RIGHT));
+            PdfPCell cell = borderless(phrase(title(inv), H1), Element.ALIGN_RIGHT);
+            cell.setLeading(0f, TITLE_LEADING);
+            cell.setUseAscender(true);
+            t.addCell(cell);
         }
         t.setSpacingAfter(18f);
         return t;
@@ -191,7 +242,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             translucent.setFillOpacity(0.18f);
             under.setGState(translucent);
             com.lowagie.text.Rectangle page = document.getPageSize();
-            com.lowagie.text.pdf.ColumnText.showTextAligned(under, Element.ALIGN_CENTER, new Phrase(text, font),
+            com.lowagie.text.pdf.ColumnText.showTextAligned(under, Element.ALIGN_CENTER, phrase(text, font),
                     (page.getLeft() + page.getRight()) / 2, (page.getBottom() + page.getTop()) / 2, 45f);
             under.restoreState();
         }
@@ -208,30 +259,30 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         PdfPTable t = fullWidth(new float[]{1.2f, 1f});
 
         Paragraph left = new Paragraph();
-        left.add(new Phrase("BILL TO", LABEL));
+        left.add(phrase("BILL TO", LABEL));
         // V99: the BILL TO block frozen at issue — name, address lines, email. Invoices issued before print the label alone.
         IssuedClientSnapshot billTo = inv.billTo();
         if (billTo != null) {
             if (hasText(billTo.name())) {
-                left.add(new Phrase("\n" + billTo.name().trim(), BODY_BOLD));
+                left.add(phrase("\n" + billTo.name().trim(), BODY_BOLD));
             }
             for (String line : lines(billTo.address())) {
-                left.add(new Phrase("\n" + line, BODY));
+                left.add(phrase("\n" + line, BODY));
             }
             if (hasText(billTo.email())) {
-                left.add(new Phrase("\n" + billTo.email().trim(), BODY));
+                left.add(phrase("\n" + billTo.email().trim(), BODY));
             }
         }
 
         Paragraph right = new Paragraph();
-        right.add(new Phrase("# " + nz(inv.invoiceNumber()) + "\n", BODY_BOLD));
-        right.add(new Phrase("DATE  "
+        right.add(phrase("# " + nz(inv.invoiceNumber()) + "\n", BODY_BOLD));
+        right.add(phrase("DATE  "
                 + (inv.issueDate() == null ? "" : inv.issueDate().format(DATE)) + "\n", BODY));
         // V99: the due-date label as edited ("DUE DATE" by default), and the PO / reference line when there is one.
-        right.add(new Phrase(dueDateLabel(inv) + "  "
+        right.add(phrase(dueDateLabel(inv) + "  "
                 + (inv.dueDate() == null ? "On Receipt" : inv.dueDate().format(DATE)), BODY));
         if (hasText(inv.poReference())) {
-            right.add(new Phrase("\nPO / REF  " + inv.poReference().trim(), BODY));
+            right.add(phrase("\nPO / REF  " + inv.poReference().trim(), BODY));
         }
 
         // COMPOSITE MODE (`addElement`) cho ô nhiều dòng — trong mode này căn lề nằm trên Paragraph,
@@ -248,10 +299,10 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         right.setAlignment(Element.ALIGN_RIGHT);
 
         PdfPCell lc = new PdfPCell();
-        lc.addElement(left);
+        lc.addElement(withBodyFont(left));
         lc.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
         PdfPCell rc = new PdfPCell();
-        rc.addElement(right);
+        rc.addElement(withBodyFont(right));
         rc.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
 
         t.addCell(lc);
@@ -306,7 +357,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
 
     /** V99 — the bold row naming a group of lines (project / brand / free text). */
     private PdfPCell groupHeader(String label, int columns) {
-        PdfPCell header = new PdfPCell(new Phrase(label, BODY_BOLD));
+        PdfPCell header = new PdfPCell(phrase(label, BODY_BOLD));
         header.setColspan(columns);
         header.setBorder(com.lowagie.text.Rectangle.BOTTOM);
         header.setBorderColor(new Color(235, 235, 235));
@@ -345,14 +396,14 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         t.setSpacingAfter(26f);
         // Final review 2026-10-19: Subtotal ... Total Due always on one page (moved whole to the next page when needed).
         t.setKeepTogether(true);
-        t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
-        t.addCell(borderless(new Phrase("Subtotal", BODY), Element.ALIGN_RIGHT));
-        t.addCell(borderless(new Phrase(amount(inv.currency(), inv.subtotal()), BODY), Element.ALIGN_RIGHT));
+        t.addCell(borderless(phrase("", BODY), Element.ALIGN_LEFT));
+        t.addCell(borderless(phrase("Subtotal", BODY), Element.ALIGN_RIGHT));
+        t.addCell(borderless(phrase(amount(inv.currency(), inv.subtotal()), BODY), Element.ALIGN_RIGHT));
 
         if (inv.voided()) {
             // QA R3 VQ-07: no Total Due and no deposit line (void refunded the deposit) — one line saying nothing is due.
-            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
-            PdfPCell nothingDue = borderless(new Phrase(NOTHING_DUE, TOTAL_VOID), Element.ALIGN_RIGHT);
+            t.addCell(borderless(phrase("", BODY), Element.ALIGN_LEFT));
+            PdfPCell nothingDue = borderless(phrase(NOTHING_DUE, TOTAL_VOID), Element.ALIGN_RIGHT);
             nothingDue.setColspan(2);
             t.addCell(nothingDue);
             return t;
@@ -362,28 +413,28 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         if (inv.discountAmount() != null && inv.discountAmount().signum() > 0) {
             String label = inv.discountPercent() != null && inv.discountPercent().signum() > 0
                     ? "Discount (" + percent(inv.discountPercent()) + ")" : "Discount";
-            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
-            t.addCell(borderless(new Phrase(label, BODY), Element.ALIGN_RIGHT));
-            t.addCell(borderless(new Phrase("-" + amount(inv.currency(), inv.discountAmount()), BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(phrase("", BODY), Element.ALIGN_LEFT));
+            t.addCell(borderless(phrase(label, BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(phrase("-" + amount(inv.currency(), inv.discountAmount()), BODY), Element.ALIGN_RIGHT));
         }
         if (inv.taxAmount() != null && inv.taxAmount().signum() > 0) {
             String label = inv.taxPercent() != null && inv.taxPercent().signum() > 0
                     ? "Tax (" + percent(inv.taxPercent()) + ")" : "Tax";
-            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
-            t.addCell(borderless(new Phrase(label, BODY), Element.ALIGN_RIGHT));
-            t.addCell(borderless(new Phrase(amount(inv.currency(), inv.taxAmount()), BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(phrase("", BODY), Element.ALIGN_LEFT));
+            t.addCell(borderless(phrase(label, BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(phrase(amount(inv.currency(), inv.taxAmount()), BODY), Element.ALIGN_RIGHT));
         }
 
         BigDecimal deposit = depositRow(inv);
         if (deposit.signum() > 0) {
-            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
-            t.addCell(borderless(new Phrase("Less Deposit", BODY), Element.ALIGN_RIGHT));
-            t.addCell(borderless(new Phrase("-" + amount(inv.currency(), deposit), BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(phrase("", BODY), Element.ALIGN_LEFT));
+            t.addCell(borderless(phrase("Less Deposit", BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(phrase("-" + amount(inv.currency(), deposit), BODY), Element.ALIGN_RIGHT));
         }
 
-        t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
-        t.addCell(borderless(new Phrase("Total Due", TOTAL), Element.ALIGN_RIGHT));
-        t.addCell(borderless(new Phrase(amount(inv.currency(), inv.totalDue()), TOTAL), Element.ALIGN_RIGHT));
+        t.addCell(borderless(phrase("", BODY), Element.ALIGN_LEFT));
+        t.addCell(borderless(phrase("Total Due", TOTAL), Element.ALIGN_RIGHT));
+        t.addCell(borderless(phrase(amount(inv.currency(), inv.totalDue()), TOTAL), Element.ALIGN_RIGHT));
         return t;
     }
 
@@ -415,7 +466,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
 
     private Paragraph paymentInformation(PortalBillingInfo b, String paymentLink) {
         Paragraph p = new Paragraph();
-        p.add(new Phrase("PAYMENT INFORMATION\n", LABEL));
+        p.add(phrase("PAYMENT INFORMATION\n", LABEL));
         if (b != null) {
             addLine(p, "Beneficiary: ", b.beneficiaryName());
             addLine(p, "Bank: ", b.bankName());
@@ -427,15 +478,16 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         // that is not an http(s) URL (a payload sent straight to the PDF route) prints as plain text.
         if (hasText(paymentLink)) {
             String link = paymentLink.trim();
-            p.add(new Phrase("\nPay online: ", BODY));
-            com.lowagie.text.Chunk chunk = new com.lowagie.text.Chunk(link, LINK);
+            p.add(phrase("\nPay online: ", BODY));
+            // The text printed is composed (NFC) like every other text; the link it opens stays exactly as stored.
+            com.lowagie.text.Chunk chunk = new com.lowagie.text.Chunk(nfc(link), LINK);
             String lower = link.toLowerCase(java.util.Locale.ROOT);
             if (lower.startsWith("https://") || lower.startsWith("http://")) {
                 chunk.setAnchor(link);
             }
             p.add(chunk);
         }
-        return p;
+        return withBodyFont(p);
     }
 
     /** V99 — a labelled free-text block (NOTES / TERMS), line breaks kept. */
@@ -443,13 +495,13 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         Paragraph p = new Paragraph();
         p.setSpacingBefore(4f);
         p.setSpacingAfter(14f);
-        p.add(new Phrase(label + "\n", LABEL));
+        p.add(phrase(label + "\n", LABEL));
         boolean first = true;
         for (String line : lines(text)) {
-            p.add(new Phrase((first ? "" : "\n") + line, BODY));
+            p.add(phrase((first ? "" : "\n") + line, BODY));
             first = false;
         }
-        return p;
+        return withBodyFont(p);
     }
 
     /** V99 — the label next to the due date, upper-cased like the sheet's other labels; "DUE DATE" by default. */
@@ -479,10 +531,35 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         if (value == null || value.isBlank()) {
             return;
         }
-        p.add(new Phrase("\n" + label + value, BODY));
+        p.add(phrase("\n" + label + value, BODY));
+    }
+
+    /**
+     * A finished paragraph gets the embedded body face as its own font. Its chunks keep the fonts they were given; the
+     * paragraph's font is what OpenPDF draws the blank of a spacingBefore / spacingAfter with — left at the default it is a
+     * standard Helvetica, i.e. a non-embedded font in the file. Set after the chunks are added, so theirs stay untouched.
+     */
+    private static Paragraph withBodyFont(Paragraph p) {
+        p.setFont(BODY);
+        return p;
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
+
+    /**
+     * Every text of the sheet goes through here, composed (NFC). Review 2026-10-19: OpenPDF places no combining mark (no
+     * OpenType GPOS), so a letter stored decomposed — base + combining accent, e.g. "e" + U+0302 + U+0301 — printed with its
+     * marks shifted or stacked on each other. Only the texts the editor cleans (InvoiceSheet.text) arrive composed; bank
+     * details, the default BILL TO / agency name, older line descriptions and the generate-pdf payload arrive as stored. In
+     * NFC every Vietnamese letter is one precomposed glyph of Noto Sans.
+     */
+    private static Phrase phrase(String text, Font font) {
+        return new Phrase(nfc(text), font);
+    }
+
+    private static String nfc(String s) {
+        return s == null ? null : java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC);
+    }
 
     private PdfPTable fullWidth(float[] widths) {
         PdfPTable t = new PdfPTable(widths);
@@ -499,7 +576,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     }
 
     private PdfPCell headerCell(String text, int align) {
-        PdfPCell c = new PdfPCell(new Phrase(text, LABEL));
+        PdfPCell c = new PdfPCell(phrase(text, LABEL));
         c.setBorder(com.lowagie.text.Rectangle.BOTTOM);
         c.setBorderColor(new Color(190, 190, 190));
         c.setHorizontalAlignment(align);
@@ -508,7 +585,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     }
 
     private PdfPCell bodyCell(String text, int align) {
-        PdfPCell c = new PdfPCell(new Phrase(text, BODY));
+        PdfPCell c = new PdfPCell(phrase(text, BODY));
         c.setBorder(com.lowagie.text.Rectangle.BOTTOM);
         c.setBorderColor(new Color(235, 235, 235));
         c.setHorizontalAlignment(align);
