@@ -30,7 +30,9 @@ import java.util.List;
  *
  * <p><b>🚫 KHÔNG có dòng thuế</b> — A13, user chốt: nghiệp vụ không áp thuế, và tờ hoá đơn thật đi thẳng
  * từ Subtotal sang Total Due. Một template "cho đầy đủ" sẽ in {@code Tax: $0.00}, thứ bản gốc không có,
- * tức đổi thứ khách nhìn thấy — §1.1 cấm. Đừng thêm vào.
+ * tức đổi thứ khách nhìn thấy — §1.1 cấm. Đừng thêm vào. Invoice editor (V99, owner request 2026-10-17): a sheet the admin
+ * gave a tax rate prints "Tax (x%)" — and a discount prints "Discount" — between Subtotal and Total Due; a sheet without
+ * them prints no such row, so every invoice without tax still reads exactly as A13 asked.
  *
  * <p><b>Font: dùng font chuẩn PDF (Helvetica), KHÔNG nhúng font.</b> Hệ quả phải biết: Helvetica là
  * WinAnsi, nên <b>không hiển thị được tiếng Việt có dấu</b>. Hiện tại chấp nhận được vì mọi chữ trên tờ
@@ -60,12 +62,17 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     private static final Font BODY = FontFactory.getFont(FontFactory.HELVETICA, 10, Color.BLACK);
     private static final Font BODY_BOLD = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10, Color.BLACK);
     private static final Font TOTAL = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, Color.BLACK);
+    /** V99 — the payment link (blue, underlined). */
+    private static final Font LINK = FontFactory.getFont(FontFactory.HELVETICA, 10, Font.UNDERLINE, new Color(20, 90, 200));
     // QA R3 VQ-07 — a voided invoice.
     private static final Color VOID_RED = new Color(190, 30, 45);
     private static final Font H1_VOID = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 22, VOID_RED);
     private static final Font WATERMARK = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 140, VOID_RED);
     private static final Font TOTAL_VOID = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, VOID_RED);
     static final String VOID = "VOID";
+    /** V99 — the stamp across the editor's PDF preview (an invoice not issued yet). */
+    static final String PREVIEW = "PREVIEW";
+    private static final Font WATERMARK_PREVIEW = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 110, new Color(120, 120, 120));
     /** What a voided invoice says where the amount due was — no figure at all. */
     static final String NOTHING_DUE = "Voided — nothing is due";
 
@@ -78,6 +85,10 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             if (inv.voided()) {
                 // QA R3 VQ-07: a VOID stamp across every page, under the content — set before open() so page 1 gets it.
                 writer.setPageEvent(new VoidWatermark());
+            } else if (inv.preview()) {
+                // V99: the editor's PDF preview of a sheet not issued yet — a grey PREVIEW stamp, so it is never mistaken
+                // for (or forwarded as) the invoice itself.
+                writer.setPageEvent(new VoidWatermark(PREVIEW, WATERMARK_PREVIEW));
             }
             doc.open();
 
@@ -85,9 +96,16 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             doc.add(billTo(inv));
             doc.add(itemsTable(inv));
             doc.add(totals(inv));
+            // V99: free text blocks of the sheet, only when the admin wrote them.
+            if (hasText(inv.notes())) {
+                doc.add(textBlock("NOTES", inv.notes()));
+            }
+            if (hasText(inv.terms())) {
+                doc.add(textBlock("TERMS", inv.terms()));
+            }
             // QA R3 VQ-07: nothing is due on a voided invoice, so no payment instructions either.
-            if (inv.billing() != null && !inv.voided()) {
-                doc.add(paymentInformation(inv.billing()));
+            if ((inv.billing() != null || hasText(inv.paymentLink())) && !inv.voided()) {
+                doc.add(paymentInformation(inv.billing(), inv.paymentLink()));
             }
             doc.close();
             return out.toByteArray();
@@ -110,13 +128,31 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         return beneficiary == null ? "" : beneficiary.trim();
     }
 
+    /** V99 — the heading as edited on the sheet; "INVOICE" when the sheet has none (every invoice issued before). */
+    static String title(InvoicePdfData inv) {
+        return hasText(inv.title()) ? inv.title().trim() : "INVOICE";
+    }
+
     private PdfPTable header(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{1f, 1f});
-        t.addCell(borderless(new Phrase(issuer(inv), BODY_BOLD), Element.ALIGN_LEFT));
+        // V99: the issuer block — name, then the address and email lines the admin wrote (none before V99).
+        Paragraph issuer = new Paragraph();
+        issuer.add(new Phrase(issuer(inv), BODY_BOLD));
+        for (String line : lines(inv.issuerAddress())) {
+            issuer.add(new Phrase("\n" + line, BODY));
+        }
+        if (hasText(inv.issuerEmail())) {
+            issuer.add(new Phrase("\n" + inv.issuerEmail().trim(), BODY));
+        }
+        issuer.setAlignment(Element.ALIGN_LEFT);
+        PdfPCell left = new PdfPCell();
+        left.addElement(issuer);
+        left.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
+        t.addCell(left);
         if (inv.voided()) {
             // QA R3 VQ-07: the title itself says the invoice is void — not only the watermark, which a printer may drop.
             Paragraph title = new Paragraph();
-            title.add(new Phrase("INVOICE\n", H1));
+            title.add(new Phrase(title(inv) + "\n", H1));
             title.add(new Phrase(VOID, H1_VOID));
             title.setAlignment(Element.ALIGN_RIGHT);
             PdfPCell cell = new PdfPCell();
@@ -124,7 +160,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             cell.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
             t.addCell(cell);
         } else {
-            t.addCell(borderless(new Phrase("INVOICE", H1), Element.ALIGN_RIGHT));
+            t.addCell(borderless(new Phrase(title(inv), H1), Element.ALIGN_RIGHT));
         }
         t.setSpacingAfter(18f);
         return t;
@@ -135,6 +171,18 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
      * at the end of each page so a long invoice is stamped on every page.
      */
     private static final class VoidWatermark extends com.lowagie.text.pdf.PdfPageEventHelper {
+        private final String text;
+        private final Font font;
+
+        VoidWatermark() {
+            this(VOID, WATERMARK);
+        }
+
+        VoidWatermark(String text, Font font) {
+            this.text = text;
+            this.font = font;
+        }
+
         @Override
         public void onEndPage(PdfWriter writer, Document document) {
             com.lowagie.text.pdf.PdfContentByte under = writer.getDirectContentUnder();
@@ -143,7 +191,7 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             translucent.setFillOpacity(0.18f);
             under.setGState(translucent);
             com.lowagie.text.Rectangle page = document.getPageSize();
-            com.lowagie.text.pdf.ColumnText.showTextAligned(under, Element.ALIGN_CENTER, new Phrase(VOID, WATERMARK),
+            com.lowagie.text.pdf.ColumnText.showTextAligned(under, Element.ALIGN_CENTER, new Phrase(text, font),
                     (page.getLeft() + page.getRight()) / 2, (page.getBottom() + page.getTop()) / 2, 45f);
             under.restoreState();
         }
@@ -161,13 +209,30 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
 
         Paragraph left = new Paragraph();
         left.add(new Phrase("BILL TO", LABEL));
+        // V99: the BILL TO block frozen at issue — name, address lines, email. Invoices issued before print the label alone.
+        IssuedClientSnapshot billTo = inv.billTo();
+        if (billTo != null) {
+            if (hasText(billTo.name())) {
+                left.add(new Phrase("\n" + billTo.name().trim(), BODY_BOLD));
+            }
+            for (String line : lines(billTo.address())) {
+                left.add(new Phrase("\n" + line, BODY));
+            }
+            if (hasText(billTo.email())) {
+                left.add(new Phrase("\n" + billTo.email().trim(), BODY));
+            }
+        }
 
         Paragraph right = new Paragraph();
         right.add(new Phrase("# " + nz(inv.invoiceNumber()) + "\n", BODY_BOLD));
         right.add(new Phrase("DATE  "
                 + (inv.issueDate() == null ? "" : inv.issueDate().format(DATE)) + "\n", BODY));
-        right.add(new Phrase("DUE DATE  "
+        // V99: the due-date label as edited ("DUE DATE" by default), and the PO / reference line when there is one.
+        right.add(new Phrase(dueDateLabel(inv) + "  "
                 + (inv.dueDate() == null ? "On Receipt" : inv.dueDate().format(DATE)), BODY));
+        if (hasText(inv.poReference())) {
+            right.add(new Phrase("\nPO / REF  " + inv.poReference().trim(), BODY));
+        }
 
         // COMPOSITE MODE (`addElement`) cho ô nhiều dòng — trong mode này căn lề nằm trên Paragraph,
         // không nằm trên cell.
@@ -196,22 +261,70 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     }
 
     private PdfPTable itemsTable(InvoicePdfData inv) {
-        PdfPTable t = fullWidth(new float[]{5f, 1f, 1.6f, 1.6f});
+        List<InvoicePdfItem> items = inv.items() == null ? List.of() : inv.items();
+        // V99: a DISC. column only when some line carries a discount — a sheet without one keeps the four columns it had.
+        boolean lineDiscounts = items.stream().anyMatch(it -> it.discountPercent() != null && it.discountPercent().signum() > 0);
+        float[] widths = lineDiscounts ? new float[]{4.4f, 1f, 1.6f, 1f, 1.6f} : new float[]{5f, 1f, 1.6f, 1.6f};
+        PdfPTable t = fullWidth(widths);
         t.setSpacingAfter(10f);
 
         t.addCell(headerCell("DESCRIPTION", Element.ALIGN_LEFT));
         t.addCell(headerCell("QTY", Element.ALIGN_CENTER));
         t.addCell(headerCell("RATE", Element.ALIGN_RIGHT));
+        if (lineDiscounts) {
+            t.addCell(headerCell("DISC.", Element.ALIGN_RIGHT));
+        }
         t.addCell(headerCell("AMOUNT", Element.ALIGN_RIGHT));
+        // Final review 2026-10-19: a long invoice repeats the column headings at the top of every page.
+        t.setHeaderRows(1);
 
-        List<InvoicePdfItem> items = inv.items() == null ? List.of() : inv.items();
+        // V99: lines grouped on the sheet (project / brand / free text) print a header row before each run of the same label,
+        // in the order the admin set; a sheet without group labels prints no header row at all.
+        int columns = lineDiscounts ? 5 : 4;
+        String group = null;
         for (InvoicePdfItem it : items) {
-            t.addCell(bodyCell(nz(it.description()), Element.ALIGN_LEFT));
-            t.addCell(bodyCell(it.quantity() == null ? "" : it.quantity().toString(), Element.ALIGN_CENTER));
-            t.addCell(bodyCell(amount(inv.currency(), it.unitPrice()), Element.ALIGN_RIGHT));
-            t.addCell(bodyCell(amount(inv.currency(), it.amount()), Element.ALIGN_RIGHT));
+            String label = hasText(it.groupLabel()) ? it.groupLabel().trim() : null;
+            if (label != null && !label.equals(group)) {
+                // Final review 2026-10-19: the heading and the first line of its group form ONE row of the table (a nested
+                // table with the same columns), so a page break never leaves a heading alone at the bottom of a page — a row
+                // that does not fit moves to the next page whole (split-late, OpenPDF's default).
+                PdfPTable unit = fullWidth(widths);
+                unit.addCell(groupHeader(label, columns));
+                addLine(unit, inv, it, lineDiscounts);
+                PdfPCell holder = new PdfPCell(unit);
+                holder.setColspan(columns);
+                holder.setBorder(com.lowagie.text.Rectangle.NO_BORDER);
+                holder.setPadding(0f);
+                t.addCell(holder);
+            } else {
+                addLine(t, inv, it, lineDiscounts);
+            }
+            group = label;
         }
         return t;
+    }
+
+    /** V99 — the bold row naming a group of lines (project / brand / free text). */
+    private PdfPCell groupHeader(String label, int columns) {
+        PdfPCell header = new PdfPCell(new Phrase(label, BODY_BOLD));
+        header.setColspan(columns);
+        header.setBorder(com.lowagie.text.Rectangle.BOTTOM);
+        header.setBorderColor(new Color(235, 235, 235));
+        header.setPaddingTop(8f);
+        header.setPaddingBottom(4f);
+        return header;
+    }
+
+    /** One line of the items table: description, quantity, rate, (discount), amount. */
+    private void addLine(PdfPTable t, InvoicePdfData inv, InvoicePdfItem it, boolean lineDiscounts) {
+        t.addCell(bodyCell(nz(it.description()), Element.ALIGN_LEFT));
+        t.addCell(bodyCell(it.quantity() == null ? "" : it.quantity().toString(), Element.ALIGN_CENTER));
+        t.addCell(bodyCell(amount(inv.currency(), it.unitPrice()), Element.ALIGN_RIGHT));
+        if (lineDiscounts) {
+            t.addCell(bodyCell(it.discountPercent() == null || it.discountPercent().signum() == 0 ? ""
+                    : percent(it.discountPercent()), Element.ALIGN_RIGHT));
+        }
+        t.addCell(bodyCell(amount(inv.currency(), it.amount()), Element.ALIGN_RIGHT));
     }
 
     /**
@@ -230,6 +343,8 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
     private PdfPTable totals(InvoicePdfData inv) {
         PdfPTable t = fullWidth(new float[]{5f, 2f, 1.6f});
         t.setSpacingAfter(26f);
+        // Final review 2026-10-19: Subtotal ... Total Due always on one page (moved whole to the next page when needed).
+        t.setKeepTogether(true);
         t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
         t.addCell(borderless(new Phrase("Subtotal", BODY), Element.ALIGN_RIGHT));
         t.addCell(borderless(new Phrase(amount(inv.currency(), inv.subtotal()), BODY), Element.ALIGN_RIGHT));
@@ -243,7 +358,23 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
             return t;
         }
 
-        BigDecimal deposit = depositApplied(inv.subtotal(), inv.totalDue());
+        // V99: the invoice-level discount and the tax, each only when there is one (A13 still holds: no tax ⇒ no tax row).
+        if (inv.discountAmount() != null && inv.discountAmount().signum() > 0) {
+            String label = inv.discountPercent() != null && inv.discountPercent().signum() > 0
+                    ? "Discount (" + percent(inv.discountPercent()) + ")" : "Discount";
+            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
+            t.addCell(borderless(new Phrase(label, BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(new Phrase("-" + amount(inv.currency(), inv.discountAmount()), BODY), Element.ALIGN_RIGHT));
+        }
+        if (inv.taxAmount() != null && inv.taxAmount().signum() > 0) {
+            String label = inv.taxPercent() != null && inv.taxPercent().signum() > 0
+                    ? "Tax (" + percent(inv.taxPercent()) + ")" : "Tax";
+            t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
+            t.addCell(borderless(new Phrase(label, BODY), Element.ALIGN_RIGHT));
+            t.addCell(borderless(new Phrase(amount(inv.currency(), inv.taxAmount()), BODY), Element.ALIGN_RIGHT));
+        }
+
+        BigDecimal deposit = depositRow(inv);
         if (deposit.signum() > 0) {
             t.addCell(borderless(new Phrase("", BODY), Element.ALIGN_LEFT));
             t.addCell(borderless(new Phrase("Less Deposit", BODY), Element.ALIGN_RIGHT));
@@ -269,15 +400,79 @@ public class OpenPdfInvoiceRenderer implements InvoicePdfRenderer {
         return deposit.signum() > 0 ? deposit : BigDecimal.ZERO;
     }
 
-    private Paragraph paymentInformation(PortalBillingInfo b) {
+    /**
+     * V99 — the "Less Deposit" figure ({@link InvoiceFigures#printedDeposit}). The deposit recorded at issue
+     * ({@link InvoicePdfData#depositApplied()}) is printed when the printed figures add up to it
+     * ({@code subtotal − discount + tax − deposit = totalDue}, to the cent) — the case of every invoice the editor issues.
+     * Otherwise (no recorded deposit, or a pre-VQ-01 row whose totalDue ignores it) the gap between the printed figures, net
+     * of discount and tax — without them exactly {@link #depositApplied(BigDecimal, BigDecimal)}, the rule until V99.
+     */
+    static BigDecimal depositRow(InvoicePdfData inv) {
+        // One rule for the PDF and the portal (InvoiceFigures): never re-implemented here.
+        return InvoiceFigures.printedDeposit(inv.subtotal(), inv.discountAmount(), inv.taxAmount(), inv.depositApplied(),
+                inv.totalDue());
+    }
+
+    private Paragraph paymentInformation(PortalBillingInfo b, String paymentLink) {
         Paragraph p = new Paragraph();
         p.add(new Phrase("PAYMENT INFORMATION\n", LABEL));
-        addLine(p, "Beneficiary: ", b.beneficiaryName());
-        addLine(p, "Bank: ", b.bankName());
-        addLine(p, "Account No: ", b.accountNumber());
-        addLine(p, "SWIFT/BIC: ", b.swiftCode());
-        addLine(p, "Bank Address: ", b.address());
+        if (b != null) {
+            addLine(p, "Beneficiary: ", b.beneficiaryName());
+            addLine(p, "Bank: ", b.bankName());
+            addLine(p, "Account No: ", b.accountNumber());
+            addLine(p, "SWIFT/BIC: ", b.swiftCode());
+            addLine(p, "Bank Address: ", b.address());
+        }
+        // V99: the payment link the admin put on the sheet (http(s) only, validated at issue) — a clickable link; anything
+        // that is not an http(s) URL (a payload sent straight to the PDF route) prints as plain text.
+        if (hasText(paymentLink)) {
+            String link = paymentLink.trim();
+            p.add(new Phrase("\nPay online: ", BODY));
+            com.lowagie.text.Chunk chunk = new com.lowagie.text.Chunk(link, LINK);
+            String lower = link.toLowerCase(java.util.Locale.ROOT);
+            if (lower.startsWith("https://") || lower.startsWith("http://")) {
+                chunk.setAnchor(link);
+            }
+            p.add(chunk);
+        }
         return p;
+    }
+
+    /** V99 — a labelled free-text block (NOTES / TERMS), line breaks kept. */
+    private Paragraph textBlock(String label, String text) {
+        Paragraph p = new Paragraph();
+        p.setSpacingBefore(4f);
+        p.setSpacingAfter(14f);
+        p.add(new Phrase(label + "\n", LABEL));
+        boolean first = true;
+        for (String line : lines(text)) {
+            p.add(new Phrase((first ? "" : "\n") + line, BODY));
+            first = false;
+        }
+        return p;
+    }
+
+    /** V99 — the label next to the due date, upper-cased like the sheet's other labels; "DUE DATE" by default. */
+    static String dueDateLabel(InvoicePdfData inv) {
+        return hasText(inv.dueDateLabel()) ? inv.dueDateLabel().trim().toUpperCase() : "DUE DATE";
+    }
+
+    /** "10%" / "7.5%" — a percent without trailing zeros. */
+    static String percent(BigDecimal v) {
+        BigDecimal s = v.stripTrailingZeros();
+        return (s.scale() < 0 ? s.setScale(0) : s).toPlainString() + "%";
+    }
+
+    private static boolean hasText(String s) {
+        return s != null && !s.isBlank();
+    }
+
+    /** The non-blank lines of a multi-line text, trimmed; none for null/blank. */
+    private static List<String> lines(String text) {
+        if (!hasText(text)) {
+            return List.of();
+        }
+        return java.util.Arrays.stream(text.split("\n")).map(String::trim).filter(l -> !l.isEmpty()).toList();
     }
 
     private void addLine(Paragraph p, String label, String value) {

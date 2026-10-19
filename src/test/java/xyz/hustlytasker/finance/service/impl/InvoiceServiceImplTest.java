@@ -102,6 +102,9 @@ class InvoiceServiceImplTest {
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(agencyBrandService.forProfile(PROFILE_ID)).thenReturn(BRAND);
+        // Final review 2026-10-19: create checks the client is one of this agency's (1207) — client 1 is, by default.
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(Client.builder().id(1).name("C")
+                .status("ACTIVE").profileId(PROFILE_ID).depositBalance(BigDecimal.ZERO).build()));
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> {
             Invoice i = inv.getArgument(0);
             if (i.getId() == null) i.setId("inv-1");
@@ -930,5 +933,48 @@ class InvoiceServiceImplTest {
     void amountOwed_isRoundedToCents() {
         assertEquals(new BigDecimal("33.33"), InvoiceServiceImpl.amountOwed(figures("33.334", "0", "33.334", "0")));
         assertEquals(new BigDecimal("33.34"), InvoiceServiceImpl.amountOwed(figures("33.335", "0", "33.335", "0")));
+    }
+
+    // ---- Final review 2026-10-19: a client of another agency ---------------------------------------------------------
+
+    /**
+     * An invoice of free lines selects no task, so the task family check never ran: create must still refuse a client that is
+     * not this agency's (1207) before anything is written — no row, no claim, no deposit taken from the other agency's client.
+     */
+    @Test
+    void createInvoiceRecord_freeLinesForAClientOfAnotherAgency_1207_nothingWrittenNoDepositTaken() {
+        when(clientRepository.findByIdAndProfileId(77, PROFILE_ID)).thenReturn(Optional.empty());
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+        CreateInvoiceRequest req = CreateInvoiceRequest.builder().clientId(77).billingProfileId("bp-1")
+                .requestedDepositDeduction(BigDecimal.valueOf(500))
+                .items(List.of(CreateInvoiceRequest.LineItem.builder().description("Consulting").quantity(1)
+                        .unitPrice(BigDecimal.valueOf(1000)).build()))
+                .build();
+
+        AppException ex = assertThrows(AppException.class, () -> service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, req));
+
+        assertEquals(ErrorCode.FINANCE_CLIENT_NOT_FOUND, ex.getErrorCode());
+        verifyNoInteractions(clientBillingService, invoiceItemRepository);
+        verify(invoiceRepository, never()).save(any(Invoice.class));
+    }
+
+    /** The preview names the same problem as create (D8) and never shows the other agency's balance. */
+    @Test
+    void calculateInvoicePreview_clientOfAnotherAgency_isAClientIdIssue_balanceZero() {
+        when(clientRepository.findByIdAndProfileId(77, PROFILE_ID)).thenReturn(Optional.empty());
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+        CreateInvoiceRequest req = CreateInvoiceRequest.builder().clientId(77).billingProfileId("bp-1")
+                .requestedDepositDeduction(BigDecimal.valueOf(500))
+                .items(List.of(CreateInvoiceRequest.LineItem.builder().description("Consulting").quantity(1)
+                        .unitPrice(BigDecimal.valueOf(1000)).build()))
+                .build();
+
+        InvoicePreviewResponse preview = service.calculateInvoicePreview(ADMIN_ID, WORKSPACE_ID, req);
+
+        assertEquals(List.of("clientId"), preview.getIssues().stream().map(InvoicePreviewResponse.Issue::getField).toList());
+        assertEquals(1207, preview.getIssues().getFirst().getCode());
+        assertEquals(0, BigDecimal.ZERO.compareTo(preview.getCurrentDepositBalance()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(preview.getExpectedDepositDeduction()));
+        verifyNoInteractions(clientBillingService);
     }
 }

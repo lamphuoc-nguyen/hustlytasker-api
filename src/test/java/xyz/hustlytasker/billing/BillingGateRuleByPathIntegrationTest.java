@@ -182,6 +182,7 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
     private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
 
     @Autowired BillingProperties properties;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate invoiceDatesJdbc;
     @Autowired QuotaService quotaService;
     @Autowired SubscriptionService subscriptionService;
     @Autowired TaskService taskService;
@@ -1208,10 +1209,13 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
     }
 
     private void newInvoice(Tenant t, Client client, InvoiceStatus status, LocalDateTime issueDate) {
-        invoiceRepository.save(Invoice.builder().invoiceNumber("INV-" + UUID.randomUUID()).clientId(client.getId()).createdBy(t.owner.getId())
+        Invoice saved = invoiceRepository.save(Invoice.builder().invoiceNumber("INV-" + UUID.randomUUID()).clientId(client.getId()).createdBy(t.owner.getId())
                 .issueDate(issueDate).subtotalAmount(BigDecimal.TEN).depositDeducted(BigDecimal.ZERO).taxPercent(BigDecimal.ZERO)
                 .taxAmount(BigDecimal.ZERO).totalDue(BigDecimal.TEN).billingSnapshot("{}").status(status)
                 .workspaceId(t.ws()).profileId(t.profile.getId()).build());
+        // Invoice editor (V99): the monthly cap also counts an invoice in the month it was CREATED (a back-dated invoice
+        // must not escape it), so an invoice "of another month" is one created then, as every real one was.
+        invoiceDatesJdbc.update("UPDATE \"Invoice\" SET \"createdAt\" = ? WHERE id = ?", issueDate, saved.getId());
     }
 
     private static CreateInvoiceRequest invoiceRequest(Integer clientId) {

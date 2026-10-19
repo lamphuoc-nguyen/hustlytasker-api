@@ -251,6 +251,28 @@ public enum ErrorCode {
     TASK_RESOURCE_FILE_NOT_READY(1625, "Resource file is not ready", HttpStatus.CONFLICT),
     TASK_RESOURCE_LIMIT(1626, "Task resource limit exceeded", HttpStatus.BAD_REQUEST),
     FOLDER_COPY_SOURCE_CHANGED(1627, "Nguồn sao chép đã thay đổi — xem trước lại", HttpStatus.CONFLICT),
+    // ---- Invoice editor (2026-10-17, V99). 1628-1634 are this feature's; nothing is written when any of them fires. The
+    // checks live in ONE place (finance InvoiceSheet) used by the preview and by create: 1628/1630/1632 make the sheet
+    // uncomputable and fail both; 1629/1631/1633 are listed by the preview in `issues` (next to the figures) and raised by
+    // create. The ones about ONE field carry it in the error body's `data` ({"<field path>": "<message>"}, the shape of a
+    // bean-validation 400) and after ": " in the message. Contract: QA-OUTPUT/invoice-editor/API-CONTRACT.md. ----
+    // The sheet has no line at all (no `items`, or `items` empty, and no task selected).
+    FINANCE_INVOICE_NO_LINES(1628, "Hoá đơn phải có ít nhất một dòng", HttpStatus.BAD_REQUEST),
+    // A custom invoice number already used by another invoice ("Invoice_invoiceNumber_key" is global) — data: invoiceNumber.
+    FINANCE_INVOICE_NUMBER_TAKEN(1629, "Số hoá đơn này đã được dùng — chọn số khác", HttpStatus.CONFLICT),
+    // One line is unusable: its task is not one of taskIds, its description is blank, its quantity/price/discount is out of
+    // range — data: items[i] / items[i].<field>.
+    FINANCE_INVOICE_LINE_INVALID(1630, "Một dòng của hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST),
+    // The due date falls before the issue date (dates compared, not times) — data: dueDate.
+    FINANCE_INVOICE_DUE_BEFORE_ISSUE(1631, "Ngày đến hạn không được trước ngày phát hành", HttpStatus.BAD_REQUEST),
+    // The invoice discount given as an amount exceeds the subtotal — data: discountAmount.
+    FINANCE_INVOICE_DISCOUNT_TOO_LARGE(1632, "Giảm giá không được lớn hơn tạm tính", HttpStatus.BAD_REQUEST),
+    // One text field of the sheet is malformed: invoiceNumber, paymentLink (http/https only), billTo.email, issuer.email,
+    // currency, issueDate (more than a year away from today) — data: that field.
+    FINANCE_INVOICE_FIELD_INVALID(1633, "Một trường của hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST),
+    // The Idempotency-Key of a create was already used for an invoice with another content — create a new key per invoice.
+    FINANCE_INVOICE_KEY_REUSED(1634, "Idempotency-Key này đã được dùng cho một hoá đơn khác — tạo key mới cho hoá đơn mới",
+            HttpStatus.CONFLICT),
     // D1 (Bước 8 bước 4, message #16 "editor nộp productLink (isUserDelivery)"): chuyển Đang thực
     // hiện → Revision mà không kèm productLink là "nộp bài" không có gì để nộp — admin nhận task ở
     // Revision sẽ không có link nào để duyệt. Bắt buộc ở đúng transition này, không phải mọi lần đổi status.
