@@ -50,7 +50,9 @@ class TestContextHygieneTest {
                     Map.entry("WorkspaceClientMembershipMigrationIntegrationTest", "V97 to V98 navigation membership and replay against prior schema"),
                     Map.entry("TaskBackfillKeepsUpdatedAtMigrationIntegrationTest", "V63/V64/V72 giữ updatedAt của task cũ"),
                     Map.entry("InvoiceEditorMigrationIntegrationTest",
-                            "V98 to V99 invoice editor columns on issued invoices, replay of the script, fresh chain"))),
+                            "V98 to V99 invoice editor columns on issued invoices, replay of the script, fresh chain"),
+                    Map.entry("InvoiceLegacyPresentationMigrationIntegrationTest",
+                            "V100 on legacy-app invoices: legacy schema without Flyway history (cutover chain) and a V99 database"))),
             "@DynamicPropertySource", new Rule(Pattern.compile(FQ + "DynamicPropertySource\\b"), Map.of(
                     "OAuth2LoginIntegrationTest", "client-id/secret Google OAuth2",
                     "DropboxIntegrationOAuthTest", "URL giả của Dropbox + app.integration.mock=false",

@@ -139,8 +139,9 @@ final class InvoiceSheet {
         List<Issue> issues = new ArrayList<>();
         Texts texts = texts(request, issues);
         // The billing profile's currency is kept as stored (the snapshot always froze it raw); only an override typed on the
-        // sheet is cleaned and bounded. Final review 2026-10-19: except a dong typed as a symbol ("₫", "Đ", "VNĐ"), which the
-        // PDF font cannot print (the figures came out with no unit at all) — it is frozen as "VND", what the editor shows.
+        // sheet is cleaned and bounded. Final review 2026-10-19: except a dong typed as a symbol ("₫", "Đ", "VNĐ"), frozen as
+        // "VND", what the editor shows — decided while the PDF font could not print "₫"; the embedded Noto Sans now can, and
+        // the rule is kept so new invoices and the paper read the same as those issued since (an open product point).
         String currency = texts.currency() != null ? texts.currency()
                 : profileCurrency == null || profileCurrency.isBlank() ? null : printableDong(profileCurrency.trim());
         int scale = InvoiceFigures.scaleOf(currency);

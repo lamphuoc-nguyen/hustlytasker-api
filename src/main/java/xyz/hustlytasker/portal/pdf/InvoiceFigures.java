@@ -34,8 +34,47 @@ public final class InvoiceFigures {
         if (currency == null || currency.isBlank()) {
             return DEFAULT_SCALE;
         }
-        String c = currency.trim().toUpperCase(Locale.ROOT);
-        return ZERO_DECIMAL.contains(c) ? 0 : DEFAULT_SCALE;
+        return isDong(currency) ? 0 : DEFAULT_SCALE;
+    }
+
+    /** The dong, however it was written ({@code VND}, {@code ₫}, {@code đ}, {@code VNĐ}); false for a blank currency. */
+    public static boolean isDong(String currency) {
+        return currency != null && !currency.isBlank()
+                && ZERO_DECIMAL.contains(currency.trim().toUpperCase(Locale.ROOT));
+    }
+
+    /** What a dong figure prints with (owner decision 2026-10-20): "đ" after the amount, as the rest of the app writes it. */
+    public static final String DONG_SIGN = "đ";
+
+    /**
+     * One figure as the invoice prints it (the PDF; the editor's paper and the portal format it the same way).
+     * <ul>
+     *   <li>The dong (owner decision 2026-10-20): whole units HALF_UP, grouped with dots, then a space and "đ" — the format
+     *       the app's Salary page uses ({@code FE lib/format-money.ts formatVnd}, vi-VN): {@code 1.500.000 đ}. The stored
+     *       currency is untouched (still {@code VND}, or the symbol an older invoice froze).</li>
+     *   <li>Every other currency, unchanged: the currency printed before the amount, 2 decimals, no grouping
+     *       ({@code USD1069.20}, {@code $45.00}); the bare amount when there is no currency.</li>
+     * </ul>
+     * A negative figure starts with "-". Null prints nothing.
+     */
+    public static String formatAmount(String currency, BigDecimal v) {
+        if (v == null) {
+            return "";
+        }
+        if (isDong(currency)) {
+            BigDecimal whole = v.setScale(0, RoundingMode.HALF_UP);
+            String digits = whole.abs().toPlainString();
+            StringBuilder grouped = new StringBuilder();
+            for (int i = 0; i < digits.length(); i++) {
+                if (i > 0 && (digits.length() - i) % 3 == 0) {
+                    grouped.append('.');
+                }
+                grouped.append(digits.charAt(i));
+            }
+            return (whole.signum() < 0 ? "-" : "") + grouped + " " + DONG_SIGN;
+        }
+        String n = v.setScale(DEFAULT_SCALE, RoundingMode.HALF_UP).toPlainString();
+        return (currency == null || currency.isBlank()) ? n : currency + n;
     }
 
     /**

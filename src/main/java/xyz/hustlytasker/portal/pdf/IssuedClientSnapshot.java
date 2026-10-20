@@ -11,12 +11,14 @@ import tools.jackson.databind.ObjectMapper;
  * later keeps the name it was billed under. Read by key (whitelist), never bound as a whole; a missing, non-object or
  * unreadable snapshot is {@code null} — the invoice renders as it did before V99, with no BILL TO details.
  *
- * <p><b>Legacy rows</b> (final review 2026-10-19): invoices issued by the old Next.js app may carry that app's
- * "presentationSnapshot" in this column, under OTHER keys ({@code clientName}, {@code clientAddress}, {@code customTitle},
- * {@code dueDateLabel}, {@code paymentLink}, {@code currency}, {@code agencyName}). They are deliberately NOT read here: such
- * invoices keep rendering exactly as they do today (no BILL TO details), which is what the editor's release promised for
- * existing invoices. Showing that legacy data is a product decision (open question in the release report). Nothing ever
- * rewrites or merges into this column on an existing row — it is written once, by create, on the new row only.
+ * <p><b>Legacy rows</b>: invoices issued by the old Next.js app carry that app's "presentationSnapshot" in this column,
+ * under OTHER keys ({@code clientName}, {@code clientAddress}, {@code customTitle}, {@code dueDateLabel}, {@code paymentLink},
+ * {@code currency}, {@code agencyName}). They are still never read here: owner decision 2026-10-19, migration V100 converted
+ * them once into the fields the new app reads ({@link #NAME}/{@link #ADDRESS} of this snapshot, the title, due label and
+ * payment link columns, the issuer name and currency of the billing snapshot), only where those were empty, keeping the
+ * legacy keys and a {@code legacyConversion} marker next to them for audit and restore. Readers stay whitelists, so neither
+ * the legacy keys nor the marker ever reach a client. Apart from that one-off conversion, nothing rewrites this column on an
+ * existing row — it is written once, by create, on the new row only.
  */
 public record IssuedClientSnapshot(String name, String address, String email) {
 
