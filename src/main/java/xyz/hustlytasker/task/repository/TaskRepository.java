@@ -201,10 +201,16 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // assignedById nằm trong câu này chứ không phải chỉ set lúc B1 tạo task: mọi notification của D1
     // (TASK_STARTED/TASK_DELIVERED) đều gated trên assignedById != null và dùng nó làm người nhận, nên
     // task được giao qua C1 mà không ghi lại "ai giao" là câm lặng toàn bộ vòng đời sau đó.
+    // V101 (UX core-flow B4r, BE-REVIEW): a submit note belongs to the assignment it was written in — a NEW assignee does not
+    // inherit the previous editor's note (nor read it as their own submission); re-assigning the same person keeps it.
+    // SET expressions read the row as it was, so "t.assigneeId" below is the assignee before this update.
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = :assigneeId, t.status = :status, " +
             "t.claimSource = :claimSource, t.claimedAt = :claimedAt, t.assignedById = :assignedById, " +
+            "t.submitNote = CASE WHEN t.assigneeId = :assigneeId THEN t.submitNote ELSE NULL END, " +
+            "t.submitNoteAt = CASE WHEN t.assigneeId = :assigneeId THEN t.submitNoteAt ELSE NULL END, " +
+            "t.submitNoteById = CASE WHEN t.assigneeId = :assigneeId THEN t.submitNoteById ELSE NULL END, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion")
     int casAssign(@Param("id") String id,
@@ -220,10 +226,13 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // claimedAt, assignedById, deadline đều null — cùng kiểu casReturn ghi cứng. isArchived trong WHERE: task đã huỷ giữ
     // người nhận để khôi phục; thu hồi nó sẽ để lại một row lưu trữ mà status không còn là "Đã huỷ", không đường nào chạm tới
     // (service chặn trước bằng TASK_ARCHIVED, đây là lớp thứ hai cho một lần huỷ chen ngang).
+    // V101 (B4r, BE-REVIEW): the submit note leaves with the editor — a queued task is readable by every MEMBER of the pool
+    // and by whoever takes it next, and the note is the removed editor's.
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, t.deadline = null, " +
             "t.claimSource = :claimSource, t.claimedAt = null, t.assignedById = null, " +
+            "t.submitNote = null, t.submitNoteAt = null, t.submitNoteById = null, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false")
     int casUnassign(@Param("id") String id,
@@ -247,10 +256,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // nằm chung một EXISTS thay vì để vế thứ hai lủng lẳng ở tầng service.
     // assignedById luôn ghi cứng NULL (A3): tự claim = không ai "giao" cả, không phải "tự giao cho
     // mình" (khác nghĩa, sẽ làm hỏng cột này với F13 · Payroll).
+    // V101 (B4r, BE-REVIEW): the claimer starts with no submit note (any left on an unassigned task is someone else's).
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = :assigneeId, t.status = :status, " +
             "t.claimSource = :claimSource, t.claimedAt = :claimedAt, t.assignedById = null, " +
+            "t.submitNote = null, t.submitNoteAt = null, t.submitNoteById = null, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.assigneeId IS NULL " +
             "AND t.isArchived = false AND t.status = :expectedStatus " +
@@ -285,10 +296,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // assigneeId/claimedAt/assignedById ghi cứng null: giá trị đích của return là bất biến, không có
     // biến thể nào để service tính — cùng kiểu casClaim ghi cứng assignedById = null.
     // deadline cũng ghi cứng null (spec v2 R3', như casUnassign): task về hàng đợi không mang hạn của người vừa trả.
+    // V101 (B4r, BE-REVIEW): nor the submit note of the person who returned it (as casUnassign).
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, t.deadline = null, " +
             "t.claimSource = :claimSource, t.claimedAt = null, t.assignedById = null, " +
+            "t.submitNote = null, t.submitNoteAt = null, t.submitNoteById = null, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.assigneeId = :expectedAssigneeId " +
             "AND t.isArchived = false AND t.status = :expectedStatus")
@@ -477,6 +490,17 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     @Query("UPDATE Task t SET t.productLinkSource = :source WHERE t.id = :id")
     int setProductLinkSource(@Param("id") String id,
                              @Param("source") xyz.hustlytasker.task.entity.ProductLinkSource source);
+
+    // V101 (UX core-flow B4r): the note of a guided Submit / the editor's own delivery move — all three together, null to
+    // clear (a Submit without a note). Same rules as setProductLinkSource above: called with the move, in its transaction;
+    // no version bump (the move's own CAS is the R7 guard, and a lost CAS rolls this back with it); flush first (F17-1).
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.submitNote = :note, t.submitNoteAt = :at, t.submitNoteById = :byId WHERE t.id = :id")
+    int setSubmitNote(@Param("id") String id,
+                      @Param("note") String note,
+                      @Param("at") LocalDateTime at,
+                      @Param("byId") String byId);
 
     // F08 C6/C7 (msg#51/#54): khách quyết định trên /r/ ⇒ đóng dấu clientReview. KHÔNG dùng
     // casSendToClient ở trên: câu đó CAS theo version và ghi kèm status + productLink, đúng cho lượt gửi khách

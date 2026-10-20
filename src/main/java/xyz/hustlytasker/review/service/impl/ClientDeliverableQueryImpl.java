@@ -41,6 +41,43 @@ public class ClientDeliverableQueryImpl implements ClientDeliverableQuery {
     @Override
     @Transactional(readOnly = true)
     public Map<String, DeliverablePreview> previews(Collection<String> workspaceIds, Collection<String> taskIds) {
+        Map<String, DeliverablePreview> out = new HashMap<>();
+        shownByTask(workspaceIds, taskIds).forEach((taskId, shown) -> {
+            ReviewVersion v = shown.version();
+            boolean playable = v.getMediaKind() == ReviewMediaKind.VIDEO
+                    && v.getPipelineStatus() == ReviewPipelineStatus.READY
+                    && v.getMuxPlaybackId() != null;
+            LocalDateTime uploadedAt = v.getCreatedAt();
+            out.put(taskId, new DeliverablePreview(
+                    v.getVersionNumber(),
+                    v.getSizeBytes(),
+                    v.getMediaKind() == null ? null : v.getMediaKind().name(),
+                    playable ? v.getDurationMs() : null,
+                    uploadedAt,
+                    playable ? v.getMuxPlaybackId() : null,
+                    playable ? tokenIssuer.issue(v.getMuxPlaybackId(), MuxPlaybackTokenIssuer.Audience.THUMBNAIL) : null));
+        });
+        return out;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, ShownVersion> shownVersions(Collection<String> workspaceIds, Collection<String> taskIds) {
+        Map<String, ShownVersion> out = new HashMap<>();
+        shownByTask(workspaceIds, taskIds).forEach((taskId, shown) -> out.put(taskId, new ShownVersion(
+                shown.asset().getId(), shown.version().getId(), shown.version().getVersionNumber())));
+        return out;
+    }
+
+    /** One task's card: the output and the version of it the client is shown. */
+    private record Shown(ReviewAsset asset, ReviewVersion version) {
+    }
+
+    /**
+     * The one rule behind {@link #previews} and {@link #shownVersions}: per task, the newest output the client was sent, at
+     * the version they saw (see the two steps below). Tasks whose card shows nothing are absent.
+     */
+    private Map<String, Shown> shownByTask(Collection<String> workspaceIds, Collection<String> taskIds) {
         if (workspaceIds.isEmpty() || taskIds.isEmpty()) {
             return Map.of();
         }
@@ -66,22 +103,8 @@ public class ClientDeliverableQueryImpl implements ClientDeliverableQuery {
                 .sorted(Comparator.comparing(ReviewAsset::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder())))
                 .forEach(a -> latestByTask.put(a.getTaskId(), a));
 
-        Map<String, DeliverablePreview> out = new HashMap<>();
-        latestByTask.forEach((taskId, asset) -> {
-            ReviewVersion v = shownByAsset.get(asset.getId());
-            boolean playable = v.getMediaKind() == ReviewMediaKind.VIDEO
-                    && v.getPipelineStatus() == ReviewPipelineStatus.READY
-                    && v.getMuxPlaybackId() != null;
-            LocalDateTime uploadedAt = v.getCreatedAt();
-            out.put(taskId, new DeliverablePreview(
-                    v.getVersionNumber(),
-                    v.getSizeBytes(),
-                    v.getMediaKind() == null ? null : v.getMediaKind().name(),
-                    playable ? v.getDurationMs() : null,
-                    uploadedAt,
-                    playable ? v.getMuxPlaybackId() : null,
-                    playable ? tokenIssuer.issue(v.getMuxPlaybackId(), MuxPlaybackTokenIssuer.Audience.THUMBNAIL) : null));
-        });
+        Map<String, Shown> out = new HashMap<>();
+        latestByTask.forEach((taskId, asset) -> out.put(taskId, new Shown(asset, shownByAsset.get(asset.getId()))));
         return out;
     }
 

@@ -1317,6 +1317,10 @@ public class TaskServiceImpl implements TaskService {
             if (linkWritten) {
                 taskRepository.setProductLinkSource(taskId, linkSource);
             }
+            if (isEditorDelivery(callerUserId, task, newStatus)) {
+                // UX core-flow B4r (V101): the editor's own delivery carries its note onto the task, like the guided Submit.
+                writeSubmitNote(taskId, request.getNotes(), callerUserId);
+            }
 
             updatedTask = taskRepository.findById(taskId)
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
@@ -1652,6 +1656,9 @@ public class TaskServiceImpl implements TaskService {
             taskRepository.setProductLinkSource(task.getId(),
                     ctx.isAdmin() ? ProductLinkSource.MANAGER : ProductLinkSource.EDITOR);
         }
+        // UX core-flow B4r (V101): the Submit's note goes on the task — and a Submit without one clears the last, so an old
+        // note never reads as current. Before the move, like the link source above: a lost CAS rolls it back with it.
+        writeSubmitNote(task.getId(), request.getNotes(), callerUserId);
         Task submitted = guidedMove(task, TaskStatusCatalog.REVIEW_A2, link != null ? link : task.getProductLink(),
                 request.getVersion(), callerUserId);
         // The same side effects as today's move to A2 by the editor: the manager is told (with the link, if one came).
@@ -1741,6 +1748,26 @@ public class TaskServiceImpl implements TaskService {
 
     private static String stripToNull(String s) {
         return s == null || s.isBlank() ? null : s.strip();
+    }
+
+    /**
+     * UX core-flow B4r — the editor's own delivery through the status menu, a drag or MCP: the task's editor moves it In
+     * progress → Revision (the legacy delivery by link) or into Submitted for review — the same two moves that tell the
+     * manager "delivered" / "submitted" (sendDeliveryOrStartEvents). A manager's move is not a submission and keeps the note.
+     */
+    private static boolean isEditorDelivery(String callerUserId, Task task, String newStatus) {
+        if (callerUserId == null || !callerUserId.equals(task.getAssigneeId()) || newStatus.equals(task.getStatus())) {
+            return false;
+        }
+        return TaskStatusCatalog.REVIEW_A2.equals(newStatus)
+                || (TaskStatusCatalog.IN_PROGRESS.equals(task.getStatus()) && TaskStatusCatalog.REVISION.equals(newStatus));
+    }
+
+    /** B4r (V101): note, time and author together; a blank note clears all three. In the move's transaction. */
+    private void writeSubmitNote(String taskId, String notes, String callerUserId) {
+        String note = stripToNull(notes);
+        taskRepository.setSubmitNote(taskId, note, note == null ? null : LocalDateTime.now(clock),
+                note == null ? null : callerUserId);
     }
 
     private static boolean isHttpUrl(String link) {

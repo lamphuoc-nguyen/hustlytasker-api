@@ -25,4 +25,15 @@ public interface ClientDeliverableQuery {
             String thumbnailToken
     ) {
     }
+
+    /**
+     * UX core-flow B2 — which output and version the card shows for each task (the same rule as {@link #previews}), ids and
+     * number only: no media facts and no signed token, so the staff-side record of a client's note
+     * ({@link ClientNoteRecorder}) never depends on media signing. Keyed by task id; tasks whose card shows nothing are
+     * absent.
+     */
+    Map<String, ShownVersion> shownVersions(Collection<String> workspaceIds, Collection<String> taskIds);
+
+    record ShownVersion(String assetId, String versionId, Integer versionNumber) {
+    }
 }

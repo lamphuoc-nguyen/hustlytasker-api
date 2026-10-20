@@ -77,6 +77,7 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
                 openFeedbackByVersion.put((String) row[0], (Long) row[1]);
             }
         }
+        Map<String, Long> openFeedbackAllVersionsByAsset = openFeedbackAllVersions(workspaceId, assets);
 
         Map<String, List<ReviewAsset>> byTask = new LinkedHashMap<>();
         assets.stream()
@@ -88,7 +89,8 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
         byTask.forEach((taskId, taskAssets) -> {
             List<TaskMediaSummaryResponse.Output> outputs = taskAssets.stream()
                     .map(asset -> toOutput(asset, currentById.get(asset.getCurrentVersionId()), openFeedbackByVersion,
-                            teamApprovedAt.get(asset.getId())))
+                            teamApprovedAt.get(asset.getId()),
+                            openFeedbackAllVersionsByAsset.getOrDefault(asset.getId(), 0L).intValue()))
                     .toList();
             Integer latest = outputs.stream().map(TaskMediaSummaryResponse.Output::getVersionNumber)
                     .filter(Objects::nonNull).max(Integer::compare).orElse(null);
@@ -103,6 +105,8 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
                     .thumbnailToken(poster == null ? null : poster.getThumbnailToken())
                     .durationMs(poster == null ? null : poster.getDurationMs())
                     .openFeedbackCount(outputs.stream().mapToInt(TaskMediaSummaryResponse.Output::getOpenFeedbackCount).sum())
+                    .openFeedbackAllVersions(outputs.stream()
+                            .mapToInt(TaskMediaSummaryResponse.Output::getOpenFeedbackAllVersions).sum())
                     .outputs(outputs)
                     .build());
         });
@@ -144,9 +148,37 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
         return out;
     }
 
+    /**
+     * UX core-flow B6 — per live output, the open feedback on all its live versions: every non-trashed version of these
+     * (already workspace-scoped, live) assets, then the same open-thread count the current-version figure uses
+     * ({@code countOpenThreadsByVersionIdIn}: live, unresolved, top-level). Two queries for the whole page.
+     */
+    private Map<String, Long> openFeedbackAllVersions(String workspaceId, List<ReviewAsset> assets) {
+        if (assets.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> assetByVersion = new HashMap<>();
+        for (ReviewVersion version : versionRepository.findByWorkspaceIdAndAssetIdInAndDeletedAtIsNull(workspaceId,
+                assets.stream().map(ReviewAsset::getId).toList())) {
+            assetByVersion.put(version.getId(), version.getAssetId());
+        }
+        Map<String, Long> out = new HashMap<>();
+        if (assetByVersion.isEmpty()) {
+            return out;
+        }
+        for (Object[] row : commentRepository.countOpenThreadsByVersionIdIn(assetByVersion.keySet())) {
+            String assetId = assetByVersion.get((String) row[0]);
+            if (assetId != null) {
+                out.merge(assetId, (Long) row[1], Long::sum);
+            }
+        }
+        return out;
+    }
+
     private TaskMediaSummaryResponse.Output toOutput(ReviewAsset asset, ReviewVersion current,
                                                      Map<String, Long> openFeedbackByVersion,
-                                                     java.time.LocalDateTime teamApprovedAt) {
+                                                     java.time.LocalDateTime teamApprovedAt,
+                                                     int openFeedbackAllVersions) {
         boolean playable = current != null && isPlayable(current);
         return TaskMediaSummaryResponse.Output.builder()
                 .assetId(asset.getId())
@@ -158,6 +190,7 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
                         ? tokenIssuer.issue(current.getMuxPlaybackId(), MuxPlaybackTokenIssuer.Audience.THUMBNAIL) : null)
                 .durationMs(playable ? current.getDurationMs() : null)
                 .openFeedbackCount(current == null ? 0 : openFeedbackByVersion.getOrDefault(current.getId(), 0L).intValue())
+                .openFeedbackAllVersions(openFeedbackAllVersions)
                 .statusId(current == null ? null : asset.getStatusId())
                 .reviewState(current == null || current.getReviewState() == null ? null : current.getReviewState().name())
                 .width(current == null ? null : current.getWidth())

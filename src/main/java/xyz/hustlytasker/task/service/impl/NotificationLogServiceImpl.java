@@ -7,6 +7,8 @@ import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.task.dto.response.NotificationLogResponse;
 import xyz.hustlytasker.task.repository.NotificationLogRepository;
+import xyz.hustlytasker.task.scope.MoneyVisibility;
+import xyz.hustlytasker.task.scope.ViewScopeResolver;
 import xyz.hustlytasker.task.service.NotificationLogService;
 import xyz.hustlytasker.tenant.entity.WorkspaceInvitation;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -18,6 +20,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /** See {@link NotificationLogService}. */
 @Service
@@ -26,10 +29,19 @@ public class NotificationLogServiceImpl implements NotificationLogService {
 
     static final int MAX_LIMIT = 200;
 
+    /**
+     * BE-SAL (D2): the wage sentence of the editor's "Task completed" notice ({@code TaskStatusNotices.completed}:
+     * {@code " Your wage for this task: 1,500,000 VND."}, amount and currency code without spaces). It is the editor's own
+     * pay: the log shows it only to a reader whose VIEW_MONEY covers the task, or to the person it was sent to.
+     */
+    static final Pattern WAGE_SENTENCE = Pattern.compile("\\s*Your wage for this task: \\S+ [^\\s.]+\\.");
+
     private final WorkspaceAccessService workspaceAccessService;
     private final NotificationLogRepository logRepository;
     private final WorkspaceInvitationRepository invitationRepository;
     private final Clock clock;
+    /** BE-SAL: the caller's VIEW_MONEY, read per request (P08) — what decides whether another person's wage is shown. */
+    private final ViewScopeResolver viewScopeResolver;
 
     @Override
     @Transactional(readOnly = true)
@@ -37,14 +49,18 @@ public class NotificationLogServiceImpl implements NotificationLogService {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
         int size = Math.max(1, Math.min(limit, MAX_LIMIT));
         LocalDateTime cursor = before == null ? LocalDateTime.now(clock).plusMinutes(1) : before;
+        MoneyVisibility money = viewScopeResolver == null ? MoneyVisibility.none(callerUserId)
+                : viewScopeResolver.money(callerUserId, workspaceId);
 
         List<Object[]> rows = logRepository.findPage(workspaceId, cursor, PageRequest.of(0, size + 1));
         boolean more = rows.size() > size;
         List<NotificationLogResponse.Entry> entries = new ArrayList<>();
         for (Object[] row : more ? rows.subList(0, size) : rows) {
             Notification n = (Notification) row[0];
+            Integer taskClientId = row.length > 2 ? (Integer) row[2] : null;
             entries.add(new NotificationLogResponse.Entry(
-                    n.getId(), "NOTIFICATION", n.getType().name(), n.getTitle(), n.getBody(),
+                    n.getId(), "NOTIFICATION", n.getType().name(), n.getTitle(),
+                    visibleBody(n.getBody(), money, taskClientId, n.getUserId()),
                     n.getUserId(), null, n.getTaskId(), (String) row[1], n.getCreatedAt(),
                     n.isRead() ? "READ" : "UNREAD",
                     n.getEmailSentAt() != null ? "SENT" : "NOT_SENT", n.getEmailSentAt(),
@@ -68,5 +84,17 @@ public class NotificationLogServiceImpl implements NotificationLogService {
         }
         entries.sort(Comparator.comparing(NotificationLogResponse.Entry::createdAt).reversed());
         return new NotificationLogResponse(entries, more ? oldest : null);
+    }
+
+    /**
+     * BE-SAL (D2): a notice's body as this reader may see it — the wage sentence is dropped unless the wage rule of the task
+     * itself allows it ({@link MoneyVisibility#wage}: VIEW_MONEY covers the task's project, or the reader is the person the
+     * notice went to). Everything else in the body is kept.
+     */
+    static String visibleBody(String body, MoneyVisibility money, Integer taskClientId, String recipientUserId) {
+        if (body == null || (money != null && money.wage(taskClientId, recipientUserId))) {
+            return body;
+        }
+        return WAGE_SENTENCE.matcher(body).replaceAll("");
     }
 }

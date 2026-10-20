@@ -4,6 +4,7 @@ import lombok.Builder;
 import lombok.Data;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
+import xyz.hustlytasker.task.entity.ProductLinkSource;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.util.TaskDeadlines;
@@ -56,6 +57,21 @@ public class TaskResponse {
     private String fileLink;
     private String assigneeId;
     private String productLink;
+    /**
+     * UX core-flow B4r — who wrote {@code productLink} ({@code Task.productLinkSource}, V69): {@code EDITOR} (the editor's
+     * own submit by link — internal; the send replaces it with the review link), {@code MANAGER} (typed by an admin/owner;
+     * the send keeps it and the client sees it), {@code REVIEW_LINK} (the send wrote the task's {@code /r/} link), or
+     * {@code null} (no link, or a link from before V69). Staff payload only.
+     */
+    private ProductLinkSource productLinkSource;
+    /**
+     * UX core-flow B4r (V101) — the note typed with the latest guided Submit or the editor's own delivery move, when (server
+     * wall time, like every timestamp here) and by whom (a user id). All null when that submit carried no note, or before
+     * any. Not money: never masked; readable by whoever may read the task.
+     */
+    private String submitNote;
+    private LocalDateTime submitNoteAt;
+    private String submitNoteById;
     // Round A2 (owner Q3, 2026-10-12): no "isPenalized" any more — penalty points are out of the system; round E's V86 drops
     // the Task column (owner decision 2026-10-13).
     private BigDecimal exchangeRate;
@@ -131,6 +147,10 @@ public class TaskResponse {
                 .fileLink(task.getFileLink())
                 .assigneeId(task.getAssigneeId())
                 .productLink(task.getProductLink())
+                .productLinkSource(task.getProductLinkSource())
+                .submitNote(task.getSubmitNote())
+                .submitNoteAt(task.getSubmitNoteAt())
+                .submitNoteById(task.getSubmitNoteById())
                 .exchangeRate(task.getExchangeRate())
                 .jobPriceUSD(task.getJobPriceUSD())
                 .clientCurrency(task.getClientCurrency())
