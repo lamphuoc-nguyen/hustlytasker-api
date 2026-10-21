@@ -135,6 +135,8 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
     private final Clock clock;
     // Editors (workspace MEMBER) read the folders of their own projects and tasks; every write here is admin-only.
     private final xyz.hustlytasker.review.util.EditorFileScope editorFileScope;
+    // Folders of a project in the Trash stay out of the tree and the listings until the project is restored.
+    private final xyz.hustlytasker.review.util.TrashedProjectFolders trashedProjectFolders;
     // Spec v2 R5 / V7: a stacked-in head the client has not seen kills the links that would show it, in this transaction.
     private final xyz.hustlytasker.review.util.ClientLinkRevoker clientLinkRevoker;
 
@@ -154,6 +156,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
         if (rows.size() > TREE_CAP) {
             throw new AppException(ErrorCode.REVIEW_TREE_TOO_LARGE);
         }
+        rows = trashedProjectFolders.visible(rows);
         // Editor scope: an editor's tree is the way down to their projects' and tasks' folders.
         Optional<xyz.hustlytasker.review.util.EditorFileScope.Scope> scope = editorFileScope.of(callerUserId, workspaceId);
         if (scope.isPresent()) {
@@ -335,6 +338,12 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
             container = loadLiveFolderForMember(callerUserId, folderId);
         }
         String ws = container.getWorkspaceId();
+        // A project in the Trash: its folders (and its tasks' folders) are not listed, and opening one reads as missing.
+        Set<String> hiddenFolders = trashedProjectFolders.hiddenIds(
+                folderRepository.findByWorkspaceIdAndDeletedAtIsNullOrderByNameAsc(ws, Limit.of(TREE_CAP + 1)));
+        if (hiddenFolders.contains(container.getId())) {
+            throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
+        }
         // Editor scope: an editor lists a folder on the way down to theirs (seeing only that way) or one of theirs
         // (seeing all of it). `partial` = a folder above theirs, whose other children stay hidden.
         Optional<xyz.hustlytasker.review.util.EditorFileScope.Scope> scope = editorFileScope.of(callerUserId, ws);
@@ -354,6 +363,7 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
             if (sort == ReviewChildrenSort.NAME && !ascending) {
                 Collections.reverse(children);
             }
+            children.removeIf(child -> hiddenFolders.contains(child.getId()));
             if (partial) {
                 children.removeIf(child -> !scope.get().canNavigate(child));
             }
@@ -392,8 +402,11 @@ public class ReviewExplorerServiceImpl implements ReviewExplorerService {
                 .folders(folders)
                 .assets(toAssetResponses(ws, page))
                 .summary(ReviewFolderChildrenResponse.Summary.builder()
-                        .folderCount(countMap(folderRepository.countLiveChildrenByParent(ws, containerIds))
-                                .getOrDefault(container.getId(), 0L))
+                        .folderCount(hiddenFolders.isEmpty()
+                                ? countMap(folderRepository.countLiveChildrenByParent(ws, containerIds))
+                                        .getOrDefault(container.getId(), 0L)
+                                : folderRepository.findByWorkspaceIdAndParentIdAndDeletedAtIsNullOrderByNameAsc(ws, container.getId())
+                                        .stream().filter(f -> !hiddenFolders.contains(f.getId())).count())
                         .assetCount(assetRepository.countByWorkspaceIdAndFolderIdAndDeletedAtIsNull(ws, container.getId()))
                         .totalBytes(countMap(folderRepository.sumLiveSubtreeBytes(ws, containerIds))
                                 .getOrDefault(container.getId(), 0L))

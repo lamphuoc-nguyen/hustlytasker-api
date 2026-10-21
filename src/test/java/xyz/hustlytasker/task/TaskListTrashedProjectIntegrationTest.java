@@ -38,7 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * BUG-S2-010 against real Postgres: a task whose project is in the Trash leaves the workspace-wide task list (with and
- * without the other filters) and the title search; restoring the project brings it back. Tasks with no project and tasks
+ * without the other filters), the title search, the Calendar and the Production analytics; restoring the project brings it back. Tasks with no project and tasks
  * of live projects are untouched.
  */
 class TaskListTrashedProjectIntegrationTest extends AbstractIntegrationTest {
@@ -59,6 +59,7 @@ class TaskListTrashedProjectIntegrationTest extends AbstractIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = newMember(ws, "tp_admin", WorkspaceRole.ADMIN);
         User editor = newMember(ws, "tp_editor", WorkspaceRole.MEMBER);
+        User owner = newMember(ws, "tp_owner", WorkspaceRole.OWNER);
         Client live = newClient(profile);
         Client trashed = newClient(profile);
 
@@ -66,11 +67,15 @@ class TaskListTrashedProjectIntegrationTest extends AbstractIntegrationTest {
         Task inTrashed = newTask(ws, trashed, "zz-trashed", editor.getId());
         Task noProject = newTask(ws, null, "zz-noproject", editor.getId());
 
+        String calendar = "/api/v1/workspaces/" + ws.getId() + "/calendar/tasks";
+        String analytics = "/api/v1/workspaces/" + ws.getId() + "/production-analytics?periodId=all";
         String list = "/api/v1/workspaces/" + ws.getId() + "/tasks?size=100";
         String filtered = list + "&kinds=MEDIA";
         Set<String> all = Set.of(inLive.getId(), inTrashed.getId(), noProject.getId());
         assertEquals(all, ids(admin, list));
         assertEquals(all, ids(admin, filtered));
+        assertEquals(all, calendarIds(owner, calendar));
+        assertEquals(3, analyticsTasks(owner, analytics));
 
         trashed.setStatus("SOFT_DELETED");
         trashed.setDeletedAt(LocalDateTime.now());
@@ -83,6 +88,8 @@ class TaskListTrashedProjectIntegrationTest extends AbstractIntegrationTest {
         assertEquals(withoutTrashed, ids(editor, list));
         assertEquals(withoutTrashed, searched(ws, null));
         assertEquals(withoutTrashed, searched(ws, editor));
+        assertEquals(withoutTrashed, calendarIds(owner, calendar));
+        assertEquals(2, analyticsTasks(owner, analytics));
 
         trashed.setStatus("ACTIVE");
         trashed.setDeletedAt(null);
@@ -90,6 +97,8 @@ class TaskListTrashedProjectIntegrationTest extends AbstractIntegrationTest {
         clientRepository.save(trashed);
         assertEquals(all, ids(admin, list));
         assertEquals(all, searched(ws, null));
+        assertEquals(all, calendarIds(owner, calendar));
+        assertEquals(3, analyticsTasks(owner, analytics));
     }
 
     /** The title search the MCP uses (admin: whole workspace; editor: their own tasks). */
@@ -99,6 +108,21 @@ class TaskListTrashedProjectIntegrationTest extends AbstractIntegrationTest {
                 : taskRepository.searchByTitleForAssignee(ws.getId(), editor.getId(), "%zz-%",
                         org.springframework.data.domain.Pageable.unpaged());
         return page.stream().map(Task::getId).collect(java.util.stream.Collectors.toSet());
+    }
+
+    private Set<String> calendarIds(User caller, String url) throws Exception {
+        String res = mockMvc.perform(get(url).header("Authorization", bearer(caller)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        List<String> ids = JsonPath.read(res, "$.data.items[*].id");
+        return Set.copyOf(ids);
+    }
+
+    private int analyticsTasks(User caller, String url) throws Exception {
+        String res = mockMvc.perform(get(url).header("Authorization", bearer(caller)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(res, "$.data.tasks");
     }
 
     private Set<String> ids(User caller, String url) throws Exception {
@@ -128,7 +152,7 @@ class TaskListTrashedProjectIntegrationTest extends AbstractIntegrationTest {
         return taskRepository.save(Task.builder()
                 .title(title).workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .clientId(client == null ? null : client.getId())
-                .assigneeId(assigneeId).kind(TaskKind.MEDIA)
+                .assigneeId(assigneeId).kind(TaskKind.MEDIA).deadline(LocalDateTime.now().plusDays(2))
                 .status(TaskStatusCatalog.statusForAssignee(assigneeId))
                 .isArchived(false).version(0).build());
     }

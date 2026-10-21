@@ -11,6 +11,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.auth.util.JwtUtil;
+import xyz.hustlytasker.client.entity.Client;
+import xyz.hustlytasker.client.entity.ClientTier;
+import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewFolder;
@@ -88,6 +91,7 @@ class ReviewExplorerIntegrationTest extends AbstractIntegrationTest {
     @Autowired private ShareLinkRepository shareLinkRepository;
     @Autowired private ShareLinkItemRepository shareLinkItemRepository;
     @Autowired private TaskRepository taskRepository;
+    @Autowired private ClientRepository clientRepository;
     @Autowired private ReviewFolderPathResolver folderPathResolver;
 
     // ================================================================================ G2
@@ -527,7 +531,81 @@ class ReviewExplorerIntegrationTest extends AbstractIntegrationTest {
         assertEquals(theirFolder.getId(), findAsset(theirClip.getId()).getFolderId());
     }
 
+    @Test
+    void aProjectInTheTrashTakesItsFoldersAndItsTasksFoldersOutOfTheExplorerUntilRestored() throws Exception {
+        Scene s = scene();
+        ReviewFolder root = root(s);
+        Client gone = newClient(s, "Gone");
+        Client kept = newClient(s, "Kept");
+        ReviewFolder goneFolder = clientFolder(s, root, "Gone", gone);
+        ReviewFolder goneSub = folder(s, goneFolder, "Selects");
+        ReviewFolder keptFolder = clientFolder(s, root, "Kept", kept);
+        ReviewAsset goneClip = asset(s, goneSub, "gone.mp4", 10L, true);
+        Task goneTask = taskRepository.save(Task.builder()
+                .title("GoneTask_" + UUID.randomUUID()).status(TaskStatusCatalog.IN_PROGRESS)
+                .workspaceId(s.workspace().getId()).clientId(gone.getId()).assigneeId(s.editor().getId())
+                .value(BigDecimal.ZERO).build());
+        ReviewFolder goneTaskFolder = folderPathResolver.ensureTaskFolder(root, goneTask.getId(), s.admin().getId());
+        String ws = "?workspaceId=" + s.workspace().getId();
+
+        // Live: everything shows, for the admin and for the editor whose task it is.
+        List<String> before = treeIds(s.staff(), s);
+        assertTrue(before.containsAll(List.of(goneFolder.getId(), goneSub.getId(), goneTaskFolder.getId(), keptFolder.getId())));
+        assertTrue(treeIds(s.editor(), s).contains(goneTaskFolder.getId()));
+
+        gone.setStatus("SOFT_DELETED");
+        gone.setDeletedAt(LocalDateTime.now());
+        gone.setHardDeleteAfter(LocalDateTime.now().plusDays(30));
+        clientRepository.save(gone);
+
+        // In the Trash: the project's folder, what's under it and its tasks' folders are gone; the others stay.
+        List<String> hidden = treeIds(s.staff(), s);
+        assertFalse(hidden.contains(goneFolder.getId()));
+        assertFalse(hidden.contains(goneSub.getId()));
+        assertFalse(hidden.contains(goneTaskFolder.getId()));
+        assertTrue(hidden.contains(keptFolder.getId()));
+        JsonNode listing = children(s.staff(), "root", ws);
+        List<String> shown = ids(listing.path("folders"), "id");
+        assertFalse(shown.contains(goneFolder.getId()));
+        assertFalse(shown.contains(goneTaskFolder.getId()));
+        assertTrue(shown.contains(keptFolder.getId()));
+        assertEquals(shown.size(), listing.path("summary").path("folderCount").asLong(), "the count matches what is listed");
+        mockMvc.perform(staff(get(FOLDERS + "/" + goneSub.getId() + "/children"), s.staff()))
+                .andExpect(status().isNotFound()).andExpect(code(1314));
+        List<String> editorTree = treeIds(s.editor(), s);
+        assertFalse(editorTree.contains(goneTaskFolder.getId()));
+        assertFalse(editorTree.contains(goneFolder.getId()));
+
+        // Nothing was deleted: restoring the project brings every folder and file back.
+        gone.setStatus("ACTIVE");
+        gone.setDeletedAt(null);
+        gone.setHardDeleteAfter(null);
+        clientRepository.save(gone);
+        assertTrue(treeIds(s.staff(), s).containsAll(List.of(goneFolder.getId(), goneSub.getId(), goneTaskFolder.getId())));
+        assertEquals(List.of(goneClip.getId()), ids(children(s.staff(), goneSub.getId(), "").path("assets"), "id"));
+        assertTrue(treeIds(s.editor(), s).contains(goneTaskFolder.getId()));
+    }
+
     // ================================================================================ helpers
+
+    private List<String> treeIds(User viewer, Scene s) throws Exception {
+        JsonNode tree = dataOf(mockMvc.perform(staff(get(TREE + "?workspaceId=" + s.workspace().getId()), viewer))
+                .andExpect(status().isOk()).andReturn());
+        return ids(tree.path("folders"), "id");
+    }
+
+    private Client newClient(Scene s, String name) {
+        return clientRepository.save(Client.builder().name(name + "_" + UUID.randomUUID().toString().substring(0, 6))
+                .profileId(s.workspace().getProfileId()).status("ACTIVE").tier(ClientTier.standard)
+                .inputQuality(3).paymentRating(3).depositBalance(BigDecimal.ZERO).updatedAt(LocalDateTime.now()).build());
+    }
+
+    /** A project's own folder: tagged with the project, under the root. */
+    private ReviewFolder clientFolder(Scene s, ReviewFolder parent, String name, Client client) {
+        ReviewFolder created = folder(s, parent, name);
+        created.setClientId(String.valueOf(client.getId()));
+        return folderRepository.save(created);
+    }
 
     /**
      * Editor scope: an editor only makes folders inside their own task/project folders, and every reorganising write

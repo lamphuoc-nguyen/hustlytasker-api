@@ -23,7 +23,8 @@ import java.util.Optional;
 @Repository
 public interface TaskRepository extends JpaRepository<Task, String> {
     /**
-     * Appended to the workspace-wide task lists and the title search: a task whose project sits in the Trash is out of
+     * Appended to the workspace-wide task lists, the title search, the Calendar and the scoped reports (Production analytics,
+     * Workload): a task whose project sits in the Trash is out of
      * every list until the project is restored (its tasks come back with it).
      */
     String TRASHED_PROJECT_EXCLUDED =
@@ -964,7 +965,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND (:anyAssignee = true OR t.assigneeId = :assigneeId) " +
             "AND (:anyClient = true OR t.clientId IN :clientIds) " +
             "AND (:anyOwner = true OR t.assigneeId = :ownUserId) " +
-            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId)")
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " + TRASHED_PROJECT_EXCLUDED)
     List<Task> findForScopedReport(@Param("workspaceId") String workspaceId,
                                    @Param("excludedStatuses") Collection<String> excludedStatuses,
                                    @Param("anyPeriod") boolean anyPeriod,
@@ -990,8 +991,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND (:anyPeriod = true OR t.payrollPeriodId = :periodId) " +
             "AND (:anyClient = true OR t.clientId IN :clientIds) " +
             "AND (:anyOwner = true OR t.assigneeId = :ownUserId) " +
-            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " +
-            "ORDER BY t.deadline DESC, t.id ASC")
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " + TRASHED_PROJECT_EXCLUDED +
+            " ORDER BY t.deadline DESC, t.id ASC")
     List<Task> findForCalendar(@Param("workspaceId") String workspaceId,
                                @Param("excludedStatuses") Collection<String> excludedStatuses,
                                @Param("anyFrom") boolean anyFrom,
