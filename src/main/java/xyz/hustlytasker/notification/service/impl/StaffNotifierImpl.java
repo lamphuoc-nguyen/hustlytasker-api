@@ -109,7 +109,8 @@ public class StaffNotifierImpl implements StaffNotifier {
     private Delivery write(StaffNotice notice) {
         // VX-E18, read now (after commit): an agency switching a cell off acts from the next notice on.
         boolean inApp = allows(notice, AgencyNotificationChannel.IN_APP);
-        boolean mail = notice.email() && allows(notice, AgencyNotificationChannel.EMAIL);
+        // BE-FU (CO-19): an in-app-only notice is never emailed — its row is marked so the digest leaves it out too.
+        boolean mail = !notice.inAppOnly() && notice.email() && allows(notice, AgencyNotificationChannel.EMAIL);
         if (!inApp && !mail) {
             return null;
         }
@@ -121,6 +122,7 @@ public class StaffNotifierImpl implements StaffNotifier {
                         .body(notice.body())
                         .taskId(notice.taskId())
                         .actorId(notice.actorId())
+                        .metadata(notice.inAppOnly() ? NotificationRepository.IN_APP_ONLY_METADATA : null)
                         .build(), inApp));
         return new Delivery(saved, mail);
     }

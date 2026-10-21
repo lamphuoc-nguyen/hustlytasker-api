@@ -636,6 +636,8 @@ class TaskManualMoveServiceTest {
         taskService.confirmDocumentFix(EDITOR_ID, TASK_ID, 3);
 
         verify(taskRepository).casUpdateStatus(TASK_ID, TaskStatusCatalog.REVIEW_A4, DEADLINE, false, null, 3);
+        // BE-FU (CO-20): the fix is a new submission without a note — the last submission's note is cleared with the move.
+        verify(taskRepository).setSubmitNote(TASK_ID, null, null, null);
         assertEquals(Trigger.GUIDED_BUTTON, recordedRow().trigger());
         assertEquals(TaskDocumentComment.RESOLVED, openRemark.getStatus());
         assertEquals(EDITOR_ID, openRemark.getResolvedById());
@@ -654,6 +656,7 @@ class TaskManualMoveServiceTest {
 
         assertEquals(ErrorCode.TASK_NOT_DOCUMENT, refusal(() -> taskService.confirmDocumentFix(EDITOR_ID, TASK_ID, 3)));
         verify(taskRepository, never()).casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt());
+        verify(taskRepository, never()).setSubmitNote(anyString(), any(), any(), any());
     }
 
     private static TaskDocumentComment note(String id, String parentId, String kind, String status) {

@@ -514,9 +514,16 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // `clientReview IS DISTINCT FROM :clientReview` là bất biến (idempotency) mà listener backup C10
     // dựa vào: chạy lần hai với cùng giá trị ⇒ 0 dòng, không bơm thêm một nhịp version nào và không
     // đá vào CAS của bất kỳ ai khác. 0 dòng ở đây KHÔNG phải lỗi — caller chỉ log, không throw.
+    //
+    // UX core-flow BE-FU (CO-23): clientReviewedAt dates PORTAL decisions only (casApproveByClient /
+    // casRequestChangesByClient write it). A /r/ decision that changes the mark clears it: left in place, an earlier portal
+    // decision's time read as this decision's — the CHANGES banner printed an older round's portal note dated with the
+    // portal Approve, the APPROVED banner the portal Request changes' date, and ClientDownloadRule took a /r/ APPROVED as a
+    // portal approval at that older time (every cut ready by then downloadable, sibling outputs included). An unchanged
+    // mark matches no row, so a portal decision's time stays with the mark it set.
     @Transactional
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.version = t.version + 1 " +
+    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.clientReviewedAt = null, t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.isArchived = false AND t.status NOT IN :terminalStatuses " +
             "AND t.clientReview IS DISTINCT FROM :clientReview")
     int settleGuestClientReview(@Param("id") String id,

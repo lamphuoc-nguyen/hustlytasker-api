@@ -149,6 +149,8 @@ public class NotificationDigestScheduler {
 
         // msg#64 — tối đa `digestBatchSize` dòng, CŨ TRƯỚC. Phần vượt trần bị đẩy sang lượt sau là phần
         // MỚI nhất; xem javadoc findUndeliveredForDigest.
+        // UX core-flow BE-FU (CO-19): a row marked in-app only (B3, the client's /r/ comment — owner decision D8 "no
+        // email") is never in the batch: the query leaves it out, so it neither goes out nor holds the cap.
         List<Notification> batch = notificationRepository.findUndeliveredForDigest(
                 pref.getUserId(), PageRequest.of(0, digestBatchSize));
         if (batch.isEmpty()) {

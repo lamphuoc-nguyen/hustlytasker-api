@@ -37,7 +37,8 @@ import java.util.List;
  * <p>Mirrors {@code portal.util.PortalCommentNotifier}: the comment publishes its facts in its own transaction; the notices are
  * worked out and written after it committed (§15: a notice that fails never undoes the comment). One notice per person
  * (11-G2), English, with the task to open. The actor is a guest, not a {@code User}, so nobody is excluded. In-app only:
- * the agency's "Client feedback received" row decides, and that row has no email channel — this never sends email.
+ * the agency's "Client feedback received" row decides, and that row has no email channel — this never sends email. BE-FU
+ * (CO-19): the notices are also marked {@code inAppOnly}, so a person's hourly/daily email digest leaves them out.
  *
  * <p>Only the task's client link counts (the caller checks it — {@code SharesServiceImpl.isTaskClientLink}, the rule T2
  * uses, §7.2 step 6): the guest of a link a staff member made for someone else is not the client.
@@ -128,6 +129,8 @@ public class GuestCommentNotifier {
                             .taskId(task.getId())
                             .actorId(null)
                             .email(false)
+                            // BE-FU (CO-19, D8 "no email"): not in anyone's hourly/daily digest either.
+                            .inAppOnly(true)
                             .matrixEvent(AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED)
                             .profileId(task.getProfileId())
                             .build())

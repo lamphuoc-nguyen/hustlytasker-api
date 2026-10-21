@@ -82,6 +82,11 @@ public class WorkspaceServiceImpl implements WorkspaceService {
      * delegation and managed projects. Null in unit tests that build this class without it ⇒ no hook.
      */
     private final xyz.hustlytasker.tenant.access.service.MemberAccessAdminService memberAccessAdminService;
+    /**
+     * UX core-flow BE-FU (L3) — the caller's effective {@code VIEW_MONEY}, read per request: unpaid-pay amounts need it on the
+     * whole board, as the Salary page does. Null in unit tests that build this class without it ⇒ no amounts (fail closed).
+     */
+    private final xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
 
     @Override
     public LandingResponse getLanding(String userId, String profileId) {
@@ -438,9 +443,10 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
     /**
      * The unpaid-pay warning of {@code userId}, as {@code callerId} may see it. Round D (review finding): the amounts are payroll
-     * money, so they follow the payroll read rule — Profile ADMIN of the workspace's profile (the Salary page's 1103 rule). Any
-     * other workspace ADMIN still gets {@code hasUnpaidPay} and the task counts (enough to warn before a removal), with every
-     * {@code amountVnd} null.
+     * money, so they follow the payroll read rule — Profile ADMIN of the workspace's profile (the Salary page's 1103 rule) and,
+     * since UX core-flow BE-FU (L3, the owner's "lock pay down hard"), {@code VIEW_MONEY = WORKSPACE} on this board (the
+     * Salary page's 1615 rule). Any other workspace ADMIN — an agency admin without Money included — still gets
+     * {@code hasUnpaidPay} and the task counts (enough to warn before a removal), with every {@code amountVnd} null.
      */
     private xyz.hustlytasker.tenant.dto.response.MemberUnpaidPayResponse unpaidPayFor(String callerId, String workspaceId,
                                                                                      String userId) {
@@ -457,10 +463,14 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         }
         try {
             profileAccessService.verifyAccessIgnoringLock(callerId, profileId, ProfileRole.ADMIN);
-            return true;
         } catch (AppException e) {
             return false;
         }
+        // L3: the Salary page's second step (PayrollAccessGuard.requirePayrollReader → requireWorkspaceMoney): Money on the
+        // whole board, read now (a revoked grant applies on the next request).
+        return effectiveAccessService != null && effectiveAccessService.effective(callerId, workspaceId)
+                .scope(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY).mode()
+                == xyz.hustlytasker.tenant.access.AccessMode.WORKSPACE;
     }
 
     // verifyAccess đã chứng minh caller là member; đọc lại hàng để có role cho guard hạng (verifyAccess trả void).

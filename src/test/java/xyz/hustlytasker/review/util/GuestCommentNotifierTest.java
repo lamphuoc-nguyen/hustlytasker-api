@@ -104,6 +104,8 @@ class GuestCommentNotifierTest {
         assertEquals("task-1", n.taskId());
         assertNull(n.actorId(), "the actor is a guest, not a user");
         assertFalse(n.email(), "never an email");
+        // BE-FU (CO-19): nor in anyone's hourly/daily email digest — every notice of this path is marked in-app only.
+        assertTrue(sent.stream().allMatch(StaffNotice::inAppOnly), sent.toString());
         assertEquals(AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED, n.matrixEvent());
         assertEquals("agency-1", n.profileId());
     }

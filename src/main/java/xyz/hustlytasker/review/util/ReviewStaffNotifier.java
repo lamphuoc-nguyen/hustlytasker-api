@@ -31,13 +31,17 @@ public class ReviewStaffNotifier {
 
     private final StaffNotifier staffNotifier;
 
-    /** One in-app row for one staff member, plus the email when {@code email} is set. See {@link StaffNotice}. */
+    /**
+     * One in-app row for one staff member, plus the email when {@code email} is set. See {@link StaffNotice} (also for
+     * {@code inAppOnly}: the bell only, never in an email digest — UX core-flow BE-FU, set by B3's client comment notice).
+     */
     @Builder(toBuilder = true)
     public record Notice(String userId, NotificationType type, String title, String body, String taskId,
-                         String actorId, boolean email, AgencyNotificationEvent matrixEvent, String profileId) {
+                         String actorId, boolean email, AgencyNotificationEvent matrixEvent, String profileId,
+                         boolean inAppOnly) {
 
         StaffNotice toStaffNotice() {
-            return new StaffNotice(userId, type, title, body, taskId, actorId, email, matrixEvent, profileId);
+            return new StaffNotice(userId, type, title, body, taskId, actorId, email, matrixEvent, profileId, inAppOnly);
         }
     }
 

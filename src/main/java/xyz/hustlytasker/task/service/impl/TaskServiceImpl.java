@@ -1681,6 +1681,9 @@ public class TaskServiceImpl implements TaskService {
         taskTransitionGuard.ensureCanConfirmFix(callerUserId, ctx.callerRole(), task);
 
         String target = xyz.hustlytasker.task.util.TaskTransitionGuard.FIX_TARGET.get(task.getStatus());
+        // UX core-flow BE-FU (CO-20): the fix goes in as a new submission without a note, so the last submission's note no
+        // longer reads as current — cleared like a Submit without a note (before the move: a lost CAS rolls it back with it).
+        writeSubmitNote(task.getId(), null, callerUserId);
         Task fixed = guidedMove(task, target, task.getProductLink(), expectedVersion, callerUserId);
         int resolved = resolveOpenDocumentNotes(fixed, callerUserId);
 

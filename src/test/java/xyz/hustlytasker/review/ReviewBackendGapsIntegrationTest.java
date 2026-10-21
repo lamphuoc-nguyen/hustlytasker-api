@@ -35,6 +35,8 @@ import xyz.hustlytasker.task.entity.TaskStatusHistory;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.review.util.ClientDownloadRule;
+import xyz.hustlytasker.tenant.AutomationSwitchesFixture;
 import xyz.hustlytasker.tenant.entity.Profile;
 import xyz.hustlytasker.tenant.entity.ProfileAccess;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
@@ -109,6 +111,8 @@ class ReviewBackendGapsIntegrationTest extends AbstractIntegrationTest {
     @Autowired private ShareLinkItemRepository shareLinkItemRepository;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private TaskStatusHistoryRepository historyRepository;
+    @Autowired private xyz.hustlytasker.review.service.TaskSyncService taskSyncService;
+    @Autowired private ClientDownloadRule clientDownloadRule;
 
     // ======================================================================================= B3: /r/ comments notify staff
 
@@ -131,6 +135,10 @@ class ReviewBackendGapsIntegrationTest extends AbstractIntegrationTest {
             assertNull(n.getActorId(), "the actor is a guest, not a user");
             assertNull(n.getEmailSentAt(), "in-app only: never an email");
             assertFalse(n.isArchived(), "in the inbox");
+            // BE-FU (CO-19, D8 "no email"): nor in the person's hourly/daily digest — the digest's own query leaves it out.
+            assertTrue(notificationRepository.findUndeliveredForDigest(staff.getId(),
+                            org.springframework.data.domain.PageRequest.of(0, 50)).stream()
+                    .noneMatch(row -> row.getId().equals(n.getId())), "never picked by the email digest");
         }
         assertTrue(commentNotices(s, s.otherAdmin()).isEmpty(), "a Supervisor who is not the task's manager is not told");
     }
@@ -323,6 +331,130 @@ class ReviewBackendGapsIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.productLinkSource").value(ProductLinkSource.MANAGER.name()))
                 .andExpect(jsonPath("$.data.productLink").value("https://frame.example.com/typed-by-manager"));
+    }
+
+    // ======================================================================================= BE-FU (CO-20): the submit note
+
+    /**
+     * B4r's submit note is "the note of the latest submission". A manager's feedback-done (A2 → A3) is no submission and
+     * keeps it; the editor's Confirm fix done hands the fix in without a note (A3 → A4), so the note, its time and its author
+     * are cleared — on the task and in the staff payload.
+     */
+    @Test
+    void co20_confirmFixDoneClearsTheLastNote_aManagersFeedbackDoneKeepsIt() throws Exception {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A2);
+        noted(s);
+
+        mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/feedback-done").with(csrf())
+                        .header("Authorization", bearer(s.manager())))
+                .andExpect(status().isOk());
+        Task atA3 = taskRepository.findById(s.task().getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.REVIEW_A3, atA3.getStatus());
+        assertEquals("Colour fixed in the intro", atA3.getSubmitNote(), "feedback-done is no submission");
+
+        mockMvc.perform(post("/api/v1/review/assets/" + s.asset().getId() + "/confirm-fix").with(csrf())
+                        .header("Authorization", bearer(s.editor())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.REVIEW_A4));
+        assertNoNote(s);
+        taskAs(s.manager(), s.task())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.submitNote").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.submitNoteAt").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.submitNoteById").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    /** V1 (C1 on): a new cut that moves the task into review is a submission without a note — the last one is cleared. */
+    @Test
+    void co20_aReadyCutThatMovesTheTaskToReviewClearsTheLastNote() {
+        Scene s = scene(TaskStatusCatalog.IN_PROGRESS);
+        AutomationSwitchesFixture.coreOn(settingsRepository, s.workspace().getId());
+        noted(s);
+        ReviewVersion v2 = version(s, s.asset(), 2);
+
+        taskSyncService.syncTaskOnVersionReady(s.workspace().getId(), s.asset().getId(), v2.getId(), s.editor().getId());
+
+        assertEquals(TaskStatusCatalog.REVIEW_A2, taskRepository.findById(s.task().getId()).orElseThrow().getStatus());
+        assertNoNote(s);
+    }
+
+    private void noted(Scene s) {
+        jdbc.update("UPDATE \"Task\" SET \"submitNote\" = 'Colour fixed in the intro', \"submitNoteAt\" = ?, "
+                + "\"submitNoteById\" = ? WHERE id = ?", LocalDateTime.now().minusHours(1), s.editor().getId(), s.task().getId());
+    }
+
+    private void assertNoNote(Scene s) {
+        Task stored = taskRepository.findById(s.task().getId()).orElseThrow();
+        assertNull(stored.getSubmitNote());
+        assertNull(stored.getSubmitNoteAt());
+        assertNull(stored.getSubmitNoteById());
+    }
+
+    // ======================================================================================= BE-FU (CO-23): /r/ decisions
+
+    /**
+     * {@code clientReviewedAt} dates portal decisions only. A portal Request changes (its time T0), then an Approve on the
+     * {@code /r/} link in the same round: the mark is APPROVED and carries no time. Before, T0 stayed — the APPROVED banner
+     * printed the changes request's date, and ClientDownloadRule read the {@code /r/} mark as a portal approval at T0, so a
+     * sibling output ready by then (one the client never approved) was downloadable. Now it stays locked; the cut the client
+     * approved on {@code /r/} counts by its own state, as before.
+     */
+    @Test
+    void co23_anRDecisionAfterAPortalOne_dropsThePortalTime_andASiblingCutStaysLocked() {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A5);
+        LocalDateTime t0 = LocalDateTime.now().minusHours(1).withNano(0);
+        jdbc.update("UPDATE \"Task\" SET \"clientReview\" = 'CHANGES', \"clientReviewedAt\" = ? WHERE id = ?",
+                t0, s.task().getId());
+        ReviewVersion sibling = version(s, asset(s), 1);
+        jdbc.update("UPDATE \"ReviewVersion\" SET \"readyAt\" = ? WHERE id = ?", t0.minusHours(1), sibling.getId());
+        ReviewVersion siblingRow = versionRepository.findById(sibling.getId()).orElseThrow();
+        // The hole this closes: the /r/ mark read with the stale portal time would open the sibling.
+        Task staleRead = taskRepository.findById(s.task().getId()).orElseThrow();
+        staleRead.setClientReview("APPROVED");
+        assertEquals(ClientDownloadRule.Outcome.ALLOWED,
+                clientDownloadRule.forTask(s.workspace().getId(), staleRead, siblingRow), "precondition: the old hole");
+
+        assertTrue(taskSyncService.settleTaskOnGuestApproved(s.task().getId(), null, s.asset().getId(), s.head().getId(),
+                "co23-approve-" + UUID.randomUUID()));
+
+        Task approved = taskRepository.findById(s.task().getId()).orElseThrow();
+        assertEquals("APPROVED", approved.getClientReview());
+        assertNull(approved.getClientReviewedAt(), "a /r/ decision carries no portal time");
+        assertEquals(ClientDownloadRule.Outcome.NEEDS_APPROVAL,
+                clientDownloadRule.forTask(s.workspace().getId(), approved, siblingRow));
+    }
+
+    /**
+     * The other way round: a portal Approve (T0), then a Request changes on {@code /r/} (C2 off: nothing moves) — the mark
+     * is CHANGES with no time, so the CHANGES banner no longer shows the portal's older note dated with the Approve.
+     */
+    @Test
+    void co23_anRRequestChangesAfterAPortalApprove_dropsThePortalTime() {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A5);
+        jdbc.update("UPDATE \"Task\" SET \"clientReview\" = 'APPROVED', \"clientReviewedAt\" = ? WHERE id = ?",
+                LocalDateTime.now().minusHours(1).withNano(0), s.task().getId());
+
+        taskSyncService.syncTaskOnGuestChangesRequested(s.task().getId(), null, s.asset().getId(), s.head().getId(),
+                "co23-changes-" + UUID.randomUUID());
+
+        Task changes = taskRepository.findById(s.task().getId()).orElseThrow();
+        assertEquals(TaskStatusCatalog.REVIEW_A5, changes.getStatus(), "C2 off: the status stays");
+        assertEquals("CHANGES", changes.getClientReview());
+        assertNull(changes.getClientReviewedAt());
+    }
+
+    /** A /r/ decision that does not change the mark leaves the portal decision (and its time) as it was. */
+    @Test
+    void co23_theSameMarkAgainKeepsThePortalTime() {
+        Scene s = scene(TaskStatusCatalog.REVIEW_A5);
+        LocalDateTime t0 = LocalDateTime.now().minusHours(1).withNano(0);
+        jdbc.update("UPDATE \"Task\" SET \"clientReview\" = 'APPROVED', \"clientReviewedAt\" = ? WHERE id = ?",
+                t0, s.task().getId());
+
+        assertFalse(taskSyncService.settleTaskOnGuestApproved(s.task().getId(), null, s.asset().getId(), s.head().getId(),
+                "co23-same-" + UUID.randomUUID()));
+
+        assertEquals(t0, taskRepository.findById(s.task().getId()).orElseThrow().getClientReviewedAt());
     }
 
     // ================================================================================================ fixtures
