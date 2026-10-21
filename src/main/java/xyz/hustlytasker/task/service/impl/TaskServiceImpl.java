@@ -145,6 +145,9 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
     // Video review R2 (SPEC.md §3.2): money in every task payload follows the caller's VIEW_MONEY (task::scope).
     private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
+    // UX core-flow D13: the removed-member marker on every task response built here — the reads (list, search, cancelled,
+    // detail) and the single-task writes, like the overdue flag. Unit tests built with @InjectMocks get null: no marker.
+    private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
 
     @Override
     @Transactional
@@ -669,8 +672,8 @@ public class TaskServiceImpl implements TaskService {
         }
         // Video review R2 (SPEC.md §3.2): who sees which tasks is unchanged here; their money follows VIEW_MONEY.
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
-                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
+                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))))));
     }
 
     /**
@@ -722,8 +725,8 @@ public class TaskServiceImpl implements TaskService {
                 ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
                 : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
-                found.map(task -> resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
+                found.map(task -> resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))))));
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -771,7 +774,13 @@ public class TaskServiceImpl implements TaskService {
     private TaskResponse masked(String callerUserId, Task task, boolean isAdmin) {
         var response=TaskFieldMasker.mask(TaskResponse.fromEntity(task), moneyFor(callerUserId, task.getWorkspaceId()), isAdmin);
         taskResources.fill(response,callerUserId);
-        return response;
+        // D13: whether the assignee / Manager is still on the folder — every single-task response of this service.
+        return taskPeople == null ? response : taskPeople.mark(response);
+    }
+
+    /** D13: the removed-member marker on a page of rows (one member query per page); unwired in @InjectMocks unit tests. */
+    private Page<TaskListItemResponse> withRemovedMarkers(Page<TaskListItemResponse> page) {
+        return taskPeople == null ? page : taskPeople.markAll(page);
     }
 
     /** The caller's money visibility, read on every request (P08). Unit tests built with @InjectMocks leave it unwired: none. */
@@ -1438,8 +1447,8 @@ public class TaskServiceImpl implements TaskService {
         // màn hình "task đã huỷ" dù đang thật sự bị huỷ.
         Page<Task> tasks = taskRepository.findByWorkspaceIdAndStatusIn(workspaceId, TaskStatusCatalog.CANCELLED_ANY, pageable);
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        return taskPayrollPeriods.withNames(workspaceId, tasks.map(task ->
-                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))));
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, tasks.map(task ->
+                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
     }
 
     /** Đã huỷ (cả hai chính tả) hoặc đang lưu trữ — hai cờ đi cùng nhau, kiểm cả hai cho row lệch. */

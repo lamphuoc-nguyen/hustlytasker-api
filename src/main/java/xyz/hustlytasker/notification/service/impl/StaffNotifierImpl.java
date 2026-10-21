@@ -18,6 +18,8 @@ import xyz.hustlytasker.notification.service.AgencyNotificationDefaults;
 import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.notification.service.StaffNotice;
 import xyz.hustlytasker.notification.service.StaffNotifier;
+import xyz.hustlytasker.notification.service.TaskNoticeAudience;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -39,6 +41,16 @@ public class StaffNotifierImpl implements StaffNotifier {
     private final AgencyNotificationDefaults agencyNotificationDefaults;
     private final ApplicationEventPublisher eventPublisher;
     private final PlatformTransactionManager transactionManager;
+    /**
+     * UX core-flow D13: who may still be told about a task (answered by the task module). Optional so the tests and helpers
+     * that build this path by hand keep their constructor; unset = every notice is delivered, as before.
+     */
+    private TaskNoticeAudience taskNoticeAudience;
+
+    @Autowired(required = false)
+    void setTaskNoticeAudience(TaskNoticeAudience taskNoticeAudience) {
+        this.taskNoticeAudience = taskNoticeAudience;
+    }
 
     @Override
     public void send(Collection<StaffNotice> notices) {
@@ -105,8 +117,21 @@ public class StaffNotifierImpl implements StaffNotifier {
     private record Delivery(Notification row, boolean mail) {
     }
 
-    /** One recipient's row (null when the agency matrix switched both channels off). */
+    /**
+     * One recipient's row (null when the agency matrix switched both channels off, or when the person is no longer on the
+     * task's folder).
+     */
     private Delivery write(StaffNotice notice) {
+        // D13, read now (after commit): a person removed from the task's folder or from the agency — they stay on their tasks
+        // — or whose account is locked gets no notice of that task from any sender on this path (status moves, reviews,
+        // client decisions, client comments, unassigned, claim/return...). Notices without a task are not concerned. The
+        // senders that write rows themselves (the deadline sweep, comment action items) ask the same rule (task.util.TaskPeople).
+        if (notice.taskId() != null && taskNoticeAudience != null
+                && !taskNoticeAudience.mayBeTold(notice.userId(), notice.taskId())) {
+            log.info("Staff notice (type={}, taskId={}) not sent to userId={}: no longer an active member of the task's folder",
+                    notice.type(), notice.taskId(), notice.userId());
+            return null;
+        }
         // VX-E18, read now (after commit): an agency switching a cell off acts from the next notice on.
         boolean inApp = allows(notice, AgencyNotificationChannel.IN_APP);
         // BE-FU (CO-19): an in-app-only notice is never emailed — its row is marked so the digest leaves it out too.

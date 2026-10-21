@@ -80,6 +80,7 @@ class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceInte
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceSettingsRepository workspaceSettingsRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private TransactionTemplate transactionTemplate;
     @Autowired private EntityManager em;
@@ -449,6 +450,12 @@ class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceInte
                 .status(WorkspaceStatus.ACTIVE).build());
         // The 24h/1h reminders and the overdue sweep run under C3, off by default since V70 (owner decision 2026-10-04).
         AutomationSwitchesFixture.coreOn(workspaceSettingsRepository, ws.getId());
+        // UX core-flow D13: the editor is a member of the task's folder, as every assignment requires (1131) — a person no
+        // longer on the folder is told nothing about its tasks (TaskRemovedMemberIntegrationTest).
+        if (assignee != null) {
+            workspaceMemberRepository.save(xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(assignee.getId())
+                    .workspaceId(ws.getId()).role(xyz.hustlytasker.tenant.entity.WorkspaceRole.MEMBER).build());
+        }
         return taskRepository.saveAndFlush(Task.builder()
                 .title("Task " + UUID.randomUUID()).workspaceId(ws.getId()).profileId(profile.getId())
                 .assigneeId(assignee == null ? null : assignee.getId())

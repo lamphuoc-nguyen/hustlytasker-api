@@ -103,6 +103,25 @@ public class TaskResponse {
     /** V76 (QA VQ-16) — the Manager picked for the task; null = none (the manager rule then falls back, §3). */
     private String managerId;
     /**
+     * UX core-flow D13 — {@code assigneeId} is set and that person is no longer a member of this task's folder (removed from
+     * the folder, or from the agency). The task keeps them (no return to the queue); this only says so. Read from membership
+     * as it is now ({@code task.util.TaskPeople}); a locked account still a member is not removed. Never null.
+     */
+    private boolean assigneeRemoved;
+    /** D13 — {@link RemovedFrom#AGENCY} or {@link RemovedFrom#FOLDER}; null unless {@link #assigneeRemoved}. */
+    private RemovedFrom assigneeRemovedFrom;
+    /**
+     * D13 — the removed assignee's name (display name, else username), since the folder's member list no longer carries
+     * it; null unless {@link #assigneeRemoved} (a member's name still comes from the member list).
+     */
+    private String assigneeRemovedName;
+    /** D13 — the same marker for {@code managerId}. Never null. */
+    private boolean managerRemoved;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private RemovedFrom managerRemovedFrom;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private String managerRemovedName;
+    /**
      * Payroll period round A (§4.4) — the payroll period the task is paid and billed in; null = "Tasks without a period". Not
      * money: never masked. Changed by OWNER/ADMIN only (PATCH /tasks/{id} {@code payrollPeriodId}, bulk/period).
      */

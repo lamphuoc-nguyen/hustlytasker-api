@@ -59,6 +59,14 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
     private final TaskStatusRecorder taskStatusRecorder;
     // Video review R2 (SPEC.md §3.2): money in these payloads follows the caller's VIEW_MONEY.
     private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
+    // UX core-flow D13: the removed-member marker (a pool task's Manager may have left). Optional so the unit test that
+    // builds this service by hand keeps its constructor; unset there = no marker (false/null, as before).
+    private xyz.hustlytasker.task.util.TaskPeople taskPeople;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setTaskPeople(xyz.hustlytasker.task.util.TaskPeople taskPeople) {
+        this.taskPeople = taskPeople;
+    }
 
     @Override
     @Transactional(readOnly = true)
@@ -86,7 +94,8 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         Page<Task> tasks = taskRepository.findMarketplaceTasks(workspaceId, TaskStatusCatalog.WAITING_FOR_ASSIGN, pageable);
         // R2: an open task's pay and price follow VIEW_MONEY (nobody's own yet: no assignee).
         xyz.hustlytasker.task.scope.MoneyVisibility money = viewScopeResolver.money(callerUserId, workspaceId);
-        return tasks.map(task -> {var response=TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money);taskResources.fill(response,callerUserId);return response;});
+        Page<TaskListItemResponse> page = tasks.map(task -> {var response=TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money);taskResources.fill(response,callerUserId);return response;});
+        return taskPeople == null ? page : taskPeople.markAll(page);
     }
 
     @Override
@@ -159,7 +168,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         var response=TaskFieldMasker.mask(TaskResponse.fromEntity(claimed),
                 viewScopeResolver.money(callerUserId, claimed.getWorkspaceId()), ctx.isAdmin());
         taskResources.fill(response,callerUserId);
-        return response;
+        return taskPeople == null ? response : taskPeople.mark(response);
     }
 
     @Override
@@ -237,7 +246,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         var response=TaskFieldMasker.mask(TaskResponse.fromEntity(returned),
                 viewScopeResolver.money(callerUserId, returned.getWorkspaceId()), ctx.isAdmin());
         taskResources.fill(response,callerUserId);
-        return response;
+        return taskPeople == null ? response : taskPeople.mark(response);
     }
 
     /** Spec v2 §14 — cùng khuôn {@code TaskServiceImpl.recordStatusChange}; AI (MCP claim/return) tự khai qua TaskStatusOrigin. */

@@ -41,6 +41,18 @@ public class TaskListItemResponse {
     private String assigneeId;
     /** V76 (QA VQ-16) — the Manager picked for the task; same as {@link TaskResponse#getManagerId()}. */
     private String managerId;
+    /** UX core-flow D13 — same as {@link TaskResponse#isAssigneeRemoved()}. Never null. */
+    private boolean assigneeRemoved;
+    /** D13 — same as {@link TaskResponse#getAssigneeRemovedFrom()}; null unless {@link #assigneeRemoved}. */
+    private RemovedFrom assigneeRemovedFrom;
+    /** D13 — same as {@link TaskResponse#getAssigneeRemovedName()}; null unless {@link #assigneeRemoved}. */
+    private String assigneeRemovedName;
+    /** D13 — same as {@link TaskResponse#isManagerRemoved()}. Never null. */
+    private boolean managerRemoved;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private RemovedFrom managerRemovedFrom;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private String managerRemovedName;
     private Integer clientId;
     private String projectFolderId;
     /** Payroll period round A (§4.4) — same as {@link TaskResponse#getPayrollPeriodId()}; null = no period. Never masked. */

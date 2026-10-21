@@ -90,6 +90,17 @@ public class NotificationDigestScheduler {
     @Value("${app.notification.web-base-url:http://localhost:3000}")
     private String webBaseUrl;
 
+    /**
+     * UX core-flow D13: who may still be told about a task (answered by the task module). Optional so the tests that build
+     * this scheduler by hand keep their constructor; unset = every row is emailed, as before.
+     */
+    private xyz.hustlytasker.notification.service.TaskNoticeAudience taskNoticeAudience;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setTaskNoticeAudience(xyz.hustlytasker.notification.service.TaskNoticeAudience taskNoticeAudience) {
+        this.taskNoticeAudience = taskNoticeAudience;
+    }
+
     @Scheduled(cron = "0 5 * * * ?")
     public void sendDigestEmails() {
         jobLock.runExclusive(LOCK_DIGEST, () -> {
@@ -138,6 +149,18 @@ public class NotificationDigestScheduler {
 
     private enum Outcome { SENT, SKIPPED_QUIET_HOURS, NOTHING_TO_SEND }
 
+    /** D13 — the rows this person may still be told about: rows without a task, and rows of a task whose folder has them. */
+    private List<Notification> withoutRemovedTasks(String userId, List<Notification> batch) {
+        if (taskNoticeAudience == null) {
+            return batch;
+        }
+        java.util.Map<String, Boolean> byTask = new java.util.HashMap<>();
+        return batch.stream()
+                .filter(n -> n.getTaskId() == null
+                        || byTask.computeIfAbsent(n.getTaskId(), taskId -> taskNoticeAudience.mayBeTold(userId, taskId)))
+                .toList();
+    }
+
     private Outcome sendDigestTo(NotificationPreference pref, String mode) {
         // msg#63 — giờ im lặng thì HOÃN, không phải bỏ. Không đụng emailSentAt nên đúng những dòng này
         // sẽ được lượt quét sau (ngoài giờ im lặng) nhặt lại. BYPASS_CONFIG cố ý KHÔNG áp ở đây: một
@@ -166,11 +189,21 @@ public class NotificationDigestScheduler {
             return Outcome.NOTHING_TO_SEND;
         }
 
+        // UX core-flow D13: a row written while the person was on the task's folder is not emailed once they have been
+        // removed from it (or from the agency) or locked. It is marked with the batch below, so it never comes back and
+        // never holds the cap; it stays in the bell as it was.
+        List<Notification> shown = withoutRemovedTasks(pref.getUserId(), batch);
+        if (shown.isEmpty()) {
+            notificationRepository.markEmailDelivered(
+                    batch.stream().map(Notification::getId).toList(), LocalDateTime.now(clock));
+            return Outcome.NOTHING_TO_SEND;
+        }
+
         // msg#66 buildTemplateParams — dựng lại từ title/body ĐÃ render sẵn trên chính dòng đó, KHÔNG
         // đọc `metadata` và KHÔNG tra ngược lại Task nguồn (checklist §1). Đây cũng là chỗ nội dung
         // phải ở lại module `notification`: EmailService sống trong module `auth`, cho nó nhận
         // List<Notification> sẽ đóng vòng auth → notification → auth.
-        List<String> lines = batch.stream()
+        List<String> lines = shown.stream()
                 .map(n -> n.getTitle() + " — " + n.getBody())
                 .toList();
 

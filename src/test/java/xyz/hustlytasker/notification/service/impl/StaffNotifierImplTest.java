@@ -244,4 +244,42 @@ class StaffNotifierImplTest {
         assertEquals("editor", old.userId());
         assertFalse(old.inAppOnly());
     }
+
+    /**
+     * UX core-flow D13: a person no longer on the task's folder (removed from it or from the agency, or locked) gets neither
+     * the row nor the email of a notice about that task — asked when the notice is delivered. The others still get theirs,
+     * and a notice that names no task is not concerned.
+     */
+    @Test
+    void aTaskNoticeSkipsSomeoneNoLongerOnTheFolder_theOthersAndTasklessNoticesStillGo_D13() {
+        java.util.List<String[]> asked = new java.util.ArrayList<>();
+        notifier.setTaskNoticeAudience((userId, taskId) -> {
+            asked.add(new String[]{userId, taskId});
+            return !"removed".equals(userId);
+        });
+
+        notifier.onStaffNotices(new StaffNotifier.StaffNoticesEvent(List.of(
+                notice("removed", "Task completed", true),
+                notice("manager", "Task completed", true),
+                notice("removed", "Not about a task", true).toBuilder().taskId(null).build())));
+
+        ArgumentCaptor<Notification> rows = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).saveAndFlush(rows.capture());
+        assertEquals(List.of("manager", "removed"), rows.getAllValues().stream().map(Notification::getUserId).toList());
+        assertEquals(List.of("Task completed", "Not about a task"),
+                rows.getAllValues().stream().map(Notification::getTitle).toList());
+        verify(emailGate, never()).maybeSend(argThat((Notification n) -> n != null && n.getTaskId() != null
+                && "removed".equals(n.getUserId())));
+        // Asked once per notice that names a task, with the task — never for the taskless one.
+        assertEquals(2, asked.size());
+        assertTrue(asked.stream().allMatch(pair -> "task-1".equals(pair[1])));
+    }
+
+    /** D13: without an answer (a path built by hand, as in the other tests here) every notice goes, as before. */
+    @Test
+    void withoutAnAudienceEveryNoticeGoes_D13() {
+        notifier.onStaffNotices(new StaffNotifier.StaffNoticesEvent(List.of(notice("anyone", "t", false))));
+
+        verify(notificationRepository).saveAndFlush(any(Notification.class));
+    }
 }
