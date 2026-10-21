@@ -244,8 +244,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
 
         // Bước 11: email + notification row (B0).
         notifyTarget(target, workspace, callerId,
-                "Lời mời tham gia " + workspace.getName(),
-                "Bạn có 1 lời mời tham gia workspace " + workspace.getName() + ".",
+                "Invitation to join " + workspace.getName(),
+                "You have been invited to join the folder " + workspace.getName() + ".",
                 request.getMessage());
 
         return InviteToWorkspaceResponse.builder()
@@ -500,14 +500,14 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         NotificationType type = accepted
                 ? NotificationType.WORKSPACE_INVITATION_ACCEPTED
                 : NotificationType.WORKSPACE_INVITATION_DECLINED;
-        String action = accepted ? "đã chấp nhận" : "đã từ chối";
+        String action = accepted ? "accepted" : "declined";
 
         // F12 retrofit (5/5) — ghi trước, gửi sau. Xem notifyTarget về lý do thứ tự đổi.
         Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                 .userId(inviter.getId())
                 .type(type)
-                .title(target.getUsername() + " " + action + " lời mời")
-                .body(target.getUsername() + " " + action + " lời mời tham gia workspace " + workspace.getName() + ".")
+                .title(target.getUsername() + " " + action + " your invitation")
+                .body(target.getUsername() + " " + action + " the invitation to join the folder " + workspace.getName() + ".")
                 .actorId(targetId)
                 .build());
 
