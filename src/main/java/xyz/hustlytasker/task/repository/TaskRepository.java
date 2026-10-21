@@ -22,6 +22,13 @@ import java.util.Optional;
 
 @Repository
 public interface TaskRepository extends JpaRepository<Task, String> {
+    /**
+     * Appended to the workspace-wide task lists and the title search: a task whose project sits in the Trash is out of
+     * every list until the project is restored (its tasks come back with it).
+     */
+    String TRASHED_PROJECT_EXCLUDED =
+            "AND NOT EXISTS (SELECT 1 FROM Client trashed WHERE trashed.id = t.clientId AND trashed.status = 'SOFT_DELETED')";
+
     @CrossWorkspaceQuery("Returns property keys, not Task rows; custom columns are restricted to the authorized profile and project/parent by task_property_catalog.")
     @Query(value = "SELECT unnest(task_property_catalog(:profileId,:clientId))", nativeQuery = true)
     List<String> propertyCatalog(@Param("profileId") String profileId, @Param("clientId") Integer clientId);
@@ -45,7 +52,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // vì viết 4 derived method riêng cho từng tổ hợp filter).
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
             "AND (:status IS NULL OR t.status = :status) " +
-            "AND (:assigneeId IS NULL OR t.assigneeId = :assigneeId)")
+            "AND (:assigneeId IS NULL OR t.assigneeId = :assigneeId) " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> findByWorkspaceIdWithFilters(@Param("workspaceId") String workspaceId,
                                              @Param("status") String status,
                                              @Param("assigneeId") String assigneeId,
@@ -54,12 +61,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // BG7 D1 (search_tasks của MCP): chỉ tìm theo title, cùng luật "bỏ task lưu trữ" của danh sách trên. {@code pattern} do service
     // dựng sẵn (đã hạ chữ thường, đã escape {@code \ % _}) — {@code ESCAPE '\'} ở đây là nửa còn lại của hợp đồng đó.
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
-            "AND lower(t.title) LIKE :pattern ESCAPE '\\'")
+            "AND lower(t.title) LIKE :pattern ESCAPE '\\' " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> searchByTitle(@Param("workspaceId") String workspaceId, @Param("pattern") String pattern, Pageable pageable);
 
     /** {@link #searchByTitle} for an editor: only the tasks assigned to them. */
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
-            "AND t.assigneeId = :assigneeId AND lower(t.title) LIKE :pattern ESCAPE '\\'")
+            "AND t.assigneeId = :assigneeId AND lower(t.title) LIKE :pattern ESCAPE '\\' " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> searchByTitleForAssignee(@Param("workspaceId") String workspaceId, @Param("assigneeId") String assigneeId,
                                         @Param("pattern") String pattern, Pageable pageable);
 
@@ -106,7 +113,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             // Payroll period round A (§4.4): one period ("" = no id: the sentinel never matches), or the tasks without one.
             "AND (:anyPeriod = true OR (:withoutPeriod = true AND t.payrollPeriodId IS NULL) OR t.payrollPeriodId = :periodId) " +
             // Video review R1 (V08): one project subfolder ("" = no id: the sentinel never matches).
-            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId)")
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> findForTaskList(@Param("workspaceId") String workspaceId,
                                @Param("status") String status,
                                @Param("anyClient") boolean anyClient,
