@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.exception.AppException;
@@ -239,6 +241,26 @@ public class ProfileServiceImpl implements ProfileService {
 
         log.info("Workspace created: id={}, profileId={}, creatorId={}", workspace.getId(), profileId, userId);
         AUDIT_LOG.info("event=WORKSPACE_CREATE userId={} profileId={} workspaceId={}", userId, profileId, workspace.getId());
+        // The activity log lists who created a folder (BUG-S2-011). The audit row is written in its own transaction and
+        // references the workspace, so it goes in once this one has committed; best-effort, like the rename's row.
+        String createdId = workspace.getId();
+        Runnable audit = () -> {
+            try {
+                tenantAuditPort.record(createdId, profileId, userId, "workspace.created", "Workspace", createdId);
+            } catch (RuntimeException e) {
+                log.warn("tenant.workspace.audit_write_failed action=workspace.created workspaceId={}", createdId, e);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    audit.run();
+                }
+            });
+        } else {
+            audit.run();
+        }
         return WorkspaceResponse.fromEntity(workspace);
     }
 

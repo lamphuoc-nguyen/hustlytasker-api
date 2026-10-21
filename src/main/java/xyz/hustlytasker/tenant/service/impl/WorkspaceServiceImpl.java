@@ -189,6 +189,7 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         log.info("Workspace soft-deleted: id={}, by userId={}", workspaceId, userId);
         AUDIT_LOG.info("event=WORKSPACE_SOFT_DELETE userId={} workspaceId={}", userId, workspaceId);
+        recordFolderAudit(workspace, userId, "workspace.soft_deleted");
     }
 
     @Override
@@ -227,6 +228,16 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         log.info("Workspace restored: id={}, by userId={}", workspaceId, userId);
         AUDIT_LOG.info("event=WORKSPACE_RESTORE userId={} workspaceId={}", userId, workspaceId);
+        recordFolderAudit(workspace, userId, "workspace.restored");
+    }
+
+    /** One row in the activity log for a folder deleted or restored (BUG-S2-011); best-effort, the change stands without it. */
+    private void recordFolderAudit(Workspace workspace, String userId, String action) {
+        try {
+            tenantAuditPort.record(workspace.getId(), workspace.getProfileId(), userId, action, "Workspace", workspace.getId());
+        } catch (RuntimeException e) {
+            log.warn("tenant.workspace.audit_write_failed action={} workspaceId={}", action, workspace.getId(), e);
+        }
     }
 
     // (rollover — POST /workspaces/{id}/rollover, which created next month's workspace and copied its live tasks — was removed in
