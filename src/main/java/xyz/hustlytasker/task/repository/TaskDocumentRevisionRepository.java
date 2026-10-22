@@ -13,6 +13,9 @@ public interface TaskDocumentRevisionRepository extends JpaRepository<TaskDocume
 
     List<TaskDocumentRevision> findByWorkspaceIdAndTaskIdOrderByNumberDesc(String workspaceId, String taskId);
 
+    /** QA S3B-003: a frozen revision is what a document's writer hands in. */
+    boolean existsByWorkspaceIdAndTaskId(String workspaceId, String taskId);
+
     Optional<TaskDocumentRevision> findFirstByWorkspaceIdAndTaskIdOrderByNumberDesc(String workspaceId, String taskId);
 
     Optional<TaskDocumentRevision> findByWorkspaceIdAndTaskIdAndNumber(String workspaceId, String taskId, Integer number);

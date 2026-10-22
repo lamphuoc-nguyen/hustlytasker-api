@@ -427,4 +427,37 @@ class TaskTransitionGuardTest {
             assertEquals(someMoveAllows, TaskTransitionGuard.editorMayTarget(to), to);
         }
     }
+
+    // ===================================================================================== S3B-003: a hand-in needs work
+
+    private static Task handedIn(String productLink) {
+        return Task.builder().id("t-1").workspaceId("ws-1").status(TaskStatusCatalog.IN_PROGRESS).assigneeId(EDITOR)
+                .productLink(productLink).fileLink("https://drive.example.com/delivery-folder").build();
+    }
+
+    @Test
+    void s3b003_aWebLinkOrWorkToReviewIsASubmission() {
+        assertDoesNotThrow(() -> guard.ensureHasSubmission(handedIn(null), "https://drive.example.com/cut", () -> false));
+        // The task's own link, when the move brings none.
+        assertDoesNotThrow(() -> guard.ensureHasSubmission(handedIn("https://drive.example.com/old"), null, () -> false));
+        // Work to review settles it without a link; the lookup is not asked when a link already does.
+        assertDoesNotThrow(() -> guard.ensureHasSubmission(handedIn(null), null, () -> true));
+        assertDoesNotThrow(() -> guard.ensureHasSubmission(handedIn(null), "https://drive.example.com/cut", () -> {
+            throw new AssertionError("the lookup must not run when a link settles it");
+        }));
+    }
+
+    @Test
+    void s3b003_theDeliveryFolderAndRawFootageAreNotASubmission_andNeitherIsAnythingThatIsNotAWebAddress() {
+        // The task carries a delivery FOLDER (fileLink) here; it must not count.
+        AppException none = assertThrows(AppException.class, () -> guard.ensureHasSubmission(handedIn(null), null, () -> false));
+        assertEquals(ErrorCode.TASK_SUBMISSION_REQUIRED, none.getErrorCode());
+        for (String junk : new String[] {"", "   ", "not a link", "javascript:alert(1)", "ftp://drive.example.com/cut", "https://"}) {
+            AppException refused = assertThrows(AppException.class, () -> guard.ensureHasSubmission(handedIn(null), junk, () -> false),
+                    "'" + junk + "' is not a submission");
+            assertEquals(ErrorCode.TASK_SUBMISSION_REQUIRED, refused.getErrorCode());
+        }
+        // A blank link in the move clears the task's own: it brings nothing.
+        assertThrows(AppException.class, () -> guard.ensureHasSubmission(handedIn("https://drive.example.com/old"), "", () -> false));
+    }
 }

@@ -144,6 +144,10 @@ public enum ErrorCode {
     TASK_REOPEN_EXPLICIT_ONLY(1545, "Task đã đóng chỉ mở lại được bằng thao tác của admin trên chính task đó", HttpStatus.CONFLICT),
     TASK_START_NOT_ALLOWED(1546, "Chỉ bắt đầu được task đang ở Nhận task", HttpStatus.CONFLICT),
     TASK_SUBMIT_NOT_ALLOWED(1547, "Chỉ nộp bài được từ Đang thực hiện, Revision hoặc Đã sửa feedback (nội bộ)", HttpStatus.CONFLICT),
+    // QA S3B-003: a hand-in needs something to review — an uploaded cut (a frozen revision for a document) or a delivery link.
+    // Raw footage and the delivery folder are the task's inputs/outputs folders, not the editor's submission. Every path that
+    // puts the task's own editor into A2: the Submit button, the status menu, a drag, MCP.
+    TASK_SUBMISSION_REQUIRED(1549, "Task chưa có gì để duyệt — tải video lên (hoặc chốt một phiên bản cho tài liệu) hoặc thêm link nộp trước khi nộp duyệt", HttpStatus.CONFLICT),
     // R1/R6: giao hay thu hồi task đã Hoàn tất là mở lại nó (về Nhận task / Đang đợi giao) và gỡ người được trả lương — mở lại
     // task bằng menu trạng thái trước (thao tác tường minh của admin), rồi mới giao lại. Mọi đường: giao lẻ, hàng loạt, MCP.
     TASK_COMPLETED_REOPEN_FIRST(1548, "Task đã Hoàn tất — mở lại task (đổi trạng thái) trước khi giao hoặc thu hồi", HttpStatus.CONFLICT),

@@ -139,6 +139,8 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
     // §9.4 (W3-A): an admin's manual move into A5 is a send — the review module runs its send chain.
     private final xyz.hustlytasker.task.util.ClientSender clientSender;
+    // QA S3B-003: does the task hold anything to review? Asked before its editor hands it in — the review module answers.
+    private final xyz.hustlytasker.task.util.TaskSubmissionLookup taskSubmissionLookup;
     // Payroll period round A (KE-HOACH-KY-LUONG §4.4): a new task's period, a period move, the LOCKED-period guard on status
     // moves and the list's period names — asked of payroll through the task.rank port. Unit tests built with @InjectMocks that
     // create tasks mock it; the guard is only reached for a task that has a period (TaskPayrollPeriods.guarded).
@@ -1238,6 +1240,11 @@ public class TaskServiceImpl implements TaskService {
                 && !TaskStatusCatalog.CANCELLED_ANY.contains(newStatus)) {
             throw new AppException(ErrorCode.TASK_ASSIGNEE_REQUIRED);
         }
+        // QA S3B-003: the task's own editor hands work in through the menu, a drag or MCP exactly as through the Submit
+        // button — with something to review. (A manager's move is not a hand-in: `!isAdmin`, §10.)
+        if (!isAdmin && TaskStatusCatalog.REVIEW_A2.equals(newStatus) && !TaskStatusCatalog.REVIEW_A2.equals(task.getStatus())) {
+            taskTransitionGuard.ensureHasSubmission(task, request.getProductLink(), () -> taskSubmissionLookup.hasWorkToReview(task));
+        }
         // Payroll period round A (§4.4/§6): in a LOCKED period a task neither enters nor leaves Completed, nor is cancelled or
         // reopened (1197) — its bonuses were computed on the snapshot. After the who-may/state-machine rules, before any write;
         // every path lands here (menu, drag, bulk bar, MCP, an admin's A5 send, the queue return).
@@ -1658,6 +1665,8 @@ public class TaskServiceImpl implements TaskService {
         if (link != null && !isHttpUrl(link)) {
             throw new AppException(ErrorCode.TASK_HANDOFF_LINK_INVALID);
         }
+        // QA S3B-003: the Submit button asks what the status menu asks — a link, or work to review on the task.
+        taskTransitionGuard.ensureHasSubmission(task, link, () -> taskSubmissionLookup.hasWorkToReview(task));
         if (link != null && !link.equals(stripToNull(task.getProductLink()))) {
             // §9.4 (V69): the editor's "submit by link" is their internal submission — the send replaces it with the
             // review link and the client portal never shows it. (An admin pressing Submit typed it as a manager.)

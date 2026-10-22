@@ -112,7 +112,8 @@ class TaskSubmitNoteIntegrationTest extends AbstractIntegrationTest {
     @Test
     void aSubmitWithoutANoteClears_andAManagersMoveWithNotesNeverTouchesIt() throws Exception {
         Scene s = scene(TaskStatusCatalog.IN_PROGRESS);
-        guided(s.editor(), s.task(), "submit", Map.of("notes", "First round")).andExpect(status().isOk());
+        // S3B-003: a hand-in carries its delivery link (or a cut)
+        guided(s.editor(), s.task(), "submit", Map.of("notes", "First round", "productLink", LINK)).andExpect(status().isOk());
 
         // A manager's move with notes (to the editor's notice) is no submission: the note stays.
         move(s.admin(), s.task(), TaskStatusCatalog.IN_PROGRESS, Map.of("notes", "Please redo the end card")).andExpect(status().isOk());
@@ -155,7 +156,8 @@ class TaskSubmitNoteIntegrationTest extends AbstractIntegrationTest {
     @Test
     void aNoteLeavesWithItsEditor_reassignUnassignReturnAndClaimDropIt_theSameEditorKeepsIt() throws Exception {
         Scene s = scene(TaskStatusCatalog.IN_PROGRESS);
-        guided(s.editor(), s.task(), "submit", Map.of("notes", "First round")).andExpect(status().isOk());
+        // S3B-003: a hand-in carries its delivery link (or a cut)
+        guided(s.editor(), s.task(), "submit", Map.of("notes", "First round", "productLink", LINK)).andExpect(status().isOk());
 
         assign(s.admin(), s.task(), s.editor())
                 .andExpect(status().isOk())
