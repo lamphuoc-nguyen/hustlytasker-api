@@ -16,6 +16,9 @@ import xyz.hustlytasker.notification.entity.NotificationPreference;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationPreferenceRepository;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
+import xyz.hustlytasker.notification.service.AgencyNotificationEvent;
+import xyz.hustlytasker.notification.service.StaffNotice;
+import xyz.hustlytasker.notification.service.StaffNotifier;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.scheduler.TaskDeadlineScheduler;
@@ -40,6 +43,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -76,9 +80,11 @@ class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceInte
     @Autowired private ProfileRepository profileRepository;
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceSettingsRepository workspaceSettingsRepository;
+    @Autowired private xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private TaskRepository taskRepository;
     @Autowired private TransactionTemplate transactionTemplate;
     @Autowired private EntityManager em;
+    @Autowired private StaffNotifier staffNotifier;
 
     private static final ZoneId VN = ZoneId.of("Asia/Ho_Chi_Minh");
 
@@ -361,7 +367,74 @@ class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceInte
     // N68: DB dùng chung giữa các lớp test — digest quét MỌI người có dòng chờ, nên "không gửi" chỉ khẳng định cho người
     // dùng của chính test (eq(me.getEmail())), không cho cả bảng.
 
+    // ==================================================== UX core-flow BE-FU (CO-19): in-app-only rows and the digest
+
+    /**
+     * Owner decision D8 ("no email"): B3's notice of a client's {@code /r/} comment is in-app only. Written by the real
+     * staff-notice path with {@code inAppOnly}, it never reaches an HOURLY or a DAILY digest — not in the first run, not in
+     * the next — and keeps {@code emailSentAt = null} (the board's Notification log truthfully reads NOT_SENT). An ordinary
+     * undelivered notice of the same person still goes, exactly as before.
+     */
+    @Test
+    void anInAppOnlyNoticeNeverReachesAnHourlyOrADailyDigest_anOrdinaryOneStillDoes() {
+        for (String mode : List.of(EmailDigestMode.HOURLY, EmailDigestMode.DAILY)) {
+            User me = newUser();
+            savePreference(me, true, mode, null, null);
+            Notification clientComment = inAppOnlyNotice(me, "Anna left a comment");
+            Notification ordinary = newNotification(me, "việc thường " + mode);
+            backdate(clientComment, LocalDateTime.now().minusMinutes(30));
+            backdate(ordinary, LocalDateTime.now().minusMinutes(10));
+
+            digestScheduler.sendDigest(mode);
+            digestScheduler.sendDigest(mode);
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> lines = ArgumentCaptor.forClass(List.class);
+            verify(emailService).sendNotificationDigestEmail(eq(me.getEmail()), eq(mode), lines.capture(), anyString());
+            assertEquals(1, lines.getValue().size(), mode + ": only the ordinary notice — " + lines.getValue());
+            assertTrue(lines.getValue().get(0).contains("việc thường " + mode), lines.getValue().toString());
+            assertTrue(lines.getValue().stream().noneMatch(l -> l.contains("Anna")), lines.getValue().toString());
+            assertNotNull(reload(ordinary).getEmailSentAt());
+            assertNull(reload(clientComment).getEmailSentAt(), mode + ": never emailed, never settled as sent");
+            assertFalse(reload(clientComment).isArchived(), "still in the bell");
+        }
+    }
+
+    /**
+     * The in-app-only rows are left out IN the query: older ones that never go out must not fill the batch (cap 2 here) and
+     * hold back an ordinary notice behind them, run after run.
+     */
+    @Test
+    void inAppOnlyRowsNeverHoldTheBatchCap() {
+        User me = newUser();
+        savePreference(me, true, EmailDigestMode.HOURLY, null, null);
+        for (int i = 0; i < 3; i++) {
+            backdate(inAppOnlyNotice(me, "Comment " + i), LocalDateTime.now().minusMinutes(40 - i));
+        }
+        Notification ordinary = newNotification(me, "mới nhất");
+
+        digestScheduler.sendDigest(EmailDigestMode.HOURLY);
+
+        assertNotNull(reload(ordinary).getEmailSentAt(), "the first run already carries it");
+        verify(emailService).sendNotificationDigestEmail(eq(me.getEmail()), eq(EmailDigestMode.HOURLY),
+                eq(List.of("mới nhất — nội dung mới nhất")), anyString());
+    }
+
     // ==================================================== helpers
+
+    /**
+     * A notice shaped like B3's (TASK_COMMENT, no actor, "Client feedback received" row, in-app only), written by the real
+     * {@link StaffNotifier} after its transaction commits — the production path.
+     */
+    private Notification inAppOnlyNotice(User owner, String title) {
+        transactionTemplate.executeWithoutResult(status -> staffNotifier.send(List.of(StaffNotice.builder()
+                .userId(owner.getId()).type(NotificationType.TASK_COMMENT).title(title)
+                .body("Anna commented on v1 of \"Promo\" on the client review link.").email(false).inAppOnly(true)
+                .matrixEvent(AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED).build())));
+        return notificationRepository.findAll().stream()
+                .filter(n -> owner.getId().equals(n.getUserId()) && title.equals(n.getTitle()))
+                .findFirst().orElseThrow();
+    }
 
     private User newUser() {
         String username = "u_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -377,6 +450,12 @@ class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceInte
                 .status(WorkspaceStatus.ACTIVE).build());
         // The 24h/1h reminders and the overdue sweep run under C3, off by default since V70 (owner decision 2026-10-04).
         AutomationSwitchesFixture.coreOn(workspaceSettingsRepository, ws.getId());
+        // UX core-flow D13: the editor is a member of the task's folder, as every assignment requires (1131) — a person no
+        // longer on the folder is told nothing about its tasks (TaskRemovedMemberIntegrationTest).
+        if (assignee != null) {
+            workspaceMemberRepository.save(xyz.hustlytasker.tenant.entity.WorkspaceMember.builder().userId(assignee.getId())
+                    .workspaceId(ws.getId()).role(xyz.hustlytasker.tenant.entity.WorkspaceRole.MEMBER).build());
+        }
         return taskRepository.saveAndFlush(Task.builder()
                 .title("Task " + UUID.randomUUID()).workspaceId(ws.getId()).profileId(profile.getId())
                 .assigneeId(assignee == null ? null : assignee.getId())

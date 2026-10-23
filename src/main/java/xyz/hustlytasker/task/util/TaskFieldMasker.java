@@ -1,8 +1,14 @@
 package xyz.hustlytasker.task.util;
 
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.scope.MoneyVisibility;
+
+import java.util.Set;
 
 public class TaskFieldMasker {
 
@@ -45,6 +51,33 @@ public class TaskFieldMasker {
             res.setFrameUsername(null);
         }
         return res;
+    }
+
+    /**
+     * BE-SAL (D2): the {@code Task} fields that are money — editor pay ({@code value}, {@code wageVND}, {@code editorAmount})
+     * and client money ({@code jobPriceUSD}, {@code profitVND}, {@code clientPrice}, {@code exchangeRate}).
+     */
+    public static final Set<String> MONEY_SORT_PROPERTIES = Set.of(
+            "value", "wageVND", "editorAmount", "jobPriceUSD", "profitVND", "clientPrice", "exchangeRate");
+
+    /**
+     * BE-SAL (D2): a task list may not be ordered by money. The figures are masked per row, but the ORDER of a page sorted by
+     * pay would still rank other people's wages for a reader without VIEW_MONEY (a ranking oracle). Refused for every
+     * caller — as the Global list ({@code ProfileTaskService}) and the MCP tools already do — so the answer itself says
+     * nothing about the caller's access. Sorting by pay is a screen-side matter for readers who see the figures.
+     */
+    public static Pageable requireNoMoneySort(Pageable pageable) {
+        if (pageable == null) {
+            return null;
+        }
+        for (Sort.Order order : pageable.getSort()) {
+            String property = order.getProperty();
+            String leaf = property.substring(property.lastIndexOf('.') + 1);
+            if (MONEY_SORT_PROPERTIES.stream().anyMatch(money -> money.equalsIgnoreCase(leaf))) {
+                throw new AppException(ErrorCode.BAD_REQUEST, "Task lists cannot be sorted by pay or price");
+            }
+        }
+        return pageable;
     }
 
     /** List items, same money rule as the detail (list items carry no Frame.io login). */

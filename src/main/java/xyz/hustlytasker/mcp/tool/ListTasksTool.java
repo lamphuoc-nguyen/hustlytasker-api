@@ -36,8 +36,8 @@ public class ListTasksTool implements McpTool {
     public String description() {
         return "Lists the non-archived tasks of a workspace, paged (max " + McpArgs.MAX_PAGE_SIZE + " per page). Filter by exact "
                 + "status (see list_task_statuses), by assignee ('me', 'UNASSIGNED' or a user id), by client id and by task "
-                + "kinds. To find tasks by title text use search_tasks. Price and profit are hidden unless you are a workspace "
-                + "admin. " + McpArgs.UNTRUSTED;
+                + "kinds. To find tasks by title text use search_tasks. Price, profit and other people's pay need Money access; "
+                + "your own pay is shown. " + McpArgs.UNTRUSTED;
     }
 
     @Override

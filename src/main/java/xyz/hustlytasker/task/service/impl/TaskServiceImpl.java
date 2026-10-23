@@ -139,12 +139,17 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
     // §9.4 (W3-A): an admin's manual move into A5 is a send — the review module runs its send chain.
     private final xyz.hustlytasker.task.util.ClientSender clientSender;
+    // QA S3B-003: does the task hold anything to review? Asked before its editor hands it in — the review module answers.
+    private final xyz.hustlytasker.task.util.TaskSubmissionLookup taskSubmissionLookup;
     // Payroll period round A (KE-HOACH-KY-LUONG §4.4): a new task's period, a period move, the LOCKED-period guard on status
     // moves and the list's period names — asked of payroll through the task.rank port. Unit tests built with @InjectMocks that
     // create tasks mock it; the guard is only reached for a task that has a period (TaskPayrollPeriods.guarded).
     private final xyz.hustlytasker.task.util.TaskPayrollPeriods taskPayrollPeriods;
     // Video review R2 (SPEC.md §3.2): money in every task payload follows the caller's VIEW_MONEY (task::scope).
     private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
+    // UX core-flow D13: the removed-member marker on every task response built here — the reads (list, search, cancelled,
+    // detail) and the single-task writes, like the overdue flag. Unit tests built with @InjectMocks get null: no marker.
+    private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
 
     @Override
     @Transactional
@@ -669,8 +674,8 @@ public class TaskServiceImpl implements TaskService {
         }
         // Video review R2 (SPEC.md §3.2): who sees which tasks is unchanged here; their money follows VIEW_MONEY.
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
-                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
+                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))))));
     }
 
     /**
@@ -722,8 +727,8 @@ public class TaskServiceImpl implements TaskService {
                 ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
                 : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        return taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
-                found.map(task -> resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
+                found.map(task -> resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))))));
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -771,7 +776,13 @@ public class TaskServiceImpl implements TaskService {
     private TaskResponse masked(String callerUserId, Task task, boolean isAdmin) {
         var response=TaskFieldMasker.mask(TaskResponse.fromEntity(task), moneyFor(callerUserId, task.getWorkspaceId()), isAdmin);
         taskResources.fill(response,callerUserId);
-        return response;
+        // D13: whether the assignee / Manager is still on the folder — every single-task response of this service.
+        return taskPeople == null ? response : taskPeople.mark(response);
+    }
+
+    /** D13: the removed-member marker on a page of rows (one member query per page); unwired in @InjectMocks unit tests. */
+    private Page<TaskListItemResponse> withRemovedMarkers(Page<TaskListItemResponse> page) {
+        return taskPeople == null ? page : taskPeople.markAll(page);
     }
 
     /** The caller's money visibility, read on every request (P08). Unit tests built with @InjectMocks leave it unwired: none. */
@@ -1229,6 +1240,11 @@ public class TaskServiceImpl implements TaskService {
                 && !TaskStatusCatalog.CANCELLED_ANY.contains(newStatus)) {
             throw new AppException(ErrorCode.TASK_ASSIGNEE_REQUIRED);
         }
+        // QA S3B-003: the task's own editor hands work in through the menu, a drag or MCP exactly as through the Submit
+        // button — with something to review. (A manager's move is not a hand-in: `!isAdmin`, §10.)
+        if (!isAdmin && TaskStatusCatalog.REVIEW_A2.equals(newStatus) && !TaskStatusCatalog.REVIEW_A2.equals(task.getStatus())) {
+            taskTransitionGuard.ensureHasSubmission(task, request.getProductLink(), () -> taskSubmissionLookup.hasWorkToReview(task));
+        }
         // Payroll period round A (§4.4/§6): in a LOCKED period a task neither enters nor leaves Completed, nor is cancelled or
         // reopened (1197) — its bonuses were computed on the snapshot. After the who-may/state-machine rules, before any write;
         // every path lands here (menu, drag, bulk bar, MCP, an admin's A5 send, the queue return).
@@ -1316,6 +1332,10 @@ public class TaskServiceImpl implements TaskService {
             }
             if (linkWritten) {
                 taskRepository.setProductLinkSource(taskId, linkSource);
+            }
+            if (isEditorDelivery(callerUserId, task, newStatus)) {
+                // UX core-flow B4r (V101): the editor's own delivery carries its note onto the task, like the guided Submit.
+                writeSubmitNote(taskId, request.getNotes(), callerUserId);
             }
 
             updatedTask = taskRepository.findById(taskId)
@@ -1434,8 +1454,8 @@ public class TaskServiceImpl implements TaskService {
         // màn hình "task đã huỷ" dù đang thật sự bị huỷ.
         Page<Task> tasks = taskRepository.findByWorkspaceIdAndStatusIn(workspaceId, TaskStatusCatalog.CANCELLED_ANY, pageable);
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        return taskPayrollPeriods.withNames(workspaceId, tasks.map(task ->
-                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))));
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, tasks.map(task ->
+                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money)))));
     }
 
     /** Đã huỷ (cả hai chính tả) hoặc đang lưu trữ — hai cờ đi cùng nhau, kiểm cả hai cho row lệch. */
@@ -1645,6 +1665,8 @@ public class TaskServiceImpl implements TaskService {
         if (link != null && !isHttpUrl(link)) {
             throw new AppException(ErrorCode.TASK_HANDOFF_LINK_INVALID);
         }
+        // QA S3B-003: the Submit button asks what the status menu asks — a link, or work to review on the task.
+        taskTransitionGuard.ensureHasSubmission(task, link, () -> taskSubmissionLookup.hasWorkToReview(task));
         if (link != null && !link.equals(stripToNull(task.getProductLink()))) {
             // §9.4 (V69): the editor's "submit by link" is their internal submission — the send replaces it with the
             // review link and the client portal never shows it. (An admin pressing Submit typed it as a manager.)
@@ -1652,6 +1674,9 @@ public class TaskServiceImpl implements TaskService {
             taskRepository.setProductLinkSource(task.getId(),
                     ctx.isAdmin() ? ProductLinkSource.MANAGER : ProductLinkSource.EDITOR);
         }
+        // UX core-flow B4r (V101): the Submit's note goes on the task — and a Submit without one clears the last, so an old
+        // note never reads as current. Before the move, like the link source above: a lost CAS rolls it back with it.
+        writeSubmitNote(task.getId(), request.getNotes(), callerUserId);
         Task submitted = guidedMove(task, TaskStatusCatalog.REVIEW_A2, link != null ? link : task.getProductLink(),
                 request.getVersion(), callerUserId);
         // The same side effects as today's move to A2 by the editor: the manager is told (with the link, if one came).
@@ -1674,6 +1699,9 @@ public class TaskServiceImpl implements TaskService {
         taskTransitionGuard.ensureCanConfirmFix(callerUserId, ctx.callerRole(), task);
 
         String target = xyz.hustlytasker.task.util.TaskTransitionGuard.FIX_TARGET.get(task.getStatus());
+        // UX core-flow BE-FU (CO-20): the fix goes in as a new submission without a note, so the last submission's note no
+        // longer reads as current — cleared like a Submit without a note (before the move: a lost CAS rolls it back with it).
+        writeSubmitNote(task.getId(), null, callerUserId);
         Task fixed = guidedMove(task, target, task.getProductLink(), expectedVersion, callerUserId);
         int resolved = resolveOpenDocumentNotes(fixed, callerUserId);
 
@@ -1741,6 +1769,26 @@ public class TaskServiceImpl implements TaskService {
 
     private static String stripToNull(String s) {
         return s == null || s.isBlank() ? null : s.strip();
+    }
+
+    /**
+     * UX core-flow B4r — the editor's own delivery through the status menu, a drag or MCP: the task's editor moves it In
+     * progress → Revision (the legacy delivery by link) or into Submitted for review — the same two moves that tell the
+     * manager "delivered" / "submitted" (sendDeliveryOrStartEvents). A manager's move is not a submission and keeps the note.
+     */
+    private static boolean isEditorDelivery(String callerUserId, Task task, String newStatus) {
+        if (callerUserId == null || !callerUserId.equals(task.getAssigneeId()) || newStatus.equals(task.getStatus())) {
+            return false;
+        }
+        return TaskStatusCatalog.REVIEW_A2.equals(newStatus)
+                || (TaskStatusCatalog.IN_PROGRESS.equals(task.getStatus()) && TaskStatusCatalog.REVISION.equals(newStatus));
+    }
+
+    /** B4r (V101): note, time and author together; a blank note clears all three. In the move's transaction. */
+    private void writeSubmitNote(String taskId, String notes, String callerUserId) {
+        String note = stripToNull(notes);
+        taskRepository.setSubmitNote(taskId, note, note == null ? null : LocalDateTime.now(clock),
+                note == null ? null : callerUserId);
     }
 
     private static boolean isHttpUrl(String link) {

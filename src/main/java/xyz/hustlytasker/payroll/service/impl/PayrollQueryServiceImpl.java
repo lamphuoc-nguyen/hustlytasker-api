@@ -7,6 +7,7 @@ import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.common.fx.BillingCurrency;
 import xyz.hustlytasker.common.fx.FxRateService;
 import xyz.hustlytasker.common.fx.FxRates;
+import xyz.hustlytasker.payroll.dto.response.MyPayItemsResponse;
 import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollDiscrepanciesResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollPeriodDetailResponse;
@@ -701,6 +702,135 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 .approvedPayout(clean(PayoutMoney.fromVnd(approvedRevenue.add(approvedBonus), currency, rate)))
                 .approvedByBrand(brands)
                 .paid(paid)
+                .build();
+    }
+
+    /**
+     * BE-SAL (D2, plan §8.3): the caller's own rows of one period — the same door, default period and populations as
+     * {@link #getMyPendingPay}, row by row. Other people's tasks of the period are read only as ids by the shared period query
+     * and dropped before anything is built; nothing here is keyed by a user id from the request.
+     */
+    @Override
+    public MyPayItemsResponse getMyPayItems(String callerUserId, String workspaceId, String periodId) {
+        // Membership first (any role): a stranger and a random id get the same generic 1103 before anything is loaded.
+        Workspace workspace = accessGuard.requireMember(callerUserId, workspaceId);
+        entitlementsService.requireFeature(workspace.getProfileId(), PayrollAccessGuard.FEATURE);
+
+        PayrollPeriod period = periodId != null && !periodId.isBlank()
+                ? accessGuard.loadPeriod(workspaceId, periodId.trim())
+                : payrollPeriodRepository.findFirstByWorkspaceIdAndStatusInOrderByCreatedAtDescIdDesc(workspaceId,
+                        EnumSet.of(PayrollPeriodStatus.OPEN)).orElse(null);
+        String currency = PayoutMoney.currencyOf(payoutCurrencyRepository
+                .findByWorkspaceIdAndUserId(workspaceId, callerUserId).map(PayoutCurrency::getCurrency).orElse(null)).name();
+
+        MyPayItemsResponse.MyPayItemsResponseBuilder out = MyPayItemsResponse.builder()
+                .workspaceId(workspaceId)
+                .payoutCurrency(currency);
+        if (period == null) {
+            return out.source(MyPayItemsResponse.SOURCE_LIVE).paid(false).items(List.of()).build();
+        }
+        String pid = period.getId();
+        boolean snapshot = period.getStatus().isLockedOrClosed();
+
+        // Live rows: In progress and Quá hạn in every status; Completed too while the period is OPEN (a LOCKED/CLOSED period
+        // pays its snapshot instead). Kept to the caller's own before anything else is read.
+        Set<String> liveStatuses = new HashSet<>(TaskStatusCatalog.PENDING_PAY);
+        liveStatuses.addAll(OVERDUE_EXCLUDED);
+        if (!snapshot) {
+            liveStatuses.addAll(TaskStatusCatalog.SALARY_COMPLETED);
+        }
+        Set<String> myLiveTaskIds = new HashSet<>();
+        for (TaskRepository.PayrollSnapshotRow row : taskRepository.findPayrollSnapshotRows(workspaceId, pid, liveStatuses)) {
+            if (callerUserId.equals(row.getAssigneeId())) {
+                myLiveTaskIds.add(row.getId());
+            }
+        }
+        // The caller's own payroll items of the period: tasks and adjustments of a snapshot, adjustments of an OPEN period.
+        List<PayrollPeriodItem> myItems = payrollPeriodItemRepository
+                .findByWorkspaceIdAndPayrollPeriodIdAndAssigneeIdOrderByCreatedAtAscIdAsc(workspaceId, pid, callerUserId).stream()
+                .filter(item -> snapshot || item.getKind() == PayrollPeriodItemKind.ADJUSTMENT)
+                .toList();
+
+        Set<String> taskIds = new HashSet<>(myLiveTaskIds);
+        myItems.stream().map(PayrollPeriodItem::getTaskId).filter(Objects::nonNull).forEach(taskIds::add);
+        Map<String, Task> tasks = taskIds.isEmpty() ? Map.of() : taskRepository.findAllByIdInAndWorkspaceId(taskIds, workspaceId)
+                .stream().collect(Collectors.toMap(Task::getId, Function.identity(), (a, b) -> a));
+
+        List<Task> liveMine = myLiveTaskIds.stream().map(tasks::get).filter(Objects::nonNull)
+                // Re-checked on the loaded row: still the caller's, still in this period.
+                .filter(task -> callerUserId.equals(task.getAssigneeId()) && pid.equals(task.getPayrollPeriodId()))
+                .toList();
+        PayrollFolderPaths.Resolver paths = payrollFolderPaths.forTasks(workspaceId,
+                liveMine.stream().map(Task::getClientId).toList(), List.of());
+
+        Comparator<MyPayItemsResponse.Item> byDeadline = Comparator
+                .comparing(MyPayItemsResponse.Item::getDeadline, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(item -> Objects.toString(item.getTitle(), ""), String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(item -> Objects.toString(item.getTaskId(), ""));
+        List<MyPayItemsResponse.Item> inProgress = new ArrayList<>();
+        List<MyPayItemsResponse.Item> overdue = new ArrayList<>();
+        List<MyPayItemsResponse.Item> approvedTasks = new ArrayList<>();
+        for (Task task : liveMine) {
+            String bucket = TaskStatusCatalog.PENDING_PAY.contains(task.getStatus()) ? MyPayItemsResponse.BUCKET_IN_PROGRESS
+                    : OVERDUE_EXCLUDED.contains(task.getStatus()) ? MyPayItemsResponse.BUCKET_NOT_COUNTED_OVERDUE
+                    : !snapshot && TaskStatusCatalog.SALARY_COMPLETED.contains(task.getStatus())
+                    ? MyPayItemsResponse.BUCKET_APPROVED : null;
+            if (bucket == null) {
+                continue;
+            }
+            PayrollFolderPaths.Path path = paths.of(task.getClientId(), null);
+            MyPayItemsResponse.Item item = MyPayItemsResponse.Item.builder()
+                    .kind(MyPayItemsResponse.KIND_TASK)
+                    .taskId(task.getId())
+                    .title(task.getTitle())
+                    .status(task.getStatus())
+                    .bucket(bucket)
+                    .brandName(path.brandName())
+                    .projectName(path.projectName())
+                    .valueVnd(clean(orZero(task.getValue())))
+                    .deadline(task.getDeadline())
+                    .build();
+            (switch (bucket) {
+                case MyPayItemsResponse.BUCKET_IN_PROGRESS -> inProgress;
+                case MyPayItemsResponse.BUCKET_NOT_COUNTED_OVERDUE -> overdue;
+                default -> approvedTasks;
+            }).add(item);
+        }
+        List<MyPayItemsResponse.Item> adjustments = new ArrayList<>();
+        for (PayrollPeriodItem payItem : myItems) {
+            boolean isTask = payItem.getKind() == PayrollPeriodItemKind.TASK;
+            Task task = payItem.getTaskId() != null ? tasks.get(payItem.getTaskId()) : null;
+            MyPayItemsResponse.Item item = MyPayItemsResponse.Item.builder()
+                    .kind(isTask ? MyPayItemsResponse.KIND_TASK : MyPayItemsResponse.KIND_ADJUSTMENT)
+                    .taskId(payItem.getTaskId())
+                    .title(payItem.getTitle() != null ? payItem.getTitle() : task != null ? task.getTitle() : null)
+                    // A snapshot task row was paid as Completed, whatever the live task became since.
+                    .status(isTask ? TaskStatusCatalog.COMPLETED : null)
+                    .bucket(MyPayItemsResponse.BUCKET_APPROVED)
+                    .brandName(payItem.getBrandName())
+                    .projectName(payItem.getProjectName())
+                    .valueVnd(clean(orZero(payItem.getValueVnd())))
+                    .reason(isTask ? null : payItem.getReason())
+                    .deadline(task != null ? task.getDeadline() : null)
+                    .build();
+            (isTask ? approvedTasks : adjustments).add(item);
+        }
+        inProgress.sort(byDeadline);
+        overdue.sort(byDeadline);
+        approvedTasks.sort(byDeadline);
+
+        List<MyPayItemsResponse.Item> items = new ArrayList<>(inProgress.size() + overdue.size() + approvedTasks.size()
+                + adjustments.size());
+        items.addAll(inProgress);
+        items.addAll(overdue);
+        items.addAll(approvedTasks);
+        items.addAll(adjustments);
+        return out.payrollPeriodId(pid)
+                .periodName(period.getName())
+                .periodStatus(period.getStatus().name())
+                .source(snapshot ? MyPayItemsResponse.SOURCE_SNAPSHOT : MyPayItemsResponse.SOURCE_LIVE)
+                .paid(payrollRepository.existsByPayrollPeriodIdAndUserIdAndStatus(pid, callerUserId, PAYMENT_PAID))
+                .items(items)
                 .build();
     }
 

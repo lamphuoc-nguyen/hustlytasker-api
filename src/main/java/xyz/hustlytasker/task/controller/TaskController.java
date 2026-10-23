@@ -86,8 +86,10 @@ public class TaskController {
         TaskListFilter filter = new TaskListFilter(people, unassigned, kinds == null ? null : java.util.Set.copyOf(kinds))
                 .withPeriod(withoutPeriod ? null : periodId, withoutPeriod)
                 .withProjectFolder(projectFolderId);
-        Page<TaskListItemResponse> response =
-                taskService.getTasks(userId, workspaceId, status, assigneeId, clientId, filter, pageable);
+        // BE-SAL (D2): never ordered by pay or price — a Supervisor without Money sees every task here, and the order of a
+        // page sorted by wage would rank the masked figures (400 for every caller, like the Global list).
+        Page<TaskListItemResponse> response = taskService.getTasks(userId, workspaceId, status, assigneeId, clientId, filter,
+                xyz.hustlytasker.task.util.TaskFieldMasker.requireNoMoneySort(pageable));
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -236,7 +238,9 @@ public class TaskController {
             @AuthenticationPrincipal(expression = "id") String userId,
             Pageable pageable
     ) {
-        Page<TaskListItemResponse> response = taskService.getCancelledTasks(userId, workspaceId, pageable);
+        // BE-SAL (D2): same rule as the task list — no order by pay or price.
+        Page<TaskListItemResponse> response = taskService.getCancelledTasks(userId, workspaceId,
+                xyz.hustlytasker.task.util.TaskFieldMasker.requireNoMoneySort(pageable));
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 }

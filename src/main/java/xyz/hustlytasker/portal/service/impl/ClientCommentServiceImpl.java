@@ -86,8 +86,9 @@ public class ClientCommentServiceImpl implements ClientCommentService {
         AUDIT_LOG.info("event=PORTAL_TASK_COMMENT_POSTED taskId={} shareLinkId={} commentId={}",
                 task.getId(), scope.shareLinkId(), comment.getId());
 
-        // Last step: the staff notices are worked out and written once this comment committed — never undoing it.
-        commentNotifier.posted(task, comment.getId(), scope.rootClientId(), scope.profileId(), body, parentId != null);
+        // Last step: the staff notices are worked out and written once this comment committed — never undoing it. Ids only
+        // (UX core-flow BE-FU, CO-22): the listener reads the comment, the task and the client's name back.
+        commentNotifier.posted(task, comment.getId(), scope.profileId());
 
         return toResponse(comment, Map.of());
     }

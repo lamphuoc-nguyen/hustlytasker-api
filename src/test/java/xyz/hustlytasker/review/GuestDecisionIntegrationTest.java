@@ -637,6 +637,15 @@ class GuestDecisionIntegrationTest extends AbstractIntegrationTest {
         return manager;
     }
 
+    /**
+     * UX core-flow D13: the scene's editor as a member of the task's folder, as every assignment requires (1131) — a person
+     * no longer on the folder is told nothing about its tasks ({@code TaskRemovedMemberIntegrationTest}).
+     */
+    private void editorOnTheFolder(Scene scene) {
+        workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(scene.staff().getId()).workspaceId(scene.workspace().getId()).role(WorkspaceRole.MEMBER).build());
+    }
+
     private List<Notification> noticesFor(User user, NotificationType type) {
         return notificationRepository.findAll().stream()
                 .filter(n -> user.getId().equals(n.getUserId()) && n.getType() == type)
@@ -658,6 +667,7 @@ class GuestDecisionIntegrationTest extends AbstractIntegrationTest {
     @Test
     void ac10_requestChangesTellsTheEditorAndTheManagerOnce() throws Exception {
         Scene scene = newScene(TaskStatusCatalog.REVIEW_A5, false, true);
+        editorOnTheFolder(scene);
         User manager = addManager(scene);
 
         mockMvc.perform(decision(scene, guestIp(), GuestDecision.REQUEST_CHANGES, scene.head().getId(), "màu da hơi xanh"))
@@ -844,6 +854,7 @@ class GuestDecisionIntegrationTest extends AbstractIntegrationTest {
     @Test
     void ac14_approveKeepsA5AndAsksTheManagerToConfirmCompletion() throws Exception {
         Scene scene = newScene(TaskStatusCatalog.REVIEW_A5, false, true);
+        editorOnTheFolder(scene);
         User manager = addManager(scene);
 
         mockMvc.perform(decision(scene, guestIp(), GuestDecision.APPROVE, scene.head().getId(), null))

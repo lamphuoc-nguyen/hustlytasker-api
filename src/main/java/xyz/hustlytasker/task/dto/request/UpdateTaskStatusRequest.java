@@ -2,6 +2,7 @@ package xyz.hustlytasker.task.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.*;
 
 // D1 (updateTaskStatus, message #32-45). PATCH /tasks/{id}/status {status, notes, version}.
@@ -25,6 +26,9 @@ public class UpdateTaskStatusRequest {
     @NotBlank(message = "status không được để trống")
     private String status;
 
+    // UX core-flow B4r (BE-REVIEW): the editor's own delivery move now stores these notes on the task (Task.submitNote) and
+    // every task payload returns them — the same cap as the guided Submit (SubmitTaskRequest.notes). Also checked on MCP.
+    @Size(max = 5_000, message = "notes must be at most 5000 characters")
     private String notes;
 
     // Bước 8 bước 4 (message #16, isUserDelivery): editor "nộp bài" bằng cách gửi link này CÙNG LÚC

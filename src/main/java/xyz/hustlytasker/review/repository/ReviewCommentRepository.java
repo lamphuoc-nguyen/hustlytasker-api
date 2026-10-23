@@ -146,4 +146,16 @@ public interface ReviewCommentRepository extends JpaRepository<ReviewComment, St
             GROUP BY c.versionId
             """)
     List<Object[]> countOpenThreadsByVersionIdIn(@Param("versionIds") Collection<String> versionIds);
+
+    /**
+     * UX core-flow B3 burst rule ({@code review.util.GuestCommentNotifier}) — the same guest session's other live ROOT comments
+     * on one version, written between {@code from} and {@code to} (inclusive). A count, never rows; the version id was taken
+     * from the comment just saved, already inside its link.
+     */
+    long countByVersionIdAndGuestSessionIdAndParentIdIsNullAndDeletedAtIsNullAndIdNotAndCreatedAtBetween(
+            String versionId, String guestSessionId, String excludedCommentId, LocalDateTime from, LocalDateTime to);
+
+    /** The same as above for REPLIES: a burst of replies is announced once, like a burst of notes. */
+    long countByVersionIdAndGuestSessionIdAndParentIdIsNotNullAndDeletedAtIsNullAndIdNotAndCreatedAtBetween(
+            String versionId, String guestSessionId, String excludedCommentId, LocalDateTime from, LocalDateTime to);
 }

@@ -105,7 +105,7 @@ class EmailServiceImplBrandTest {
         // W5 review fix: the guest and portal PIN mails are English client copy (owner rule 2026-10-04).
         assertThat(subject(bodies.get(0))).isEqualTo("Your verification code - " + AGENCY);
         assertThat(subject(bodies.get(1))).isEqualTo("Your verification code - " + AGENCY);
-        assertThat(subject(bodies.get(2))).isEqualTo("Hoá đơn mới #INV-1 - " + AGENCY);
+        assertThat(subject(bodies.get(2))).isEqualTo("New invoice #INV-1 - " + AGENCY);
         assertThat(subject(bodies.get(3))).isEqualTo(AGENCY + " shared \"Dự án B\" with you");
     }
 
@@ -116,7 +116,7 @@ class EmailServiceImplBrandTest {
         bodies.forEach(body -> assertThat(from(body)).isEqualTo(PRODUCT_FROM));
         assertThat(subject(bodies.get(0))).isEqualTo("Your verification code - HustlyTasker");
         assertThat(subject(bodies.get(1))).isEqualTo("Your verification code - HustlyTasker");
-        assertThat(subject(bodies.get(2))).isEqualTo("Hoá đơn mới #INV-1 - HustlyTasker");
+        assertThat(subject(bodies.get(2))).isEqualTo("New invoice #INV-1 - HustlyTasker");
         assertThat(subject(bodies.get(3))).isEqualTo(AGENCY + " shared \"Dự án B\" with you");
     }
 

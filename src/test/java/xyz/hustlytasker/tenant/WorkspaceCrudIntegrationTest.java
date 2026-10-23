@@ -44,6 +44,9 @@ public class WorkspaceCrudIntegrationTest extends AbstractIntegrationTest {
     @Autowired
     private WorkspaceMemberRepository workspaceMemberRepository;
 
+    @Autowired
+    private xyz.hustlytasker.portal.repository.AuditLogRepository auditLogRepository;
+
     private String bearerFor(User user) {
         return "Bearer " + jwtUtil.generateAccessToken(user.getId(), user.getRole().name(), user.getSessionVersion());
     }
@@ -167,6 +170,36 @@ public class WorkspaceCrudIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].id").value(workspace.getId()))
                 .andExpect(jsonPath("$.data[0].status").value("SOFT_DELETED"));
+    }
+
+    // BUG-S2-011: creating, deleting and restoring a folder each leave a row in the activity log.
+    @Test
+    void createDeleteRestore_eachWriteAnActivityLogRow() throws Exception {
+        User owner = newUser("s2_011_owner_" + UUID.randomUUID());
+        Profile profile = profileRepository.save(Profile.builder().name("S2011Profile").build());
+        profileAccessRepository.save(ProfileAccess.builder().userId(owner.getId()).profileId(profile.getId()).role(ProfileRole.OWNER).build());
+
+        var result = mockMvc.perform(post("/api/v1/profiles/" + profile.getId() + "/workspaces")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner))
+                        .contentType("application/json")
+                        .content("{\"name\":\"Audit folder\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String workspaceId = result.getResponse().getContentAsString().split("\"id\":\"")[1].split("\"")[0];
+
+        mockMvc.perform(delete("/api/v1/workspaces/" + workspaceId)
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/workspaces/" + workspaceId + "/restore")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(owner)))
+                .andExpect(status().isOk());
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                java.util.List.of("workspace.created", "workspace.restored", "workspace.soft_deleted"),
+                auditLogRepository.findDistinctActionsByWorkspaceId(workspaceId));
     }
 
     // D3 + D6: MEMBER role cannot delete -> generic 403.

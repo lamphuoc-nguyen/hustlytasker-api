@@ -619,6 +619,20 @@ public interface ReviewVersionRepository extends JpaRepository<ReviewVersion, St
      * sizeBytes]}. Danh sách con dùng hai cột giữa; di chuyển/group/ungroup dùng cột cuối để chuyển {@code totalSizeBytes}
      * giữa hai thư mục theo đúng nghĩa F06 (mọi version đều chiếm chỗ).
      */
+    /**
+     * QA S3B-003 — the task has a live output holding a live version in one of {@code statuses} (an upload that finished):
+     * what its editor hands in. Deleted outputs and versions (the bin) are nothing to review.
+     */
+    @Query("""
+            SELECT count(v) > 0
+              FROM ReviewVersion v
+             WHERE v.workspaceId = :workspaceId AND v.deletedAt IS NULL AND v.pipelineStatus IN :statuses
+               AND v.assetId IN (SELECT a.id FROM ReviewAsset a
+                                  WHERE a.workspaceId = :workspaceId AND a.taskId = :taskId AND a.deletedAt IS NULL)
+            """)
+    boolean existsUploadedCutOfTask(@Param("workspaceId") String workspaceId, @Param("taskId") String taskId,
+                                    @Param("statuses") Collection<ReviewPipelineStatus> statuses);
+
     @Query("""
             SELECT v.assetId, count(v), COALESCE(SUM(v.commentCount), 0), COALESCE(SUM(v.sizeBytes), 0)
               FROM ReviewVersion v

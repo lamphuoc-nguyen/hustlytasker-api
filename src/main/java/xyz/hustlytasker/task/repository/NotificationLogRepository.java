@@ -16,9 +16,12 @@ import java.util.List;
  */
 public interface NotificationLogRepository extends Repository<Notification, String> {
 
-    /** Rows of {@code [Notification, taskTitle]}, newest first, older than {@code before}. */
+    /**
+     * Rows of {@code [Notification, taskTitle, taskClientId]}, newest first, older than {@code before}. BE-SAL: the task's
+     * client decides whether the caller's VIEW_MONEY covers a wage quoted in a notice addressed to someone else.
+     */
     @Query("""
-            SELECT n, t.title FROM Notification n, Task t
+            SELECT n, t.title, t.clientId FROM Notification n, Task t
              WHERE n.taskId = t.id AND t.workspaceId = :workspaceId AND n.createdAt < :before
              ORDER BY n.createdAt DESC
             """)

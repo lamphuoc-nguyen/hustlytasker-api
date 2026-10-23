@@ -1,5 +1,6 @@
 package xyz.hustlytasker.payroll.service;
 
+import xyz.hustlytasker.payroll.dto.response.MyPayItemsResponse;
 import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollDiscrepanciesResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollPeriodDetailResponse;
@@ -31,4 +32,11 @@ public interface PayrollQueryService {
      * random id get the same 1103; another workspace's period id -> 1603.
      */
     MyPendingPayResponse getMyPendingPay(String callerUserId, String workspaceId, String periodId);
+
+    /**
+     * BE-SAL (D2, plan §8.3) — the rows behind {@link #getMyPendingPay}: the caller's own tasks and adjustments of one period
+     * (same default period, same guard: member, {@code PAYROLL_FULL}, 1603 for an unknown or foreign period). No user
+     * parameter: every row is the authenticated caller's, and the only amount is their own pay.
+     */
+    MyPayItemsResponse getMyPayItems(String callerUserId, String workspaceId, String periodId);
 }

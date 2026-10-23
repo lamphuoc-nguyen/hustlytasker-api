@@ -392,6 +392,9 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
         save(t, open, TaskStatusCatalog.COMPLETED, "100");
         save(t, open, TaskStatusCatalog.IN_PROGRESS, "999"); // not done: not owed yet
         save(t, null, TaskStatusCatalog.COMPLETED, "5");
+        // UX core-flow BE-FU (L3): the amounts follow the Salary page's rule — Profile ADMIN AND Money on the whole board. This
+        // agency admin holds the Owner's per-person grant; without it see removingAMember_anAgencyAdminWithoutMoney….
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "VIEW_MONEY");
 
         String warning = json(send(t.admin(), get("/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId()
                 + "/unpaid-pay"), null).andExpect(status().isOk()));
@@ -408,6 +411,8 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk()));
         assertEquals(true, JsonPath.read(removed, "$.data.removed"));
         assertEquals(true, JsonPath.read(removed, "$.data.unpaidPay.hasUnpaidPay"));
+        assertEquals(0, new BigDecimal(JsonPath.read(removed, "$.data.unpaidPay.amountVnd").toString())
+                .compareTo(new BigDecimal("155")));
         assertFalse(workspaceMemberRepository.findByUserIdAndWorkspaceId(t.editor().getId(), t.id()).isPresent());
 
         // Someone with nothing owed: no warning. The pre-check needs a member (1117) and an ADMIN.
@@ -420,6 +425,43 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
                 null), ErrorCode.WORKSPACE_MEMBER_NOT_FOUND);
         expectCode(send(clean, get("/api/v1/workspaces/" + t.id() + "/members/" + clean.getId() + "/unpaid-pay"), null),
                 ErrorCode.WORKSPACE_ACCESS_DENIED);
+    }
+
+    /**
+     * UX core-flow BE-FU (L3, the owner's "lock pay down hard"): an agency admin (Profile ADMIN) acting as the board's
+     * Supervisor WITHOUT Money — refused the Salary page (1615) — gets the warning and the counts before removing a member,
+     * never the amounts: not in the pre-check, not in the Remove response. Granted Money on the whole board, the same caller
+     * reads them (removingAMemberWithUnpaidWorkWarnsButStillRemoves). Revoking the grant takes them away on the next request.
+     */
+    @Test
+    void removingAMember_anAgencyAdminWithoutMoneyGetsCountsNotAmounts() throws Exception {
+        Team t = team("unpaid_nomoney");
+        PayrollPeriod open = period(t, "September", PayrollPeriodStatus.OPEN, 2);
+        save(t, open, TaskStatusCatalog.COMPLETED, "100");
+        save(t, open, TaskStatusCatalog.COMPLETED, "55");
+        String url = "/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId() + "/unpaid-pay";
+
+        String masked = json(send(t.admin(), get(url), null).andExpect(status().isOk()));
+        assertEquals(true, JsonPath.read(masked, "$.data.hasUnpaidPay"));
+        assertEquals(2, (int) JsonPath.read(masked, "$.data.taskCount"));
+        assertNull(JsonPath.read(masked, "$.data.amountVnd"));
+        List<Object> periodAmounts = JsonPath.read(masked, "$.data.periods[*].amountVnd");
+        assertFalse(periodAmounts.isEmpty());
+        assertTrue(periodAmounts.stream().allMatch(java.util.Objects::isNull), masked);
+
+        // Granted, then revoked: read per request, so the amounts come and go with the grant.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "VIEW_MONEY");
+        String full = json(send(t.admin(), get(url), null).andExpect(status().isOk()));
+        assertEquals(0, new BigDecimal(JsonPath.read(full, "$.data.amountVnd").toString()).compareTo(new BigDecimal("155")));
+        jdbcTemplate.update("DELETE FROM \"MemberAccessGrant\" WHERE \"workspaceId\" = ? AND \"userId\" = ? AND permission = ?",
+                t.id(), t.admin().getId(), "VIEW_MONEY");
+
+        String removed = json(send(t.admin(), delete("/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId()), null)
+                .andExpect(status().isOk()));
+        assertEquals(true, JsonPath.read(removed, "$.data.removed"));
+        assertEquals(true, JsonPath.read(removed, "$.data.unpaidPay.hasUnpaidPay"));
+        assertEquals(2, (int) JsonPath.read(removed, "$.data.unpaidPay.taskCount"));
+        assertNull(JsonPath.read(removed, "$.data.unpaidPay.amountVnd"));
     }
 
     /**
@@ -437,6 +479,8 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
                 .profileId(t.profile().getId()).baseSalary(new BigDecimal("100")).bonus(BigDecimal.ZERO)
                 .totalAmount(new BigDecimal("100")).status(Payroll.STATUS_PAID).paidAt(LocalDateTime.now()).build());
         save(t, locked, TaskStatusCatalog.COMPLETED, "60"); // completed after the payment: outside the snapshot
+        // L3 (BE-FU): the amounts need Money on the whole board as well — this agency admin holds it.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "VIEW_MONEY");
 
         String warning = json(send(t.admin(), get("/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId()
                 + "/unpaid-pay"), null).andExpect(status().isOk()));

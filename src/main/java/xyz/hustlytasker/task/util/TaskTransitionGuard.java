@@ -209,6 +209,40 @@ public class TaskTransitionGuard {
         }
     }
 
+    /**
+     * QA S3B-003 — a hand-in needs something to review. Asked on every path that puts the task's own editor into A2 (the
+     * Submit button, the status menu, a drag, MCP), so the free move cannot skip what the button asks for.
+     *
+     * <p>The task has something when it carries a delivery link ({@code productLink}: the one this move brings, else the one
+     * it already has) or work to review ({@link TaskSubmissionLookup}: an uploaded cut, or a frozen revision for a document).
+     * Raw footage and the delivery folder are NOT a submission: they are the task's input and output folders. A manager's
+     * free moves are not asked: they place a task anywhere (§10).
+     *
+     * @param requestedLink the link this move carries; null keeps the task's own, blank clears it
+     * @param hasWorkToReview asked only when no usable link settles it
+     */
+    public void ensureHasSubmission(Task task, String requestedLink, java.util.function.BooleanSupplier hasWorkToReview) {
+        String link = requestedLink != null ? requestedLink : task.getProductLink();
+        if (isSubmissionLink(link) || hasWorkToReview.getAsBoolean()) {
+            return;
+        }
+        throw new AppException(ErrorCode.TASK_SUBMISSION_REQUIRED);
+    }
+
+    /** A delivery link a manager can open: http(s) with a host (the rule of the handoff links). */
+    public static boolean isSubmissionLink(String link) {
+        if (link == null || link.isBlank()) {
+            return false;
+        }
+        try {
+            java.net.URI uri = new java.net.URI(link.strip());
+            String scheme = uri.getScheme();
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && uri.getHost() != null;
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
     /** Guided Confirm fix done (V3/V6): A3 → A4, A6 → A7, by the task's editor or an admin. */
     public void ensureCanConfirmFix(String callerUserId, WorkspaceRole callerRole, Task task) {
         if (!TaskAccessGuard.isAdmin(callerRole)) {

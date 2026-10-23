@@ -54,6 +54,10 @@ public class TaskDeadlineNotifier {
     private final TaskManagerResolver taskManagerResolver;
     private final WorkspaceRepository workspaceRepository;
     private final UserRepository userRepository;
+    // UX core-flow D13: an editor removed from the folder or the agency stays on the task but is told nothing about it (the
+    // managers already come from TaskManagerResolver, which keeps active members only). Unit tests built with @InjectMocks
+    // that do not mock it get null: everyone named is told, as before.
+    private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
 
     /** One person's notice. */
     record Notice(String userId, NotificationType type, String title, String body, String actorId) {
@@ -139,6 +143,12 @@ public class TaskDeadlineNotifier {
         Set<String> told = new HashSet<>();
         for (Notice notice : notices) {
             if (notice.userId() == null || !told.add(notice.userId())) {
+                continue;
+            }
+            if (taskPeople != null && task.getWorkspaceId() != null
+                    && !taskPeople.isActiveMember(notice.userId(), task.getWorkspaceId())) {
+                log.info("[CRON deadline] {} notice for taskId={} not sent to userId={}: no longer an active member of its folder",
+                        rule, task.getId(), notice.userId());
                 continue;
             }
             try {

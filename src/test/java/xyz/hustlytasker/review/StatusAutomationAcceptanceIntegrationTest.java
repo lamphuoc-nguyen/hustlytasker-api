@@ -375,6 +375,8 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
         LocalDateTime deadline = vietnamNow().plusDays(4).withNano(0);
         Task submitted = task(t, TaskStatusCatalog.IN_PROGRESS, TaskKind.MEDIA, deadline, null);
         Task dragged = task(t, TaskStatusCatalog.IN_PROGRESS, TaskKind.MEDIA, deadline, null);
+        // S3B-003: the editor's own drag into A2 is a hand-in too — it needs a cut on the task (the Submit above brings a link).
+        readyCut(t, dragged);
 
         mockMvc.perform(post("/api/v1/tasks/" + submitted.getId() + "/submit").with(csrf())
                         .header("Authorization", bearer(t.editor())).contentType(MediaType.APPLICATION_JSON)

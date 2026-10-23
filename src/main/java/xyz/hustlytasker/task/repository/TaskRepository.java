@@ -22,6 +22,14 @@ import java.util.Optional;
 
 @Repository
 public interface TaskRepository extends JpaRepository<Task, String> {
+    /**
+     * Appended to the workspace-wide task lists, the title search, the Calendar and the scoped reports (Production analytics,
+     * Workload): a task whose project sits in the Trash is out of
+     * every list until the project is restored (its tasks come back with it).
+     */
+    String TRASHED_PROJECT_EXCLUDED =
+            "AND NOT EXISTS (SELECT 1 FROM Client trashed WHERE trashed.id = t.clientId AND trashed.status = 'SOFT_DELETED')";
+
     @CrossWorkspaceQuery("Returns property keys, not Task rows; custom columns are restricted to the authorized profile and project/parent by task_property_catalog.")
     @Query(value = "SELECT unnest(task_property_catalog(:profileId,:clientId))", nativeQuery = true)
     List<String> propertyCatalog(@Param("profileId") String profileId, @Param("clientId") Integer clientId);
@@ -45,7 +53,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // vì viết 4 derived method riêng cho từng tổ hợp filter).
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
             "AND (:status IS NULL OR t.status = :status) " +
-            "AND (:assigneeId IS NULL OR t.assigneeId = :assigneeId)")
+            "AND (:assigneeId IS NULL OR t.assigneeId = :assigneeId) " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> findByWorkspaceIdWithFilters(@Param("workspaceId") String workspaceId,
                                              @Param("status") String status,
                                              @Param("assigneeId") String assigneeId,
@@ -54,12 +62,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // BG7 D1 (search_tasks của MCP): chỉ tìm theo title, cùng luật "bỏ task lưu trữ" của danh sách trên. {@code pattern} do service
     // dựng sẵn (đã hạ chữ thường, đã escape {@code \ % _}) — {@code ESCAPE '\'} ở đây là nửa còn lại của hợp đồng đó.
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
-            "AND lower(t.title) LIKE :pattern ESCAPE '\\'")
+            "AND lower(t.title) LIKE :pattern ESCAPE '\\' " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> searchByTitle(@Param("workspaceId") String workspaceId, @Param("pattern") String pattern, Pageable pageable);
 
     /** {@link #searchByTitle} for an editor: only the tasks assigned to them. */
     @Query("SELECT t FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
-            "AND t.assigneeId = :assigneeId AND lower(t.title) LIKE :pattern ESCAPE '\\'")
+            "AND t.assigneeId = :assigneeId AND lower(t.title) LIKE :pattern ESCAPE '\\' " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> searchByTitleForAssignee(@Param("workspaceId") String workspaceId, @Param("assigneeId") String assigneeId,
                                         @Param("pattern") String pattern, Pageable pageable);
 
@@ -106,7 +114,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             // Payroll period round A (§4.4): one period ("" = no id: the sentinel never matches), or the tasks without one.
             "AND (:anyPeriod = true OR (:withoutPeriod = true AND t.payrollPeriodId IS NULL) OR t.payrollPeriodId = :periodId) " +
             // Video review R1 (V08): one project subfolder ("" = no id: the sentinel never matches).
-            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId)")
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " + TRASHED_PROJECT_EXCLUDED)
     Page<Task> findForTaskList(@Param("workspaceId") String workspaceId,
                                @Param("status") String status,
                                @Param("anyClient") boolean anyClient,
@@ -201,10 +209,16 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // assignedById nằm trong câu này chứ không phải chỉ set lúc B1 tạo task: mọi notification của D1
     // (TASK_STARTED/TASK_DELIVERED) đều gated trên assignedById != null và dùng nó làm người nhận, nên
     // task được giao qua C1 mà không ghi lại "ai giao" là câm lặng toàn bộ vòng đời sau đó.
+    // V101 (UX core-flow B4r, BE-REVIEW): a submit note belongs to the assignment it was written in — a NEW assignee does not
+    // inherit the previous editor's note (nor read it as their own submission); re-assigning the same person keeps it.
+    // SET expressions read the row as it was, so "t.assigneeId" below is the assignee before this update.
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = :assigneeId, t.status = :status, " +
             "t.claimSource = :claimSource, t.claimedAt = :claimedAt, t.assignedById = :assignedById, " +
+            "t.submitNote = CASE WHEN t.assigneeId = :assigneeId THEN t.submitNote ELSE NULL END, " +
+            "t.submitNoteAt = CASE WHEN t.assigneeId = :assigneeId THEN t.submitNoteAt ELSE NULL END, " +
+            "t.submitNoteById = CASE WHEN t.assigneeId = :assigneeId THEN t.submitNoteById ELSE NULL END, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion")
     int casAssign(@Param("id") String id,
@@ -220,10 +234,13 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // claimedAt, assignedById, deadline đều null — cùng kiểu casReturn ghi cứng. isArchived trong WHERE: task đã huỷ giữ
     // người nhận để khôi phục; thu hồi nó sẽ để lại một row lưu trữ mà status không còn là "Đã huỷ", không đường nào chạm tới
     // (service chặn trước bằng TASK_ARCHIVED, đây là lớp thứ hai cho một lần huỷ chen ngang).
+    // V101 (B4r, BE-REVIEW): the submit note leaves with the editor — a queued task is readable by every MEMBER of the pool
+    // and by whoever takes it next, and the note is the removed editor's.
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, t.deadline = null, " +
             "t.claimSource = :claimSource, t.claimedAt = null, t.assignedById = null, " +
+            "t.submitNote = null, t.submitNoteAt = null, t.submitNoteById = null, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.isArchived = false")
     int casUnassign(@Param("id") String id,
@@ -247,10 +264,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // nằm chung một EXISTS thay vì để vế thứ hai lủng lẳng ở tầng service.
     // assignedById luôn ghi cứng NULL (A3): tự claim = không ai "giao" cả, không phải "tự giao cho
     // mình" (khác nghĩa, sẽ làm hỏng cột này với F13 · Payroll).
+    // V101 (B4r, BE-REVIEW): the claimer starts with no submit note (any left on an unassigned task is someone else's).
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = :assigneeId, t.status = :status, " +
             "t.claimSource = :claimSource, t.claimedAt = :claimedAt, t.assignedById = null, " +
+            "t.submitNote = null, t.submitNoteAt = null, t.submitNoteById = null, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.assigneeId IS NULL " +
             "AND t.isArchived = false AND t.status = :expectedStatus " +
@@ -285,10 +304,12 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // assigneeId/claimedAt/assignedById ghi cứng null: giá trị đích của return là bất biến, không có
     // biến thể nào để service tính — cùng kiểu casClaim ghi cứng assignedById = null.
     // deadline cũng ghi cứng null (spec v2 R3', như casUnassign): task về hàng đợi không mang hạn của người vừa trả.
+    // V101 (B4r, BE-REVIEW): nor the submit note of the person who returned it (as casUnassign).
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Task t SET t.assigneeId = null, t.status = :status, t.deadline = null, " +
             "t.claimSource = :claimSource, t.claimedAt = null, t.assignedById = null, " +
+            "t.submitNote = null, t.submitNoteAt = null, t.submitNoteById = null, " +
             "t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.version = :expectedVersion AND t.assigneeId = :expectedAssigneeId " +
             "AND t.isArchived = false AND t.status = :expectedStatus")
@@ -478,6 +499,17 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     int setProductLinkSource(@Param("id") String id,
                              @Param("source") xyz.hustlytasker.task.entity.ProductLinkSource source);
 
+    // V101 (UX core-flow B4r): the note of a guided Submit / the editor's own delivery move — all three together, null to
+    // clear (a Submit without a note). Same rules as setProductLinkSource above: called with the move, in its transaction;
+    // no version bump (the move's own CAS is the R7 guard, and a lost CAS rolls this back with it); flush first (F17-1).
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Task t SET t.submitNote = :note, t.submitNoteAt = :at, t.submitNoteById = :byId WHERE t.id = :id")
+    int setSubmitNote(@Param("id") String id,
+                      @Param("note") String note,
+                      @Param("at") LocalDateTime at,
+                      @Param("byId") String byId);
+
     // F08 C6/C7 (msg#51/#54): khách quyết định trên /r/ ⇒ đóng dấu clientReview. KHÔNG dùng
     // casSendToClient ở trên: câu đó CAS theo version và ghi kèm status + productLink, đúng cho lượt gửi khách
     // nhưng sai cho F08 — khách không có productLink nào để ghi, và ghi null vào đó sẽ XOÁ link sản phẩm của task.
@@ -490,9 +522,16 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     // `clientReview IS DISTINCT FROM :clientReview` là bất biến (idempotency) mà listener backup C10
     // dựa vào: chạy lần hai với cùng giá trị ⇒ 0 dòng, không bơm thêm một nhịp version nào và không
     // đá vào CAS của bất kỳ ai khác. 0 dòng ở đây KHÔNG phải lỗi — caller chỉ log, không throw.
+    //
+    // UX core-flow BE-FU (CO-23): clientReviewedAt dates PORTAL decisions only (casApproveByClient /
+    // casRequestChangesByClient write it). A /r/ decision that changes the mark clears it: left in place, an earlier portal
+    // decision's time read as this decision's — the CHANGES banner printed an older round's portal note dated with the
+    // portal Approve, the APPROVED banner the portal Request changes' date, and ClientDownloadRule took a /r/ APPROVED as a
+    // portal approval at that older time (every cut ready by then downloadable, sibling outputs included). An unchanged
+    // mark matches no row, so a portal decision's time stays with the mark it set.
     @Transactional
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.version = t.version + 1 " +
+    @Query("UPDATE Task t SET t.clientReview = :clientReview, t.clientReviewedAt = null, t.version = t.version + 1 " +
             "WHERE t.id = :id AND t.isArchived = false AND t.status NOT IN :terminalStatuses " +
             "AND t.clientReview IS DISTINCT FROM :clientReview")
     int settleGuestClientReview(@Param("id") String id,
@@ -926,7 +965,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND (:anyAssignee = true OR t.assigneeId = :assigneeId) " +
             "AND (:anyClient = true OR t.clientId IN :clientIds) " +
             "AND (:anyOwner = true OR t.assigneeId = :ownUserId) " +
-            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId)")
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " + TRASHED_PROJECT_EXCLUDED)
     List<Task> findForScopedReport(@Param("workspaceId") String workspaceId,
                                    @Param("excludedStatuses") Collection<String> excludedStatuses,
                                    @Param("anyPeriod") boolean anyPeriod,
@@ -952,8 +991,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "AND (:anyPeriod = true OR t.payrollPeriodId = :periodId) " +
             "AND (:anyClient = true OR t.clientId IN :clientIds) " +
             "AND (:anyOwner = true OR t.assigneeId = :ownUserId) " +
-            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " +
-            "ORDER BY t.deadline DESC, t.id ASC")
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " + TRASHED_PROJECT_EXCLUDED +
+            " ORDER BY t.deadline DESC, t.id ASC")
     List<Task> findForCalendar(@Param("workspaceId") String workspaceId,
                                @Param("excludedStatuses") Collection<String> excludedStatuses,
                                @Param("anyFrom") boolean anyFrom,
