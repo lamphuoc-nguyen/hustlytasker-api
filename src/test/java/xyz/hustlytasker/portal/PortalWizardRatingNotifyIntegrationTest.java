@@ -7,6 +7,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import xyz.hustlytasker.auth.service.EmailService;
+import xyz.hustlytasker.notification.entity.Notification;
 import xyz.hustlytasker.notification.entity.NotificationType;
 import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.portal.entity.ClientShareLink;
@@ -131,6 +132,13 @@ class PortalWizardRatingNotifyIntegrationTest extends AbstractEmailServiceIntegr
         boolean notified = notificationRepository.findAll().stream()
                 .anyMatch(n -> n.getUserId().equals(admin.getId()) && n.getType() == NotificationType.TASK_CLIENT_SUBMITTED);
         assertTrue(notified, "OWNER của profile phải nhận TASK_CLIENT_SUBMITTED");
+        // BUG-S3B-011: the dashboard is English, so the notice is too (the request's own title stays as the client wrote it).
+        Notification notice = notificationRepository.findAll().stream()
+                .filter(n -> n.getUserId().equals(admin.getId()) && n.getType() == NotificationType.TASK_CLIENT_SUBMITTED)
+                .findFirst().orElseThrow();
+        assertEquals("New task request from a client", notice.getTitle());
+        assertTrue(notice.getBody().startsWith("A client sent a new request: "), notice.getBody());
+        assertTrue(notice.getBody().contains("Cắt thêm 1 bản social"));
     }
 
     @Test
