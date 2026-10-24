@@ -456,6 +456,8 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
                     .title(title)
                     .body(body)
                     .actorId(actorId)
+                    // Without the task id the notification list has nothing to open (BUG-S3B-013).
+                    .taskId(comment.getTaskId())
                     .build());
         } catch (Exception e) {
             log.error("F11: không gửi được thông báo {} cho userId={} (commentId={})",
