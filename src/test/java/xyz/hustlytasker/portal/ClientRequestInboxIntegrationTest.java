@@ -271,6 +271,99 @@ class ClientRequestInboxIntegrationTest extends AbstractIntegrationTest {
         assertNotNull(finalState.getTaskId());
     }
 
+    // BUG-S3B-012: a declined request must stay reachable (list ?status=REJECTED), keep its note, and not inflate the
+    // pending count — the default inbox still hides it.
+    @Test
+    void list_statusRejected_returnsDeclinedOnlyAndKeepsNote() throws Exception {
+        User admin = newUser("declined_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("DeclinedWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        newRequest(ws, ClientRequestStatus.NEW, "Still pending");
+        newRequest(ws, ClientRequestStatus.ACCEPTED, "Accepted one");
+        ClientTaskRequest declined = newRequest(ws, ClientRequestStatus.NEW, "Declined one");
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + declined.getId() + "/reject")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin))
+                        .contentType("application/json")
+                        .content("{\"note\":\"Outside scope\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests")
+                        .param("status", "REJECTED")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].id").value(declined.getId()))
+                .andExpect(jsonPath("$.data.content[0].status").value("REJECTED"));
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + declined.getId())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rejectionNote").value("Outside scope"));
+
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].title").value("Still pending"));
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests/unread-count")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(jsonPath("$.data").value(1));
+    }
+
+    @Test
+    void list_statusRejected_doesNotLeakAcrossWorkspacesOrToNonAdmins() throws Exception {
+        User admin = newUser("declined_idor_admin_" + UUID.randomUUID());
+        User member = newUser("declined_idor_member_" + UUID.randomUUID());
+        Workspace wsA = newActiveWorkspace("DeclinedIdorA");
+        Workspace wsB = newActiveWorkspace("DeclinedIdorB");
+        addMember(wsA, admin, WorkspaceRole.ADMIN);
+        addMember(wsA, member, WorkspaceRole.MEMBER);
+        newRequest(wsA, ClientRequestStatus.REJECTED, "Declined in A");
+        newRequest(wsB, ClientRequestStatus.REJECTED, "Declined in B");
+
+        mockMvc.perform(get("/api/v1/workspaces/" + wsA.getId() + "/client-requests")
+                        .param("status", "REJECTED")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].title").value("Declined in A"));
+
+        mockMvc.perform(get("/api/v1/workspaces/" + wsA.getId() + "/client-requests")
+                        .param("status", "REJECTED")
+                        .header("Authorization", bearerFor(member)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces/" + wsB.getId() + "/client-requests")
+                        .param("status", "REJECTED")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isForbidden());
+    }
+
+    // BUG-S3B-012: accepting a declined request creates exactly one task; repeating it is a 409 and creates nothing.
+    @Test
+    void acceptDeclined_createsOneTask_andRepeatCreatesNone() throws Exception {
+        User admin = newUser("repeat_admin_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("RepeatWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest request = newRequest(ws, ClientRequestStatus.REJECTED, "Second thoughts");
+        long tasksBefore = taskRepository.count();
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1187));
+
+        assertEquals(tasksBefore + 1, taskRepository.count());
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/client-requests")
+                        .param("status", "REJECTED")
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(jsonPath("$.data.content.length()").value(0));
+    }
+
     // IDOR lớp 2: admin đúng của workspace A, nhưng requestId thuộc workspace B — 404 đồng nhất, không
     // phải "workspace admin thấy được mọi request bất kể workspaceId thật của nó".
     @Test

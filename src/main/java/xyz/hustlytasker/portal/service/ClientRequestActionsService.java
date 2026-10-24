@@ -15,7 +15,17 @@ import xyz.hustlytasker.portal.dto.response.ClientRequestSummaryResponse;
  */
 public interface ClientRequestActionsService {
 
-    Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId, Pageable pageable);
+    /** Hộp thư mặc định: chỉ các yêu cầu chưa xử lý (NEW/REVIEWING). */
+    default Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId, Pageable pageable) {
+        return list(callerUserId, workspaceId, null, pageable);
+    }
+
+    /**
+     * {@code status == null} ⇒ chưa xử lý (NEW/REVIEWING). Một trạng thái cụ thể (vd. {@code REJECTED}) ⇒ chỉ trạng
+     * thái đó — đường để xem lại và duyệt lại yêu cầu đã từ chối (accept() cho phép, xem §1/§4).
+     */
+    Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId,
+                                            xyz.hustlytasker.portal.entity.ClientRequestStatus status, Pageable pageable);
 
     /** Một yêu cầu kèm đủ trường intake — cùng guard ADMIN và tra id+workspaceId+profileId như accept/reject. */
     ClientRequestDetailResponse get(String callerUserId, String workspaceId, String requestId);

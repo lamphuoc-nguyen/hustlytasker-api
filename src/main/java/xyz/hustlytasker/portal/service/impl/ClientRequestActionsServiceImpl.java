@@ -53,12 +53,14 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
     private final EntitlementsService entitlementsService;
 
     @Override
-    public Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId, Pageable pageable) {
+    public Page<ClientRequestSummaryResponse> list(String callerUserId, String workspaceId,
+                                                   ClientRequestStatus status, Pageable pageable) {
         // msg#24 (nhánh 403: msg#25-26) — verifyProfileAdminAccess đọc nghĩa đen là "ADMIN của Workspace này", cùng lời
         // gọi F04 createTask/F05 B2 toggleMarketplace đã dùng — không phải nguyên tắc truy cập mới.
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
 
-        return requestRepository.findByWorkspaceIdAndStatusIn(workspaceId, UNRESOLVED, pageable)
+        List<ClientRequestStatus> statuses = status == null ? UNRESOLVED : List.of(status);
+        return requestRepository.findByWorkspaceIdAndStatusIn(workspaceId, statuses, pageable)
                 .map(ClientRequestSummaryResponse::fromEntity);
     }
 
