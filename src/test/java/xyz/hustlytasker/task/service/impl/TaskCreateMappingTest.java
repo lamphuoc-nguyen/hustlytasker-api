@@ -449,6 +449,258 @@ class TaskCreateMappingTest {
         assertEquals(0, new BigDecimal("900000").compareTo(saved.get(saved.size() - 1).getValue()));
     }
 
+    // ---- Bulk-create currency: the price and the editor's pay in their own currencies, converted like the Pricing cell -----
+
+    private void givenRates() {
+        when(fxRateService.current()).thenReturn(new xyz.hustlytasker.common.fx.FxRates(Map.of(
+                xyz.hustlytasker.common.fx.BillingCurrency.USD, new BigDecimal("26000"),
+                xyz.hustlytasker.common.fx.BillingCurrency.AUD, new BigDecimal("17000"),
+                xyz.hustlytasker.common.fx.BillingCurrency.EUR, new BigDecimal("28000")),
+                Instant.parse("2026-10-26T00:00:00Z"), true));
+    }
+
+    /** Every wizard field, priced in currencies — none of jobPriceUSD/wageVND/value/exchangeRate. */
+    private static CreateTaskRequest currencySingle(String title) {
+        return CreateTaskRequest.builder()
+                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE)
+                .type("Long form").kind(TaskKind.MEDIA).notesEn("<p>Cut to 30s</p>")
+                .collectFilesLink("https://collect.example.com/k1").links(links())
+                .clientCurrency("AUD").clientPrice(new BigDecimal("100"))
+                .editorCurrency("USD").editorAmount(new BigDecimal("40"))
+                .build();
+    }
+
+    private static CreateTaskBatchRequest.Row currencyRow(String title) {
+        return CreateTaskBatchRequest.Row.builder()
+                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE)
+                .type("Long form").kind(TaskKind.MEDIA).notesEn("<p>Cut to 30s</p>")
+                .collectFilesLink("https://collect.example.com/k1").links(links())
+                .clientCurrency("AUD").clientPrice(new BigDecimal("100"))
+                .editorCurrency("USD").editorAmount(new BigDecimal("40"))
+                .build();
+    }
+
+    private static void assertMoney(String expected, BigDecimal actual, String what) {
+        assertEquals(0, new BigDecimal(expected).compareTo(actual), what + ": expected " + expected + " but was " + actual);
+    }
+
+    @Test
+    void currency_theSingleTaskAndEveryBatchRowAreConvertedAsThePricingCellConvertsThem() {
+        givenRates();
+
+        taskService.createTask(ADMIN_ID, WORKSPACE_ID, currencySingle("One"));
+        taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID, CreateTaskBatchRequest.builder()
+                .rows(List.of(currencyRow("Two"), currencyRow("Three"))).skipInvalid(false).build());
+
+        assertEquals(3, saved.size());
+        for (Task t : saved) {
+            assertEquals("AUD", t.getClientCurrency());
+            assertMoney("100", t.getClientPrice(), "clientPrice");
+            // 100 AUD × 17000 / 26000 = 65.38 USD, at today's rate
+            assertMoney("65.38", t.getJobPriceUSD(), "jobPriceUSD");
+            assertMoney("26000", t.getExchangeRate(), "exchangeRate");
+            assertEquals("USD", t.getEditorCurrency());
+            assertMoney("40", t.getEditorAmount(), "editorAmount");
+            // 40 USD × 26000 = 1 040 000 đ — what payroll counts (value) and profit reads (wageVND)
+            assertMoney("1040000", t.getValue(), "value");
+            assertMoney("1040000", t.getWageVND(), "wageVND");
+            // 65.38 × 26000 − 1 040 000
+            assertMoney("659880.00", t.getProfitVND(), "profitVND");
+        }
+        Map<String, Object> one = columns(saved.get(0));
+        assertEquals(one, columns(saved.get(1)), "batch row 1 = the single task, column by column");
+        assertEquals(one, columns(saved.get(2)), "batch row 2 = the single task, column by column");
+        assertEquals(MANAGER_ID, saved.get(0).getManagerId(), "the other fields still land in their columns");
+        assertEquals("<p>Cut to 30s</p>", saved.get(0).getNotesEn());
+    }
+
+    @Test
+    void currency_aPartialSetTakesWhatAFreshTaskHolds() {
+        givenRates();
+
+        taskService.createTask(ADMIN_ID, WORKSPACE_ID, CreateTaskRequest.builder().title("Price only")
+                .clientCurrency("eur").clientPrice(new BigDecimal("10")).build());
+        taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID, CreateTaskBatchRequest.builder()
+                .rows(List.of(CreateTaskBatchRequest.Row.builder().title("Pay only")
+                        .editorCurrency("AUD").editorAmount(new BigDecimal("50")).build())).build());
+
+        Task priceOnly = saved.get(0);
+        assertEquals("EUR", priceOnly.getClientCurrency(), "a code in any case is stored by its name");
+        // 10 EUR × 28000 / 26000 = 10.77 USD
+        assertMoney("10.77", priceOnly.getJobPriceUSD(), "jobPriceUSD");
+        assertEquals("VND", priceOnly.getEditorCurrency(), "no pay sent = dong");
+        assertMoney("0", priceOnly.getEditorAmount(), "editorAmount");
+        assertMoney("0", priceOnly.getValue(), "value");
+        assertMoney("0", priceOnly.getWageVND(), "wageVND");
+
+        Task payOnly = saved.get(1);
+        assertEquals("USD", payOnly.getClientCurrency(), "no price sent = dollars");
+        assertMoney("0", payOnly.getClientPrice(), "clientPrice");
+        assertMoney("0", payOnly.getJobPriceUSD(), "jobPriceUSD");
+        assertMoney("26000", payOnly.getExchangeRate(), "exchangeRate");
+        // 50 AUD × 17000
+        assertMoney("850000", payOnly.getValue(), "value");
+        assertMoney("850000", payOnly.getWageVND(), "wageVND");
+        assertMoney("-850000", payOnly.getProfitVND(), "profitVND");
+    }
+
+    /** Old clients (a cached web bundle, the API, MCP) send only jobPriceUSD/wageVND: today's mapping, no rate table read. */
+    @Test
+    void currency_aRequestWithoutCurrenciesKeepsTheDollarDongPathAndReadsNoRateTable() {
+        givenRates();
+
+        taskService.createTask(ADMIN_ID, WORKSPACE_ID, CreateTaskRequest.builder().title("Old")
+                .jobPriceUSD(new BigDecimal("120")).wageVND(new BigDecimal("900000")).build());
+        taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID, CreateTaskBatchRequest.builder()
+                .rows(List.of(row("Old row"))).build());
+
+        for (Task t : saved) {
+            assertEquals("USD", t.getClientCurrency());
+            assertMoney("120", t.getClientPrice(), "clientPrice");
+            assertMoney("120", t.getJobPriceUSD(), "jobPriceUSD");
+            assertEquals("VND", t.getEditorCurrency());
+            assertMoney("900000", t.getEditorAmount(), "editorAmount");
+            assertMoney("900000", t.getValue(), "value");
+            assertMoney("900000", t.getWageVND(), "wageVND");
+        }
+        verify(fxRateService, never()).current();
+    }
+
+    @Test
+    void currency_aBatchReadsTheRateTableOnceForAllItsRows() {
+        givenRates();
+
+        taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID, CreateTaskBatchRequest.builder()
+                .rows(List.of(currencyRow("One"), currencyRow("Two"), currencyRow("Three"))).build());
+
+        assertEquals(3, saved.size());
+        verify(fxRateService, times(1)).current();
+    }
+
+    @Test
+    void currency_aRateServiceWithNothingFallsBackToTheBuiltInTable() {
+        when(fxRateService.current()).thenReturn(null);
+
+        taskService.createTask(ADMIN_ID, WORKSPACE_ID, CreateTaskRequest.builder().title("Fallback")
+                .clientCurrency("USD").clientPrice(new BigDecimal("10")).build());
+
+        assertMoney(xyz.hustlytasker.common.fx.BillingCurrency.USD.fallbackVnd().toPlainString(),
+                saved.get(0).getExchangeRate(), "exchangeRate");
+    }
+
+    /** A currency field with any of the four old money fields: two prices — refused, nothing written. */
+    @Test
+    void currency_mixedWithAnyOldMoneyFieldIsRefusedOnBothPaths() {
+        givenRates();
+        List<java.util.function.Consumer<CreateTaskRequest>> oldSingle = List.of(
+                r -> r.setJobPriceUSD(new BigDecimal("120")),
+                r -> r.setWageVND(new BigDecimal("900000")),
+                r -> r.setValue(new BigDecimal("900000")),
+                r -> r.setExchangeRate(new BigDecimal("25000")));
+        List<java.util.function.Consumer<CreateTaskBatchRequest.Row>> oldRow = List.of(
+                r -> r.setJobPriceUSD(new BigDecimal("120")),
+                r -> r.setWageVND(new BigDecimal("900000")),
+                r -> r.setValue(new BigDecimal("900000")),
+                r -> r.setExchangeRate(new BigDecimal("25000")));
+
+        for (int i = 0; i < 4; i++) {
+            CreateTaskRequest single = CreateTaskRequest.builder().title("Mixed " + i)
+                    .editorCurrency("USD").build();
+            oldSingle.get(i).accept(single);
+            AppException ex = assertThrows(AppException.class, () -> taskService.createTask(ADMIN_ID, WORKSPACE_ID, single));
+            assertEquals(ErrorCode.BAD_REQUEST, ex.getErrorCode());
+            assertEquals(400, ex.getErrorCode().getHttpStatus().value());
+            assertTrue(ex.getMessage().endsWith(TaskCreateMapper.MIXED_PRICING), ex.getMessage());
+
+            CreateTaskBatchRequest.Row bad = currencyRow("Bad " + i);
+            oldRow.get(i).accept(bad);
+            AppException batch = assertThrows(AppException.class, () -> taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID,
+                    CreateTaskBatchRequest.builder().rows(List.of(currencyRow("Good"), bad)).skipInvalid(false).build()));
+            assertEquals(ErrorCode.TASK_BATCH_ROW_INVALID, batch.getErrorCode());
+            assertTrue(saved.size() == i, "nothing written by a refused batch");
+
+            TaskBatchResultResponse skipped = taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID,
+                    CreateTaskBatchRequest.builder().rows(List.of(currencyRow("Good"), bad)).skipInvalid(true).build());
+            assertEquals(1, skipped.getCount());
+            assertEquals(1, skipped.getSkipped().get(0).getRowIndex());
+            assertEquals(TaskCreateMapper.MIXED_PRICING, skipped.getSkipped().get(0).getReason());
+        }
+        assertEquals(4, saved.size(), "only the good row of each skipInvalid batch");
+        saved.forEach(t -> assertEquals("Good", t.getTitle()));
+    }
+
+    @Test
+    void currency_aCurrencyNobodyBillsInIs1511OnBothPaths() {
+        givenRates();
+
+        for (CreateTaskRequest bad : List.of(
+                CreateTaskRequest.builder().title("A").clientCurrency("JPY").clientPrice(BigDecimal.ONE).build(),
+                CreateTaskRequest.builder().title("B").editorCurrency("BTC").build(),
+                CreateTaskRequest.builder().title("C").clientCurrency("").build())) {
+            AppException ex = assertThrows(AppException.class, () -> taskService.createTask(ADMIN_ID, WORKSPACE_ID, bad));
+            assertEquals(ErrorCode.TASK_CURRENCY_UNSUPPORTED, ex.getErrorCode());
+        }
+        verify(taskRepository, never()).save(any());
+
+        CreateTaskBatchRequest.Row bad = currencyRow("Bad");
+        bad.setEditorCurrency("JPY");
+        AppException batch = assertThrows(AppException.class, () -> taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID,
+                CreateTaskBatchRequest.builder().rows(List.of(currencyRow("Good"), bad)).skipInvalid(false).build()));
+        assertEquals(ErrorCode.TASK_CURRENCY_UNSUPPORTED, batch.getErrorCode());
+        assertEquals(1511, batch.getErrorCode().getCode());
+        verify(taskRepository, never()).save(any());
+
+        TaskBatchResultResponse skipped = taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID,
+                CreateTaskBatchRequest.builder().rows(List.of(currencyRow("Good"), bad)).skipInvalid(true).build());
+        assertEquals(1, skipped.getCount());
+        assertEquals(ErrorCode.TASK_CURRENCY_UNSUPPORTED.getMessage(), skipped.getSkipped().get(0).getReason());
+    }
+
+    @Test
+    void currency_aNegativeOrTooPreciseAmountInABatchRowIsRefusedOrSkipped() {
+        givenRates();
+        Map<String, java.util.function.Consumer<CreateTaskBatchRequest.Row>> cases = new LinkedHashMap<>();
+        cases.put("clientPrice không được âm", r -> r.setClientPrice(new BigDecimal("-0.01")));
+        cases.put("editorAmount không được âm", r -> r.setEditorAmount(new BigDecimal("-1")));
+        cases.put("clientPrice tối đa 15 chữ số phần nguyên và 2 chữ số thập phân",
+                r -> r.setClientPrice(new BigDecimal("1.005")));
+        cases.put("editorAmount tối đa 15 chữ số phần nguyên và 2 chữ số thập phân",
+                r -> r.setEditorAmount(new BigDecimal("1234567890123456")));
+
+        cases.forEach((reason, breakIt) -> {
+            CreateTaskBatchRequest.Row bad = currencyRow("Bad");
+            breakIt.accept(bad);
+            AppException ex = assertThrows(AppException.class, () -> taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID,
+                    CreateTaskBatchRequest.builder().rows(List.of(currencyRow("Good"), bad)).skipInvalid(false).build()));
+            assertEquals(ErrorCode.TASK_BATCH_ROW_INVALID, ex.getErrorCode(), reason);
+
+            TaskBatchResultResponse skipped = taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID,
+                    CreateTaskBatchRequest.builder().rows(List.of(currencyRow("Good"), bad)).skipInvalid(true).build());
+            assertEquals(reason, skipped.getSkipped().get(0).getReason());
+        });
+        assertEquals(4, saved.size(), "only the good rows of the skipInvalid batches");
+
+        // At the limits: 15 integer digits, 2 decimals, and trailing zeros that are no extra precision.
+        CreateTaskBatchRequest.Row limits = currencyRow("Limits");
+        limits.setClientPrice(new BigDecimal("999999999999999.99"));
+        limits.setEditorAmount(new BigDecimal("1.500"));
+        taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID, CreateTaskBatchRequest.builder().rows(List.of(limits)).build());
+        assertEquals(5, saved.size());
+        assertMoney("1.50", saved.get(4).getEditorAmount(), "editorAmount");
+    }
+
+    /** A Java caller (not through bean validation) gets the same amount rule on the single path. */
+    @Test
+    void currency_aNegativeAmountOnTheSinglePathIs400() {
+        givenRates();
+
+        AppException ex = assertThrows(AppException.class, () -> taskService.createTask(ADMIN_ID, WORKSPACE_ID,
+                CreateTaskRequest.builder().title("A").clientCurrency("USD").clientPrice(new BigDecimal("-1")).build()));
+
+        assertEquals(ErrorCode.BAD_REQUEST, ex.getErrorCode());
+        verify(taskRepository, never()).save(any());
+    }
+
     /** A task created without an editor has no assigner — the picked Manager is still kept. */
     @Test
     void theManagerIsKeptWithoutAnEditor() {

@@ -91,6 +91,42 @@ class CreateTaskRequestValidationTest {
         assertFalse(violations.stream().anyMatch(v -> v.getPropertyPath().toString().equals("title")));
     }
 
+    // ---- Bulk-create currency: clientPrice / editorAmount carry UpdateTaskPricingRequest's own rules ----------------------
+
+    private boolean rejects(CreateTaskRequest request, String field) {
+        return validator.validate(request).stream().anyMatch(v -> v.getPropertyPath().toString().equals(field));
+    }
+
+    @Test
+    void negativeCurrencyAmountsAreRejected() {
+        assertTrue(rejects(validBase().clientPrice(new BigDecimal("-0.01")).build(), "clientPrice"));
+        assertTrue(rejects(validBase().editorAmount(new BigDecimal("-1")).build(), "editorAmount"));
+    }
+
+    @Test
+    void currencyAmountsWithThreeDecimalsAreRejected() {
+        assertTrue(rejects(validBase().clientPrice(new BigDecimal("1.005")).build(), "clientPrice"));
+        assertTrue(rejects(validBase().editorAmount(new BigDecimal("40.125")).build(), "editorAmount"));
+    }
+
+    @Test
+    void currencyAmountsWithSixteenIntegerDigitsAreRejected() {
+        assertTrue(rejects(validBase().clientPrice(new BigDecimal("1234567890123456")).build(), "clientPrice"));
+        assertTrue(rejects(validBase().editorAmount(new BigDecimal("1234567890123456")).build(), "editorAmount"));
+    }
+
+    @Test
+    void validCurrencyAmountsAndNullPass() {
+        CreateTaskRequest ok = validBase().clientCurrency("EUR").clientPrice(new BigDecimal("999999999999999.99"))
+                .editorCurrency("USD").editorAmount(new BigDecimal("40.5")).build();
+        assertFalse(rejects(ok, "clientPrice"));
+        assertFalse(rejects(ok, "editorAmount"));
+        CreateTaskRequest zero = validBase().clientPrice(BigDecimal.ZERO).editorAmount(BigDecimal.ZERO).build();
+        assertFalse(rejects(zero, "clientPrice"));
+        assertFalse(rejects(zero, "editorAmount"));
+        assertTrue(validator.validate(validBase().build()).isEmpty(), "no currency fields at all = nothing to check");
+    }
+
     @Test
     void zeroAndNullAreBothAllowed() {
         Set<ConstraintViolation<CreateTaskRequest>> violations = validator.validate(validBase()
