@@ -12,6 +12,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import xyz.hustlytasker.portal.entity.ClientRequestStatus;
 import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.portal.dto.request.RejectClientRequestRequest;
@@ -33,14 +35,16 @@ public class ClientRequestAdminController {
     private final ClientRequestActionsService clientRequestActionsService;
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/client-requests")
-    @Operation(summary = "F10 msg#22-28: liệt kê yêu cầu chưa xử lý (NEW/REVIEWING) của Workspace (yêu cầu ADMIN+)")
+    @Operation(summary = "F10 msg#22-28: liệt kê yêu cầu chưa xử lý (NEW/REVIEWING) của Workspace; ?status=REJECTED để xem "
+            + "lại các yêu cầu đã từ chối (yêu cầu ADMIN+)")
     public ResponseEntity<ApiResponse<Page<ClientRequestSummaryResponse>>> list(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,
+            @RequestParam(required = false) ClientRequestStatus status,
             Pageable pageable
     ) {
         return ResponseEntity.ok(ApiResponse.success(
-                clientRequestActionsService.list(userId, workspaceId, pageable)));
+                clientRequestActionsService.list(userId, workspaceId, status, pageable)));
     }
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/client-requests/unread-count")

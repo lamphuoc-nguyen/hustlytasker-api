@@ -58,7 +58,8 @@ class BillingProfileServiceImplTest {
                 // Video review R2: the VIEW_MONEY gate — mock no-op (pinned in MoneyVisibilityIntegrationTest).
                 org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
-        when(billingProfileRepository.save(any(BillingProfile.class))).thenAnswer(inv -> {
+        // QA S5 (BUG-S5-027): the write path flushes the row before it demotes the other defaults.
+        when(billingProfileRepository.saveAndFlush(any(BillingProfile.class))).thenAnswer(inv -> {
             BillingProfile p = inv.getArgument(0);
             if (p.getId() == null) p.setId("bp-1");
             return p;
@@ -99,7 +100,7 @@ class BillingProfileServiceImplTest {
         assertEquals("bp-1", response.getId());
         assertEquals("ABC Co", response.getBeneficiaryName());
         assertEquals("123 St", response.getAddress(), "undrawn field, but must round-trip since the PDF renderer reads it");
-        verify(billingProfileRepository).save(argThat(p -> PROFILE_ID.equals(p.getProfileId())));
+        verify(billingProfileRepository).saveAndFlush(argThat(p -> PROFILE_ID.equals(p.getProfileId())));
         // Giai đoạn D finding — a money-adjacent config change (feeds every future invoice's PAYMENT
         // INFORMATION block) must leave an audit trail, same reasoning as BonusConfigServiceImpl (F13).
         // workspaceId=null since BillingProfile is Profile-scoped, no workspaceId column.
@@ -124,7 +125,7 @@ class BillingProfileServiceImplTest {
         AppException ex = assertThrows(AppException.class,
                 () -> service.updateBillingProfile(ADMIN_ID, WORKSPACE_ID, "bp-1", request()));
         assertEquals(ErrorCode.FINANCE_BILLING_PROFILE_NOT_FOUND, ex.getErrorCode());
-        verify(billingProfileRepository, never()).save(any());
+        verify(billingProfileRepository, never()).saveAndFlush(any());
     }
 
     @Test
@@ -141,6 +142,36 @@ class BillingProfileServiceImplTest {
         assertTrue(response.getIsDefault());
         verify(auditLogService).record(isNull(), eq(PROFILE_ID), eq(ADMIN_ID), eq("finance.billing_profile_updated"),
                 eq("BillingProfile"), eq("bp-1"));
+    }
+
+    /**
+     * QA S5 (BUG-S5-027) — one Default per agency. "Make default" on a second profile only ever set its own flag, so
+     * the agency ended up with two rows marked {@code isDefault} (still two after a reload: data, not display) and
+     * "the default bank details" became ambiguous. Clearing the others is part of the same write.
+     */
+    @Test
+    void savingADefault_demotesEveryOtherDefaultOfTheAgency() {
+        BillingProfile existing = BillingProfile.builder().id("bp-1").profileId(PROFILE_ID).build();
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(existing));
+
+        service.updateBillingProfile(ADMIN_ID, WORKSPACE_ID, "bp-1", request());
+        verify(billingProfileRepository).clearOtherDefaults(PROFILE_ID, "bp-1");
+
+        service.createBillingProfile(ADMIN_ID, WORKSPACE_ID, request());
+        verify(billingProfileRepository, times(2)).clearOtherDefaults(eq(PROFILE_ID), anyString());
+    }
+
+    /** Turning the flag off demotes nobody: the agency can be left without a default on purpose. */
+    @Test
+    void savingANonDefault_touchesTheOtherProfiles_not() {
+        BillingProfile existing = BillingProfile.builder().id("bp-1").profileId(PROFILE_ID).isDefault(true).build();
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(existing));
+
+        service.updateBillingProfile(ADMIN_ID, WORKSPACE_ID, "bp-1",
+                BillingProfileRequest.builder().profileName("Second").beneficiaryName("ABC Co").bankName("VCB")
+                        .accountNumber("00112233").isDefault(false).build());
+
+        verify(billingProfileRepository, never()).clearOtherDefaults(anyString(), anyString());
     }
 
     @Test

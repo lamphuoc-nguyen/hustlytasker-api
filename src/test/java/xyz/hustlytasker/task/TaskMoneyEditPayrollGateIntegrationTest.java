@@ -56,6 +56,7 @@ class TaskMoneyEditPayrollGateIntegrationTest extends AbstractIntegrationTest {
 
 
     @Autowired MockMvc mockMvc;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
     @Autowired JwtUtil jwtUtil;
     @Autowired ObjectMapper objectMapper;
     @Autowired UserRepository userRepository;
@@ -163,6 +164,8 @@ class TaskMoneyEditPayrollGateIntegrationTest extends AbstractIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).cycleMonth(9).cycleYear(2026).build());
         PayrollPeriod period = period(ws, tag, periodStatus);
         User admin = member(ws, tag + "_admin", WorkspaceRole.ADMIN);
+        // QA S5 (BUG-S5-008): changing a task's money needs Money access, like seeing it; this suite tests the payroll gate.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, ws.getId(), admin.getId(), "VIEW_MONEY");
         User editor = member(ws, tag + "_editor", WorkspaceRole.MEMBER);
         User other = member(ws, tag + "_other", WorkspaceRole.MEMBER);
         return new Fixture(profile, ws, period, admin, editor, other);

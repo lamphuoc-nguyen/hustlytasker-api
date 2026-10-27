@@ -29,13 +29,24 @@ class InvoiceFiguresFormatTest {
         assertThat(InvoiceFigures.formatAmount("VND", null)).isEmpty();
     }
 
+    /**
+     * QA S5 (BUG-S5-021): an invoice issued from a billing profile with an empty Currency froze none, so the PDF, the
+     * portal and the editor's paper printed bare numbers ("50.00", "400.13") while the editor's own action bar read
+     * "$150" — and picking USD by hand changed nothing, USD being what a blank profile already resolves to. A blank
+     * currency reads as USD here too, as it does everywhere else in the app.
+     */
+    @Test
+    void noCurrencyAtAll_printsTheDollarSign() {
+        assertThat(InvoiceFigures.formatAmount(null, new BigDecimal("1.005"))).isEqualTo("$1.01");
+        assertThat(InvoiceFigures.formatAmount("", new BigDecimal("400.13"))).isEqualTo("$400.13");
+        assertThat(InvoiceFigures.formatAmount("  ", new BigDecimal("7"))).isEqualTo("$7.00");
+    }
+
     @Test
     void everyOtherCurrency_printsAsBefore() {
         assertThat(InvoiceFigures.formatAmount("USD", new BigDecimal("1069.2"))).isEqualTo("USD1069.20");
         assertThat(InvoiceFigures.formatAmount("$", new BigDecimal("45"))).isEqualTo("$45.00");
         assertThat(InvoiceFigures.formatAmount("€", new BigDecimal("1500000"))).isEqualTo("€1500000.00");
-        assertThat(InvoiceFigures.formatAmount(null, new BigDecimal("1.005"))).isEqualTo("1.01");
-        assertThat(InvoiceFigures.formatAmount("  ", new BigDecimal("7"))).isEqualTo("7.00");
         for (String other : new String[]{"USD", "$", "VN", "", null}) {
             assertThat(InvoiceFigures.isDong(other)).as(String.valueOf(other)).isFalse();
         }

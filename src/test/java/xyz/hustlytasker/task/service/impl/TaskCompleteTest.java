@@ -191,7 +191,7 @@ class TaskCompleteTest {
         xyz.hustlytasker.notification.service.StaffNotice notice = sent.get(0);
         assertEquals(EDITOR_ID, notice.userId());
         assertEquals(xyz.hustlytasker.task.util.TaskStatusNotices.TITLE_COMPLETED, notice.title());
-        assertTrue(notice.body().contains("Your wage for this task: 800,000 VND."), notice.body());
+        assertTrue(notice.body().contains("Your wage for this task: 800.000 đ."), notice.body());
         assertTrue(notice.body().startsWith("Congratulations! \"Dựng video A\" in Tháng 8/2026"), notice.body());
         assertTrue(notice.email(), "11-11: the wage goes by email too");
         assertEquals(TASK_ID, notice.taskId());

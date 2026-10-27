@@ -21,8 +21,8 @@ final class TaskWriteFields {
                 "jobPriceUSD", McpArgs.number("Price charged to the client, in USD (admins only see and set money)."),
                 "wageVND", McpArgs.number("Editor's pay in VND. Same figure as value: send one, or both equal."),
                 "exchangeRate", McpArgs.number("USD to VND rate used for profit."),
-                "notesVi", McpArgs.str("Notes in Vietnamese.", 0, 50_000),
-                "notesEn", McpArgs.str("Notes in English.", 0, 50_000),
+                "notesVi", McpArgs.str("Notes in Vietnamese (legacy). Rich text as HTML (b, i, u, s, h2, ul/ol/li, a href, div, br); plain text is accepted and its line breaks are kept.", 0, 50_000),
+                "notesEn", McpArgs.str("Task notes shown in the app. Rich text as HTML (b, i, u, s, h2, ul/ol/li, a href, div, br); plain text is accepted and its line breaks are kept.", 0, 50_000),
                 "collectFilesLink", McpArgs.str("Link where the assignee collects files.", 0, 2_000),
                 // Payroll period round A (§4.4): which pay period the task counts in — an OPEN one (list_payroll_periods).
                 "payrollPeriodId", McpArgs.id("Payroll period id (an OPEN one from list_payroll_periods). Omit to keep it; a "
