@@ -55,6 +55,11 @@ public class PriceTemplateServiceImpl implements PriceTemplateService {
         if (request.getPriceUSD() == null && request.getWageVND() == null) {
             throw new AppException(ErrorCode.BAD_REQUEST, "cần ít nhất một trong priceUSD hoặc wageVND");
         }
+        // QA S5 (BUG-S5-008, cùng nhóm nguyên nhân): {@link #toResponse} che priceUSD khi Money = Off, nhưng đường GHI lại
+        // nhận nó — một Supervisor Money = Off vẫn đặt được giá khách cho cả workspace. Đọc che thì ghi phải chặn.
+        if (request.getPriceUSD() != null && !viewScopeResolver.money(callerUserId, workspaceId).workspaceWide()) {
+            throw new AppException(ErrorCode.VIEW_NOT_PERMITTED);
+        }
         // D-AF-34: khoá theo workspace rồi mới đếm — hai lượt tạo song song ở 14 không cho ra 16.
         priceTemplateRepository.acquireAdvisoryLock("price-template:" + workspaceId);
         long count = priceTemplateRepository.countByWorkspaceId(workspaceId);

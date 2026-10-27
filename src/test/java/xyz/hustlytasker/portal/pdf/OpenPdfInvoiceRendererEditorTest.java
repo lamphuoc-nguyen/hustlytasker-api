@@ -78,6 +78,36 @@ class OpenPdfInvoiceRendererEditorTest {
         assertThat(text.indexOf("NOTES")).isLessThan(text.indexOf("PAYMENT INFORMATION"));
     }
 
+    /**
+     * QA S5 (BUG-S5-021) — the figures of the invoice QA issued (HĐ-1, INV-2026-6FE21D2B), whose billing profile left
+     * Currency empty, so the invoice froze none. The PDF printed "150.00", "389.99", "400.13" with no sign anywhere,
+     * next to an editor action bar that read "$400.13"; picking USD by hand changed nothing, USD being what a blank
+     * profile already resolves to. A blank currency now prints the dollar sign, as every other surface reads it.
+     */
+    @Test
+    void aSheetWithNoCurrencyAtAll_printsTheDollarSign() throws Exception {
+        InvoicePdfData data = base()
+                .currency(null)
+                .subtotal(new BigDecimal("389.99"))
+                .discountPercent(new BigDecimal("5"))
+                .discountAmount(new BigDecimal("19.50"))
+                .taxPercent(new BigDecimal("8"))
+                .taxAmount(new BigDecimal("29.64"))
+                .totalDue(new BigDecimal("400.13"))
+                .items(List.of(
+                        InvoicePdfItem.builder().description("Edit day rate").quantity(2)
+                                .unitPrice(new BigDecimal("150")).amount(new BigDecimal("300")).build(),
+                        InvoicePdfItem.builder().description("Colour grade").quantity(1)
+                                .unitPrice(new BigDecimal("99.99")).discountPercent(new BigDecimal("10"))
+                                .amount(new BigDecimal("89.99")).build()))
+                .build();
+
+        String text = text(data);
+
+        assertThat(text).contains("$150.00", "$300.00", "$99.99", "$89.99",
+                "Subtotal", "$389.99", "Discount (5%)", "-$19.50", "Tax (8%)", "$29.64", "Total Due", "$400.13");
+    }
+
     @Test
     void aSheetWithoutEditorFields_printsAsBeforeV99() throws Exception {
         InvoicePdfData data = base()

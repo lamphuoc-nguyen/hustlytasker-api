@@ -35,11 +35,16 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
+import xyz.hustlytasker.tenant.entity.Profile;
+import xyz.hustlytasker.tenant.repository.ProfileRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -55,11 +60,19 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceInvitationRepository workspaceInvitationRepository;
     private final ProfileAccessRepository profileAccessRepository;
+    /** QA S6 (BUG-S6-005): names the agency a pending invitation belongs to. */
+    private final ProfileRepository profileRepository;
     private final NotificationRepository notificationRepository;
     private final UserRepository userRepository;
     private final WorkspaceAccessService workspaceAccessService;
     private final ProfileAccessService profileAccessService;
     private final RateLimitService rateLimitService;
+    /**
+     * QA S6 (BUG-S6-008) — the Activity log reads the {@code AuditLog} table; everything here only ever wrote to the
+     * {@code AUTH_AUDIT} logger, which lands in a log FILE. So adding a member and every invitation step happened with
+     * no trace on the page that exists to show exactly that. Same port the rest of this module uses.
+     */
+    private final xyz.hustlytasker.common.audit.AuditPort tenantAuditPort;
     private final EmailService emailService;
     /**
      * F12 Giai đoạn C — cổng gác preference. Hai chỗ trong file này gửi thư kèm thông báo (thư mời, và
@@ -171,12 +184,16 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         // Bước 10: MEMBER_JOINED (không phải MEMBER_INVITED) vì không đi qua trạng thái PENDING.
         AUDIT_LOG.info("event=MEMBER_JOINED userId={} workspaceId={} invitedById={} role={} directAdd=true",
                 target.getId(), workspace.getId(), callerId, role);
+        auditMembership(workspace, callerId, "member.added", "WorkspaceMember", target.getId());
 
         // Bước 11: email + notification row (B0) — cùng profile nên không có "lời mời" thật, nhưng vẫn
         // báo cho target biết họ vừa được thêm vào workspace.
+        // QA S5 (BUG-S5-001): giao diện là tiếng Anh. Hai câu này là chuỗi tiếng Việt duy nhất còn lại của đường mời —
+        // nhánh lời mời thật (createOrReinvite) vẫn luôn tiếng Anh — nên 4 người được thêm vào folder đều nhận chuông
+        // tiếng Việt. Dùng "folder", đúng từ người dùng thấy trên màn hình, như nhánh kia.
         notifyTarget(target, workspace, callerId,
-                "Bạn đã được thêm vào " + workspace.getName(),
-                "Bạn đã được thêm trực tiếp vào workspace " + workspace.getName() + ".",
+                "You were added to " + workspace.getName(),
+                "You were added straight to the folder " + workspace.getName() + ".",
                 request.getMessage());
 
         return InviteToWorkspaceResponse.builder()
@@ -241,6 +258,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         // Bước 10: MEMBER_INVITED.
         AUDIT_LOG.info("event=MEMBER_INVITED userId={} workspaceId={} invitedById={} role={} reinvite={}",
                 target.getId(), workspace.getId(), callerId, request.getRole(), reinvite);
+        auditMembership(workspace, callerId, reinvite ? "member.invite_resent" : "member.invited",
+                "WorkspaceInvitation", invitation.getId());
 
         // Bước 11: email + notification row (B0).
         notifyTarget(target, workspace, callerId,
@@ -315,6 +334,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         workspaceInvitationRepository.save(invitation);
 
         AUDIT_LOG.info("event=INVITATION_REVOKED invitationId={} workspaceId={} by userId={}", invitationId, workspaceId, callerId);
+        workspaceRepository.findById(workspaceId).ifPresent(ws ->
+                auditMembership(ws, callerId, "member.invite_revoked", "WorkspaceInvitation", invitationId));
     }
 
     @Override
@@ -380,6 +401,7 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         // Bước 8: audit + notify inviter.
         AUDIT_LOG.info("event=MEMBER_JOINED userId={} workspaceId={} invitationId={} role={} viaAccept=true",
                 callerId, workspace.getId(), invitationId, invitation.getRole());
+        auditMembership(workspace, callerId, "member.joined", "WorkspaceMember", callerId);
         notifyInviterOfResponse(invitation, workspace, callerId, true);
 
         // Bước 9.
@@ -413,6 +435,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
 
         AUDIT_LOG.info("event=INVITATION_DECLINED invitationId={} workspaceId={} userId={}",
                 invitationId, invitation.getWorkspaceId(), callerId);
+        workspaceRepository.findById(invitation.getWorkspaceId()).ifPresent(ws ->
+                auditMembership(ws, callerId, "member.invite_declined", "WorkspaceInvitation", invitationId));
 
         // Workspace có thể đã bị hard-delete (F02 F) trong lúc invitation vẫn PENDING — bỏ qua
         // notify (không phải lỗi nghiệp vụ, decline vẫn phải thành công) nếu không tìm thấy.
@@ -427,8 +451,26 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         return workspaceInvitationRepository
                 .findByInvitedUserIdAndStatusAndExpiresAtAfter(callerId, InvitationStatus.PENDING, LocalDateTime.now(clock))
                 .stream()
-                .map(WorkspaceInvitationResponse::fromEntity)
+                // QA S6 (BUG-S6-005): the invitee cannot look any of this up — they are not in that folder, nor in that
+                // agency. Without it the card asks them to accept or decline knowing only the role and the expiry.
+                .map(this::withInviteeContext)
                 .toList();
+    }
+
+    /** One pending invitation as its recipient sees it: the folder, its agency and who asked. */
+    private WorkspaceInvitationResponse withInviteeContext(WorkspaceInvitation invitation) {
+        Workspace workspace = workspaceRepository.findById(invitation.getWorkspaceId()).orElse(null);
+        String profileName = workspace == null ? null : profileRepository.findById(workspace.getProfileId())
+                .map(Profile::getName).orElse(null);
+        String invitedByName = invitation.getInvitedById() == null ? null
+                : userRepository.findById(invitation.getInvitedById()).map(WorkspaceInvitationServiceImpl::displayNameOf).orElse(null);
+        return WorkspaceInvitationResponse.forInvitee(invitation,
+                workspace == null ? null : workspace.getName(), profileName, invitedByName);
+    }
+
+    /** Someone's own name when they have set one, else their username. */
+    private static String displayNameOf(User user) {
+        return user.getDisplayName() != null && !user.getDisplayName().isBlank() ? user.getDisplayName() : user.getUsername();
     }
 
     @Override
@@ -448,9 +490,41 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
                 ? workspaceInvitationRepository.findByWorkspaceIdOrderByCreatedAtDesc(workspaceId)
                 : workspaceInvitationRepository.findByWorkspaceIdAndStatusOrderByCreatedAtDesc(workspaceId, statusFilter);
 
+        // QA S6 (BUG-S6-004): name the invitee on the row. The page cannot do it — an invitee is precisely someone the
+        // member roster does not hold — so it printed the raw user id and its search matched nothing. One query for the
+        // whole page, by id, with no regard for membership: that is the point.
+        Map<String, User> invitees = usersById(invitations.stream().map(WorkspaceInvitation::getInvitedUserId).toList());
+
         return invitations.stream()
-                .map(WorkspaceInvitationResponse::fromEntity)
+                .map(invitation -> WorkspaceInvitationResponse.fromEntity(
+                        invitation, invitees.get(invitation.getInvitedUserId())))
                 .toList();
+    }
+
+    /** The users behind a page of invitations, by id; ids that no longer resolve are simply absent. */
+    private Map<String, User> usersById(List<String> userIds) {
+        List<String> ids = userIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, User> byId = new HashMap<>();
+        for (User user : userRepository.findAllById(ids)) {
+            byId.put(user.getId(), user);
+        }
+        return byId;
+    }
+
+    /**
+     * One Activity-log row for a membership or invitation event (QA S6, BUG-S6-008). Best-effort on purpose: an audit
+     * write must never roll back the membership change it describes (P7-8), which is why it is swallowed here and the
+     * {@code AUTH_AUDIT} line above it stays as the second record.
+     */
+    private void auditMembership(Workspace workspace, String actorUserId, String action, String targetType, String targetId) {
+        try {
+            tenantAuditPort.record(workspace.getId(), workspace.getProfileId(), actorUserId, action, targetType, targetId);
+        } catch (RuntimeException e) {
+            log.warn("membership.audit_write_failed action={} workspaceId={} targetId={}", action, workspace.getId(), targetId, e);
+        }
     }
 
     // F03-4 (a): chỉ nâng, không bao giờ hạ cấp — thống nhất với upsertProfileAccess của E2

@@ -492,7 +492,7 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
                         && "Task completed".equals(n.getTitle()))
                 .toList();
         assertEquals(1, done.size());
-        assertTrue(done.get(0).getBody().contains("Your wage for this task: 450,000 VND."), done.get(0).getBody());
+        assertTrue(done.get(0).getBody().contains("Your wage for this task: 450.000 đ."), done.get(0).getBody());
         assertNotNull(done.get(0).getEmailSentAt(), "11-11: the wage goes by email");
     }
 
@@ -593,6 +593,8 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
     @Test
     void mcpMoneyWritesKeepValueAndWageVndOneFigure_VQ05() throws Exception {
         final int taskWageMismatch = 1601;
+        // QA S5 (BUG-S5-008): changing a task's money needs Money access, like seeing it; this Admin is given it here.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, ws.getId(), admin.getId(), "VIEW_MONEY");
         Map<String, Object> updated = ok(adminToken.value, "update_task",
                 Map.of("taskId", adminTask.getId(), "value", 250000, "version", 0));
         Task single = taskRepository.findById(adminTask.getId()).orElseThrow();

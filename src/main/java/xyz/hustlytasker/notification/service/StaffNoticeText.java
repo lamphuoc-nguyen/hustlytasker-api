@@ -51,21 +51,30 @@ public final class StaffNoticeText {
         return DATE_TIME.format(vietnamWallTime);
     }
 
-    /** {@code "1,500,000 VND"}; {@code null} when there is no amount. */
+    /** {@code "1.500.000 đ"}; {@code null} when there is no amount. */
     public static String vnd(BigDecimal amount) {
         return money(amount, "VND");
     }
 
     /**
-     * An amount in its currency code, the way the task's pay is agreed (V64 {@code editorCurrency}/{@code editorAmount}):
-     * {@code "1,250.5 USD"}, {@code "1,500,000 VND"}; {@code null} when there is no amount. A blank code reads as VND.
+     * An amount in its currency, the way the task's pay is agreed (V64 {@code editorCurrency}/{@code editorAmount}):
+     * {@code "1,250.5 USD"}, {@code "1.500.000 đ"}; {@code null} when there is no amount. A blank code reads as the dong.
+     *
+     * <p>QA S5 (BUG-S5-009): the dong is written the way the whole app writes it (owner decision 2026-10-20) — whole
+     * units, dots every three, then " đ". The completion notice and the Notification log used to read
+     * "Your wage for this task: 1,000,000 VND.": the right amount in a format that appears nowhere else on screen.
      */
     public static String money(BigDecimal amount, String currencyCode) {
         if (amount == null) {
             return null;
         }
-        DecimalFormat format = new DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.ENGLISH));
         String code = currencyCode == null || currencyCode.isBlank() ? "VND" : currencyCode.trim().toUpperCase(Locale.ROOT);
+        if ("VND".equals(code)) {
+            DecimalFormatSymbols dong = DecimalFormatSymbols.getInstance(Locale.ENGLISH);
+            dong.setGroupingSeparator('.');
+            return new DecimalFormat("#,##0", dong).format(amount.setScale(0, java.math.RoundingMode.HALF_UP)) + " đ";
+        }
+        DecimalFormat format = new DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.ENGLISH));
         return format.format(amount) + " " + code;
     }
 

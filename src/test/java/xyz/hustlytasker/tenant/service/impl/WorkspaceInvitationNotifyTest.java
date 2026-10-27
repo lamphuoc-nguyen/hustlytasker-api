@@ -65,6 +65,12 @@ class WorkspaceInvitationNotifyTest {
     // F17 F: inviteToWorkspace giờ gọi ProfileQuotaPort.assertWriteAllowed — thiếu mock này thì NPE.
     @Mock private xyz.hustlytasker.tenant.quota.ProfileQuotaPort profileQuotaPort;
 
+    // QA S6 (BUG-S6-008): mỗi bước thành viên/lời mời ghi một dòng Activity log. Lời gọi được bọc best-effort nên
+    // thiếu mock thì test vẫn xanh — khai ở đây để phụ thuộc mới là cố ý, không phải NPE bị nuốt.
+    @Mock private xyz.hustlytasker.common.audit.AuditPort tenantAuditPort;
+    // QA S6 (BUG-S6-005): getMyPendingInvitations đặt tên agency cho tấm thẻ người được mời đọc.
+    @Mock private xyz.hustlytasker.tenant.repository.ProfileRepository profileRepository;
+
     @InjectMocks
     private WorkspaceInvitationServiceImpl service;
 

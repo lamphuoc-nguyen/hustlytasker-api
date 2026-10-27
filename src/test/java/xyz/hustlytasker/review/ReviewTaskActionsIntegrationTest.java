@@ -322,7 +322,7 @@ class ReviewTaskActionsIntegrationTest extends AbstractIntegrationTest {
         assertEquals(1, notificationsTitled(s.editor(), COMPLETED_TITLE).size(), "assignee nhận đúng một thông báo hoàn tất");
         // 11-11 on the review page's path (W5-A): the wage, by email too, with the task to open; the admin is not told.
         Notification done = notificationsTitled(s.editor(), COMPLETED_TITLE).get(0);
-        assertTrue(done.getBody().contains("Your wage for this task: 750,000 VND."), done.getBody());
+        assertTrue(done.getBody().contains("Your wage for this task: 750.000 đ."), done.getBody());
         assertNotNull(done.getEmailSentAt(), "11-11: the wage goes by email");
         assertEquals(task.getId(), done.getTaskId());
         assertTrue(notificationsTitled(s.admin(), COMPLETED_TITLE).isEmpty());

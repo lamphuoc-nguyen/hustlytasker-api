@@ -59,6 +59,7 @@ public class BillingProfileServiceImpl implements BillingProfileService {
     }
 
     @Override
+    @Transactional
     public BillingProfileResponse createBillingProfile(String callerUserId, String workspaceId,
                                                          BillingProfileRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
@@ -80,12 +81,14 @@ public class BillingProfileServiceImpl implements BillingProfileService {
                 .isDefault(request.getIsDefault())
                 .profileId(profileId)
                 .build();
-        BillingProfile saved = billingProfileRepository.save(profile);
+        BillingProfile saved = billingProfileRepository.saveAndFlush(profile);
+        demoteOtherDefaults(saved);
         recordAuditBestEffort(callerUserId, profileId, "finance.billing_profile_created", saved.getId());
         return toResponse(saved);
     }
 
     @Override
+    @Transactional
     public BillingProfileResponse updateBillingProfile(String callerUserId, String workspaceId,
                                                          String billingProfileId, BillingProfileRequest request) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
@@ -105,13 +108,26 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         profile.setAddress(request.getAddress());
         profile.setCurrency(request.getCurrency());
         profile.setIsDefault(request.getIsDefault());
-        BillingProfile saved = billingProfileRepository.save(profile);
+        BillingProfile saved = billingProfileRepository.saveAndFlush(profile);
+        demoteOtherDefaults(saved);
         recordAuditBestEffort(callerUserId, profileId, "finance.billing_profile_updated", saved.getId());
         return toResponse(saved);
     }
 
     /**
-     * OC D4 (OPEN_ITEMS N19, Q-OC-15 = b) — method DUY NHẤT trong class có {@code @Transactional}: xoá cứng không để lại
+     * QA S5 (BUG-S5-027) — một hồ sơ Default mỗi agency. "Make default" (và "Use by default" lúc tạo/sửa) chỉ bật cờ trên
+     * hồ sơ được chọn; cờ của hồ sơ cũ chưa từng được tắt, nên DB giữ hai dòng {@code isDefault = true} và danh sách hiện
+     * hai nhãn Default sau cả F5 — dữ liệu, không phải state của giao diện. Gọi SAU {@code saveAndFlush} nên hàng được giữ
+     * đã nằm trong DB trước khi lệnh UPDATE theo lô (bỏ qua persistence context) chạy. Tắt cờ không bao giờ hạ hồ sơ nào.
+     */
+    private void demoteOtherDefaults(BillingProfile saved) {
+        if (Boolean.TRUE.equals(saved.getIsDefault())) {
+            billingProfileRepository.clearOtherDefaults(saved.getProfileId(), saved.getId());
+        }
+    }
+
+    /**
+     * OC D4 (OPEN_ITEMS N19, Q-OC-15 = b) — xoá cứng không để lại
      * vết nào ngoài dòng audit, nên audit là TRẦN (không qua {@link #recordAuditBestEffort}) và {@code record()} là
      * {@code REQUIRES_NEW} ⇒ audit ném ⇒ transaction này rollback ⇒ hàng BillingProfile còn nguyên. {@code flush()} trước
      * audit để lỗi của chính lệnh xoá nổ trước khi dòng audit kịp commit. Cùng khuôn {@code PaymentServiceImpl.deletePayment}.

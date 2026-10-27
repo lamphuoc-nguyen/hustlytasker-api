@@ -1,6 +1,9 @@
 package xyz.hustlytasker.finance.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import xyz.hustlytasker.finance.entity.BillingProfile;
 
@@ -16,4 +19,14 @@ public interface BillingProfileRepository extends JpaRepository<BillingProfile, 
 
     // update/deleteBillingProfile (D8) — nạp có phạm vi profileId trước khi ghi/xoá.
     Optional<BillingProfile> findByIdAndProfileId(String id, String profileId);
+
+    /**
+     * QA S5 (BUG-S5-027): một hồ sơ Default mỗi agency. "Make default" chỉ bật cờ trên hồ sơ được chọn, không bao giờ tắt
+     * cờ của hồ sơ cũ, nên hai hồ sơ cùng mang Default trong DB (không phải lỗi hiển thị) và "hồ sơ mặc định" thành nhập
+     * nhằng. Cùng khuôn {@code PricingRuleRepository.clearOtherDefaults}.
+     */
+    @Modifying
+    @Query("UPDATE BillingProfile p SET p.isDefault = false "
+            + "WHERE p.profileId = :profileId AND p.isDefault = true AND p.id <> :keepId")
+    int clearOtherDefaults(@Param("profileId") String profileId, @Param("keepId") String keepId);
 }

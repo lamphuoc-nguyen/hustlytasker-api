@@ -21,6 +21,15 @@ public record NotificationLogResponse(List<Entry> entries, LocalDateTime nextBef
             String body,
             String recipientUserId,
             String recipientEmail,
+            /**
+             * QA S6 (BUG-S6-006) — who the entry went to, named here rather than left to the page.
+             *
+             * <p>The page used to resolve every name from the folder's member list and call whoever was missing
+             * "A former member". An invitation goes to someone who is NOT a member yet, so a person who had never
+             * joined was labelled as having left, and the log's search — which searches that same label — could not
+             * find them by username. Null only when the id no longer resolves to an account.
+             */
+            String recipientName,
             String taskId,
             String taskTitle,
             LocalDateTime createdAt,

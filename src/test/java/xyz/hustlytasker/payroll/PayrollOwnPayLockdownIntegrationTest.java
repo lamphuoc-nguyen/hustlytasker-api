@@ -486,7 +486,7 @@ class PayrollOwnPayLockdownIntegrationTest extends AbstractIntegrationTest {
         TaskStaffNotifier.Notice forB = taskStatusNotices.completed(a.bDone(), a.ws().getName(), a.owner().getId(), "Nice cut")
                 .get(0);
         // Pins the wording the log redacts: the notice the completion paths really send.
-        assertTrue(forB.body().contains(" Your wage for this task: 7,654,322 VND."), forB.body());
+        assertTrue(forB.body().contains(" Your wage for this task: 7.654.322 đ."), forB.body());
         notice(forB);
         TaskStaffNotifier.Notice forSupervisor = taskStatusNotices.completed(a.supOwn(), a.ws().getName(), a.owner().getId(),
                 null).get(0);
@@ -511,11 +511,11 @@ class PayrollOwnPayLockdownIntegrationTest extends AbstractIntegrationTest {
         assertNoPay(asSupervisor.toString(), othersOf(a, a.supervisor()));
         assertNoPay(asSupervisor.toString(), "6172839");
         assertTrue(entryFor(asSupervisor, a.supOwn().getId()).get("body").asString()
-                .contains("Your wage for this task: 4,567,891 VND."), "the reader's own wage stays");
+                .contains("Your wage for this task: 4.567.891 đ."), "the reader's own wage stays");
 
         JsonNode asOwner = logEntries(a, a.owner());
         assertTrue(entryFor(asOwner, a.bDone().getId()).get("body").asString()
-                .contains("Your wage for this task: 7,654,322 VND."), "a money reader keeps it");
+                .contains("Your wage for this task: 7.654.322 đ."), "a money reader keeps it");
         assertTrue(entryFor(asOwner, bUsd.getId()).get("body").asString()
                 .contains("Your wage for this task: 4,321.75 USD."), "a money reader keeps it (USD)");
 
@@ -524,7 +524,7 @@ class PayrollOwnPayLockdownIntegrationTest extends AbstractIntegrationTest {
         profileRole(a.profile(), moneySupervisor, ProfileRole.USER);
         TestAccess.grant(jdbc, a.ws().getId(), moneySupervisor.getId(), "VIEW_MONEY");
         assertTrue(entryFor(logEntries(a, moneySupervisor), a.bDone().getId()).get("body").asString()
-                .contains("Your wage for this task: 7,654,322 VND."), "Money granted by the Owner: shown");
+                .contains("Your wage for this task: 7.654.322 đ."), "Money granted by the Owner: shown");
 
         assertCode(mockMvc.perform(get(a.wsPath() + "/notification-log").header("Authorization", bearer(a.editorA())))
                 .andReturn(), 403, 1103);

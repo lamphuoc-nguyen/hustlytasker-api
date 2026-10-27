@@ -431,7 +431,7 @@ class TaskBulkIntegrationTest extends AbstractIntegrationTest {
                     .toList();
             assertEquals(1, done.size(), "one notice per completed task");
             assertTrue(done.get(0).getBody().contains("Your wage for this task: "
-                    + (t == t1 ? "1,200,000" : "300,000") + " VND."), done.get(0).getBody());
+                    + (t == t1 ? "1.200.000" : "300.000") + " đ."), done.get(0).getBody());
             assertTrue(done.get(0).getEmailSentAt() != null, "11-11: the wage goes by email");
         }
         assertTrue(notificationRepository.findAll().stream().noneMatch(n -> ws.admin().getId().equals(n.getUserId())

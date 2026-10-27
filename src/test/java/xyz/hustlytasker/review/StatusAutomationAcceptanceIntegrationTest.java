@@ -297,7 +297,7 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
 
         awaitUntil("the editor hears it is completed", () -> titled(t.editor(), "Task completed").size() == 1);
         Notification congrats = titled(t.editor(), "Task completed").get(0);
-        assertTrue(congrats.getBody().contains("Your wage for this task: 750,000 VND."), congrats.getBody());
+        assertTrue(congrats.getBody().contains("Your wage for this task: 750.000 đ."), congrats.getBody());
         assertNotNull(congrats.getEmailSentAt(), "11-11: the wage goes by email");
 
         List<ClientMessageDelivery> completed = settled(task, ClientMessageKind.COMPLETED, 1);

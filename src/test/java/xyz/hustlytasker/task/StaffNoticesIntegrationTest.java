@@ -102,7 +102,7 @@ class StaffNoticesIntegrationTest extends AbstractIntegrationTest {
         Notification done = titled(s.editor(), "Task completed").get(0);
         assertEquals(s.task().getId(), done.getTaskId());
         assertEquals(s.admin().getId(), done.getActorId());
-        assertTrue(done.getBody().contains("Your wage for this task: 2,500,000 VND."), done.getBody());
+        assertTrue(done.getBody().contains("Your wage for this task: 2.500.000 đ."), done.getBody());
         assertNotNull(done.getEmailSentAt(), "11-11: the wage goes by email");
         assertTrue(rowsAbout(s.admin(), s.task()).isEmpty(), "11-G1: never the admin who completed it");
     }

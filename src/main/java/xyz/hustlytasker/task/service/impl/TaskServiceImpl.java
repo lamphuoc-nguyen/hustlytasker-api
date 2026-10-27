@@ -376,7 +376,7 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // AF F4 (AF-16, Q-AF-8 = (a)): sau khi merge, trước CAS — so trên giá trị ĐÍCH nên FE gửi lại cả form với đúng số tiền cũ vẫn qua.
-        requireMoneyEditableInPayrollCycle(workspace, task, value, jobPriceUSD, wageVND, exchangeRate);
+        requireMoneyEditable(callerUserId, workspace, task, value, jobPriceUSD, wageVND, exchangeRate);
 
         int updatedRows = taskRepository.casUpdateDetails(
                 taskId, title, deadline, type, value, jobPriceUSD, wageVND, exchangeRate, profitVND,
@@ -464,7 +464,7 @@ public class TaskServiceImpl implements TaskService {
         }
         BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, editorVND, editorVND);
 
-        requireMoneyEditableInPayrollCycle(workspace, task, editorVND, jobPriceUSD, editorVND, exchangeRate);
+        requireMoneyEditable(callerUserId, workspace, task, editorVND, jobPriceUSD, editorVND, exchangeRate);
 
         int updatedRows = taskRepository.casUpdatePricing(taskId, currency.name(), clientPrice,
                 editorCurrency.name(), editorAmount, jobPriceUSD, exchangeRate, editorVND, profitVND, request.getVersion());
@@ -494,12 +494,20 @@ public class TaskServiceImpl implements TaskService {
      * <p>Chỉ hỏi khi một trong bốn cột tiền THẬT SỰ đổi (so {@code compareTo}, không {@code equals}: 100 và 100.00 là cùng số tiền) và
      * task có kỳ lương ({@code payrollPeriodId}, payroll period round A — thay cho {@code Workspace.cycleMonth/cycleYear}) — không kỳ
      * thì không có gì để đóng. Kỳ LOCKED/CLOSED ⇒ 1197; assignee đã PAID trong kỳ ⇒ 1348.
+     *
+     * <p>QA S5 (BUG-S5-008): mọi lần đổi tiền còn phải đi qua {@code VIEW_MONEY} của người gọi — xem {@link #requireMoneyScope}.
+     * Trước bản vá này hai đường ghi tiền (sửa task và {@code updatePricing}) chỉ hỏi ADMIN, nên một Supervisor có Money = Off
+     * vẫn sửa được thù lao editor và giá khách; chỉ giao diện che nút, server thì nhận.
      */
-    private void requireMoneyEditableInPayrollCycle(Workspace workspace, Task task, BigDecimal value, BigDecimal jobPriceUSD,
-                                                    BigDecimal wageVND, BigDecimal exchangeRate) {
+    private void requireMoneyEditable(String callerUserId, Workspace workspace, Task task, BigDecimal value, BigDecimal jobPriceUSD,
+                                      BigDecimal wageVND, BigDecimal exchangeRate) {
         boolean moneyChanges = moneyDiffers(task.getValue(), value) || moneyDiffers(task.getJobPriceUSD(), jobPriceUSD)
                 || moneyDiffers(task.getWageVND(), wageVND) || moneyDiffers(task.getExchangeRate(), exchangeRate);
-        if (!moneyChanges || task.getPayrollPeriodId() == null) {
+        if (!moneyChanges) {
+            return;
+        }
+        requireMoneyScope(callerUserId, task);
+        if (task.getPayrollPeriodId() == null) {
             return;
         }
         // Payroll period round A: the period held (shared) before its state is read, like a status move — a Lock either
@@ -511,6 +519,23 @@ public class TaskServiceImpl implements TaskService {
                             ? ErrorCode.PAYROLL_CYCLE_LOCKED
                             : ErrorCode.TASK_ASSIGNEE_ALREADY_PAID);
                 });
+    }
+
+    /**
+     * QA S5 (BUG-S5-008) — ai được SỬA tiền của một task: cùng phạm vi với ai được XEM nó ({@code VIEW_MONEY}, SPEC.md §2.1.3).
+     * {@link xyz.hustlytasker.task.scope.MoneyVisibility#clientMoney} vì cả hai cột (giá khách và thù lao editor) là tiền của
+     * project đó; "task của chính mình" (nhánh {@code wage}) cho XEM thù lao của mình chứ không cho đổi nó, nên không dùng ở đây.
+     * Money = Off ⇒ 1615, cùng mã với mọi đường tiền khác (finance, export) — không phân biệt "không có quyền" với "không có dữ liệu".
+     *
+     * <p>Unit test dựng bằng {@code @InjectMocks} để {@code viewScopeResolver} null: bỏ qua, như {@link #moneyFor}.
+     */
+    private void requireMoneyScope(String callerUserId, Task task) {
+        if (viewScopeResolver == null) {
+            return;
+        }
+        if (!viewScopeResolver.money(callerUserId, task.getWorkspaceId()).clientMoney(task.getClientId())) {
+            throw new AppException(ErrorCode.VIEW_NOT_PERMITTED);
+        }
     }
 
     private static boolean moneyDiffers(BigDecimal current, BigDecimal next) {
