@@ -61,10 +61,9 @@ import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
-import xyz.hustlytasker.common.fx.BillingCurrency;
 import xyz.hustlytasker.common.fx.FxRateService;
 import xyz.hustlytasker.common.fx.FxRates;
+import xyz.hustlytasker.task.util.TaskPricingConversion;
 import xyz.hustlytasker.task.dto.request.UpdateTaskPricingRequest;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -174,6 +173,15 @@ public class TaskServiceImpl implements TaskService {
 
         // QA VQ-16: the one mapping shared with every batch row — and the picked Manager is checked like the editor below.
         TaskCreateMapper.Fields fields = TaskCreateMapper.Fields.of(request);
+        // Bulk-create currency: one way of pricing per request (the currency fields or the dollar/dong ones) — else 400 — and a
+        // currency nobody bills in is 1511, both before anything else is looked up or held. The amounts were already checked
+        // by the request's annotations (400) over HTTP; a Java caller gets the same rule here.
+        String pricingRefusal = TaskCreateMapper.pricingRefusal(fields);
+        if (pricingRefusal != null) {
+            throw ErrorCode.TASK_CURRENCY_UNSUPPORTED.getMessage().equals(pricingRefusal)
+                    ? new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED)
+                    : new AppException(ErrorCode.BAD_REQUEST, pricingRefusal);
+        }
         requirePickableManager(fields.pickedManagerId(), workspaceId);
         // Video review R1 (V08): created in a subfolder = filed in this transaction (1363 unknown / other workspace, 1366 other
         // project) — the old follow-up "move to folder" call could fail and leave the task at the project's top level.
@@ -202,8 +210,8 @@ public class TaskServiceImpl implements TaskService {
 
         String creatorAsManager = fields.pickedManagerId() == null ? creatorAsManager(callerUserId, workspaceId) : null;
         Task task = TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
-                workspace.getProfileId(), this::currentUsdRate, () -> taskPayrollPeriods.defaultFor(workspaceId),
-                LocalDateTime.now()).build();
+                workspace.getProfileId(), this::currentUsdRate, this::currentRates,
+                () -> taskPayrollPeriods.defaultFor(workspaceId), LocalDateTime.now()).build();
         xyz.hustlytasker.task.util.TaskProperties.initialise(task, fields.propertySet(), taskRepository.propertyCatalog(workspace.getProfileId(), fields.clientId()));
         task = taskRepository.save(task);
         taskRepository.flush();
@@ -415,64 +423,30 @@ public class TaskServiceImpl implements TaskService {
         Workspace workspace = loadActiveWorkspace(task);
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
 
-        BillingCurrency currency = BillingCurrency.of(request.getClientCurrency() != null ? request.getClientCurrency() : task.getClientCurrency() != null ? task.getClientCurrency() : "USD")
-                .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
-        BillingCurrency editorCurrency = BillingCurrency.of(request.getEditorCurrency() != null ? request.getEditorCurrency() : task.getEditorCurrency() != null ? task.getEditorCurrency() : "VND")
-                .orElseThrow(() -> new AppException(ErrorCode.TASK_CURRENCY_UNSUPPORTED));
-        BigDecimal storedClient = task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD();
-        BigDecimal storedEditor = task.getEditorAmount() != null ? task.getEditorAmount()
-                : (task.getWageVND() != null ? task.getWageVND() : task.getValue());
-        BigDecimal clientPrice = (request.getClientPrice() != null ? request.getClientPrice()
-                : storedClient != null ? storedClient : BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal editorAmount = (request.getEditorAmount() != null ? request.getEditorAmount()
-                : storedEditor != null ? storedEditor : BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
-        FxRates rates = null;
+        // Omitted fields keep the task's stored agreement; the conversion (an unchanged quote keeps the rate it was converted
+        // at, an unchanged pay its dong figure) is TaskPricingConversion's — the same one a create with currencies uses.
+        TaskPricingConversion.Agreement agreement = TaskPricingConversion.agreement(
+                request.getClientCurrency(), request.getClientPrice(), request.getEditorCurrency(), request.getEditorAmount(),
+                task.getClientCurrency(),
+                task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD(),
+                task.getEditorCurrency(),
+                task.getEditorAmount() != null ? task.getEditorAmount()
+                        : (task.getWageVND() != null ? task.getWageVND() : task.getValue()));
+        TaskPricingConversion.Stored stored = TaskPricingConversion.convert(agreement, task, fxRateService::current);
+        String currency = stored.clientCurrency().name();
+        String editorCurrency = stored.editorCurrency().name();
 
-        // The quote unchanged (only the editor's pay edited) keeps the rate it was converted at — re-converting at
-        // today's rate would move the client price and the profit without anyone touching them.
-        BigDecimal quoted = task.getClientPrice() != null ? task.getClientPrice() : task.getJobPriceUSD();
-        boolean sameQuote = currency.name().equals(task.getClientCurrency())
-                && quoted != null && quoted.compareTo(clientPrice) == 0;
-        BigDecimal jobPriceUSD;
-        BigDecimal exchangeRate;
-        if (sameQuote) {
-            jobPriceUSD = task.getJobPriceUSD();
-            exchangeRate = task.getExchangeRate();
-        } else {
-            rates = fxRateService.current();
-            exchangeRate = rates.vnd(BillingCurrency.USD);
-            jobPriceUSD = currency == BillingCurrency.USD
-                    ? clientPrice
-                    : clientPrice.multiply(rates.vnd(currency)).divide(exchangeRate, 2, RoundingMode.HALF_UP);
-        }
-        // The editor's pay in dong — what payroll counts. Same rule as the quote: an unchanged agreement keeps the dong
-        // amount it was converted to; dong itself is taken as is.
-        BigDecimal agreed = task.getEditorAmount() != null ? task.getEditorAmount()
-                : (task.getWageVND() != null ? task.getWageVND() : task.getValue());
-        boolean samePay = editorCurrency.name().equals(task.getEditorCurrency())
-                && agreed != null && agreed.compareTo(editorAmount) == 0;
-        BigDecimal editorVND;
-        if (editorCurrency == BillingCurrency.VND) {
-            editorVND = editorAmount.setScale(0, RoundingMode.HALF_UP);
-        } else if (samePay && task.getWageVND() != null) {
-            editorVND = task.getWageVND();
-        } else {
-            if (rates == null) {
-                rates = fxRateService.current();
-            }
-            editorVND = editorAmount.multiply(rates.vnd(editorCurrency)).setScale(0, RoundingMode.HALF_UP);
-        }
-        BigDecimal profitVND = TaskProfitCalculator.calculate(jobPriceUSD, exchangeRate, editorVND, editorVND);
+        requireMoneyEditable(callerUserId, workspace, task, stored.editorVND(), stored.jobPriceUSD(), stored.editorVND(),
+                stored.exchangeRate());
 
-        requireMoneyEditable(callerUserId, workspace, task, editorVND, jobPriceUSD, editorVND, exchangeRate);
-
-        int updatedRows = taskRepository.casUpdatePricing(taskId, currency.name(), clientPrice,
-                editorCurrency.name(), editorAmount, jobPriceUSD, exchangeRate, editorVND, profitVND, request.getVersion());
+        int updatedRows = taskRepository.casUpdatePricing(taskId, currency, stored.clientPrice(),
+                editorCurrency, stored.editorAmount(), stored.jobPriceUSD(), stored.exchangeRate(), stored.editorVND(),
+                stored.profitVND(), request.getVersion());
         if (updatedRows == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
         AUDIT_LOG.info("event=TASK_PRICING userId={} taskId={} workspaceId={} clientCurrency={} editorCurrency={}",
-                callerUserId, taskId, task.getWorkspaceId(), currency.name(), editorCurrency.name());
+                callerUserId, taskId, task.getWorkspaceId(), currency, editorCurrency);
 
         taskRepository.enableProperties(taskId, new String[]{"PRICING"});
         Task updated = taskRepository.findById(taskId)
@@ -484,6 +458,12 @@ public class TaskServiceImpl implements TaskService {
     private BigDecimal currentUsdRate() {
         BigDecimal rate = fxRateService.usdToVnd();
         return rate != null ? rate : TaskProfitCalculator.DEFAULT_EXCHANGE_RATE;
+    }
+
+    /** The current rate table (a create that names currencies); the fallback table if the rate service has nothing (a bare test mock). */
+    private FxRates currentRates() {
+        FxRates rates = fxRateService.current();
+        return rates != null ? rates : TaskPricingConversion.FALLBACK_RATES;
     }
 
     /**
@@ -577,7 +557,8 @@ public class TaskServiceImpl implements TaskService {
             if (reason == null) {
                 try {
                     Task probe=TaskCreateMapper.toTask(TaskCreateMapper.Fields.of(row),callerUserId,null,workspaceId,
-                        workspace.getProfileId(),()->TaskProfitCalculator.DEFAULT_EXCHANGE_RATE,()->null,LocalDateTime.now(clock)).build();
+                        workspace.getProfileId(),()->TaskProfitCalculator.DEFAULT_EXCHANGE_RATE,
+                        ()->TaskPricingConversion.FALLBACK_RATES,()->null,LocalDateTime.now(clock)).build();
                     xyz.hustlytasker.task.util.TaskProperties.initialise(probe,row.getPropertySet(),taskRepository.propertyCatalog(workspace.getProfileId(),row.getClientId()));
                     taskResources.validateCreated(callerUserId,probe,row.getResourceItems(),
                         xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(probe.getResources(),probe.getReferences(),probe.getCollectFilesLink(),probe.getSubmissionFolder()));
@@ -599,6 +580,9 @@ public class TaskServiceImpl implements TaskService {
                         // QA R3 VQ-05: a row whose value and wageVND disagree is named too, not "a row is invalid".
                         : ErrorCode.TASK_WAGE_MISMATCH.getMessage().equals(reason)
                         ? ErrorCode.TASK_WAGE_MISMATCH
+                        // Bulk-create currency: the dialog's one currency for every row — named, not "a row is invalid".
+                        : ErrorCode.TASK_CURRENCY_UNSUPPORTED.getMessage().equals(reason)
+                        ? ErrorCode.TASK_CURRENCY_UNSUPPORTED
                         // Payroll period round A: the wizard's one period for every row — named, like the Manager.
                         : ErrorCode.PAYROLL_PERIOD_NOT_FOUND.getMessage().equals(reason)
                         ? ErrorCode.PAYROLL_PERIOD_NOT_FOUND
@@ -629,11 +613,21 @@ public class TaskServiceImpl implements TaskService {
             }
             return defaultPeriod[0];
         };
+        // Bulk-create currency: rows that name currencies are converted at ONE rate table for the whole batch — read once, and
+        // only if a row needs it.
+        FxRates[] batchRates = new FxRates[1];
+        java.util.function.Supplier<FxRates> batchCurrentRates = () -> {
+            if (batchRates[0] == null) {
+                batchRates[0] = currentRates();
+            }
+            return batchRates[0];
+        };
         List<Task> createdTasks = new ArrayList<>();
         for (TaskCreateMapper.Fields fields : accepted) {
             // The same mapping as createTask (TaskCreateMapper) — the two paths can no longer keep different fields.
             Task task = TaskCreateMapper.toTask(fields, callerUserId, creatorAsManager, workspaceId,
-                    workspace.getProfileId(), this::currentUsdRate, batchDefaultPeriod, LocalDateTime.now()).build();
+                    workspace.getProfileId(), this::currentUsdRate, batchCurrentRates, batchDefaultPeriod,
+                    LocalDateTime.now()).build();
             xyz.hustlytasker.task.util.TaskProperties.initialise(task, fields.propertySet(), taskRepository.propertyCatalog(workspace.getProfileId(), fields.clientId()));
             task = taskRepository.save(task);
             taskRepository.flush();
@@ -1104,6 +1098,12 @@ public class TaskServiceImpl implements TaskService {
         }
         if (row.getExchangeRate() != null && row.getExchangeRate().compareTo(BigDecimal.ZERO) < 0) {
             return "exchangeRate không được âm";
+        }
+        // Bulk-create currency — the single request's rules (one way of pricing, amounts, currency); the 1511 message doubles
+        // as the batch's marker.
+        String pricingRefusal = TaskCreateMapper.pricingRefusal(TaskCreateMapper.Fields.of(row));
+        if (pricingRefusal != null) {
+            return pricingRefusal;
         }
         if (row.getClientId() != null) {
             if (clientRepository.findByIdAndProfileId(row.getClientId(), profileId).isEmpty()) {
