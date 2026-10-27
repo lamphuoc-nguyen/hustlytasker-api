@@ -110,9 +110,16 @@ class GuestDecisionIntegrationTest extends AbstractIntegrationTest {
 
     // ---- fixtures ------------------------------------------------------------------------------
 
+    // One fresh address per call. The guest-decision limit is 5 per IP per minute, and a random pick among 250 addresses
+    // (shared with other suites in the same Redis) collided in CI: a test's third call got 429. 198.19.0.0/16 (in the
+    // 198.18.0.0/15 test range) is used by no other suite; the random start keeps reruns against a warm Redis apart.
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_IP =
+            new java.util.concurrent.atomic.AtomicInteger(Math.abs(UUID.randomUUID().hashCode()) % 60_000);
+
     /** Một IP riêng cho mỗi test — xem javadoc class. */
     private static String guestIp() {
-        return "203.0.113." + (Math.abs(UUID.randomUUID().hashCode()) % 250 + 1);
+        int n = NEXT_IP.getAndIncrement() % 64_000;
+        return "198.19." + (n / 250) + "." + (n % 250 + 1);
     }
 
     /** C1-C3 on: V5 (Request changes moves A5 to A6) runs under C2, off by default since V70 (owner decision 2026-10-04). */
