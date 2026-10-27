@@ -2,6 +2,7 @@ package xyz.hustlytasker.mcp.tool;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import xyz.hustlytasker.task.util.TaskNotesHtml;
 import xyz.hustlytasker.mcp.server.McpArgs;
 import xyz.hustlytasker.mcp.server.McpCallContext;
 import xyz.hustlytasker.mcp.server.McpScope;
@@ -60,8 +61,8 @@ public class UpdateTaskTool implements McpTool {
                 .jobPriceUSD(McpArgs.decimal(args, "jobPriceUSD"))
                 .wageVND(McpArgs.decimal(args, "wageVND"))
                 .exchangeRate(McpArgs.decimal(args, "exchangeRate"))
-                .notesVi(McpArgs.string(args, "notesVi"))
-                .notesEn(McpArgs.string(args, "notesEn"))
+                .notesVi(TaskNotesHtml.fromPlainOrHtml(McpArgs.string(args, "notesVi")))
+                .notesEn(TaskNotesHtml.fromPlainOrHtml(McpArgs.string(args, "notesEn")))
                 .fileLink(McpArgs.string(args, "fileLink"))
                 .collectFilesLink(McpArgs.string(args, "collectFilesLink"))
                 .references(McpArgs.string(args, "references"))

@@ -30,6 +30,9 @@ import xyz.hustlytasker.user.repository.UserRepository;
 import java.util.List;
 import java.util.UUID;
 
+import xyz.hustlytasker.portal.util.PortalTextSanitizer;
+import xyz.hustlytasker.task.util.TaskResourceFormat;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -172,6 +175,61 @@ class ClientRequestInboxIntegrationTest extends AbstractIntegrationTest {
 
     // msg#28-40, A1: accept tạo Task thật qua TaskService (assigneeId null, "Đang đợi giao"), và ghi
     // taskId/reviewedById/reviewedAt lên chính request.
+    // Owner decision 2026-10-27 (rich-text audit #6): accept carries what the client wrote into the task — the notes
+    // block keeps each field (still escaped, so a client's markup is shown as text, never run), a field holding one web
+    // address fills the task link, and the escaped title is shown as the client typed it.
+    @Test
+    void accept_carriesTheRequestContentIntoTheTask() throws Exception {
+        User admin = newUser("accept_content_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("AcceptContentWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest request = requestRepository.save(ClientTaskRequest.builder()
+                .profileId(ws.getProfileId())
+                .workspaceId(ws.getId())
+                .submittedVia("SHARE_LINK")
+                .title(PortalTextSanitizer.sanitizeClientText("Q&A cut <30s>"))
+                .notes(PortalTextSanitizer.sanitizeClientText("Font: Neometric\nWhite text <b>only</b>"))
+                .script(PortalTextSanitizer.sanitizeClientText("https://docs.example.com/script?a=1&b=2"))
+                .refs(PortalTextSanitizer.sanitizeClientText("See https://ref.example.com/v and the logo"))
+                .rawFootage(PortalTextSanitizer.sanitizeClientText("https://drive.example.com/raw"))
+                .status(ClientRequestStatus.NEW)
+                .build());
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk());
+
+        Task task = taskRepository.findById(requestRepository.findById(request.getId()).orElseThrow().getTaskId()).orElseThrow();
+        assertEquals("Q&A cut <30s>", task.getTitle());
+        String notes = task.getNotesEn();
+        assertTrue(notes.startsWith("<h2>From the client's request</h2><div><b>Notes</b></div>"), notes);
+        assertTrue(notes.contains("<div>Font: Neometric</div><div>White text &lt;b&gt;only&lt;/b&gt;</div>"), notes);
+        assertTrue(notes.contains("<a href=\"https://ref.example.com/v\">https://ref.example.com/v</a>"), notes);
+        assertTrue(notes.contains("<div><b>Script</b></div>"), notes);
+        assertEquals("https://drive.example.com/raw", TaskResourceFormat.parseResources(task.getResources()).linkRaw());
+        TaskResourceFormat.ReferenceLinks refs = TaskResourceFormat.parseReferences(task.getReferences());
+        assertEquals("https://docs.example.com/script?a=1&b=2", refs.scriptLink());
+        assertEquals("", refs.referenceLink() == null ? "" : refs.referenceLink(), "a sentence is not a link");
+    }
+
+    // A request with only a title leaves the task's notes empty.
+    @Test
+    void accept_titleOnly_leavesNotesEmpty() throws Exception {
+        User admin = newUser("accept_bare_" + UUID.randomUUID());
+        Workspace ws = newActiveWorkspace("AcceptBareWs");
+        addMember(ws, admin, WorkspaceRole.ADMIN);
+        ClientTaskRequest request = newRequest(ws, ClientRequestStatus.NEW, "Just a title");
+
+        mockMvc.perform(post("/api/v1/workspaces/" + ws.getId() + "/client-requests/" + request.getId() + "/accept")
+                        .with(csrf())
+                        .header("Authorization", bearerFor(admin)))
+                .andExpect(status().isOk());
+
+        Task task = taskRepository.findById(requestRepository.findById(request.getId()).orElseThrow().getTaskId()).orElseThrow();
+        assertTrue(task.getNotesEn() == null || task.getNotesEn().isEmpty(), task.getNotesEn());
+    }
+
     @Test
     void accept_asAdmin_createsTaskAndUpdatesRequest() throws Exception {
         User admin = newUser("accept_admin_" + UUID.randomUUID());

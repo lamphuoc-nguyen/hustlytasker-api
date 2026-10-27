@@ -7,6 +7,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.util.HtmlUtils;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.portal.dto.response.ClientRequestAcceptResponse;
@@ -16,6 +17,7 @@ import xyz.hustlytasker.portal.entity.ClientRequestStatus;
 import xyz.hustlytasker.portal.entity.ClientTaskRequest;
 import xyz.hustlytasker.portal.repository.ClientTaskRequestRepository;
 import xyz.hustlytasker.portal.service.ClientRequestActionsService;
+import xyz.hustlytasker.portal.util.ClientRequestTaskContent;
 import xyz.hustlytasker.portal.util.PortalTextSanitizer;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
@@ -102,14 +104,18 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
 
         // msg#35 — A1: qua TaskService.createTask thật, không tự taskRepository.save(...), để
         // claimSource/version/TaskStatusCatalog.statusForAssignee(null)/dòng audit TASK_CREATE đều đến
-        // từ đúng một chỗ đã sở hữu chúng. Chỉ port title/clientId/deadline — sequence không vẽ ánh xạ
-        // field-by-field nào cho các trường intake dài (rawFootage/collectFile/bRoll/refs/submitFolder/
-        // script/notes/videoList/desiredType), nên bản đầu này KHÔNG đoán một ánh xạ mà không ai vẽ ra
-        // (rule 1.1) — flagged trong checklist Giai đoạn C, không phải một thiếu sót âm thầm.
+        // từ đúng một chỗ đã sở hữu chúng.
+        // Owner decision 2026-10-27 (rich-text audit #6): the request's own content goes into the task, not just its
+        // title — its notes, script, video list and type become a "From the client's request" block in the task's
+        // notes, and each link field that holds one web address also fills the matching task link. The portal stored
+        // the text HTML-escaped (PortalTextSanitizer), so the title is unescaped and the notes block keeps the escaping.
         TaskResponse task = taskService.createTask(callerUserId, workspaceId, CreateTaskRequest.builder()
-                .title(request.getTitle())
+                .title(HtmlUtils.htmlUnescape(request.getTitle()))
                 .clientId(request.getClientId())
                 .deadline(request.getDesiredDeadline())
+                .notesEn(ClientRequestTaskContent.notesHtml(request))
+                .links(ClientRequestTaskContent.links(request))
+                .collectFilesLink(ClientRequestTaskContent.singleUrl(request.getCollectFile()))
                 .build());
 
         // msg#38 — reviewedById/reviewedAt cùng lượt với taskId (A6's sibling: cả hai nhánh terminal đều
