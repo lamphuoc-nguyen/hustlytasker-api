@@ -15,7 +15,14 @@ final class TaskWriteFields {
      */
     static Object[] common() {
         return new Object[]{
-                "deadline", McpArgs.dateTime("Deadline."),
+                "deadline", McpArgs.deadline("Deadline."),
+                "deadlineDate", McpArgs.date("All-day deadline: the date (YYYY-MM-DD), due at the end of that day in "
+                        + "deadlineTimeZone. Instead of deadline."),
+                "deadlineAllDay", McpArgs.bool("True = the whole day (with deadline: the day that moment falls on in "
+                        + "deadlineTimeZone). Optional with deadlineDate."),
+                "deadlineTimeZone", McpArgs.str("IANA time zone the deadline is set in, e.g. 'Asia/Ho_Chi_Minh', "
+                        + "'Europe/London'. Default: your own (Asia/Ho_Chi_Minh when unset); a value without an offset is "
+                        + "Vietnam time unless this is given.", 1, 64),
                 "type", McpArgs.str("Task type label, e.g. 'Short form'.", 1, 100),
                 "value", McpArgs.number("Editor's pay in VND (what payroll counts). Same figure as wageVND: send one, or both equal."),
                 "jobPriceUSD", McpArgs.number("Price charged to the client, in USD (admins only see and set money)."),

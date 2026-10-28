@@ -21,10 +21,22 @@ import java.util.Map;
  */
 public final class MonthlyTaskWorkbookWriter {
 
-    /** 15 header, đúng thứ tự cột A→O của hệ cũ. */
-    static final List<String> HEADERS = List.of(
-            "STT", "Task ID", "Title", "Client Path", "Project", "Assignee", "Status", "Type", "Deadline (VN)",
-            "Archived", "Wage (VND)", "Price (USD)", "Value (VND)", "Created (VN)", "Updated (VN)");
+    /** The zone label of an export read in Asia/Ho_Chi_Minh — the legacy "(VN)". */
+    public static final String VN_LABEL = "VN";
+
+    /** 15 header, đúng thứ tự cột A→O của hệ cũ — for an export read in Vietnam time ({@link #headers}). */
+    static final List<String> HEADERS = headers(VN_LABEL);
+
+    /**
+     * V103 (deadline time zones): the 15 headers with the zone the times are written in ({@code "VN"} for Vietnam, else the
+     * IANA id, e.g. {@code "Deadline (Europe/London)"}) — the requester's own zone.
+     */
+    static List<String> headers(String zoneLabel) {
+        return List.of(
+                "STT", "Task ID", "Title", "Client Path", "Project", "Assignee", "Status", "Type", "Deadline (" + zoneLabel + ")",
+                "Archived", "Wage (VND)", "Price (USD)", "Value (VND)", "Created (" + zoneLabel + ")",
+                "Updated (" + zoneLabel + ")");
+    }
 
     private static final double[] WIDTHS = {8, 40, 40, 30, 24, 24, 18, 16, 22, 12, 16, 14, 16, 22, 22};
     private static final String HEADER_FILL = "111827";
@@ -51,7 +63,16 @@ public final class MonthlyTaskWorkbookWriter {
      */
     public record Export(String workspaceName, String workspaceId, String profileId, YearMonth month, Period period,
                          String filterBasis, String exportedAt, String exportedBy,
-                         int matchedByDeadline, int matchedByCreatedAt, List<Row> rows, String brandName) {
+                         int matchedByDeadline, int matchedByCreatedAt, List<Row> rows, String brandName,
+                         String zoneLabel) {
+
+        /** An export read in Vietnam time (the legacy shape). */
+        public Export(String workspaceName, String workspaceId, String profileId, YearMonth month, Period period,
+                      String filterBasis, String exportedAt, String exportedBy,
+                      int matchedByDeadline, int matchedByCreatedAt, List<Row> rows, String brandName) {
+            this(workspaceName, workspaceId, profileId, month, period, filterBasis, exportedAt, exportedBy, matchedByDeadline,
+                    matchedByCreatedAt, rows, brandName, VN_LABEL);
+        }
 
         /** Round B: the exported payroll period ({@code status} = {@code OPEN|LOCKED|CLOSED}). */
         public record Period(String id, String name, String status) {
@@ -61,14 +82,15 @@ public final class MonthlyTaskWorkbookWriter {
     public static void write(Export export, OutputStream out) throws IOException {
         // Metadata (docProps/app.xml) — trung tính khi white-label, không mang tên agency vào một trường "ứng dụng".
         Workbook workbook = new Workbook(out, export.brandName() == null ? "HustlyTasker" : "Monthly Task Backup", "1.0");
-        writeTasks(workbook.newWorksheet("Tasks"), export.rows());
+        writeTasks(workbook.newWorksheet("Tasks"), export.rows(),
+                headers(export.zoneLabel() == null ? VN_LABEL : export.zoneLabel()));
         writeSummary(workbook.newWorksheet("Summary"), export);
         workbook.finish();
     }
 
-    private static void writeTasks(Worksheet sheet, List<Row> rows) {
-        for (int c = 0; c < HEADERS.size(); c++) {
-            sheet.value(0, c, HEADERS.get(c));
+    private static void writeTasks(Worksheet sheet, List<Row> rows, List<String> headers) {
+        for (int c = 0; c < headers.size(); c++) {
+            sheet.value(0, c, headers.get(c));
             sheet.width(c, WIDTHS[c]);
         }
         sheet.range(0, 0, 0, HEADERS.size() - 1).style().bold().fontColor(HEADER_FONT).fillColor(HEADER_FILL).set();
@@ -125,7 +147,7 @@ public final class MonthlyTaskWorkbookWriter {
             r = kv(sheet, r, "Payroll Period", e.period() == null ? "Whole workspace" : e.period().name());
         }
         r = kv(sheet, r, "Filter Basis", e.filterBasis());
-        r = kv(sheet, r, "Exported At (VN)", e.exportedAt());
+        r = kv(sheet, r, "Exported At (" + (e.zoneLabel() == null ? VN_LABEL : e.zoneLabel()) + ")", e.exportedAt());
         r = kv(sheet, r, "Exported By", e.exportedBy());
         r = kv(sheet, r, "Total Tasks", rows.size());
         if (monthly) {

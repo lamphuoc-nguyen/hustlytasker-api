@@ -406,4 +406,61 @@ class UserProfileUpdateIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/v1/users/" + colleague.getUsername()).header("Authorization", bearerFor(viewer)))
                 .andExpect(status().isTooManyRequests());
     }
+
+    // ─────────────────────────────────────────────────────────── V103 · time zone
+
+    /**
+     * V103 (deadline time zones): the web sends the browser's zone alone — it is stored, read back by GET /me, and the
+     * nickname / phone number are NOT cleared by a body that does not name them (unlike the legacy overwrite above).
+     */
+    @Test
+    void updateMyProfile_timeZoneAlone_setsItAndKeepsTheProfile() throws Exception {
+        User user = newUser("tz_set");
+        user.setNickname("Phuoc");
+        user.setPhoneNumber("0900000000");
+        userRepository.save(user);
+
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .with(csrf()).header("Authorization", bearerFor(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"timeZone\":\"Europe/London\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.timeZone").value("Europe/London"))
+                .andExpect(jsonPath("$.data.nickname").value("Phuoc"));
+        mockMvc.perform(get("/api/v1/users/me").header("Authorization", bearerFor(user)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.timeZone").value("Europe/London"));
+
+        User stored = userRepository.findById(user.getId()).orElseThrow();
+        assertEquals("Europe/London", stored.getTimeZone());
+        assertEquals("Phuoc", stored.getNickname());
+        assertEquals("0900000000", stored.getPhoneNumber());
+
+        // A profile save without timeZone keeps the zone; "" clears it.
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .with(csrf()).header("Authorization", bearerFor(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"P\",\"phoneNumber\":\"1\"}"))
+                .andExpect(status().isOk());
+        assertEquals("Europe/London", userRepository.findById(user.getId()).orElseThrow().getTimeZone());
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .with(csrf()).header("Authorization", bearerFor(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"timeZone\":\"\"}"))
+                .andExpect(status().isOk());
+        assertNull(userRepository.findById(user.getId()).orElseThrow().getTimeZone());
+    }
+
+    @Test
+    void updateMyProfile_unknownTimeZone_is400AndWritesNothing() throws Exception {
+        User user = newUser("tz_bad");
+        for (String bad : new String[]{"Mars/Olympus", "+07:00", "GMT+7"}) {
+            mockMvc.perform(patch("/api/v1/users/me")
+                            .with(csrf()).header("Authorization", bearerFor(user))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"timeZone\":\"" + bad + "\"}"))
+                    .andExpect(status().isBadRequest());
+        }
+        assertNull(userRepository.findById(user.getId()).orElseThrow().getTimeZone());
+    }
 }

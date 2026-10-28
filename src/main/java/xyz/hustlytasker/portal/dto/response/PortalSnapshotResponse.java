@@ -122,7 +122,11 @@ public record PortalSnapshotResponse(
             String title,
             PortalTaskStatus status,
             boolean needsYourAction,
-            LocalDateTime deadline,
+            /** V103 — the due moment, ISO-8601 with Z; an all-day one is the end of {@code deadlineDate} in its zone. */
+            java.time.Instant deadline,
+            boolean deadlineAllDay,
+            String deadlineTimeZone,
+            java.time.LocalDate deadlineDate,
             /** Link xem sản phẩm — chính là {@code /r/{slug}} của F08 nếu Task đã được gửi khách. */
             String productLink,
             String clientFeedback,

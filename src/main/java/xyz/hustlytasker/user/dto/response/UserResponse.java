@@ -39,6 +39,8 @@ public class UserResponse {
     // --- P8 Giai đoạn B (D4) — năm cột hệ cũ hiển thị mà API này chưa từng trả về ---
     private String nickname;
     private String phoneNumber;
+    /** V103 (deadline time zones) — the person's IANA zone; null = not set (deadlines are then shown in Asia/Ho_Chi_Minh). */
+    private String timeZone;
     private String paymentBankName;
     private String paymentAccountNum;
     private String paymentQrUrl;
@@ -66,6 +68,7 @@ public class UserResponse {
                 .emailVerified(user.getEmailVerified())
                 .nickname(user.getNickname())
                 .phoneNumber(user.getPhoneNumber())
+                .timeZone(user.getTimeZone())
                 .paymentBankName(user.getPaymentBankName())
                 .paymentAccountNum(user.getPaymentAccountNum())
                 .paymentQrUrl(user.getPaymentQrUrl())

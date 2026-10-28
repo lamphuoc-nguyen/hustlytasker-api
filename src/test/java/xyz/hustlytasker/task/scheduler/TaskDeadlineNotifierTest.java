@@ -46,7 +46,8 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TaskDeadlineNotifierTest {
 
-    private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 10, 5, 18, 0);
+    /** V103: stored as UTC — 18:00 in Vietnam, 12:00 in London (BST). */
+    private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 10, 5, 11, 0);
 
     @Mock private NotificationActionsService notificationActionsService;
     @Mock private TaskManagerResolver taskManagerResolver;
@@ -85,8 +86,8 @@ class TaskDeadlineNotifierTest {
         assertEquals(NotificationType.TASK_OVERDUE, editor.type());
         assertEquals("t1", editor.taskId());
         assertTrue(editor.body().contains("before you pressed Start"), editor.body());
-        // 11-G4 (W5-A): the deadline in Vietnam time, English format.
-        assertTrue(editor.body().contains("05 Oct 2026, 18:00"), editor.body());
+        // 11-G4 (W5-A) + V103: the deadline in the recipient's zone (none set: Vietnam), English format, labelled.
+        assertTrue(editor.body().contains("05 Oct 2026, 18:00 (GMT+7)"), editor.body());
         assertNull(editor.actorId(), "nobody acted — the cron did");
         CreateNotificationParams manager = sent.get("owner-1");
         assertEquals(NotificationType.TASK_OVERDUE, manager.type());
@@ -157,7 +158,7 @@ class TaskDeadlineNotifierTest {
         assertEquals(NotificationType.TASK_DEADLINE_APPROACHING, early.type());
         assertEquals(NotificationType.TASK_DEADLINE_IMMINENT, late.type());
         assertEquals("editor-1", early.userId());
-        assertTrue(early.body().contains("is due 05 Oct 2026, 18:00"), early.body());
+        assertTrue(early.body().contains("is due 05 Oct 2026, 18:00 (GMT+7)"), early.body());
         assertTrue(late.metadata().contains("REMIND_1H"));
     }
 
@@ -170,5 +171,38 @@ class TaskDeadlineNotifierTest {
         notifier.productionOverdue(task(TaskStatusCatalog.OVERDUE), TaskStatusCatalog.IN_PROGRESS);
 
         verify(notificationActionsService).createInternal(argThat(p -> p != null && "boss".equals(p.userId())));
+    }
+
+    /** V103: each recipient reads the deadline in their own zone (User.timeZone), labelled with its offset. */
+    @Test
+    void eachRecipientReadsTheDeadlineInTheirOwnZone() {
+        when(taskManagerResolver.managersOf(any(Task.class))).thenReturn(List.of("boss-london"));
+        when(userRepository.findById("boss-london")).thenReturn(Optional.of(User.builder().id("boss-london")
+                .username("boss").timeZone("Europe/London").build()));
+
+        notifier.productionOverdue(task(TaskStatusCatalog.OVERDUE), TaskStatusCatalog.IN_PROGRESS);
+
+        Map<String, CreateNotificationParams> sent = sent(2);
+        assertTrue(sent.get("editor-1").body().contains("(05 Oct 2026, 18:00 (GMT+7))"), sent.get("editor-1").body());
+        assertTrue(sent.get("boss-london").body().contains("(05 Oct 2026, 12:00 (GMT+1))"), sent.get("boss-london").body());
+        assertTrue(sent.get("boss-london").metadata().contains("\"deadline\":\"2026-10-05T11:00:00Z\""),
+                sent.get("boss-london").metadata());
+    }
+
+    /** V103: an all-day deadline is shown as its date only; the zone is named when it is not the reader's. */
+    @Test
+    void anAllDayDeadlineShowsItsDateOnly() {
+        when(taskManagerResolver.managersOf(any(Task.class))).thenReturn(List.of("boss-london"));
+        when(userRepository.findById("boss-london")).thenReturn(Optional.of(User.builder().id("boss-london")
+                .username("boss").timeZone("Europe/London").build()));
+        Task allDay = task(TaskStatusCatalog.OVERDUE);
+        TaskDeadlines.apply(allDay, TaskDeadlines.parse(null, "2026-10-05", true, "Asia/Ho_Chi_Minh", TaskDeadlines.ZONE));
+
+        notifier.productionOverdue(allDay, TaskStatusCatalog.IN_PROGRESS);
+
+        Map<String, CreateNotificationParams> sent = sent(2);
+        assertTrue(sent.get("editor-1").body().contains("passed its deadline (05 Oct 2026)."), sent.get("editor-1").body());
+        assertTrue(sent.get("boss-london").body().contains("passed its deadline (05 Oct 2026 (Asia/Ho_Chi_Minh))."),
+                sent.get("boss-london").body());
     }
 }

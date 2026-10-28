@@ -49,6 +49,8 @@ class TestContextHygieneTest {
                     Map.entry("ProjectWorkspaceMigrationIntegrationTest", "V89 đến V91 và phục hồi snapshot, cần schema trước chuyển đổi"),
                     Map.entry("WorkspaceClientMembershipMigrationIntegrationTest", "V97 to V98 navigation membership and replay against prior schema"),
                     Map.entry("TaskBackfillKeepsUpdatedAtMigrationIntegrationTest", "V63/V64/V72 giữ updatedAt của task cũ"),
+                    Map.entry("DeadlineTimeZoneMigrationIntegrationTest",
+                            "V101 to V103 deadline conversion on Vietnam wall-time rows, replay of the script, fresh chain"),
                     Map.entry("InvoiceEditorMigrationIntegrationTest",
                             "V98 to V99 invoice editor columns on issued invoices, replay of the script, fresh chain"),
                     Map.entry("InvoiceLegacyPresentationMigrationIntegrationTest",

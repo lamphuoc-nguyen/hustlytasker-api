@@ -32,6 +32,7 @@ import xyz.hustlytasker.payroll.util.PayrollCloseRule;
 import xyz.hustlytasker.payroll.util.PayrollFolderPaths;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceMember;
@@ -788,7 +789,9 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                     .brandName(path.brandName())
                     .projectName(path.projectName())
                     .valueVnd(clean(orZero(task.getValue())))
-                    .deadline(task.getDeadline())
+                    .deadline(TaskDeadlines.instant(task.getDeadline()))
+                    .deadlineAllDay(task.getDeadline() != null && Boolean.TRUE.equals(task.getDeadlineAllDay()))
+                    .deadlineTimeZone(task.getDeadline() == null ? null : TaskDeadlines.Value.of(task).timeZone())
                     .build();
             (switch (bucket) {
                 case MyPayItemsResponse.BUCKET_IN_PROGRESS -> inProgress;
@@ -811,7 +814,9 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                     .projectName(payItem.getProjectName())
                     .valueVnd(clean(orZero(payItem.getValueVnd())))
                     .reason(isTask ? null : payItem.getReason())
-                    .deadline(task != null ? task.getDeadline() : null)
+                    .deadline(task != null ? TaskDeadlines.instant(task.getDeadline()) : null)
+                    .deadlineAllDay(task != null && task.getDeadline() != null && Boolean.TRUE.equals(task.getDeadlineAllDay()))
+                    .deadlineTimeZone(task == null || task.getDeadline() == null ? null : TaskDeadlines.Value.of(task).timeZone())
                     .build();
             (isTask ? approvedTasks : adjustments).add(item);
         }

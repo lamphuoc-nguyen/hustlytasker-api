@@ -37,7 +37,17 @@ public class TaskListItemResponse {
     private boolean deadlinePassed;
     private String type;
     private TaskKind kind;
-    private LocalDateTime deadline;
+    /**
+     * V103 (deadline time zones) — the due moment, ISO-8601 with Z ({@code "2026-10-29T11:00:00Z"}); null = no deadline.
+     * An all-day deadline is 23:59:59 of {@link #deadlineDate} in {@link #deadlineTimeZone}.
+     */
+    private java.time.Instant deadline;
+    /** V103 — the whole day {@link #deadlineDate} in {@link #deadlineTimeZone}; false when there is no deadline. */
+    private boolean deadlineAllDay;
+    /** V103 — IANA zone the deadline was set in ("Asia/Ho_Chi_Minh"); null when there is no deadline. */
+    private String deadlineTimeZone;
+    /** V103 — the deadline's calendar date in {@link #deadlineTimeZone} (THE date of an all-day deadline); null = none. */
+    private java.time.LocalDate deadlineDate;
     private String assigneeId;
     /** V76 (QA VQ-16) — the Manager picked for the task; same as {@link TaskResponse#getManagerId()}. */
     private String managerId;
@@ -127,7 +137,10 @@ public class TaskListItemResponse {
                 .deadlinePassed(TaskDeadlines.deadlinePassed(task.getDeadline(), now))
                 .type(task.getType())
                 .kind(task.getKind())
-                .deadline(task.getDeadline())
+                .deadline(TaskDeadlines.instant(task.getDeadline()))
+                .deadlineAllDay(TaskDeadlines.Value.of(task) != null && TaskDeadlines.Value.of(task).allDay())
+                .deadlineTimeZone(TaskDeadlines.Value.of(task) == null ? null : TaskDeadlines.Value.of(task).timeZone())
+                .deadlineDate(TaskDeadlines.Value.of(task) == null ? null : TaskDeadlines.Value.of(task).date())
                 .assigneeId(task.getAssigneeId())
                 .managerId(task.getManagerId())
                 .clientId(task.getClientId())

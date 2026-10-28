@@ -12,6 +12,7 @@ import xyz.hustlytasker.task.resource.TaskResourceService;
 import xyz.hustlytasker.task.util.TaskManagerResolver;
 import xyz.hustlytasker.task.util.TaskPayrollPeriods;
 import xyz.hustlytasker.task.util.TaskProfitCalculator;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskProperties;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 
@@ -152,7 +153,13 @@ class TaskDuplicator {
                 .projectFolderId(source.getProjectFolderId())
                 .kind(source.getKind())
                 .type(s.type() ? source.getType() : null)
-                .deadline(s.deadline() ? source.getDeadline() : null)
+                // V103: all three deadline fields — the moment (ISO-8601, Z), all-day or not, and the zone it was set in — so
+                // the copy is due at the same moment and shows the same date / time to everyone.
+                .deadline(s.deadline() && source.getDeadline() != null
+                        ? TaskDeadlines.instant(source.getDeadline()).toString() : null)
+                .deadlineAllDay(s.deadline() && source.getDeadline() != null ? Boolean.TRUE.equals(source.getDeadlineAllDay()) : null)
+                .deadlineTimeZone(s.deadline() && source.getDeadline() != null
+                        ? TaskDeadlines.Value.of(source).timeZone() : null)
                 .notesEn(s.notes() ? source.getNotesEn() : null)
                 .notesVi(s.notes() ? source.getNotesVi() : null)
                 .managerId(managerId)

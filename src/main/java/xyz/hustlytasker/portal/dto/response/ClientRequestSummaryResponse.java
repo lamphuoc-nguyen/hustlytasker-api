@@ -21,7 +21,10 @@ public record ClientRequestSummaryResponse(
         String title,
         String videoList,
         String desiredType,
-        LocalDateTime desiredDeadline,
+        /** V103 — the deadline the client asked for: the due moment, ISO-8601 with Z. */
+        java.time.Instant desiredDeadline,
+        boolean desiredDeadlineAllDay,
+        String desiredDeadlineTimeZone,
         ClientRequestStatus status,
         String submittedVia,
         LocalDateTime createdAt
@@ -33,7 +36,11 @@ public record ClientRequestSummaryResponse(
                 .title(r.getTitle())
                 .videoList(r.getVideoList())
                 .desiredType(r.getDesiredType())
-                .desiredDeadline(r.getDesiredDeadline())
+                .desiredDeadline(r.getDesiredDeadline() == null ? null
+                        : r.getDesiredDeadline().toInstant(java.time.ZoneOffset.UTC))
+                .desiredDeadlineAllDay(r.getDesiredDeadline() != null && Boolean.TRUE.equals(r.getDesiredDeadlineAllDay()))
+                .desiredDeadlineTimeZone(r.getDesiredDeadline() == null ? null
+                        : r.getDesiredDeadlineTimeZone() != null ? r.getDesiredDeadlineTimeZone() : "Asia/Ho_Chi_Minh")
                 .status(r.getStatus())
                 .submittedVia(r.getSubmittedVia())
                 .createdAt(r.getCreatedAt())

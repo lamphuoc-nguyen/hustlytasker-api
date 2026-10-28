@@ -115,6 +115,11 @@ class TaskDuplicateIntegrationTest extends AbstractIntegrationTest {
         // The default groups.
         assertEquals("Long form", copy.getType());
         assertEquals(src.getDeadline(), copy.getDeadline());
+        assertEquals(Boolean.TRUE, copy.getDeadlineAllDay(), "V103: all three deadline fields are copied");
+        assertEquals("Europe/London", copy.getDeadlineTimeZone());
+        assertEquals(Boolean.TRUE, JsonPath.read(body, "$.data.deadlineAllDay"));
+        assertEquals("Europe/London", JsonPath.read(body, "$.data.deadlineTimeZone"));
+        assertEquals(src.getDeadline().toInstant(java.time.ZoneOffset.UTC).toString(), JsonPath.read(body, "$.data.deadline"));
         assertEquals(src.getNotesEn(), copy.getNotesEn());
         assertEquals(src.getNotesVi(), copy.getNotesVi());
         assertEquals(f.manager().getId(), copy.getManagerId());
@@ -465,7 +470,10 @@ class TaskDuplicateIntegrationTest extends AbstractIntegrationTest {
         Task.TaskBuilder builder = Task.builder().title("Reel " + UUID.randomUUID().toString().substring(0, 6))
                 .workspaceId(f.ws().getId()).profileId(f.profile().getId()).clientId(f.project().getId())
                 .projectFolderId(f.folder().getId()).kind(kind).type("Long form")
-                .deadline(LocalDateTime.now().plusDays(7).truncatedTo(ChronoUnit.SECONDS))
+                // V103: an all-day London deadline — the copy must carry the moment, the all-day flag and the zone.
+                .deadline(xyz.hustlytasker.task.util.TaskDeadlines.endOfDay(java.time.LocalDate.now().plusDays(7),
+                        java.time.ZoneId.of("Europe/London")))
+                .deadlineAllDay(true).deadlineTimeZone("Europe/London")
                 .notesEn("<p>Cut on the beat</p>").notesVi("<p>Cắt theo nhịp</p>")
                 .references("ref=https://example.com/ref|script=https://example.com/script")
                 .resources("raw=https://example.com/raw|broll=|submission=https://example.com/sub")
