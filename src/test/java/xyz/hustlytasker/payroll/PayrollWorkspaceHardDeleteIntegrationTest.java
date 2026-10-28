@@ -5,14 +5,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
@@ -42,8 +40,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * RESTRICT violation for every workspace carrying payroll rows, every night). Payroll period round A (plan §4.4) adds the
  * other half: a workspace that has PAID someone keeps its payroll history — the cron asks {@code WorkspaceHardDeleteGuard}
  * first and skips it, so NOTHING of it is cleaned (no task, no period, no payroll row); without PAID history the whole period
- * tree goes (items incl. an adjustment pointing at another item, payroll rows, bonuses, ranks, legacy locks, the tasks' period
- * labels, periods) and the workspace is deleted.
+ * tree goes (items incl. an adjustment pointing at another item, payroll rows, bonuses, ranks, the tasks' period labels,
+ * periods) and the workspace is deleted. Round E: the legacy {@code PayrollLock} / {@code ErrorLog} tables are gone (V86).
  */
 class PayrollWorkspaceHardDeleteIntegrationTest extends AbstractIntegrationTest {
 
@@ -57,7 +55,6 @@ class PayrollWorkspaceHardDeleteIntegrationTest extends AbstractIntegrationTest 
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private PayrollRepository payrollRepository;
     @Autowired private MonthlyBonusRepository monthlyBonusRepository;
-    @Autowired private PayrollLockRepository payrollLockRepository;
     @Autowired private PayrollPeriodRepository payrollPeriodRepository;
     @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
@@ -76,9 +73,6 @@ class PayrollWorkspaceHardDeleteIntegrationTest extends AbstractIntegrationTest 
                 .userId(editor.getId()).month(6).year(2026).rank(1).revenue(BigDecimal.valueOf(1000))
                 .executionTimeHours(0d).bonusAmount(BigDecimal.TEN).calculatedAt(LocalDateTime.now())
                 .workspaceId(expired.getId()).build());
-        PayrollLock lock = payrollLockRepository.save(PayrollLock.builder()
-                .month(6).year(2026).isLocked(true).lockedAt(LocalDateTime.now()).lockedBy(editor.getId())
-                .workspaceId(expired.getId()).build());
 
         int deletedCount = workspaceService.hardDeleteExpiredWorkspaces();
 
@@ -87,7 +81,6 @@ class PayrollWorkspaceHardDeleteIntegrationTest extends AbstractIntegrationTest 
                 "workspace must actually be hard-deleted, not silently skipped by the RESTRICT FK");
         assertTrue(payrollRepository.findById(unpaid.getId()).isEmpty());
         assertTrue(monthlyBonusRepository.findById(bonus.getId()).isEmpty());
-        assertTrue(payrollLockRepository.findById(lock.getId()).isEmpty());
     }
 
     /**
@@ -163,7 +156,7 @@ class PayrollWorkspaceHardDeleteIntegrationTest extends AbstractIntegrationTest 
         Task task = taskRepository.save(Task.builder().title("RA hard delete")
                 .workspaceId(ws.getId()).profileId(ws.getProfileId()).payrollPeriodId(locked.getId())
                 .assigneeId(editor.getId()).status(TaskStatusCatalog.COMPLETED)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         PayrollPeriodItem item = payrollPeriodItemRepository.save(PayrollPeriodItem.builder()
                 .payrollPeriodId(locked.getId()).workspaceId(ws.getId()).kind(PayrollPeriodItemKind.TASK).taskId(task.getId())
                 .assigneeId(editor.getId()).valueVnd(BigDecimal.TEN).build());

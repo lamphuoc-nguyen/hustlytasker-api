@@ -203,6 +203,8 @@ class MembershipAdminIntegrationTest extends AbstractIntegrationTest {
         String p = f.profile().getId();
         String a = f.admin().getId();
         String ws = f.workspace().getId();
+        // R2: financial writes also require an explicit workspace Money grant, independent of the Profile role.
+        xyz.hustlytasker.support.TestAccess.grant(new org.springframework.jdbc.core.JdbcTemplate(dataSource), ws, a, "VIEW_MONEY");
 
         changeProfileRole(f.owner(), p, a, "ADMIN").andExpect(status().isOk());
         assertEquals(ProfileRole.ADMIN, profileRole(a, p));
@@ -334,17 +336,18 @@ class MembershipAdminIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void theNewOwnerReceivesWorkspacesEvenWhenAlreadyOwningTheTenWorkspaceCap() throws Exception {
+    void theNewOwnerReceivesWorkspacesEvenWhenAlreadyOwningTheFolderCap() throws Exception {
         Fixture f = fixture("d3_cap");
         String p = f.profile().getId();
-        for (int i = 0; i < 10; i++) {
+        int cap = xyz.hustlytasker.tenant.util.WorkspaceLimitGuard.MAX_OWNED_ACTIVE_WORKSPACES_PER_PROFILE;
+        for (int i = 0; i < cap; i++) {
             join(f.member(), extraWorkspace(p, WorkspaceStatus.ACTIVE).getId(), WorkspaceRole.OWNER);
         }
 
         transfer(f.owner(), p, f.member().getId()).andExpect(status().isOk());
 
-        assertEquals(11, workspaceMemberRepository.countByUserIdAndRoleInProfileWithWorkspaceStatus(
-                f.member().getId(), WorkspaceRole.OWNER, p, WorkspaceStatus.ACTIVE), "trần 10 là trần của đường TẠO (D-AF-12)");
+        assertEquals(cap + 1, workspaceMemberRepository.countByUserIdAndRoleInProfileWithWorkspaceStatus(
+                f.member().getId(), WorkspaceRole.OWNER, p, WorkspaceStatus.ACTIVE), "The cap applies to creation, not ownership transfer");
     }
 
     @Test

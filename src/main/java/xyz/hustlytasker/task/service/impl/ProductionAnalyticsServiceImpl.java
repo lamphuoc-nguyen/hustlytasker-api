@@ -3,19 +3,21 @@ package xyz.hustlytasker.task.service.impl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.client.entity.Client;
-import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.task.dto.response.ProductionAnalyticsResponse;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery.ReportScope;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.scope.ResolvedViewScope;
+import xyz.hustlytasker.task.scope.ViewKey;
+import xyz.hustlytasker.task.scope.ViewLocation;
+import xyz.hustlytasker.task.scope.ViewScopeResolver;
 import xyz.hustlytasker.task.service.ProductionAnalyticsService;
 import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
-import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.AutomationSwitches;
-import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
 
@@ -28,7 +30,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -55,36 +56,35 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
     private static final List<String> STAGE_ORDER =
             List.of("waiting", "assigned", "inProgress", "review", "clientReview", "overdue", "completed");
 
-    private final WorkspaceAccessService workspaceAccessService;
     private final TaskRepository taskRepository;
-    private final ClientRepository clientRepository;
     private final UserRepository userRepository;
     private final Clock clock;
     // Spec v2 §9.6 (W2): "overdue" in the statistics is the D2 flag — switch C3 decides it, like on the task board.
     private final AutomationSwitches automationSwitches;
+    // Round B (plan §4.6): the payroll period the figures cover.
+    private final PayrollPeriodQuery payrollPeriodQuery;
+    // Video review R2 (SPEC.md §3.2): VIEW_ANALYTICS ∩ project/subfolder, applied in SQL (no more load-all + Java filter).
+    private final ViewScopeResolver viewScopeResolver;
 
     @Override
     @Transactional(readOnly = true)
     public ProductionAnalyticsResponse get(String callerUserId, String workspaceId, LocalDate from, LocalDate to,
-                                           String assigneeId, Integer clientId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+                                           String assigneeId, Integer clientId, String projectFolderId, String periodId) {
+        // Video review R2: member + VIEW_ANALYTICS ∩ location (1615), no longer ADMIN-only.
+        ResolvedViewScope view = viewScopeResolver.resolve(callerUserId, workspaceId, ViewKey.ANALYTICS,
+                ViewLocation.of(clientId, projectFolderId));
         if (from != null && to != null && from.isAfter(to)) {
             throw new AppException(ErrorCode.BAD_REQUEST);
         }
-        List<Task> all = taskRepository.findByWorkspaceIdAndStatusNotInAndIsArchivedFalse(
-                workspaceId, TaskStatusCatalog.CANCELLED_ANY);
-
-        // A brand's campaigns belong to it: filtering by the brand counts their tasks too.
-        Map<Integer, Integer> parentOf = clientId == null ? Map.of()
-                : clientRepository.findAllById(all.stream().map(Task::getClientId).filter(Objects::nonNull).distinct().toList())
-                        .stream().filter(c -> c.getParentId() != null)
-                        .collect(Collectors.toMap(Client::getId, Client::getParentId));
-
-        List<Task> tasks = all.stream()
+        // Round B (plan §4.6): one payroll period's tasks (the default period when none is named), after the access check.
+        ReportScope scope = payrollPeriodQuery.reportScope(workspaceId, periodId);
+        // The scope (a brand's campaigns included, as before), the period and the member asked for — all in SQL (R2, P04).
+        List<Task> tasks = taskRepository.findForScopedReport(workspaceId, TaskStatusCatalog.CANCELLED_ANY,
+                        scope.wholeWorkspace(), scope.wholeWorkspace() ? "" : scope.periodId(),
+                        assigneeId == null, assigneeId == null ? "" : assigneeId,
+                        view.anyClient(), view.clientIdsParam(), view.anyOwner(), view.ownUserIdParam(),
+                        view.anyFolder(), view.projectFolderIdParam()).stream()
                 .filter(t -> inRange(t, from, to))
-                .filter(t -> assigneeId == null || assigneeId.equals(t.getAssigneeId()))
-                .filter(t -> clientId == null || clientId.equals(t.getClientId())
-                        || (t.getClientId() != null && clientId.equals(parentOf.get(t.getClientId()))))
                 .toList();
 
         // Deadlines are Vietnam wall time: "now" in that frame, not the server's (TaskDeadlines.now).
@@ -116,7 +116,8 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
                 pipeline.get("review"), pipeline.get("clientReview"), overdue, pipeline,
                 team(tasks, now, c3),
                 (int) tasks.stream().filter(t -> t.getAssigneeId() == null && !isDone(t)).count(),
-                clock.getZone().getId());
+                clock.getZone().getId(),
+                scope.periodId(), scope.periodName(), scope.periodStatusName(), scope.periodDefaulted());
     }
 
     private List<ProductionAnalyticsResponse.Member> team(List<Task> tasks, LocalDateTime now, boolean c3) {

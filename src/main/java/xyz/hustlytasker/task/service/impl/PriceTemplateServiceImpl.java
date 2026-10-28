@@ -17,7 +17,6 @@ import xyz.hustlytasker.task.service.PriceTemplateService;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
-import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
@@ -33,7 +32,7 @@ public class PriceTemplateServiceImpl implements PriceTemplateService {
 
     private final WorkspaceAccessService workspaceAccessService;
     private final WorkspaceRepository workspaceRepository;
-    private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
     private final EntitlementsService entitlementsService;
     private final PriceTemplateRepository priceTemplateRepository;
     private final RateLimitService rateLimitService;
@@ -43,9 +42,7 @@ public class PriceTemplateServiceImpl implements PriceTemplateService {
     @Transactional(readOnly = true)
     public List<PriceTemplateResponse> list(String callerUserId, String workspaceId) {
         workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
-        boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
-                .map(member -> member.getRole().isAtLeast(WorkspaceRole.ADMIN))
-                .orElse(false);
+        boolean admin = viewScopeResolver.money(callerUserId, workspaceId).workspaceWide();
         return priceTemplateRepository.findByWorkspaceIdOrderBySortOrderAscCreatedAtAsc(workspaceId).stream()
                 .map(template -> toResponse(template, admin))
                 .toList();
@@ -57,6 +54,11 @@ public class PriceTemplateServiceImpl implements PriceTemplateService {
         Workspace workspace = writeAccess(callerUserId, workspaceId);
         if (request.getPriceUSD() == null && request.getWageVND() == null) {
             throw new AppException(ErrorCode.BAD_REQUEST, "cần ít nhất một trong priceUSD hoặc wageVND");
+        }
+        // QA S5 (BUG-S5-008, cùng nhóm nguyên nhân): {@link #toResponse} che priceUSD khi Money = Off, nhưng đường GHI lại
+        // nhận nó — một Supervisor Money = Off vẫn đặt được giá khách cho cả workspace. Đọc che thì ghi phải chặn.
+        if (request.getPriceUSD() != null && !viewScopeResolver.money(callerUserId, workspaceId).workspaceWide()) {
+            throw new AppException(ErrorCode.VIEW_NOT_PERMITTED);
         }
         // D-AF-34: khoá theo workspace rồi mới đếm — hai lượt tạo song song ở 14 không cho ra 16.
         priceTemplateRepository.acquireAdvisoryLock("price-template:" + workspaceId);
@@ -72,7 +74,7 @@ public class PriceTemplateServiceImpl implements PriceTemplateService {
                 .workspaceId(workspaceId)
                 .build());
         audit(workspace, callerUserId, "price_template.created", saved.getId());
-        return toResponse(saved, true);
+        return toResponse(saved, viewScopeResolver.money(callerUserId, workspaceId).workspaceWide());
     }
 
     @Override

@@ -18,9 +18,9 @@ public interface InvoiceItemRepository extends JpaRepository<InvoiceItem, String
      * (đọc qua {@code finance.invoice.InvoicePortalQueryAdapter}, hoặc trực tiếp bởi service của chính
      * {@code finance} khi tạo/void hoá đơn).
      *
-     * <p><b>Không có cột thứ tự trong schema.</b> Sắp theo {@code id} để kết quả ổn định giữa hai lần gọi,
-     * không phải thứ tự gốc — xem javadoc gốc ở lịch sử F09.
+     * <p>Invoice editor (V99): ordered by {@code sortOrder} — the position on the sheet — then {@code id}. Lines issued
+     * before V99 all carry 0, so they keep the id order they always had.
      */
-    @Query("SELECT it FROM InvoiceItem it WHERE it.invoiceId IN :invoiceIds ORDER BY it.invoiceId, it.id")
+    @Query("SELECT it FROM InvoiceItem it WHERE it.invoiceId IN :invoiceIds ORDER BY it.invoiceId, it.sortOrder, it.id")
     List<InvoiceItem> findByInvoiceIdIn(@Param("invoiceIds") Collection<String> invoiceIds);
 }

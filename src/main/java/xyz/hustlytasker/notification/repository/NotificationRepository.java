@@ -203,14 +203,31 @@ public interface NotificationRepository extends JpaRepository<Notification, Stri
     int releaseEmailClaim(@Param("id") String id);
 
     /**
+     * UX core-flow BE-FU (CO-19) — the {@code metadata} of a row that is never emailed ({@code StaffNotice.inAppOnly}):
+     * owner decision D8 says the client's {@code /r/} comment notice (B3) is in-app only, "no email". The row keeps
+     * {@code emailSentAt = null} (the board's Notification log then truthfully reads NOT_SENT) and
+     * {@link #findUndeliveredForDigest} leaves it out by this marker. Only the marker's {@value #DELIVERY_KEY} key is
+     * read; nothing else ever writes it.
+     */
+    String DELIVERY_KEY = "delivery";
+    String IN_APP_ONLY = "IN_APP_ONLY";
+    String IN_APP_ONLY_METADATA = "{\"" + DELIVERY_KEY + "\":\"" + IN_APP_ONLY + "\"}";
+
+    /**
      * msg#64 — lô thông báo chưa gửi email của một user cho cron digest. Trần 50 dòng do caller truyền qua
      * {@code Pageable} (msg#64 vẽ "up to 50"). Sắp xếp CŨ TRƯỚC ({@code asc}, ngược với danh sách chuông):
      * một email digest kể lại chuyện theo thứ tự nó xảy ra, và khi có nhiều hơn 50 dòng thì phần bị đẩy
      * sang giờ sau phải là phần MỚI nhất, không phải phần cũ nhất.
+     *
+     * <p>BE-FU (CO-19): rows marked {@link #IN_APP_ONLY_METADATA} are left out IN the query, not after it — filtered in
+     * Java they would stay undelivered forever and fill every batch, holding back the rows behind them. Native SQL for
+     * the jsonb read; every other condition, the order and the cap are the JPQL query's as before (a row without the
+     * marker — every other notice, including other in-app-only ones — is picked exactly as before).
      */
-    @Query("select n from Notification n " +
-            "where n.userId = :userId and n.emailSentAt is null and n.isArchived = false " +
-            "order by n.createdAt asc, n.id asc")
+    @Query(value = "SELECT * FROM public.\"Notification\" n " +
+            "WHERE n.\"userId\" = :userId AND n.\"emailSentAt\" IS NULL AND n.\"isArchived\" = false " +
+            "AND (n.metadata ->> '" + DELIVERY_KEY + "') IS DISTINCT FROM '" + IN_APP_ONLY + "' " +
+            "ORDER BY n.\"createdAt\" ASC, n.id ASC", nativeQuery = true)
     List<Notification> findUndeliveredForDigest(@Param("userId") String userId, Pageable pageable);
 
     /**

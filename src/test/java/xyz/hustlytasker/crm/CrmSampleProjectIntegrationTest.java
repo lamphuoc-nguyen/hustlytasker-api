@@ -46,6 +46,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * to Trash like any brand.
  */
 class CrmSampleProjectIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -68,6 +70,7 @@ class CrmSampleProjectIntegrationTest extends AbstractIntegrationTest {
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_BRIEF");
         String auth = "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion());
         String clients = "/api/v1/workspaces/" + ws.getId() + "/crm/clients";
         String sample = "/api/v1/workspaces/" + ws.getId() + "/crm/sample-project";

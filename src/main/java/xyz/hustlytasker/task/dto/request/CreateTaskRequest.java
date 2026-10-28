@@ -2,6 +2,7 @@ package xyz.hustlytasker.task.dto.request;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.*;
@@ -25,6 +26,10 @@ public class CreateTaskRequest {
     @NotBlank(message = "Title is required")
     @Size(max = 500, message = "Title tối đa 500 ký tự")
     private String title;
+
+        /** FULL (default), MINIMAL, or an explicit array of property keys. */
+        private Object propertySet;
+        private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Input> resourceItems;
 
     private Integer clientId;
 
@@ -84,4 +89,25 @@ public class CreateTaskRequest {
     // POST /tasks/bulk/update (BulkTaskLinks.mergeInto*). Merged OVER `resources`/`references` above when both are sent.
     @Valid
     private BulkTaskLinks links;
+
+    // Video review R1 (V08): the project subfolder the task is created in — a ProjectFolder of this workspace whose project is
+    // the task's clientId (else 1363 / 1366), written inside the create transaction. Absent or blank = the project's top level.
+    private String projectFolderId;
+
+    // Bulk-create currency: the price in the client's own currency and the editor's pay in theirs — the Pricing cell's
+    // fields (UpdateTaskPricingRequest), converted by the server at its current rate (TaskPricingConversion); the caller
+    // never sends a rate. Absent = jobPriceUSD/wageVND/value/exchangeRate apply as before. Sent with any of those = 400.
+    /** VND, USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP or CNY (any case); absent = USD. Unknown or blank = 1511. */
+    private String clientCurrency;
+
+    @DecimalMin(value = "0", message = "clientPrice không được âm")
+    @Digits(integer = 15, fraction = 2, message = "clientPrice tối đa 15 chữ số phần nguyên và 2 chữ số thập phân")
+    private BigDecimal clientPrice;
+
+    /** Same list; absent = VND. */
+    private String editorCurrency;
+
+    @DecimalMin(value = "0", message = "editorAmount không được âm")
+    @Digits(integer = 15, fraction = 2, message = "editorAmount tối đa 15 chữ số phần nguyên và 2 chữ số thập phân")
+    private BigDecimal editorAmount;
 }

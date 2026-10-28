@@ -75,6 +75,9 @@
                 "task::entity",
                 "task::repository",
                 "task::util",
+                // Payroll period round B (KE-HOACH-KY-LUONG §2.5/§4.6): the period names the client sees, read through task's
+                // port `PayrollPeriodQuery` (payroll implements it) — no edge to `payroll` itself.
+                "task::rank",
                 "task::service",
                 "task::dto-request",
                 "task::dto-response",

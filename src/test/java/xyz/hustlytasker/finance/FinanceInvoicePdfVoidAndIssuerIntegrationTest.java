@@ -61,6 +61,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * The first two compile against the code before the fix (HTTP + PDF text only): run there they are red.
  */
 class FinanceInvoicePdfVoidAndIssuerIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
 
 
@@ -97,8 +99,8 @@ class FinanceInvoicePdfVoidAndIssuerIntegrationTest extends AbstractIntegrationT
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).marketplaceOpen(true).build());
         User admin = userRepository.save(User.builder().username("pdf_" + suffix)
                 .email("pdf_" + suffix + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         BillingProfile bp = billingProfileRepository.save(BillingProfile.builder().profileName("Default")
                 .beneficiaryName("NGUYEN VAN A").bankName("Vietcombank").accountNumber("0011223344")
                 .swiftCode("BFTVVNVX").currency("USD").profileId(profile.getId()).build());
@@ -118,7 +120,7 @@ class FinanceInvoicePdfVoidAndIssuerIntegrationTest extends AbstractIntegrationT
         String taskId = taskRepository.save(Task.builder().title("Edit " + UUID.randomUUID().toString().substring(0, 6))
                 .workspaceId(f.workspaceId()).clientId(f.clientId()).status(TaskStatusCatalog.COMPLETED)
                 .jobPriceUSD(new BigDecimal(price)).invoiceStatus(InvoiceTaskStatus.UNBILLED)
-                .isArchived(false).isPenalized(false).version(0).build()).getId();
+                .isArchived(false).version(0).build()).getId();
         return invoiceService.createInvoiceRecord(f.admin().getId(), f.workspaceId(), CreateInvoiceRequest.builder()
                 .clientId(f.clientId()).taskIds(List.of(taskId)).billingProfileId(f.billingProfileId())
                 .requestedDepositDeduction(BigDecimal.ZERO).build());

@@ -73,7 +73,7 @@ class TaskStatusNoticesTest {
         assertEquals(EDITOR, n.userId());
         assertEquals(TaskStatusNotices.TITLE_COMPLETED, n.title());
         assertEquals("Congratulations! \"Promo\" in October was approved as Completed. Your wage for this task: "
-                + "1,500,000 VND. Note: Great job", n.body());
+                + "1.500.000 đ. Note: Great job", n.body());
         assertTrue(n.email());
         assertEquals(TASK, n.taskId());
         assertEquals(ADMIN, n.actorId());
@@ -100,10 +100,10 @@ class TaskStatusNoticesTest {
         Task vnd = task(TaskStatusCatalog.COMPLETED);
         vnd.setEditorCurrency("VND");
         vnd.setEditorAmount(new BigDecimal("1500000"));
-        assertEquals("1,500,000 VND", TaskStatusNotices.agreedWage(vnd));
+        assertEquals("1.500.000 đ", TaskStatusNotices.agreedWage(vnd));
         Task legacy = task(TaskStatusCatalog.COMPLETED);
         legacy.setEditorAmount(null);
-        assertEquals("1,500,000 VND", TaskStatusNotices.agreedWage(legacy));
+        assertEquals("1.500.000 đ", TaskStatusNotices.agreedWage(legacy));
     }
 
     /** 11-G1: an admin who completes a task assigned to themselves is the actor — no notice at all. */

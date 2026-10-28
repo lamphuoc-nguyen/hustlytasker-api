@@ -79,6 +79,46 @@ class MonthlyTaskWorkbookWriterTest {
         assertEquals("1", valueOf(rows, "Đã huỷ"));
     }
 
+    /**
+     * Round B (kb-analytics, 2026-10-13): a payroll-period export keeps the Summary's rows in the same places — the period's
+     * name where the month was, its id/status where the month's match counts were — and the Tasks sheet's 15 columns.
+     */
+    @Test
+    void aPeriodExportNamesThePeriodInTheSameSummaryRowsAndKeepsTheFifteenColumns() throws Exception {
+        List<MonthlyTaskWorkbookWriter.Row> taskRows = List.of(new MonthlyTaskWorkbookWriter.Row("t-1", "A", "", "", "",
+                "Hoàn tất", "Short form", "", false, new BigDecimal("100"), null, new BigDecimal("100"), "", ""));
+        Export monthly = export(taskRows);
+        Export period = new Export("Velox", "ws-1", "profile-1", null,
+                new Export.Period("p-oct", "October 2026", "LOCKED"), "payroll-period", "15/10/2026 10:40", "owner", 0, 0,
+                taskRows, null);
+
+        List<Row> summary = read(period, "Summary");
+        assertEquals("HUSTLYTASKER - TASK BACKUP", str(summary.get(0), 0));
+        assertEquals("October 2026", valueOf(summary, "Payroll Period"));
+        assertEquals("payroll-period", valueOf(summary, "Filter Basis"));
+        assertEquals("p-oct", valueOf(summary, "Payroll Period ID"));
+        assertEquals("LOCKED", valueOf(summary, "Payroll Period Status"));
+        assertEquals("1", valueOf(summary, "Total Tasks"));
+        assertEquals(read(monthly, "Summary").size(), summary.size(), "same number of Summary rows as a month export");
+        List<Row> monthlySummary = read(monthly, "Summary");
+        for (int i = 1; i < summary.size(); i++) { // row 0 is the title ("… - TASK BACKUP" vs "… - MONTHLY TASK BACKUP")
+            String key = str(summary.get(i), 0);
+            String monthlyKey = str(monthlySummary.get(i), 0);
+            if (!key.equals(monthlyKey)) {
+                assertTrue(java.util.Set.of("Payroll Period", "Payroll Period ID", "Payroll Period Status").contains(key),
+                        "row " + i + ": only the month rows change label (" + monthlyKey + " -> " + key + ")");
+            }
+        }
+        assertEquals(LEGACY_HEADERS, cells(read(period, "Tasks").get(0), 15));
+
+        Export whole = new Export("Velox", "ws-1", "profile-1", null, null, "workspace", "15/10/2026 10:40", "owner", 0, 0,
+                taskRows, null);
+        List<Row> wholeSummary = read(whole, "Summary");
+        assertEquals("Whole workspace", valueOf(wholeSummary, "Payroll Period"));
+        assertEquals("workspace", valueOf(wholeSummary, "Filter Basis"));
+        assertEquals(summary.size(), wholeSummary.size());
+    }
+
     @Test
     void anEmptyMonthStillProducesBothSheets() throws Exception {
         Export export = export(List.of());
@@ -90,7 +130,7 @@ class MonthlyTaskWorkbookWriterTest {
     // ---- helpers ----------------------------------------------------------------------------------------------
 
     private static Export export(List<MonthlyTaskWorkbookWriter.Row> rows) {
-        return new Export("Tháng 9/2026", "ws-1", "profile-1", YearMonth.of(2026, 9), "workspace-fallback",
+        return new Export("Tháng 9/2026", "ws-1", "profile-1", YearMonth.of(2026, 9), null, "workspace-fallback",
                 "15/09/2026 10:40", "owner", 0, 0, rows, null);
     }
 

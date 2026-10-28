@@ -79,15 +79,13 @@ public class TaskColumnServiceImpl implements TaskColumnService {
         if (columns.isEmpty()) {
             return new TaskColumnsResponse(List.of(), List.of());
         }
-        List<TaskColumnValue> values = valueRepository.findByColumnIdIn(columns.stream().map(TaskColumn::getId).toList());
-        // Editor scope: an editor gets the cell values of their own tasks only.
+        // Definitions are shared across the profile, but even an owner only receives values from this folder.
+        // Editors additionally receive only their own tasks' values. Apply both restrictions in the database.
         boolean admin = workspaceMemberRepository.findByUserIdAndWorkspaceId(callerUserId, workspaceId)
                 .map(member -> TaskAccessGuard.isAdmin(member.getRole()))
                 .orElse(false);
-        if (!admin) {
-            java.util.Set<String> mine = new java.util.HashSet<>(taskRepository.findAssignedTaskIds(workspaceId, callerUserId));
-            values = values.stream().filter(v -> mine.contains(v.getTaskId())).toList();
-        }
+        List<TaskColumnValue> values = valueRepository.findVisibleValues(
+                columns.stream().map(TaskColumn::getId).toList(), profileId, workspaceId, admin ? null : callerUserId);
         return new TaskColumnsResponse(
                 columns.stream().map(TaskColumnServiceImpl::toView).toList(),
                 values.stream()
@@ -161,6 +159,7 @@ public class TaskColumnServiceImpl implements TaskColumnService {
         TaskColumn column = loadColumn(columnId, profileId);
         requireColumnCoversTask(column, task, profileId);
 
+        taskRepository.enableProperties(taskId, new String[]{"col:" + columnId});
         String raw = request.value() == null ? "" : request.value().trim();
         if (raw.isEmpty()) {
             valueRepository.findByColumnIdAndTaskId(columnId, taskId).ifPresent(valueRepository::delete);

@@ -18,6 +18,8 @@ import xyz.hustlytasker.payroll.export.MonthlyTaskWorkbookWriter.Export;
 import xyz.hustlytasker.payroll.export.MonthlyTaskWorkbookWriter.Row;
 import xyz.hustlytasker.portal.audit.AuditLogService;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery.ReportScope;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -44,7 +46,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -52,6 +53,10 @@ import java.util.stream.Collectors;
  * BG5 — xem {@link MonthlyTaskExportService}. Luồng lọc tháng chép đúng hệ cũ: deadline trong tháng (múi VN) → rỗng thì
  * {@code createdAt} trong tháng → rỗng thì <b>toàn bộ workspace</b> (BG-11: sheet Summary in {@code Filter Basis} để người
  * đọc biết mình đang cầm gì).
+ *
+ * <p><b>Round B (plan §4.6, 2026-10-13):</b> luồng tháng ở trên chỉ còn cho {@code month} tường minh (một bản phát hành). Mặc
+ * định là kỳ lương ({@code periodId} hoặc kỳ mặc định): mọi task của kỳ, {@code Filter Basis = payroll-period}; workspace chưa
+ * có kỳ / {@code periodId=all}: mọi task, {@code Filter Basis = workspace}.
  *
  * <p><b>Múi giờ:</b> prod chạy {@code TZ=UTC} (docker-compose) và {@code Clock.systemDefaultZone()} ⇒ mọi {@code LocalDateTime}
  * trong DB là UTC (đúng như Prisma của hệ cũ). Tháng và chuỗi hiển thị đổi sang {@code Asia/Ho_Chi_Minh} như hệ cũ.
@@ -68,8 +73,8 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
 
     private static final ZoneId VN = ZoneId.of(AppConstants.TIME_ZONE_DEFAULT);
     private static final DateTimeFormatter VN_FORMAT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
-    /** Hệ cũ: {@code /(\d{1,2})\s*\/\s*(\d{4})/} trên tên workspace, vd "Tháng 9/2026". */
-    private static final Pattern MONTH_IN_NAME = Pattern.compile("(\\d{1,2})\\s*/\\s*(\\d{4})");
+    // Round B: the month read from the workspace name ("Tháng 9/2026", MONTH_IN_NAME) is gone — a workspace is no longer a
+    // month (plan §2.7); with no parameter the export takes the default payroll period.
     private static final Pattern FILENAME_FORBIDDEN = Pattern.compile("[\\\\/:*?\"<>|]");
 
     private final WorkspaceAccessService workspaceAccessService;
@@ -82,31 +87,57 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
     private final AuditLogService auditLogService;
     private final Clock clock;
     private final AgencyBrandService agencyBrandService;
+    /** Round B (plan §4.6): the period to export when none / an id is named — {@link PayrollPeriodQuery#reportScope}. */
+    private final PayrollPeriodQuery payrollPeriodQuery;
+    /** Video review R2: the money gate of the export (task::scope). */
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     @Transactional(readOnly = true)
-    public ExportFile exportMonthlyTasks(String userId, String workspaceId, YearMonth month) {
+    public ExportFile exportMonthlyTasks(String userId, String workspaceId, String periodId, YearMonth month) {
         // Thứ tự guard giống mọi đường payroll: quyền workspace TRƯỚC khi nạp bất cứ gì; rồi cổng gói (1272).
         workspaceAccessService.verifyAccess(userId, workspaceId, WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §3.2): the workbook carries client prices, wages and profit — VIEW_MONEY over the whole
+        // workspace, else 1615 (Workspace ADMIN stays the base guard above).
+        viewScopeResolver.requireWorkspaceMoney(userId, workspaceId);
         Workspace workspace = workspaceRepository.findById(workspaceId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         String profileId = workspace.getProfileId();
         if (profileId != null) {
             entitlementsService.requireFeature(profileId, FEATURE);
         }
-
-        YearMonth target = month != null ? month : monthFromWorkspaceName(workspace.getName());
-        if (target == null) {
-            throw new AppException(ErrorCode.EXPORT_MONTH_UNRESOLVED);
+        if (month != null && periodId != null && !periodId.isBlank()) {
+            throw new AppException(ErrorCode.BAD_REQUEST, "periodId và month không đi cùng nhau — chọn một");
         }
 
-        List<Task> all = taskRepository.findByWorkspaceId(workspaceId).stream()
-                .sorted(Comparator.comparing(Task::getDeadline, Comparator.nullsLast(Comparator.naturalOrder()))
-                        .thenComparing(Task::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder())))
-                .toList();
-        if (all.size() > MAX_ROWS) {
-            throw new AppException(ErrorCode.EXPORT_TOO_LARGE);
+        Export export;
+        String fileName;
+        if (month != null) {
+            // Deprecated for one release (round B): the legacy month filter, unchanged.
+            export = monthExport(userId, workspace, month);
+            fileName = fileName(workspace.getName(), month.toString());
+        } else {
+            // Round B: after the access check and the plan gate — a stranger gets 1103, never 1603.
+            ReportScope scope = payrollPeriodQuery.reportScope(workspaceId, periodId);
+            export = periodExport(userId, workspace, scope);
+            fileName = fileName(workspace.getName(), scope.wholeWorkspace() ? "all-tasks" : scope.periodName());
         }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            MonthlyTaskWorkbookWriter.write(export, out);
+        } catch (IOException e) {
+            throw new UncheckedIOException("BG5: không dựng được workbook cho workspace " + workspaceId, e);
+        }
+        auditLogService.record(workspaceId, profileId, userId, AUDIT_ACTION, "Workspace", workspaceId);
+        log.info("BG5 export: workspace={} month={} period={} basis={} rows={} by={}", workspaceId, export.month(),
+                export.period() == null ? null : export.period().id(), export.filterBasis(), export.rows().size(), userId);
+        return new ExportFile(fileName, out.toByteArray());
+    }
+
+    /** The legacy month flow (deadline in the month, VN time → createdAt → the whole workspace), kept one release. */
+    private Export monthExport(String userId, Workspace workspace, YearMonth target) {
+        List<Task> all = sorted(taskRepository.findByWorkspaceId(workspace.getId()));
         List<Task> byDeadline = all.stream().filter(t -> inMonth(t.getDeadline(), target)).toList();
         List<Task> byCreatedAt = all.stream().filter(t -> inMonth(t.getCreatedAt(), target)).toList();
         List<Task> selected;
@@ -121,39 +152,47 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
             selected = all;
             filterBasis = "workspace-fallback";
         }
+        return new Export(workspace.getName(), workspace.getId(), workspace.getProfileId(), target, null, filterBasis,
+                vn(LocalDateTime.now(clock)), exporterLabel(userId), byDeadline.size(), byCreatedAt.size(), rows(selected),
+                whiteLabelName(workspace.getProfileId()));
+    }
 
-        Lookups lookups = load(selected);
-        List<Row> rows = selected.stream().map(t -> toRow(t, lookups)).toList();
-        User exporter = userRepository.findById(userId).orElse(null);
-        Export export = new Export(workspace.getName(), workspaceId, profileId, target, filterBasis,
-                vn(LocalDateTime.now(clock)),
-                exporter == null ? userId : firstNonBlank(exporter.getUsername(), exporter.getEmail(), userId),
-                byDeadline.size(), byCreatedAt.size(), rows, whiteLabelName(profileId));
-
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try {
-            MonthlyTaskWorkbookWriter.write(export, out);
-        } catch (IOException e) {
-            throw new UncheckedIOException("BG5: không dựng được workbook cho workspace " + workspaceId, e);
-        }
-        auditLogService.record(workspaceId, profileId, userId, AUDIT_ACTION, "Workspace", workspaceId);
-        log.info("BG5 export: workspace={} month={} basis={} rows={} by={}", workspaceId, target, filterBasis, rows.size(), userId);
-        return new ExportFile(fileName(workspace.getName(), target), out.toByteArray());
+    /**
+     * Round B: every task of the period (archived and cancelled included — a backup), or of the whole workspace when the
+     * scope has no period. Summary: {@code Filter Basis} = {@code payroll-period} / {@code workspace}.
+     */
+    private Export periodExport(String userId, Workspace workspace, ReportScope scope) {
+        List<Task> selected = sorted(scope.wholeWorkspace()
+                ? taskRepository.findByWorkspaceId(workspace.getId())
+                : taskRepository.findByWorkspaceIdAndPayrollPeriodId(workspace.getId(), scope.periodId()));
+        Export.Period period = scope.wholeWorkspace() ? null
+                : new Export.Period(scope.periodId(), scope.periodName(), scope.periodStatusName());
+        return new Export(workspace.getName(), workspace.getId(), workspace.getProfileId(), null, period,
+                scope.wholeWorkspace() ? "workspace" : "payroll-period", vn(LocalDateTime.now(clock)), exporterLabel(userId),
+                0, 0, rows(selected), whiteLabelName(workspace.getProfileId()));
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------
 
-    static YearMonth monthFromWorkspaceName(String name) {
-        if (name == null) {
-            return null;
+    /** Deadline then creation, nulls last (the legacy order); D-BG-13 soft cap on what one export loads. */
+    private static List<Task> sorted(List<Task> tasks) {
+        if (tasks.size() > MAX_ROWS) {
+            throw new AppException(ErrorCode.EXPORT_TOO_LARGE);
         }
-        Matcher m = MONTH_IN_NAME.matcher(name);
-        if (!m.find()) {
-            return null;
-        }
-        int month = Integer.parseInt(m.group(1));
-        int year = Integer.parseInt(m.group(2));
-        return month >= 1 && month <= 12 ? YearMonth.of(year, month) : null;
+        return tasks.stream()
+                .sorted(Comparator.comparing(Task::getDeadline, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(Task::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+    }
+
+    private List<Row> rows(List<Task> selected) {
+        Lookups lookups = load(selected);
+        return selected.stream().map(t -> toRow(t, lookups)).toList();
+    }
+
+    private String exporterLabel(String userId) {
+        User exporter = userRepository.findById(userId).orElse(null);
+        return exporter == null ? userId : firstNonBlank(exporter.getUsername(), exporter.getEmail(), userId);
     }
 
     /** {@code utc} là LocalDateTime lưu UTC; so tháng theo múi VN — đúng {@code matchesVietnamMonth} của hệ cũ. */
@@ -169,14 +208,18 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
         return utc == null ? "" : utc.atOffset(ZoneOffset.UTC).atZoneSameInstant(VN).format(VN_FORMAT);
     }
 
-    /** D-BG-12: {@code {workspace}_{YYYY-MM}_backup.xlsx}, ký tự cấm → "-", khoảng trắng → "_" (đúng {@code sanitizeFilename}). */
-    static String fileName(String workspaceName, YearMonth month) {
-        String safe = FILENAME_FORBIDDEN.matcher(workspaceName == null ? "workspace" : workspaceName).replaceAll("-")
+    /**
+     * D-BG-12: {@code {workspace}_{label}_backup.xlsx} — label = {@code YYYY-MM} (month), the period's name (round B) or
+     * {@code all-tasks}; ký tự cấm → "-", khoảng trắng → "_" (đúng {@code sanitizeFilename}) on both parts.
+     */
+    static String fileName(String workspaceName, String label) {
+        return safe(workspaceName, "workspace") + "_" + safe(label, "period") + "_backup.xlsx";
+    }
+
+    private static String safe(String part, String fallback) {
+        String safe = FILENAME_FORBIDDEN.matcher(part == null ? fallback : part).replaceAll("-")
                 .replaceAll("\\s+", "_").trim();
-        if (safe.isBlank()) {
-            safe = "workspace";
-        }
-        return safe + "_" + month + "_backup.xlsx";
+        return safe.isBlank() ? fallback : safe;
     }
 
     private record Lookups(Map<Integer, Client> clients, Map<Integer, Project> projects, Map<String, User> users) {

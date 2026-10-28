@@ -78,7 +78,7 @@ class OnboardingIntegrationTest extends AbstractIntegrationTest {
                 .tier(ClientTier.standard).inputQuality(3).paymentRating(3).depositBalance(BigDecimal.ZERO)
                 .updatedAt(LocalDateTime.now()).build());
         Task task = taskRepository.save(Task.builder().title("Launch clip").workspaceId(ws.getId()).clientId(brand.getId())
-                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).isPenalized(false).version(0).build());
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).version(0).build());
         linkAdmin.createClientShareLink(brand.getId(), agency.getId(), owner.getId());
 
         mockMvc.perform(get(url).header("Authorization", auth(owner)))

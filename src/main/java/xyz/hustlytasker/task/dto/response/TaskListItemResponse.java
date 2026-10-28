@@ -18,7 +18,14 @@ import java.time.LocalDateTime;
 @Builder
 public class TaskListItemResponse {
     private String id;
+    private java.util.List<String> propertySet;
+    private String propertySetOrigin;
     private String title;
+    private String notesEn;
+    private String notesVi;
+    private String fileLink;
+    private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Item> resourceItems;
+    private java.util.List<TagCategoryResponse> tags;
     private String status;
     /** Spec v2 §4 status group, same as {@link TaskResponse#getStatusGroup()}. */
     private String statusGroup;
@@ -34,6 +41,18 @@ public class TaskListItemResponse {
     private String assigneeId;
     /** V76 (QA VQ-16) — the Manager picked for the task; same as {@link TaskResponse#getManagerId()}. */
     private String managerId;
+    /** UX core-flow D13 — same as {@link TaskResponse#isAssigneeRemoved()}. Never null. */
+    private boolean assigneeRemoved;
+    /** D13 — same as {@link TaskResponse#getAssigneeRemovedFrom()}; null unless {@link #assigneeRemoved}. */
+    private RemovedFrom assigneeRemovedFrom;
+    /** D13 — same as {@link TaskResponse#getAssigneeRemovedName()}; null unless {@link #assigneeRemoved}. */
+    private String assigneeRemovedName;
+    /** D13 — same as {@link TaskResponse#isManagerRemoved()}. Never null. */
+    private boolean managerRemoved;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private RemovedFrom managerRemovedFrom;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private String managerRemovedName;
     private Integer clientId;
     private String projectFolderId;
     /** Payroll period round A (§4.4) — same as {@link TaskResponse#getPayrollPeriodId()}; null = no period. Never masked. */
@@ -62,11 +81,22 @@ public class TaskListItemResponse {
      * marketplace list is read by every member).
      */
     private boolean clientChangesOpen;
+    /**
+     * UX core-flow B1 — the client's current mark is an approval ({@code clientReview} = APPROVED, given on the review link
+     * or in the portal). A client's approval never moves the task (V8), so with {@code status} = Sent to client it reads
+     * "approved by the client, waiting for Mark complete"; the mark also stays true once the task is Completed (read it
+     * together with {@code status}). A new send resets it (AWAITING), as does a new cut while the client holds the link
+     * (V7). The same kind of derived flag as {@link #clientChangesOpen}; the raw {@code clientReview} still never leaves a
+     * list.
+     */
+    private boolean clientApproved;
     private Boolean isArchived;
-    private Boolean isPenalized;
+    // Round A2 (owner Q3): no "isPenalized" — see TaskResponse.
     private Integer version;
     /** The RAW link out of {@code Task.resources} (see {@link TaskResourceFormat}); {@code null} when none is set. */
     private String rawFootageUrl;
+    private int rawResourceCount;
+    private String rawResourceLabel;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -78,7 +108,12 @@ public class TaskListItemResponse {
     public static TaskListItemResponse fromEntity(Task task, LocalDateTime now, boolean c3) {
         return TaskListItemResponse.builder()
                 .id(task.getId())
+                .propertySet(xyz.hustlytasker.task.util.TaskProperties.effective(task))
+                .propertySetOrigin(task.getPropertySetOrigin())
                 .title(task.getTitle())
+                .notesEn(task.getNotesEn())
+                .notesVi(task.getNotesVi())
+                .fileLink(task.getFileLink())
                 .status(task.getStatus())
                 .statusGroup(TaskResponse.statusGroupOf(task.getStatus()))
                 .pendingPay(TaskStatusCatalog.pendingPay(task.getStatus()))
@@ -103,8 +138,8 @@ public class TaskListItemResponse {
                 .editorAmount(task.getEditorAmount() != null ? task.getEditorAmount()
                         : (task.getWageVND() != null ? task.getWageVND() : task.getValue()))
                 .clientChangesOpen("CHANGES".equals(task.getClientReview()))
+                .clientApproved("APPROVED".equals(task.getClientReview()))
                 .isArchived(task.getIsArchived())
-                .isPenalized(task.getIsPenalized())
                 .version(task.getVersion())
                 .rawFootageUrl(blankToNull(TaskResourceFormat.parseResources(task.getResources()).linkRaw()))
                 .createdAt(task.getCreatedAt())

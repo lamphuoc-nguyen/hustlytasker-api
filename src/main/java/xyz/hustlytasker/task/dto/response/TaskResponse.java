@@ -4,6 +4,7 @@ import lombok.Builder;
 import lombok.Data;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
+import xyz.hustlytasker.task.entity.ProductLinkSource;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.util.TaskDeadlines;
@@ -21,6 +22,8 @@ import java.time.LocalDateTime;
 @Builder
 public class TaskResponse {
     private String id;
+    private java.util.List<String> propertySet;
+    private String propertySetOrigin;
     private String title;
     private LocalDateTime deadline;
     private BigDecimal value;
@@ -48,12 +51,29 @@ public class TaskResponse {
     private TaskKind kind;
     private String references;
     private String resources;
+    private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Item> resourceItems;
     private String notesVi;
     private String notesEn;
     private String fileLink;
     private String assigneeId;
     private String productLink;
-    private Boolean isPenalized;
+    /**
+     * UX core-flow B4r — who wrote {@code productLink} ({@code Task.productLinkSource}, V69): {@code EDITOR} (the editor's
+     * own submit by link — internal; the send replaces it with the review link), {@code MANAGER} (typed by an admin/owner;
+     * the send keeps it and the client sees it), {@code REVIEW_LINK} (the send wrote the task's {@code /r/} link), or
+     * {@code null} (no link, or a link from before V69). Staff payload only.
+     */
+    private ProductLinkSource productLinkSource;
+    /**
+     * UX core-flow B4r (V101) — the note typed with the latest guided Submit or the editor's own delivery move, when (server
+     * wall time, like every timestamp here) and by whom (a user id). All null when that submit carried no note, or before
+     * any. Not money: never masked; readable by whoever may read the task.
+     */
+    private String submitNote;
+    private LocalDateTime submitNoteAt;
+    private String submitNoteById;
+    // Round A2 (owner Q3, 2026-10-12): no "isPenalized" any more — penalty points are out of the system; round E's V86 drops
+    // the Task column (owner decision 2026-10-13).
     private BigDecimal exchangeRate;
     private BigDecimal jobPriceUSD;
     private BigDecimal profitVND;
@@ -65,6 +85,7 @@ public class TaskResponse {
     private String editorCurrency;
     private BigDecimal editorAmount;
     private Integer clientId;
+    private String projectFolderId;
     private String collectFilesLink;
     private Integer version;
     private InvoiceTaskStatus invoiceStatus;
@@ -81,6 +102,25 @@ public class TaskResponse {
     private String assignedById;
     /** V76 (QA VQ-16) — the Manager picked for the task; null = none (the manager rule then falls back, §3). */
     private String managerId;
+    /**
+     * UX core-flow D13 — {@code assigneeId} is set and that person is no longer a member of this task's folder (removed from
+     * the folder, or from the agency). The task keeps them (no return to the queue); this only says so. Read from membership
+     * as it is now ({@code task.util.TaskPeople}); a locked account still a member is not removed. Never null.
+     */
+    private boolean assigneeRemoved;
+    /** D13 — {@link RemovedFrom#AGENCY} or {@link RemovedFrom#FOLDER}; null unless {@link #assigneeRemoved}. */
+    private RemovedFrom assigneeRemovedFrom;
+    /**
+     * D13 — the removed assignee's name (display name, else username), since the folder's member list no longer carries
+     * it; null unless {@link #assigneeRemoved} (a member's name still comes from the member list).
+     */
+    private String assigneeRemovedName;
+    /** D13 — the same marker for {@code managerId}. Never null. */
+    private boolean managerRemoved;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private RemovedFrom managerRemovedFrom;
+    /** D13 — null unless {@link #managerRemoved}. */
+    private String managerRemovedName;
     /**
      * Payroll period round A (§4.4) — the payroll period the task is paid and billed in; null = "Tasks without a period". Not
      * money: never masked. Changed by OWNER/ADMIN only (PATCH /tasks/{id} {@code payrollPeriodId}, bulk/period).
@@ -107,6 +147,8 @@ public class TaskResponse {
     public static TaskResponse fromEntity(Task task, LocalDateTime now, boolean c3) {
         return TaskResponse.builder()
                 .id(task.getId())
+                .propertySet(xyz.hustlytasker.task.util.TaskProperties.effective(task))
+                .propertySetOrigin(task.getPropertySetOrigin())
                 .title(task.getTitle())
                 .deadline(task.getDeadline())
                 .value(task.getValue())
@@ -124,7 +166,10 @@ public class TaskResponse {
                 .fileLink(task.getFileLink())
                 .assigneeId(task.getAssigneeId())
                 .productLink(task.getProductLink())
-                .isPenalized(task.getIsPenalized())
+                .productLinkSource(task.getProductLinkSource())
+                .submitNote(task.getSubmitNote())
+                .submitNoteAt(task.getSubmitNoteAt())
+                .submitNoteById(task.getSubmitNoteById())
                 .exchangeRate(task.getExchangeRate())
                 .jobPriceUSD(task.getJobPriceUSD())
                 .clientCurrency(task.getClientCurrency())
@@ -134,6 +179,7 @@ public class TaskResponse {
                 .profitVND(task.getProfitVND())
                 .wageVND(task.getWageVND())
                 .clientId(task.getClientId())
+                .projectFolderId(task.getProjectFolderId())
                 .collectFilesLink(task.getCollectFilesLink())
                 .version(task.getVersion())
                 .invoiceStatus(task.getInvoiceStatus())

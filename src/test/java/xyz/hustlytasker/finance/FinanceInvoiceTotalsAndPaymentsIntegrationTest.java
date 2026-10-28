@@ -73,6 +73,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * reopened by a delete and are never refunded twice.
  */
 class FinanceInvoiceTotalsAndPaymentsIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
 
 
@@ -103,8 +105,8 @@ class FinanceInvoiceTotalsAndPaymentsIntegrationTest extends AbstractIntegration
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder().username("vq_" + tag + "_" + suffix)
                 .email("vq_" + tag + "_" + suffix + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
         BillingProfile bp = billingProfileRepository.save(BillingProfile.builder().profileName("Default")
                 .beneficiaryName("ABC").bankName("VCB").accountNumber("123").currency("USD")
                 .profileId(profile.getId()).build());
@@ -122,7 +124,7 @@ class FinanceInvoiceTotalsAndPaymentsIntegrationTest extends AbstractIntegration
     private String task(Fixture f, Integer clientId, BigDecimal price) {
         return taskRepository.save(Task.builder().title("VQ task " + UUID.randomUUID()).workspaceId(f.workspaceId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(price)
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build()).getId();
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build()).getId();
     }
 
     private CreateInvoiceRequest request(Fixture f, Integer clientId, List<String> taskIds, BigDecimal deposit) {

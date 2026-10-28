@@ -35,14 +35,24 @@ class TestContextHygieneTest {
 
     /** Quy tắc → allowlist (tên lớp → lý do). */
     private static final Map<String, Rule> RULES = Map.of(
-            "container riêng", new Rule(Pattern.compile("\\b(PostgreSQLContainer|GenericContainer)\\b"), Map.of(
-                    "ScheduledJobLockIntegrationTest", "JDBC trần, kiểm pg_locks toàn DB — cần Postgres riêng",
+            // Map.ofEntries: Map.of stops at 10 pairs (the 11th entry, V99, came with the invoice editor).
+            "container riêng", new Rule(Pattern.compile("\\b(PostgreSQLContainer|GenericContainer)\\b"), Map.ofEntries(
+                    Map.entry("ScheduledJobLockIntegrationTest", "JDBC trần, kiểm pg_locks toàn DB — cần Postgres riêng"),
                     // Test migration (Flyway + JDBC, không Spring): migrate tới một phiên bản CŨ, ghi dữ liệu kiểu cũ, rồi
                     // migrate tiếp — DB chung đã ở phiên bản mới nhất nên không dùng được.
-                    "PayrollPeriodLegacyMigrationIntegrationTest", "V80–V83 trên dữ liệu trước V80",
-                    "AutomationSwitchesDefaultOffMigrationIntegrationTest", "V70 trên workspace có sẵn",
-                    "SwitchOnSinceAndLegacySendsMigrationIntegrationTest", "V75 trên công tắc + task cũ",
-                    "TaskBackfillKeepsUpdatedAtMigrationIntegrationTest", "V63/V64/V72 giữ updatedAt của task cũ")),
+                    Map.entry("PayrollPeriodLegacyMigrationIntegrationTest", "V80–V83 trên dữ liệu trước V80"),
+                    Map.entry("AutomationSwitchesDefaultOffMigrationIntegrationTest", "V70 trên workspace có sẵn"),
+                    Map.entry("SwitchOnSinceAndLegacySendsMigrationIntegrationTest", "V75 trên công tắc + task cũ"),
+                    Map.entry("InvoicePayrollPeriodMigrationIntegrationTest", "V85 trên hoá đơn và kỳ lương trước chuyển đổi"),
+                    Map.entry("LegacyDataDropMigrationIntegrationTest", "V86 kiểm chứng xoá bảng cũ trên schema trước V86"),
+                    Map.entry("TaskUpdatedAtMigrationChainIntegrationTest", "Chuỗi V62 đến mới nhất giữ updatedAt, cần schema cũ"),
+                    Map.entry("ProjectWorkspaceMigrationIntegrationTest", "V89 đến V91 và phục hồi snapshot, cần schema trước chuyển đổi"),
+                    Map.entry("WorkspaceClientMembershipMigrationIntegrationTest", "V97 to V98 navigation membership and replay against prior schema"),
+                    Map.entry("TaskBackfillKeepsUpdatedAtMigrationIntegrationTest", "V63/V64/V72 giữ updatedAt của task cũ"),
+                    Map.entry("InvoiceEditorMigrationIntegrationTest",
+                            "V98 to V99 invoice editor columns on issued invoices, replay of the script, fresh chain"),
+                    Map.entry("InvoiceLegacyPresentationMigrationIntegrationTest",
+                            "V100 on legacy-app invoices: legacy schema without Flyway history (cutover chain) and a V99 database"))),
             "@DynamicPropertySource", new Rule(Pattern.compile(FQ + "DynamicPropertySource\\b"), Map.of(
                     "OAuth2LoginIntegrationTest", "client-id/secret Google OAuth2",
                     "DropboxIntegrationOAuthTest", "URL giả của Dropbox + app.integration.mock=false",

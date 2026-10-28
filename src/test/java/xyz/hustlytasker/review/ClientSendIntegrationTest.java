@@ -616,7 +616,7 @@ class ClientSendIntegrationTest extends AbstractEmailServiceIntegrationTest {
         Task empty = taskRepository.save(Task.builder().title("Empty_" + UUID.randomUUID())
                 .workspaceId(s.workspace().getId()).profileId(s.workspace().getProfileId())
                 .status(TaskStatusCatalog.REVIEW_A2).kind(TaskKind.MEDIA).assigneeId(s.editor().getId())
-                .assignedById(s.admin().getId()).value(BigDecimal.ZERO).isArchived(false).isPenalized(false).version(0)
+                .assignedById(s.admin().getId()).value(BigDecimal.ZERO).isArchived(false).version(0)
                 .build());
 
         mockMvc.perform(post("/api/v1/workspaces/" + s.workspace().getId() + "/tasks/bulk/status").with(csrf())
@@ -649,7 +649,7 @@ class ClientSendIntegrationTest extends AbstractEmailServiceIntegrationTest {
         Task task = taskRepository.save(Task.builder().title("Task_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .profileId(profile.getId()).status(status).kind(kind).assigneeId(editor.getId())
                 .assignedById(admin.getId()).deadline(DEADLINE).value(BigDecimal.ZERO).isArchived(false)
-                .isPenalized(false).version(0).build());
+                .version(0).build());
         ReviewFolder folder = folderRepository.save(ReviewFolder.builder().workspaceId(ws.getId()).name("root").path("/")
                 .depth(0).systemKey("root:" + UUID.randomUUID()).taskId(task.getId()).build());
         return new Scene(ws, admin, editor, task, folder);
@@ -703,7 +703,7 @@ class ClientSendIntegrationTest extends AbstractEmailServiceIntegrationTest {
         Task theirs = taskRepository.save(Task.builder().title("Theirs_" + UUID.randomUUID())
                 .workspaceId(s.workspace().getId()).profileId(s.workspace().getProfileId())
                 .status(TaskStatusCatalog.IN_PROGRESS).kind(TaskKind.MEDIA).assigneeId(reviewer.getId())
-                .assignedById(s.admin().getId()).value(BigDecimal.ZERO).isArchived(false).isPenalized(false).version(0)
+                .assignedById(s.admin().getId()).value(BigDecimal.ZERO).isArchived(false).version(0)
                 .build());
         ReviewFolder project = folderRepository.save(ReviewFolder.builder().workspaceId(s.workspace().getId())
                 .name("project").path("/").depth(0).systemKey("project:" + UUID.randomUUID()).taskId(theirs.getId()).build());

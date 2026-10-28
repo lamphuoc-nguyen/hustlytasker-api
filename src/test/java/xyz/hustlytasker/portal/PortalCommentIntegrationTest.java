@@ -399,4 +399,59 @@ class PortalCommentIntegrationTest extends AbstractIntegrationTest {
         org.junit.jupiter.api.Assertions.assertTrue(body.endsWith("…\""), body);
         org.junit.jupiter.api.Assertions.assertTrue(body.length() < longBody.length(), body);
     }
+
+    /**
+     * UX core-flow BE-FU (CO-21): removing a member keeps them assigned to their tasks — an editor who left the board is not
+     * told what the client wrote, nor is a LOCKED account still on it; the Manager still is.
+     */
+    @Test
+    void aClientCommentSkipsAnEditorWhoLeftTheBoardOrIsLocked_theManagerStillHears() throws Exception {
+        for (boolean locked : new boolean[]{false, true}) {
+            Fixture f = newFixture();
+            String manager = staff(f.workspace(), "x_manager", xyz.hustlytasker.tenant.entity.WorkspaceRole.ADMIN);
+            String editor = staff(f.workspace(), "x_editor", xyz.hustlytasker.tenant.entity.WorkspaceRole.MEMBER);
+            Task task = f.task();
+            task.setAssigneeId(editor);
+            task.setManagerId(manager);
+            taskRepository.save(task);
+            if (locked) {
+                jdbc.update("UPDATE \"User\" SET role = 'LOCKED' WHERE id = ?", editor);
+            } else {
+                jdbc.update("DELETE FROM \"WorkspaceMember\" WHERE \"userId\" = ? AND \"workspaceId\" = ?", editor,
+                        f.workspace().getId());
+            }
+
+            comment(f, "Private brand note");
+
+            org.junit.jupiter.api.Assertions.assertEquals(java.util.Set.of(manager), commentNotices(task.getId()).keySet(),
+                    (locked ? "a locked editor" : "an editor who left the board") + " hears nothing; the Manager does");
+        }
+    }
+
+    /**
+     * UX core-flow BE-FU (CO-22): the event registry keeps published events — the portal comment's own event carries ids
+     * only, never the comment text (the notice is still worded from the comment row). The staff notice that follows is a
+     * separate event carrying the notice as the bell shows it (title and the 140-character excerpt), like every staff notice.
+     */
+    @Test
+    void theStoredCommentEventCarriesIdsOnly() throws Exception {
+        Fixture f = newFixture();
+        String admin = staff(f.workspace(), "e_admin", xyz.hustlytasker.tenant.entity.WorkspaceRole.ADMIN);
+        String secret = "Secret launch date " + UUID.randomUUID().toString().substring(0, 8);
+
+        comment(f, secret);
+
+        String event = "%ClientCommentPosted";
+        String ofThisTask = "%" + f.task().getId() + "%";
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                "SELECT count(*) FROM event_publication WHERE event_type LIKE ? AND serialized_event LIKE ?",
+                Integer.class, event, ofThisTask), "the comment's event was published");
+        org.junit.jupiter.api.Assertions.assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM event_publication WHERE event_type LIKE ? AND serialized_event LIKE ? "
+                        + "AND (serialized_event LIKE ? OR serialized_event LIKE ?)",
+                Integer.class, event, ofThisTask, "%" + secret + "%", "%" + f.task().getTitle() + "%"),
+                "no comment text and no task title in the comment's event");
+        org.junit.jupiter.api.Assertions.assertTrue(commentNotices(f.task().getId()).get(admin).getBody().contains(secret),
+                "the notice still quotes the comment, read from its row");
+    }
 }

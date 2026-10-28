@@ -7,7 +7,7 @@ import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.entity.ClientTier;
 import xyz.hustlytasker.client.repository.ClientRepository;
-import xyz.hustlytasker.crm.repository.ClientLinkRepository;
+import xyz.hustlytasker.crm.repository.ProjectWorkspaceLinkRepository;
 import xyz.hustlytasker.support.AbstractIntegrationTest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
@@ -48,6 +48,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * includes its campaigns, a campaign only itself, a foreign client reads as empty).
  */
 class CrmClientLinkIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -57,7 +59,7 @@ class CrmClientLinkIntegrationTest extends AbstractIntegrationTest {
     @Autowired private WorkspaceRepository workspaceRepository;
     @Autowired private WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired private ClientRepository clientRepository;
-    @Autowired private ClientLinkRepository clientLinkRepository;
+    @Autowired private ProjectWorkspaceLinkRepository clientLinkRepository;
     @Autowired private TaskRepository taskRepository;
 
     private record Fixture(Workspace workspace, Profile profile, User admin) {
@@ -79,6 +81,9 @@ class CrmClientLinkIntegrationTest extends AbstractIntegrationTest {
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_BRIEF");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_LINKS");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_CONTACTS");
         return new Fixture(ws, profile, admin);
     }
 
@@ -93,7 +98,7 @@ class CrmClientLinkIntegrationTest extends AbstractIntegrationTest {
         return taskRepository.save(Task.builder()
                 .title(title).workspaceId(workspaceId).clientId(clientId)
                 .status(TaskStatusCatalog.WAITING_FOR_ASSIGN)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     @Test
@@ -182,7 +187,7 @@ class CrmClientLinkIntegrationTest extends AbstractIntegrationTest {
 
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth)
                         .contentType("application/json")
-                        .content("{\"brief\":\"<h2>Goals</h2><p>Three cutdowns</p>\"}"))
+                        .content("{\"baseRevision\":0,\"brief\":\"<h2>Goals</h2><p>Three cutdowns</p>\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brief").value("<h2>Goals</h2><p>Three cutdowns</p>"))
                 .andExpect(jsonPath("$.data.updatedById").value(f.admin().getId()))
@@ -193,7 +198,7 @@ class CrmClientLinkIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data[0].brief").doesNotExist());
 
         mockMvc.perform(put(url).with(csrf()).header("Authorization", auth)
-                        .contentType("application/json").content("{\"brief\":\"   \"}"))
+                        .contentType("application/json").content("{\"baseRevision\":1,\"brief\":\"   \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brief").doesNotExist());
     }

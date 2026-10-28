@@ -97,6 +97,8 @@ public class TaskDeadlineSweepRepository {
     /** The rows every finder and the conditional claim start from: live tasks the sweep is allowed to act on. */
     private static final String LIVE_TASKS = "FROM \"Task\" t " + ACTIVE_WORKSPACE_JOIN + SETTINGS_JOIN
             + "WHERE t.\"isArchived\" = false AND " + NOT_ROLLED_OVER;
+    // Native entity hydration must include Task's formula, just like Hibernate-generated SELECTs.
+    private static final String TASK_COLUMNS = "SELECT t.*, task_property_catalog(t.\"profileId\",t.\"clientId\") AS \"legacyPropertyCatalog\" ";
 
     /**
      * D1/E2 — {@code :c3} picks the deadlines: on ⇒ flip, unless this deadline passed while C3 was off (either C3 mark, or
@@ -104,7 +106,7 @@ public class TaskDeadlineSweepRepository {
      * deadline (a review-group mark does not stand for it: the task was not in production then, and its D1 skip row still
      * has to be written).
      */
-    private static final String PRODUCTION_PAST_DEADLINE = "SELECT t.* " + LIVE_TASKS
+    private static final String PRODUCTION_PAST_DEADLINE = TASK_COLUMNS + LIVE_TASKS
             + "AND t.status IN (:statuses) AND t.\"assigneeId\" IS NOT NULL "
             + "AND t.deadline IS NOT NULL AND t.deadline < :now "
             + "AND " + C3_FOR_DEADLINE + " = :c3 "
@@ -120,7 +122,7 @@ public class TaskDeadlineSweepRepository {
     // D2 is also skipped when D1 already announced this same deadline (the task went Quá hạn, then a manager moved it into
     // review without a new deadline): editor and manager were told that deadline X was missed; §11 one notice per event.
     // The flag still shows. The other way round stays: D1 after D2 announces a status change (and pay), not just the deadline.
-    private static final String REVIEW_PAST_DEADLINE = "SELECT t.* " + LIVE_TASKS
+    private static final String REVIEW_PAST_DEADLINE = TASK_COLUMNS + LIVE_TASKS
             + "AND t.status IN (:statuses) "
             + "AND t.deadline IS NOT NULL AND t.deadline < :now "
             + "AND " + C3_FOR_DEADLINE + " = :c3 "
@@ -129,7 +131,7 @@ public class TaskDeadlineSweepRepository {
             + "ORDER BY t.deadline";
 
     /** Reminders — production with an editor, C3 on, deadline in (from, to], this milestone not yet sent to this editor. */
-    private static final String REMINDER_CANDIDATES = "SELECT t.* " + LIVE_TASKS
+    private static final String REMINDER_CANDIDATES = TASK_COLUMNS + LIVE_TASKS
             + "AND t.status IN (:statuses) AND t.\"assigneeId\" IS NOT NULL "
             + "AND t.deadline > :from AND t.deadline <= :to "
             + "AND " + C3_FOR_DEADLINE + " "

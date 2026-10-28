@@ -11,7 +11,7 @@ import java.util.Optional;
 
 /**
  * AF F4 — implementation duy nhất của {@link PayrollCycleGateQuery}, phía module sở hữu {@code PayrollPeriod}/{@code Payroll}. Cùng
- * khuôn {@link MonthlyRankQueryAdapter}; xem javadoc của port.
+ * khuôn {@code MonthlyRankQueryAdapter} (F13 D1, gỡ ở round A2); xem javadoc của port.
  *
  * <p>Payroll period round A: kỳ = {@code PayrollPeriod} của task. LOCKED/CLOSED ⇒ {@link Closure#CYCLE_LOCKED}; assignee có
  * {@code Payroll} PAID trong kỳ đó ⇒ {@link Closure#ASSIGNEE_PAID} (dòng REVERTED không khoá — đã hoàn tác). Không còn đọc

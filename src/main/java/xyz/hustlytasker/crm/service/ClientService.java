@@ -45,6 +45,12 @@ public interface ClientService {
      */
     List<ClientResponse> getClients(String callerUserId, String workspaceId);
 
+    /** Profile directory for the Add existing picker. Workspace ADMIN and Profile ADMIN required. */
+    List<ClientResponse> getAvailableClients(String callerUserId, String workspaceId);
+
+    /** Adds this existing project/brand to the folder; no copy, contact invitation or task mutation. */
+    ClientResponse includeClient(String callerUserId, String workspaceId, Integer clientId);
+
     /**
      * msg#10-19 — khoá advisory theo {@code (profileId, normalizedName, parentId)} (D5), kiểm parent còn
      * ACTIVE (msg#16), chống trùng tên NFC-normalize + lowercase cùng cấp trong profile (msg#17), rồi giao
@@ -189,12 +195,16 @@ public interface ClientService {
     /** Deletes the heading only; the brands under it return to the tree's top level. */
     void deleteBrandFolder(String callerUserId, String workspaceId, String folderId);
 
-    /** A project's brief. Read access matches {@link #getClients} (workspace ADMIN); any client status. */
+    /**
+     * A project's brief IN THIS WORKSPACE (video review R3, owner answer Q1 = C: each workspace has its own copy; no row = no
+     * brief, never the old shared one) with its revision. Read: a member who can see the project, or holds EDIT_BRIEF on it.
+     */
     ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId);
 
     /**
-     * Replaces the brief ({@code null}/blank clears it). Same IDOR order, profile-admin rule, write lock and
-     * ACTIVE guard as {@link #renameClient}.
+     * Replaces this workspace's brief ({@code null}/blank clears it). D1: Owner, or EDIT_BRIEF covering the project here (1103
+     * otherwise); plan write lock; ACTIVE project. Compare-and-set on {@code baseRevision}: a stale save is refused with
+     * {@link BriefRevisionConflictException} (1616) carrying the current brief, and writes nothing.
      */
     ClientBriefResponse setBrief(String callerUserId, String workspaceId, Integer clientId,
                                  SetClientBriefRequest request);

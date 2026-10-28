@@ -15,6 +15,9 @@ import java.util.Map;
  * BG5 (D-BG-11) — dựng workbook backup task theo tháng, <b>đúng hai sheet / 15 cột của hệ cũ</b>
  * ({@code api/exports/monthly-tasks-xlsx/route.ts}): khách đang mở file này bằng PivotTable/macro của họ — đổi cột là phá.
  * Thuần: không Spring, không DB, nhận dữ liệu đã định dạng sẵn (ngày giờ đã đổi sang múi VN ở service).
+ *
+ * <p>Round B (2026-10-13): sheet Tasks không đổi (15 cột). Bản xuất theo kỳ lương giữ đúng số hàng / vị trí hàng của Summary,
+ * chỉ đổi nhãn: "Payroll Period" thay "Month (deadline)", "Payroll Period ID"/"Payroll Period Status" thay hai hàng đếm theo tháng.
  */
 public final class MonthlyTaskWorkbookWriter {
 
@@ -41,12 +44,18 @@ public final class MonthlyTaskWorkbookWriter {
     /**
      * Toàn bộ dữ liệu của một lượt xuất — sheet Summary dựng từ đây, không tính lại gì.
      *
+     * @param month     the legacy month filter (deprecated, round B); {@code null} for a period / whole-workspace export
+     * @param period    round B: the payroll period exported; {@code null} for a month export or the whole workspace
      * @param brandName OC F1 (BG6, D-OC-6): tên agency khi được white-label ⇒ tiêu đề + metadata không còn HustlyTasker;
      *                  {@code null} ⇒ file y như trước
      */
-    public record Export(String workspaceName, String workspaceId, String profileId, YearMonth month,
+    public record Export(String workspaceName, String workspaceId, String profileId, YearMonth month, Period period,
                          String filterBasis, String exportedAt, String exportedBy,
                          int matchedByDeadline, int matchedByCreatedAt, List<Row> rows, String brandName) {
+
+        /** Round B: the exported payroll period ({@code status} = {@code OPEN|LOCKED|CLOSED}). */
+        public record Period(String id, String name, String status) {
+        }
     }
 
     public static void write(Export export, OutputStream out) throws IOException {
@@ -99,20 +108,33 @@ public final class MonthlyTaskWorkbookWriter {
         Map<String, Integer> statusCounts = new LinkedHashMap<>();
         rows.stream().map(Row::status).forEach(s -> statusCounts.merge(s == null ? "" : s, 1, Integer::sum));
 
+        boolean monthly = e.month() != null;
         int r = 0;
-        sheet.value(r, 0, (e.brandName() == null ? "HUSTLYTASKER" : e.brandName()) + " - MONTHLY TASK BACKUP");
+        sheet.value(r, 0, (e.brandName() == null ? "HUSTLYTASKER" : e.brandName())
+                + (monthly ? " - MONTHLY TASK BACKUP" : " - TASK BACKUP"));
         sheet.style(r, 0).bold().fontSize(14).set();
         r += 2;
         r = kv(sheet, r, "Workspace", e.workspaceName());
         r = kv(sheet, r, "Workspace ID", e.workspaceId());
         r = kv(sheet, r, "Profile ID", e.profileId());
-        r = kv(sheet, r, "Month (deadline)", e.month().toString());
+        // Round B: a period export keeps the SAME rows in the same places — row 4 names the period instead of the month, and
+        // rows 9/10 carry its id/status instead of the month's match counts (meaningless without a month).
+        if (monthly) {
+            r = kv(sheet, r, "Month (deadline)", e.month().toString());
+        } else {
+            r = kv(sheet, r, "Payroll Period", e.period() == null ? "Whole workspace" : e.period().name());
+        }
         r = kv(sheet, r, "Filter Basis", e.filterBasis());
         r = kv(sheet, r, "Exported At (VN)", e.exportedAt());
         r = kv(sheet, r, "Exported By", e.exportedBy());
         r = kv(sheet, r, "Total Tasks", rows.size());
-        r = kv(sheet, r, "Matched by Deadline", e.matchedByDeadline());
-        r = kv(sheet, r, "Matched by CreatedAt", e.matchedByCreatedAt());
+        if (monthly) {
+            r = kv(sheet, r, "Matched by Deadline", e.matchedByDeadline());
+            r = kv(sheet, r, "Matched by CreatedAt", e.matchedByCreatedAt());
+        } else {
+            r = kv(sheet, r, "Payroll Period ID", e.period() == null ? "" : e.period().id());
+            r = kv(sheet, r, "Payroll Period Status", e.period() == null ? "" : e.period().status());
+        }
         r = kv(sheet, r, "Archived Tasks", archived);
         r = kv(sheet, r, "Active Tasks", rows.size() - archived);
         r = kv(sheet, r, "Total Wage VND", totalWage);

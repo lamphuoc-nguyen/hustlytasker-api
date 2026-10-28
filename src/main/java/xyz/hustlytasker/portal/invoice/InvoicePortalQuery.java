@@ -28,6 +28,10 @@ import java.util.Optional;
  * {@code InvoiceItemRepository} trực tiếp): {@code PortalSnapshotServiceImpl.build} (F09 msg#9),
  * {@code PortalInvoiceServiceImpl.requireInvoiceInScope} (F09 msg#49), {@code PortalInvoiceServiceImpl.loadForPdf}
  * (F09 msg#52).
+ *
+ * <p>Invoice editor (2026-10-17, V99): {@link InvoiceView#sheet()} carries what the admin edited on the sheet (title, labels,
+ * notes, discount, tax, the deposit actually taken, the BILL TO snapshot) and {@link InvoiceItemView} its per-line discount
+ * and position. Null / absent on invoices issued before V99 — every reader renders them exactly as before.
  */
 public interface InvoicePortalQuery {
 
@@ -48,7 +52,7 @@ public interface InvoicePortalQuery {
 
     /**
      * F09 B7 — các dòng của một TẬP hoá đơn, nạp một lần rồi gom theo {@link InvoiceItemView#invoiceId()}
-     * ở tầng gọi. Giữ nguyên ngữ nghĩa {@code InvoiceItemRepository.findByInvoiceIdIn}.
+     * ở tầng gọi. Giữ nguyên ngữ nghĩa {@code InvoiceItemRepository.findByInvoiceIdIn} (ordered by position on the sheet).
      */
     List<InvoiceItemView> findItemsByInvoiceIdIn(Collection<String> invoiceIds);
 
@@ -70,7 +74,56 @@ public interface InvoicePortalQuery {
             String filePath,
             /** jsonb thô, đã đông cứng lúc phát hành — {@code PortalInvoiceServiceImpl.whitelistBilling}
              *  là nơi DUY NHẤT lọc nó xuống DTO khách. */
-            String billingSnapshot
+            String billingSnapshot,
+            /** Payroll period round B (V85) — the period the invoice bills; null = none. */
+            String payrollPeriodId,
+            /**
+             * That period's current name, resolved by the implementation within the invoice's OWN workspace only (a
+             * period of any other workspace never resolves); null when {@link #payrollPeriodId()} is.
+             */
+            String payrollPeriodName,
+            /** Invoice editor (V99) — the edited sheet; null on invoices issued before V99 (and in hand-built views). */
+            Sheet sheet
+    ) {
+
+        /** The pre-round-B shape (no period) — kept so code that builds a view by hand (tests, PDFs) still reads as before. */
+        public InvoiceView(String id, String invoiceNumber, Integer clientId, String workspaceId, LocalDateTime issueDate,
+                           LocalDateTime dueDate, BigDecimal subtotalAmount, BigDecimal totalDue, String status,
+                           String filePath, String billingSnapshot) {
+            this(id, invoiceNumber, clientId, workspaceId, issueDate, dueDate, subtotalAmount, totalDue, status, filePath,
+                    billingSnapshot, null, null, null);
+        }
+
+        /** The round-B shape (period, no sheet) — kept for the same reason. */
+        public InvoiceView(String id, String invoiceNumber, Integer clientId, String workspaceId, LocalDateTime issueDate,
+                           LocalDateTime dueDate, BigDecimal subtotalAmount, BigDecimal totalDue, String status,
+                           String filePath, String billingSnapshot, String payrollPeriodId, String payrollPeriodName) {
+            this(id, invoiceNumber, clientId, workspaceId, issueDate, dueDate, subtotalAmount, totalDue, status, filePath,
+                    billingSnapshot, payrollPeriodId, payrollPeriodName, null);
+        }
+    }
+
+    /**
+     * Invoice editor (V99) — what the admin edited on the sheet beyond the figures F09 printed. Every field nullable: a
+     * reader prints its pre-V99 default for a null ("INVOICE", "DUE DATE", no line).
+     *
+     * @param depositApplied the deposit actually taken ({@code Invoice.clientDepositDeducted}); null on rows that never
+     *                       recorded it, where readers fall back to {@code subtotal − totalDue} as before
+     * @param clientSnapshot jsonb thô ({@code Invoice.clientSnapshot}) — read only through {@code portal.pdf.IssuedClientSnapshot}
+     */
+    record Sheet(
+            String title,
+            String dueDateLabel,
+            String poReference,
+            String notes,
+            String terms,
+            String paymentLink,
+            BigDecimal discountPercent,
+            BigDecimal discountAmount,
+            BigDecimal taxPercent,
+            BigDecimal taxAmount,
+            BigDecimal depositApplied,
+            String clientSnapshot
     ) {
     }
 
@@ -80,7 +133,18 @@ public interface InvoicePortalQuery {
             String description,
             Integer quantity,
             BigDecimal unitPrice,
-            BigDecimal amount
+            BigDecimal amount,
+            /** Invoice editor (V99) — per-line discount in percent; null = none. */
+            BigDecimal discountPercent,
+            /** Invoice editor (V99) — position on the sheet (0 on lines issued before). */
+            Integer sortOrder,
+            /** Invoice editor (V99) — the heading of the group the line prints under; null = none. */
+            String groupLabel
     ) {
+
+        /** The pre-V99 shape, kept for hand-built views. */
+        public InvoiceItemView(String invoiceId, String description, Integer quantity, BigDecimal unitPrice, BigDecimal amount) {
+            this(invoiceId, description, quantity, unitPrice, amount, null, 0, null);
+        }
     }
 }

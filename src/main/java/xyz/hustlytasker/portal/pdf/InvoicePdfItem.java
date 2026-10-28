@@ -10,6 +10,9 @@ import java.math.BigDecimal;
  * <p>Mirror của {@code PortalSnapshotResponse.PortalInvoiceItem} (F09), tách riêng cho
  * {@code NamedInterface("pdf")} vì DTO JSON của portal không nằm trong ranh giới module cần mở cho
  * {@code finance} — xem {@code package-info.java}. {@code taskId} cố ý KHÔNG có mặt, cùng lý do bản gốc.
+ *
+ * <p>Invoice editor (V99): {@link #discountPercent} — a per-line discount, printed as a DISC. column only when some line of
+ * the sheet has one; {@link #groupLabel} — the group the line prints under. Both null on every line issued before.
  */
 @Builder
 public record InvoicePdfItem(
@@ -17,7 +20,11 @@ public record InvoicePdfItem(
         Integer quantity,
         /** Cột RATE trên hoá đơn. */
         BigDecimal unitPrice,
-        /** Cột AMOUNT trên hoá đơn. */
-        BigDecimal amount
+        /** Cột AMOUNT trên hoá đơn (already net of the line discount). */
+        BigDecimal amount,
+        /** Per-line discount in percent; null = none. */
+        BigDecimal discountPercent,
+        /** The heading of the group the line prints under (a header row before each run of the same label); null = none. */
+        String groupLabel
 ) {
 }

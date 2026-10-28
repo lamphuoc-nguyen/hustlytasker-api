@@ -102,7 +102,7 @@ class StorageOverviewIntegrationTest extends AbstractIntegrationTest {
         Workspace foreign = newWorkspace(profileRepository.save(Profile.builder().name("Other_" + UUID.randomUUID()).build()));
 
         Task task = taskRepository.save(Task.builder().title("Main video").workspaceId(september.getId())
-                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).isPenalized(false).version(0).build());
+                .status(TaskStatusCatalog.WAITING_FOR_ASSIGN).isArchived(false).version(0).build());
         // Deliverable: V1 100 (old) + V2 300 (current). Raw: 1000 in September, 50 in October (same agency).
         newAsset(september, "Main video.mp4", task.getId(), "7", ReviewMediaKind.VIDEO, 100, 300);
         ReviewAsset raw = newAsset(september, "Campaign raw.mp4", null, "7", ReviewMediaKind.VIDEO, 1000);

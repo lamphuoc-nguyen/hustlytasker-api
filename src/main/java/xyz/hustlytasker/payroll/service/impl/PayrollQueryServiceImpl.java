@@ -7,22 +7,20 @@ import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.common.fx.BillingCurrency;
 import xyz.hustlytasker.common.fx.FxRateService;
 import xyz.hustlytasker.common.fx.FxRates;
+import xyz.hustlytasker.payroll.dto.response.MyPayItemsResponse;
 import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollDiscrepanciesResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollPeriodDetailResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollPeriodItemResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
-import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.PayoutCurrency;
 import xyz.hustlytasker.payroll.entity.Payroll;
 import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
-import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
-import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodItemRepository;
 import xyz.hustlytasker.payroll.repository.PayrollPeriodRepository;
@@ -66,8 +64,8 @@ import static xyz.hustlytasker.payroll.util.PayrollAmounts.same;
  * workspace's month any more.
  *
  * <p><b>Where the figures come from.</b> OPEN: live — the period's Completed tasks ({@code TaskRepository.findPayrollSnapshotRows},
- * the same set the Lock will snapshot), its ADJUSTMENT rows and the penalties logged on its tasks; every current member gets a
- * row. LOCKED/CLOSED: the snapshot — TASK/ADJUSTMENT rows, {@code MonthlyRank} (penalty, letter), {@code MonthlyBonus}; the
+ * the same set the Lock will snapshot) and its ADJUSTMENT rows; every current member gets a row. LOCKED/CLOSED: the snapshot —
+ * TASK/ADJUSTMENT rows and {@code MonthlyBonus} (round A2, owner Q3/Q6: no penalty points, no rank letter, MonthlyRank not read); the
  * recipients are the people in it plus anyone with a payment row, never "the current members" (plan §5 H2). In both, the
  * pending/Quá hạn figures of the period's tasks are live (what is still being worked on).
  *
@@ -103,15 +101,18 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
     static final String CHANGE_ASSIGNEE = "ASSIGNEE_CHANGED";
     static final String CHANGE_DELETED = "TASK_DELETED";
     static final String CHANGE_PERIOD = "PERIOD_CHANGED";
+    /**
+     * Round D (review finding): the task matches its snapshot again, but an adjustment made for an earlier change of it still
+     * counts in an open (or later) period — e.g. reopened after Close, made up with a deduction, then completed again.
+     */
+    static final String CHANGE_UNDONE = "CHANGE_UNDONE";
 
     private final PayrollAccessGuard accessGuard;
     private final EntitlementsService entitlementsService;
     private final PayrollPeriodRepository payrollPeriodRepository;
     private final PayrollPeriodItemRepository payrollPeriodItemRepository;
     private final PayrollRepository payrollRepository;
-    private final MonthlyRankRepository monthlyRankRepository;
     private final MonthlyBonusRepository monthlyBonusRepository;
-    private final ErrorLogRepository errorLogRepository;
     private final PayoutCurrencyRepository payoutCurrencyRepository;
     private final TaskRepository taskRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
@@ -152,13 +153,6 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                     acc.addAdjustment(item);
                 }
             }
-            for (MonthlyRank rank : monthlyRankRepository.findByWorkspaceIdAndPayrollPeriodId(workspaceId, periodId)) {
-                EditorAcc acc = acc(editors, rank.getUserId());
-                if (acc != null) {
-                    acc.penalty = rank.getTotalPenalty();
-                    acc.rankLetter = rank.getRank();
-                }
-            }
             for (MonthlyBonus bonus : monthlyBonusRepository.findByWorkspaceIdAndPayrollPeriodIdOrderByRankAsc(workspaceId,
                     periodId)) {
                 EditorAcc acc = acc(editors, bonus.getUserId());
@@ -166,7 +160,7 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                     acc.bonus = bonus;
                 }
             }
-            List<Change> changes = changesAfterLock(workspaceId, taskItems);
+            List<Change> changes = changesAfterLock(workspaceId, taskItems, madeUpItemIds(workspaceId, periodId));
             discrepancyCount = changes.size();
             changedAfterLock = changes.stream().map(change -> change.item().getAssigneeId()).collect(Collectors.toSet());
         } else {
@@ -188,13 +182,6 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 EditorAcc acc = acc(editors, adjustment.getAssigneeId());
                 if (acc != null) {
                     acc.addAdjustment(adjustment);
-                }
-            }
-            for (ErrorLogRepository.UserPenaltyProjection penalty : errorLogRepository
-                    .sumCalculatedScoreByUserIdForPeriod(workspaceId, periodId)) {
-                EditorAcc acc = acc(editors, penalty.getUserId());
-                if (acc != null) {
-                    acc.penalty = penalty.getTotalPenalty();
                 }
             }
             members.stream().sorted().forEach(userId -> acc(editors, userId));
@@ -269,6 +256,14 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 .build();
     }
 
+    /** The ids of this period's snapshot items that an adjustment (of any period) was made against. */
+    private Set<String> madeUpItemIds(String workspaceId, String periodId) {
+        return payrollPeriodItemRepository.findAdjustmentsAgainstPeriod(workspaceId, periodId).stream()
+                .map(PayrollPeriodItem::getSourceItemId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
     private PayrollPeriodDetailResponse.EditorRow editorRow(EditorAcc acc, boolean snapshot, Set<String> members,
                                                             Set<String> changedAfterLock, List<Payroll> payments, User user,
                                                             String payoutChoice, FxRates rates, String periodName) {
@@ -289,6 +284,8 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
             if (PAYMENT_REVERTED.equals(paymentStatus)) {
                 unpaidReasons.add(REASON_PAYMENT_REVERTED);
             }
+            // Round A2 (Q3): no penalty-only editor any more — only a person listed for a payment row (legacy) with nothing in
+            // the snapshot gets here (Record payment would be 1199).
             if (snapshot && acc.taskCount == 0 && acc.adjustments.isEmpty() && acc.bonus == null) {
                 unpaidReasons.add(REASON_NOTHING_TO_PAY);
             }
@@ -332,8 +329,6 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 .pendingRevenue(clean(acc.pendingRevenue))
                 .overdueExcludedCount(acc.overdueCount)
                 .overdueExcludedRevenue(clean(acc.overdueRevenue))
-                .totalPenalty(acc.penalty != null ? acc.penalty : 0)
-                .rank(acc.rankLetter)
                 .bonus(acc.bonus != null ? PayrollPeriodDetailResponse.Bonus.builder()
                         .rank(acc.bonus.getRank())
                         .percent(clean(acc.bonus.getBonusPercent()))
@@ -444,11 +439,14 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
         if (period.getStatus().isLockedOrClosed()) {
             List<PayrollPeriodItem> taskItems = payrollPeriodItemRepository.findByWorkspaceIdAndPayrollPeriodIdAndKind(
                     workspaceId, periodId, PayrollPeriodItemKind.TASK);
-            List<Change> changes = changesAfterLock(workspaceId, taskItems);
+            // Round D (review finding): read the make-ups every time — a made-up change that was undone since (the task is
+            // back as snapshotted) is listed too (CHANGE_UNDONE), else its adjustment would be paid with nothing showing it.
+            Map<String, PayrollPeriodItem> madeUp = payrollPeriodItemRepository
+                    .findAdjustmentsAgainstPeriod(workspaceId, periodId).stream()
+                    .filter(a -> a.getSourceItemId() != null)
+                    .collect(Collectors.toMap(PayrollPeriodItem::getSourceItemId, Function.identity(), (a, b) -> a));
+            List<Change> changes = changesAfterLock(workspaceId, taskItems, madeUp.keySet());
             if (!changes.isEmpty()) {
-                Map<String, PayrollPeriodItem> madeUp = payrollPeriodItemRepository
-                        .findAdjustmentsAgainstPeriod(workspaceId, periodId).stream()
-                        .collect(Collectors.toMap(PayrollPeriodItem::getSourceItemId, Function.identity(), (a, b) -> a));
                 Map<String, String> periodNames = new HashMap<>();
                 payrollPeriodRepository.findAllById(madeUp.values().stream().map(PayrollPeriodItem::getPayrollPeriodId)
                                 .collect(Collectors.toSet()))
@@ -485,11 +483,18 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
     record Change(PayrollPeriodItem item, Task task, List<String> kinds) {
     }
 
+    /** {@link #changesAfterLock(String, List, Set)} without make-ups (no {@code CHANGE_UNDONE} row). */
+    List<Change> changesAfterLock(String workspaceId, List<PayrollPeriodItem> taskItems) {
+        return changesAfterLock(workspaceId, taskItems, Set.of());
+    }
+
     /**
      * Q2=A: compares each TASK row with its live task — deleted, no longer Completed, value changed, assignee changed, moved
-     * to another period. Tasks of another workspace never match (a task id is unique, but the check costs nothing).
+     * to another period. Tasks of another workspace never match (a task id is unique, but the check costs nothing). Round D:
+     * a row that matches its task again but is in {@code madeUpItemIds} (an adjustment was made against it) is a change too,
+     * {@code CHANGE_UNDONE} — the adjustment still counts and nothing else would show it.
      */
-    List<Change> changesAfterLock(String workspaceId, List<PayrollPeriodItem> taskItems) {
+    List<Change> changesAfterLock(String workspaceId, List<PayrollPeriodItem> taskItems, Set<String> madeUpItemIds) {
         if (taskItems.isEmpty()) {
             return List.of();
         }
@@ -520,6 +525,9 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                     kinds.add(CHANGE_PERIOD);
                 }
             }
+            if (kinds.isEmpty() && madeUpItemIds.contains(item.getId())) {
+                kinds.add(CHANGE_UNDONE);
+            }
             if (!kinds.isEmpty()) {
                 changes.add(new Change(item, task, kinds));
             }
@@ -533,7 +541,10 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
         Task task = change.task();
         boolean completed = task != null && TaskStatusCatalog.SALARY_COMPLETED.contains(task.getStatus());
         boolean stillCounts = completed && Objects.equals(task.getAssigneeId(), item.getAssigneeId());
-        BigDecimal delta = (stillCounts ? orZero(task.getValue()) : BigDecimal.ZERO).subtract(orZero(item.getValueVnd()));
+        // CHANGE_UNDONE: the task is as snapshotted (live − snapshot = 0), so what is left to settle is the make-up itself.
+        BigDecimal delta = change.kinds().contains(CHANGE_UNDONE)
+                ? (adjustment != null ? orZero(adjustment.getValueVnd()).negate() : BigDecimal.ZERO)
+                : (stillCounts ? orZero(task.getValue()) : BigDecimal.ZERO).subtract(orZero(item.getValueVnd()));
         User snapshotAssignee = users.get(item.getAssigneeId());
         User liveAssignee = task != null && task.getAssigneeId() != null ? users.get(task.getAssigneeId()) : null;
         return PayrollDiscrepanciesResponse.Discrepancy.builder()
@@ -642,6 +653,16 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                     byBrand.computeIfAbsent(Objects.toString(paths.of(row.getClientId(), null).brandName(), null),
                             BrandAcc::new).add(row.getValue(), true);
                 }
+                // Round D (review finding): the caller's adjustments of the period count too, as in the Salary page's base and
+                // in what the Lock will pay — but not as tasks.
+                for (PayrollPeriodItem item : payrollPeriodItemRepository
+                        .findByWorkspaceIdAndPayrollPeriodIdAndAssigneeIdOrderByCreatedAtAscIdAsc(workspaceId, pid,
+                                callerUserId)) {
+                    if (item.getKind() == PayrollPeriodItemKind.ADJUSTMENT) {
+                        approvedRevenue = approvedRevenue.add(orZero(item.getValueVnd()));
+                        byBrand.computeIfAbsent(item.getBrandName(), BrandAcc::new).add(item.getValueVnd(), false);
+                    }
+                }
             } else {
                 for (PayrollPeriodItem item : payrollPeriodItemRepository
                         .findByWorkspaceIdAndPayrollPeriodIdAndAssigneeIdOrderByCreatedAtAscIdAsc(workspaceId, pid,
@@ -681,6 +702,135 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
                 .approvedPayout(clean(PayoutMoney.fromVnd(approvedRevenue.add(approvedBonus), currency, rate)))
                 .approvedByBrand(brands)
                 .paid(paid)
+                .build();
+    }
+
+    /**
+     * BE-SAL (D2, plan §8.3): the caller's own rows of one period — the same door, default period and populations as
+     * {@link #getMyPendingPay}, row by row. Other people's tasks of the period are read only as ids by the shared period query
+     * and dropped before anything is built; nothing here is keyed by a user id from the request.
+     */
+    @Override
+    public MyPayItemsResponse getMyPayItems(String callerUserId, String workspaceId, String periodId) {
+        // Membership first (any role): a stranger and a random id get the same generic 1103 before anything is loaded.
+        Workspace workspace = accessGuard.requireMember(callerUserId, workspaceId);
+        entitlementsService.requireFeature(workspace.getProfileId(), PayrollAccessGuard.FEATURE);
+
+        PayrollPeriod period = periodId != null && !periodId.isBlank()
+                ? accessGuard.loadPeriod(workspaceId, periodId.trim())
+                : payrollPeriodRepository.findFirstByWorkspaceIdAndStatusInOrderByCreatedAtDescIdDesc(workspaceId,
+                        EnumSet.of(PayrollPeriodStatus.OPEN)).orElse(null);
+        String currency = PayoutMoney.currencyOf(payoutCurrencyRepository
+                .findByWorkspaceIdAndUserId(workspaceId, callerUserId).map(PayoutCurrency::getCurrency).orElse(null)).name();
+
+        MyPayItemsResponse.MyPayItemsResponseBuilder out = MyPayItemsResponse.builder()
+                .workspaceId(workspaceId)
+                .payoutCurrency(currency);
+        if (period == null) {
+            return out.source(MyPayItemsResponse.SOURCE_LIVE).paid(false).items(List.of()).build();
+        }
+        String pid = period.getId();
+        boolean snapshot = period.getStatus().isLockedOrClosed();
+
+        // Live rows: In progress and Quá hạn in every status; Completed too while the period is OPEN (a LOCKED/CLOSED period
+        // pays its snapshot instead). Kept to the caller's own before anything else is read.
+        Set<String> liveStatuses = new HashSet<>(TaskStatusCatalog.PENDING_PAY);
+        liveStatuses.addAll(OVERDUE_EXCLUDED);
+        if (!snapshot) {
+            liveStatuses.addAll(TaskStatusCatalog.SALARY_COMPLETED);
+        }
+        Set<String> myLiveTaskIds = new HashSet<>();
+        for (TaskRepository.PayrollSnapshotRow row : taskRepository.findPayrollSnapshotRows(workspaceId, pid, liveStatuses)) {
+            if (callerUserId.equals(row.getAssigneeId())) {
+                myLiveTaskIds.add(row.getId());
+            }
+        }
+        // The caller's own payroll items of the period: tasks and adjustments of a snapshot, adjustments of an OPEN period.
+        List<PayrollPeriodItem> myItems = payrollPeriodItemRepository
+                .findByWorkspaceIdAndPayrollPeriodIdAndAssigneeIdOrderByCreatedAtAscIdAsc(workspaceId, pid, callerUserId).stream()
+                .filter(item -> snapshot || item.getKind() == PayrollPeriodItemKind.ADJUSTMENT)
+                .toList();
+
+        Set<String> taskIds = new HashSet<>(myLiveTaskIds);
+        myItems.stream().map(PayrollPeriodItem::getTaskId).filter(Objects::nonNull).forEach(taskIds::add);
+        Map<String, Task> tasks = taskIds.isEmpty() ? Map.of() : taskRepository.findAllByIdInAndWorkspaceId(taskIds, workspaceId)
+                .stream().collect(Collectors.toMap(Task::getId, Function.identity(), (a, b) -> a));
+
+        List<Task> liveMine = myLiveTaskIds.stream().map(tasks::get).filter(Objects::nonNull)
+                // Re-checked on the loaded row: still the caller's, still in this period.
+                .filter(task -> callerUserId.equals(task.getAssigneeId()) && pid.equals(task.getPayrollPeriodId()))
+                .toList();
+        PayrollFolderPaths.Resolver paths = payrollFolderPaths.forTasks(workspaceId,
+                liveMine.stream().map(Task::getClientId).toList(), List.of());
+
+        Comparator<MyPayItemsResponse.Item> byDeadline = Comparator
+                .comparing(MyPayItemsResponse.Item::getDeadline, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(item -> Objects.toString(item.getTitle(), ""), String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(item -> Objects.toString(item.getTaskId(), ""));
+        List<MyPayItemsResponse.Item> inProgress = new ArrayList<>();
+        List<MyPayItemsResponse.Item> overdue = new ArrayList<>();
+        List<MyPayItemsResponse.Item> approvedTasks = new ArrayList<>();
+        for (Task task : liveMine) {
+            String bucket = TaskStatusCatalog.PENDING_PAY.contains(task.getStatus()) ? MyPayItemsResponse.BUCKET_IN_PROGRESS
+                    : OVERDUE_EXCLUDED.contains(task.getStatus()) ? MyPayItemsResponse.BUCKET_NOT_COUNTED_OVERDUE
+                    : !snapshot && TaskStatusCatalog.SALARY_COMPLETED.contains(task.getStatus())
+                    ? MyPayItemsResponse.BUCKET_APPROVED : null;
+            if (bucket == null) {
+                continue;
+            }
+            PayrollFolderPaths.Path path = paths.of(task.getClientId(), null);
+            MyPayItemsResponse.Item item = MyPayItemsResponse.Item.builder()
+                    .kind(MyPayItemsResponse.KIND_TASK)
+                    .taskId(task.getId())
+                    .title(task.getTitle())
+                    .status(task.getStatus())
+                    .bucket(bucket)
+                    .brandName(path.brandName())
+                    .projectName(path.projectName())
+                    .valueVnd(clean(orZero(task.getValue())))
+                    .deadline(task.getDeadline())
+                    .build();
+            (switch (bucket) {
+                case MyPayItemsResponse.BUCKET_IN_PROGRESS -> inProgress;
+                case MyPayItemsResponse.BUCKET_NOT_COUNTED_OVERDUE -> overdue;
+                default -> approvedTasks;
+            }).add(item);
+        }
+        List<MyPayItemsResponse.Item> adjustments = new ArrayList<>();
+        for (PayrollPeriodItem payItem : myItems) {
+            boolean isTask = payItem.getKind() == PayrollPeriodItemKind.TASK;
+            Task task = payItem.getTaskId() != null ? tasks.get(payItem.getTaskId()) : null;
+            MyPayItemsResponse.Item item = MyPayItemsResponse.Item.builder()
+                    .kind(isTask ? MyPayItemsResponse.KIND_TASK : MyPayItemsResponse.KIND_ADJUSTMENT)
+                    .taskId(payItem.getTaskId())
+                    .title(payItem.getTitle() != null ? payItem.getTitle() : task != null ? task.getTitle() : null)
+                    // A snapshot task row was paid as Completed, whatever the live task became since.
+                    .status(isTask ? TaskStatusCatalog.COMPLETED : null)
+                    .bucket(MyPayItemsResponse.BUCKET_APPROVED)
+                    .brandName(payItem.getBrandName())
+                    .projectName(payItem.getProjectName())
+                    .valueVnd(clean(orZero(payItem.getValueVnd())))
+                    .reason(isTask ? null : payItem.getReason())
+                    .deadline(task != null ? task.getDeadline() : null)
+                    .build();
+            (isTask ? approvedTasks : adjustments).add(item);
+        }
+        inProgress.sort(byDeadline);
+        overdue.sort(byDeadline);
+        approvedTasks.sort(byDeadline);
+
+        List<MyPayItemsResponse.Item> items = new ArrayList<>(inProgress.size() + overdue.size() + approvedTasks.size()
+                + adjustments.size());
+        items.addAll(inProgress);
+        items.addAll(overdue);
+        items.addAll(approvedTasks);
+        items.addAll(adjustments);
+        return out.payrollPeriodId(pid)
+                .periodName(period.getName())
+                .periodStatus(period.getStatus().name())
+                .source(snapshot ? MyPayItemsResponse.SOURCE_SNAPSHOT : MyPayItemsResponse.SOURCE_LIVE)
+                .paid(payrollRepository.existsByPayrollPeriodIdAndUserIdAndStatus(pid, callerUserId, PAYMENT_PAID))
+                .items(items)
                 .build();
     }
 
@@ -739,8 +889,6 @@ public class PayrollQueryServiceImpl implements PayrollQueryService {
         BigDecimal adjustmentTotal = BigDecimal.ZERO;
         final List<PayrollPeriodItem> adjustments = new ArrayList<>();
         final Map<BreakdownKey, BreakdownAcc> breakdown = new LinkedHashMap<>();
-        Integer penalty;
-        String rankLetter;
         MonthlyBonus bonus;
         long pendingCount;
         BigDecimal pendingRevenue = BigDecimal.ZERO;

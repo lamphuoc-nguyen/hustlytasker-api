@@ -193,7 +193,7 @@ class CrmBrandIntegrationTest extends AbstractMediaServiceIntegrationTest {
     /**
      * Editor scope: the Projects tree is readable by a workspace MEMBER, but holds only the projects one of their live
      * tasks belongs to, under those projects' brands — another brand, or a sibling campaign, isn't there. An editor with
-     * no task sees an empty tree; an admin sees everything.
+     * no task sees an empty tree; an admin sees all projects included in this folder.
      */
     @Test
     void anEditorsProjectsTreeHoldsOnlyTheirProjectUnderItsBrand() throws Exception {
@@ -208,16 +208,20 @@ class CrmBrandIntegrationTest extends AbstractMediaServiceIntegrationTest {
 
         Client northstar = scopeClient(profile, "Northstar", null);
         Client september = scopeClient(profile, "September campaign", northstar.getId());
-        scopeClient(profile, "October campaign", northstar.getId());
+        Client october = scopeClient(profile, "October campaign", northstar.getId());
         Client other = scopeClient(profile, "Other brand", null);
         taskRepository.save(Task.builder().title("Cut_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .clientId(september.getId()).assigneeId(editor.getId()).status(TaskStatusCatalog.IN_PROGRESS)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         // A task of another brand that isn't theirs doesn't open it.
         taskRepository.save(Task.builder().title("Else_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .clientId(other.getId()).assigneeId(idle.getId()).status(TaskStatusCatalog.IN_PROGRESS)
-                .isArchived(true).isPenalized(false).version(0).build());
+                .isArchived(true).version(0).build());
         String clients = "/api/v1/workspaces/" + ws.getId() + "/crm/clients";
+        // An empty project is intentionally included by an administrator; mere profile membership is not enough.
+        mockMvc.perform(post(clients + "/" + october.getId() + "/include").with(csrf())
+                        .header("Authorization", bearer(admin)))
+                .andExpect(status().isOk());
 
         mockMvc.perform(get(clients).header("Authorization", bearer(editor)))
                 .andExpect(status().isOk())

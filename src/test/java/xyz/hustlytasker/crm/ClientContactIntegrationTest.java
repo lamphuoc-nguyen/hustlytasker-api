@@ -52,6 +52,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * (editor 403, CLIENT user 403, another profile 404) and the public email opt-out.
  */
 class ClientContactIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
 
 
@@ -81,6 +83,9 @@ class ClientContactIntegrationTest extends AbstractIntegrationTest {
         User admin = member(ws, WorkspaceRole.ADMIN, UserRole.USER);
         profileAccessRepository.save(ProfileAccess.builder()
                 .userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_BRIEF");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_LINKS");
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "EDIT_CONTACTS");
         return new Fixture(ws, profile, admin);
     }
 

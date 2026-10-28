@@ -97,8 +97,8 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
         // GHI ĐẦU TIÊN. AFTER_COMMIT qua ProfileAdminNotifier, không ghi thẳng trong transaction này —
         // cùng bài học F05 (review 2026-08-21): một lỗi thông báo không được cuốn theo request đã lưu.
         profileAdminNotifier.notifyAdmins(scope.profileId(), NotificationType.TASK_CLIENT_SUBMITTED,
-                "Khách gửi yêu cầu công việc mới",
-                "Khách hàng vừa gửi yêu cầu: \"" + title + "\".");
+                "New task request from a client",
+                "A client sent a new request: \"" + title + "\".");
 
         AUDIT_LOG.info("event=PORTAL_CLIENT_REQUEST_SUBMITTED requestId={} profileId={} shareLinkId={}",
                 saved.getId(), scope.profileId(), scope.shareLinkId());

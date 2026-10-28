@@ -3,7 +3,7 @@ package xyz.hustlytasker.task.rank;
 import java.util.Optional;
 
 /**
- * AF F4 (AF-16, Q-AF-8 = (a), 2026-09-14) — port thứ hai của {@code task.rank}, cùng khuôn {@link MonthlyRankQuery}: {@code task} hỏi
+ * AF F4 (AF-16, Q-AF-8 = (a), 2026-09-14) — port thứ hai của {@code task.rank}, cùng khuôn {@code MonthlyRankQuery} (gỡ ở round A2): {@code task} hỏi
  * "kỳ lương này đã đóng với task này chưa" mà không phụ thuộc {@code payroll} (cạnh {@code payroll -> task} đã có, chiều ngược sẽ đóng
  * vòng). Bean implement: {@code xyz.hustlytasker.payroll.rank.PayrollCycleGateQueryAdapter}.
  *

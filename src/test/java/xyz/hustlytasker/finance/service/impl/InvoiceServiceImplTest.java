@@ -31,6 +31,7 @@ import xyz.hustlytasker.finance.repository.PaymentRepository;
 import xyz.hustlytasker.finance.util.FinanceProfileResolver;
 import xyz.hustlytasker.task.entity.InvoiceTaskStatus;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
@@ -83,6 +84,8 @@ class InvoiceServiceImplTest {
     @Mock private xyz.hustlytasker.billing.service.AgencyBrandService agencyBrandService;
     // QA R1 review: voidInvoice reads the payments recorded against the invoice (mock default null = none).
     @Mock private PaymentRepository paymentRepository;
+    // Payroll period round B: the workspace's periods (mock default: no period resolves).
+    @Mock private PayrollPeriodQuery payrollPeriodQuery;
 
     private InvoiceServiceImpl service;
 
@@ -95,10 +98,13 @@ class InvoiceServiceImplTest {
                 // F17 E: gate gói/quota — mock no-op
                 org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.EntitlementsService.class), org.mockito.Mockito.mock(xyz.hustlytasker.billing.service.QuotaService.class),
                 // OC F1 (BG6): thương hiệu thư gửi khách — mock trả null được thay bằng giá trị thật ở test email
-                agencyBrandService, paymentRepository);
+                agencyBrandService, paymentRepository, payrollPeriodQuery, org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
 
         when(financeProfileResolver.resolveProfileId(WORKSPACE_ID)).thenReturn(PROFILE_ID);
         when(agencyBrandService.forProfile(PROFILE_ID)).thenReturn(BRAND);
+        // Final review 2026-10-19: create checks the client is one of this agency's (1207) — client 1 is, by default.
+        when(clientRepository.findByIdAndProfileId(1, PROFILE_ID)).thenReturn(Optional.of(Client.builder().id(1).name("C")
+                .status("ACTIVE").profileId(PROFILE_ID).depositBalance(BigDecimal.ZERO).build()));
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> {
             Invoice i = inv.getArgument(0);
             if (i.getId() == null) i.setId("inv-1");
@@ -108,7 +114,7 @@ class InvoiceServiceImplTest {
 
     private Task task(String id, Integer clientId, BigDecimal jobPriceUSD) {
         return Task.builder().id(id).title("Task " + id).workspaceId(WORKSPACE_ID).clientId(clientId)
-                .status("Đang thực hiện").jobPriceUSD(jobPriceUSD).isArchived(false).isPenalized(false)
+                .status("Đang thực hiện").jobPriceUSD(jobPriceUSD).isArchived(false)
                 .version(0).invoiceStatus(InvoiceTaskStatus.UNBILLED).build();
     }
 
@@ -555,7 +561,8 @@ class InvoiceServiceImplTest {
                     invoiceRepository, invoiceItemRepository, billingProfileRepository, emailService, new ObjectMapper(),
                     Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneId.systemDefault()), entityManager,
                     mock(xyz.hustlytasker.billing.service.EntitlementsService.class),
-                    mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository);
+                    mock(xyz.hustlytasker.billing.service.QuotaService.class), agencyBrandService, paymentRepository,
+                    payrollPeriodQuery, org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
             when(taskRepository.countByIdInAndInvoiceStatus(anyList(), eq(InvoiceTaskStatus.INVOICED))).thenReturn(0L);
             when(taskRepository.findAllByIdInAndWorkspaceId(List.of("t1", "t2"), WORKSPACE_ID))
                     .thenReturn(List.of(task("t1", 1, BigDecimal.valueOf(100)), task("t2", 1, BigDecimal.valueOf(200))));
@@ -926,5 +933,48 @@ class InvoiceServiceImplTest {
     void amountOwed_isRoundedToCents() {
         assertEquals(new BigDecimal("33.33"), InvoiceServiceImpl.amountOwed(figures("33.334", "0", "33.334", "0")));
         assertEquals(new BigDecimal("33.34"), InvoiceServiceImpl.amountOwed(figures("33.335", "0", "33.335", "0")));
+    }
+
+    // ---- Final review 2026-10-19: a client of another agency ---------------------------------------------------------
+
+    /**
+     * An invoice of free lines selects no task, so the task family check never ran: create must still refuse a client that is
+     * not this agency's (1207) before anything is written — no row, no claim, no deposit taken from the other agency's client.
+     */
+    @Test
+    void createInvoiceRecord_freeLinesForAClientOfAnotherAgency_1207_nothingWrittenNoDepositTaken() {
+        when(clientRepository.findByIdAndProfileId(77, PROFILE_ID)).thenReturn(Optional.empty());
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+        CreateInvoiceRequest req = CreateInvoiceRequest.builder().clientId(77).billingProfileId("bp-1")
+                .requestedDepositDeduction(BigDecimal.valueOf(500))
+                .items(List.of(CreateInvoiceRequest.LineItem.builder().description("Consulting").quantity(1)
+                        .unitPrice(BigDecimal.valueOf(1000)).build()))
+                .build();
+
+        AppException ex = assertThrows(AppException.class, () -> service.createInvoiceRecord(ADMIN_ID, WORKSPACE_ID, req));
+
+        assertEquals(ErrorCode.FINANCE_CLIENT_NOT_FOUND, ex.getErrorCode());
+        verifyNoInteractions(clientBillingService, invoiceItemRepository);
+        verify(invoiceRepository, never()).save(any(Invoice.class));
+    }
+
+    /** The preview names the same problem as create (D8) and never shows the other agency's balance. */
+    @Test
+    void calculateInvoicePreview_clientOfAnotherAgency_isAClientIdIssue_balanceZero() {
+        when(clientRepository.findByIdAndProfileId(77, PROFILE_ID)).thenReturn(Optional.empty());
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(billingProfile()));
+        CreateInvoiceRequest req = CreateInvoiceRequest.builder().clientId(77).billingProfileId("bp-1")
+                .requestedDepositDeduction(BigDecimal.valueOf(500))
+                .items(List.of(CreateInvoiceRequest.LineItem.builder().description("Consulting").quantity(1)
+                        .unitPrice(BigDecimal.valueOf(1000)).build()))
+                .build();
+
+        InvoicePreviewResponse preview = service.calculateInvoicePreview(ADMIN_ID, WORKSPACE_ID, req);
+
+        assertEquals(List.of("clientId"), preview.getIssues().stream().map(InvoicePreviewResponse.Issue::getField).toList());
+        assertEquals(1207, preview.getIssues().getFirst().getCode());
+        assertEquals(0, BigDecimal.ZERO.compareTo(preview.getCurrentDepositBalance()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(preview.getExpectedDepositDeduction()));
+        verifyNoInteractions(clientBillingService);
     }
 }

@@ -75,39 +75,39 @@ public class EmailServiceImpl implements EmailService {
     @Async
     @Override
     public void sendOtpEmail(String toEmail, String otpCode) {
-        String subject = "Mã OTP khôi phục mật khẩu - HustlyTasker";
-        String html = "<p>Mã OTP khôi phục mật khẩu của bạn là: <b>" + escape(otpCode) + "</b>. "
-                + "Mã này có hiệu lực trong 10 phút.</p>";
+        String subject = "Your password reset code - HustlyTasker";
+        String html = "<p>Your password reset code is: <b>" + escape(otpCode) + "</b>. "
+                + "It is valid for 10 minutes.</p>";
         send(toEmail, subject, html, "OTP"); // KHÔNG log otpCode (D8)
     }
 
     @Async
     @Override
     public void sendVerificationEmail(String toEmail, String verificationUrl) {
-        String subject = "Xác thực tài khoản - HustlyTasker";
-        String html = "<p>Vui lòng nhấp vào liên kết sau để xác thực tài khoản của bạn: "
-                + "<a href=\"" + escape(verificationUrl) + "\">Xác thực ngay</a></p>";
+        String subject = "Verify your account - HustlyTasker";
+        String html = "<p>Click the link below to verify your account: "
+                + "<a href=\"" + escape(verificationUrl) + "\">Verify now</a></p>";
         send(toEmail, subject, html, "VERIFICATION"); // KHÔNG log raw token/URL chứa token
     }
 
     @Async
     @Override
     public void sendPasswordChangedNotification(String toEmail) {
-        String subject = "Cảnh báo an toàn: Mật khẩu đã được thay đổi - HustlyTasker";
-        String html = "<p>Mật khẩu tài khoản của bạn vừa được thay đổi thành công. "
-                + "Nếu bạn không thực hiện thay đổi này, vui lòng liên hệ bộ phận hỗ trợ ngay lập tức.</p>";
+        String subject = "Security alert: your password was changed - HustlyTasker";
+        String html = "<p>Your account password was just changed. "
+                + "If you did not make this change, contact support right away.</p>";
         send(toEmail, subject, html, "PASSWORD_CHANGED");
     }
 
     @Async
     @Override
     public void sendWorkspaceInvitationEmail(String toEmail, String workspaceName, String inviterUsername, String message) {
-        String subject = inviterUsername + " đã mời bạn tham gia " + workspaceName + " - HustlyTasker";
+        String subject = inviterUsername + " invited you to join " + workspaceName + " - HustlyTasker";
         StringBuilder html = new StringBuilder()
-                .append("<p><b>").append(escape(inviterUsername)).append("</b> đã mời bạn tham gia workspace <b>")
+                .append("<p><b>").append(escape(inviterUsername)).append("</b> invited you to join the folder <b>")
                 .append(escape(workspaceName)).append("</b>.</p>");
         if (message != null && !message.isBlank()) {
-            html.append("<p>Lời nhắn: ").append(escape(message)).append("</p>");
+            html.append("<p>Message: ").append(escape(message)).append("</p>");
         }
         send(toEmail, subject, html.toString(), "WORKSPACE_INVITATION");
     }
@@ -115,9 +115,9 @@ public class EmailServiceImpl implements EmailService {
     @Async
     @Override
     public void sendWorkspaceInvitationRespondedEmail(String toEmail, String workspaceName, String targetUsername, boolean accepted) {
-        String action = accepted ? "đã chấp nhận" : "đã từ chối";
-        String subject = targetUsername + " " + action + " lời mời tham gia " + workspaceName + " - HustlyTasker";
-        String html = "<p><b>" + escape(targetUsername) + "</b> " + action + " lời mời tham gia workspace <b>" + escape(workspaceName) + "</b>.</p>";
+        String action = accepted ? "accepted" : "declined";
+        String subject = targetUsername + " " + action + " the invitation to join " + workspaceName + " - HustlyTasker";
+        String html = "<p><b>" + escape(targetUsername) + "</b> " + action + " the invitation to join the folder <b>" + escape(workspaceName) + "</b>.</p>";
         send(toEmail, subject, html, "WORKSPACE_INVITATION_RESPONSE");
     }
 
@@ -133,9 +133,9 @@ public class EmailServiceImpl implements EmailService {
     @Async
     @Override
     public void sendTaskCompletedEmail(String toEmail, String taskTitle, String workspaceName, java.math.BigDecimal wageVND) {
-        String subject = "Task đã hoàn tất và được duyệt - HustlyTasker";
-        String html = "<p>Task <b>" + escape(taskTitle) + "</b> trong workspace <b>" + escape(workspaceName) + "</b> đã được hoàn tất và duyệt.</p>"
-                + "<p>Số tiền công nhận được: <b>" + (wageVND != null ? wageVND.toPlainString() : "0") + " VND</b>.</p>";
+        String subject = "Task completed and approved - HustlyTasker";
+        String html = "<p>The task <b>" + escape(taskTitle) + "</b> in <b>" + escape(workspaceName) + "</b> was completed and approved.</p>"
+                + "<p>Wage recognised for this task: <b>" + (wageVND != null ? wageVND.toPlainString() : "0") + " VND</b>.</p>";
         send(toEmail, subject, html, "TASK_COMPLETED");
     }
 
@@ -196,17 +196,17 @@ public class EmailServiceImpl implements EmailService {
     @Override
     public void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue,
                                         String currency, MailBrand brand) {
-        String subject = "Hoá đơn mới #" + invoiceNumber + subjectSuffix(brand);
+        String subject = "New invoice #" + invoiceNumber + subjectSuffix(brand);
         String amount = totalDue == null ? "" : totalDue.toPlainString();
         // D-OC-4 (mọi chế độ): khách phải biết AI phát hành — trước OC F1 thư không có tên agency nào, nên "chúng tôi"
         // đọc thành HustlyTasker.
         String agency = brand != null && brand.hasAgencyName() ? escape(oneLine(brand.agencyName())) : null;
         String html = (agency == null
-                ? "<p>Một hoá đơn mới đã được phát hành: <b>#" + escape(invoiceNumber) + "</b>.</p>"
-                : "<p><b>" + agency + "</b> vừa phát hành hoá đơn mới: <b>#" + escape(invoiceNumber) + "</b>.</p>")
-                + "<p>Tổng tiền: <b>" + (currency == null ? "" : escape(currency)) + amount + "</b>.</p>"
-                + "<p>Vui lòng liên hệ " + (agency == null ? "chúng tôi" : agency)
-                + " nếu cần thêm chi tiết hoặc bản PDF của hoá đơn.</p>";
+                ? "<p>A new invoice was issued: <b>#" + escape(invoiceNumber) + "</b>.</p>"
+                : "<p><b>" + agency + "</b> issued a new invoice: <b>#" + escape(invoiceNumber) + "</b>.</p>")
+                + "<p>Total: <b>" + (currency == null ? "" : escape(currency)) + amount + "</b>.</p>"
+                + "<p>Please contact " + (agency == null ? "us" : agency)
+                + " if you need more details or a PDF copy of the invoice.</p>";
         send(toEmail, subject, html, "INVOICE_CREATED", fromFor(brand));
     }
 

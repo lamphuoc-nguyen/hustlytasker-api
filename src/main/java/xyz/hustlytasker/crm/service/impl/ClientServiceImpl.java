@@ -119,9 +119,36 @@ public class ClientServiceImpl implements ClientService {
     private final EditorClientScope editorClientScope;
     // W5 review fix: a moved client's tasks may no longer admit the old brand's contacts — end what their links opened.
     private final ClientInviteAccess clientInviteAccess;
+    // Video review R3 (Q1 = C, D1, V01): the Brief is per workspace, revision-checked, and written under the EDIT_BRIEF grant.
+    private final xyz.hustlytasker.crm.repository.ProjectWorkspaceBriefRepository projectBriefRepository;
+    private final ProjectEditGuard projectEditGuard;
+    private final xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
+    private final xyz.hustlytasker.crm.repository.WorkspaceClientMembershipRepository workspaceClients;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
+        return clientTree(callerUserId, workspaceId, false);
+    }
+
+    @Override
+    public List<ClientResponse> getAvailableClients(String callerUserId, String workspaceId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        requireProfileAdmin(callerUserId, resolveProfileId(loadActiveWorkspace(workspaceId)));
+        return clientTree(callerUserId, workspaceId, true);
+    }
+
+    @Override
+    @Transactional
+    public ClientResponse includeClient(String callerUserId, String workspaceId, Integer clientId) {
+        String profileId = requireFolderWriter(callerUserId, workspaceId);
+        Client client = clientRepository.findByIdAndProfileId(clientId, profileId)
+                .filter(c -> ACTIVE_STATUS.equals(c.getStatus()))
+                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
+        workspaceClients.include(workspaceId, clientId, profileId, callerUserId, "EXPLICIT_ADD");
+        return visibleResponse(client, null, callerUserId, workspaceId);
+    }
+
+    private List<ClientResponse> clientTree(String callerUserId, String workspaceId, boolean available) {
         // msg#3 — "verifyFinanceAccess" trên diagram, nhưng cùng một cuộc gọi WorkspaceAccessService
         // .verifyAccess(ADMIN) mà createClient dùng qua tên "verifyWorkspaceAccess" (checklist §3 note:
         // hai tên của cùng một guard trong thư viện component dùng chung, không phải hai quyền khác nhau).
@@ -138,9 +165,12 @@ public class ClientServiceImpl implements ClientService {
         WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
         java.util.Optional<Set<Integer>> scope =
-                editorClientScope.visibleClientIds(callerUserId, workspaceId, role, profileId);
-        java.util.function.Predicate<Client> inScope = c -> scope.map(ids -> ids.contains(c.getId())).orElse(true);
+                editorClientScope.navigationClientIds(callerUserId, workspaceId, role, profileId);
+        Set<Integer> present = available ? null : workspaceClients.visibleClientIds(workspaceId, profileId);
+        java.util.function.Predicate<Client> inScope = c -> (present == null || present.contains(c.getId()))
+                && scope.map(ids -> ids.contains(c.getId())).orElse(true);
 
+        var money = effectiveAccessService.effective(callerUserId, workspaceId);
         List<Client> roots = clientRepository.findByProfileIdAndParentIdIsNullAndStatus(profileId, ACTIVE_STATUS)
                 .stream().filter(inScope).toList();
 
@@ -155,11 +185,11 @@ public class ClientServiceImpl implements ClientService {
                 .collect(Collectors.groupingBy(
                         Client::getParentId,
                         LinkedHashMap::new,
-                        Collectors.mapping(c -> toResponse(c, null), Collectors.toList())));
+                        Collectors.mapping(c -> toResponse(c, null, money.covers(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY, c.getId())), Collectors.toList())));
 
         return roots.stream()
                 .sorted(ROOT_ORDER)
-                .map(root -> toResponse(root, childrenByParent.getOrDefault(root.getId(), List.of())))
+                .map(root -> toResponse(root, childrenByParent.getOrDefault(root.getId(), List.of()), money.covers(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY, root.getId())))
                 .toList();
     }
 
@@ -200,8 +230,16 @@ public class ClientServiceImpl implements ClientService {
         // VX-NAV-TIMELINE: the range is checked BEFORE the client exists, so a bad pair can't leave a project
         // behind with no dates and an error on screen.
         requireValidTimeline(request.getStartDate(), request.getEndDate());
+        // Video review R1 (V07): "New brand" from a folder's menu files the brand there in this transaction — checked BEFORE
+        // the INSERT (another agency's or a made-up folder is 1412 and no brand is left behind). A campaign ignores it.
+        String brandFolderId = parentId != null || request.getBrandFolderId() == null || request.getBrandFolderId().isBlank()
+                ? null : request.getBrandFolderId().trim();
+        if (brandFolderId != null && brandFolderRepository.findByIdAndProfileId(brandFolderId, profileId).isEmpty()) {
+            throw new AppException(ErrorCode.BRAND_FOLDER_NOT_FOUND);
+        }
 
         Client created = clientAdminService.createClient(request.getName(), parentId, profileId);
+        workspaceClients.include(workspaceId, created.getId(), profileId, callerUserId, "USER_CREATED");
         if (request.getStartDate() != null) {
             clientAdminService.setTimeline(created.getId(), request.getStartDate(), request.getEndDate());
             created.setStartDate(request.getStartDate());
@@ -212,7 +250,11 @@ public class ClientServiceImpl implements ClientService {
             clientAdminService.setBrandKind(created.getId(), xyz.hustlytasker.client.entity.BrandKind.INTERNAL);
             created.setBrandKind(xyz.hustlytasker.client.entity.BrandKind.INTERNAL);
         }
-        return toResponse(created, null);
+        if (brandFolderId != null) {
+            clientAdminService.setBrandFolder(created.getId(), brandFolderId);
+            created.setBrandFolderId(brandFolderId);
+        }
+        return visibleResponse(created, null, callerUserId, workspaceId);
     }
 
     @Override
@@ -243,7 +285,7 @@ public class ClientServiceImpl implements ClientService {
         } catch (RuntimeException e) {
             log.warn("crm.client.audit_write_failed action=timeline_changed clientId={}", clientId, e);
         }
-        return toResponse(target, null);
+        return visibleResponse(target, null, callerUserId, workspaceId);
     }
 
     /** V60 — the Project Level View's stages; null clears the hand-set stage. */
@@ -279,7 +321,7 @@ public class ClientServiceImpl implements ClientService {
         } catch (RuntimeException e) {
             log.warn("crm.client.audit_write_failed action=stage_changed clientId={}", clientId, e);
         }
-        return toResponse(target, null);
+        return visibleResponse(target, null, callerUserId, workspaceId);
     }
 
     // ── Brand folders (V57) ────────────────────────────────────────────────────────────────────────────────
@@ -295,7 +337,7 @@ public class ClientServiceImpl implements ClientService {
         WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
         java.util.Optional<Set<Integer>> scope =
-                editorClientScope.visibleClientIds(callerUserId, workspaceId, role, profileId);
+                editorClientScope.navigationClientIds(callerUserId, workspaceId, role, profileId);
         Set<String> scopedFolderIds = scope.map(ids -> clientRepository.findAllById(ids).stream()
                         .map(Client::getBrandFolderId)
                         .filter(java.util.Objects::nonNull)
@@ -628,7 +670,7 @@ public class ClientServiceImpl implements ClientService {
         List<ClientResponse> subsidiaries = clientRepository
                 .findByProfileIdAndParentIdAndStatus(profileId, clientId, ACTIVE_STATUS)
                 .stream()
-                .map(c -> toResponse(c, null))
+                .map(c -> visibleResponse(c, null, callerUserId, workspaceId))
                 .toList();
 
         List<ProjectSummaryResponse> projects = projectRepository.findByClientId(clientId).stream()
@@ -643,7 +685,7 @@ public class ClientServiceImpl implements ClientService {
                 .tier(target.getTier() == null ? null : target.getTier().name())
                 .inputQuality(target.getInputQuality())
                 .paymentRating(target.getPaymentRating())
-                .depositBalance(target.getDepositBalance())
+                .depositBalance(canSeeClientMoney(callerUserId, workspaceId, clientId) ? target.getDepositBalance() : null)
                 .deletedAt(target.getDeletedAt())
                 .hardDeleteAfter(target.getHardDeleteAfter())
                 .mergedIntoId(target.getMergedIntoId())
@@ -725,7 +767,7 @@ public class ClientServiceImpl implements ClientService {
 
         Client moved = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toResponse(moved, null);
+        return visibleResponse(moved, null, callerUserId, workspaceId);
     }
 
     @Override
@@ -832,7 +874,7 @@ public class ClientServiceImpl implements ClientService {
 
         Client promoted = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toResponseWithSubsidiaries(promoted);
+        return toResponseWithSubsidiaries(promoted, callerUserId, workspaceId);
     }
 
     @Override
@@ -877,7 +919,7 @@ public class ClientServiceImpl implements ClientService {
 
         Client renamed = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toResponse(renamed, null);
+        return visibleResponse(renamed, null, callerUserId, workspaceId);
     }
 
     @Override
@@ -909,7 +951,7 @@ public class ClientServiceImpl implements ClientService {
 
         Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toResponse(updated, null);
+        return visibleResponse(updated, null, callerUserId, workspaceId);
     }
 
     @Override
@@ -941,7 +983,7 @@ public class ClientServiceImpl implements ClientService {
 
         Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toResponse(updated, null);
+        return visibleResponse(updated, null, callerUserId, workspaceId);
     }
 
     @Override
@@ -981,40 +1023,61 @@ public class ClientServiceImpl implements ClientService {
 
         Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toResponse(updated, null);
+        return visibleResponse(updated, null, callerUserId, workspaceId);
     }
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
     public ClientBriefResponse getBrief(String callerUserId, String workspaceId, Integer clientId) {
         // Same order as getClients: verifyAccess before any read of the Workspace row. Editors read the brief of a
-        // project in their scope (read-only — setBrief stays ADMIN).
+        // project in their scope; an EDIT_BRIEF grant covering the project opens the read too (who may write it may read it).
         WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
-        editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
-        Client client = clientRepository.findByIdAndProfileId(clientId, profileId)
+        if (!projectEditGuard.canEdit(callerUserId, workspaceId, ProjectEditGuard.EditKind.BRIEF, clientId)) {
+            editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
+        }
+        clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toBriefResponse(client);
+        // Video review R3 (Q1 = C): THIS workspace's brief only. No row = no brief — never the old shared Client.brief.
+        return toBriefResponse(clientId, workspaceId,
+                projectBriefRepository.findByClientIdAndWorkspaceId(clientId, workspaceId).orElse(null));
     }
 
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
     public ClientBriefResponse setBrief(String callerUserId, String workspaceId, Integer clientId,
                                         SetClientBriefRequest request) {
-        // Same IDOR order, profile-admin rule and plan write lock as setAcceptsRequests.
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
-        String profileId = resolveProfileId(loadActiveWorkspace(workspaceId));
-        requireProfileAdmin(callerUserId, profileId);
-        entitlementsService.assertWriteAllowed(profileId);
+        // D1 (V02): Owner always; anyone else only with EDIT_BRIEF covering this project in THIS workspace (1103 otherwise).
+        // The brief belongs to the workspace now (Q1 = C), so the Profile ADMIN rule of the shared tree no longer applies.
+        ProjectEditGuard.EditContext ctx = projectEditGuard.requireEdit(callerUserId, workspaceId,
+                ProjectEditGuard.EditKind.BRIEF, List.of(clientId));
+        String profileId = ctx.profileId();
 
         Client target = clientRepository.findByIdAndProfileId(clientId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
         if (!ACTIVE_STATUS.equals(target.getStatus())) {
             throw new AppException(ErrorCode.CRM_CLIENT_NOT_ACTIVE);
         }
+        if (request.getBaseRevision() == null || request.getBaseRevision() < 0) {
+            throw new AppException(ErrorCode.BAD_REQUEST, "baseRevision");
+        }
 
+        // V01 autosave: compare-and-set on the revision. The first save of a workspace's brief inserts revision 1; every
+        // later one applies only while the stored revision is still the caller's. Zero rows = someone saved in between:
+        // 1616 with the current brief, and nothing is overwritten.
         String brief = request.getBrief() == null || request.getBrief().isBlank() ? null : request.getBrief();
-        clientAdminService.setBrief(clientId, brief, callerUserId);
+        long base = request.getBaseRevision();
+        LocalDateTime now = LocalDateTime.now(clock);
+        int written = base == 0
+                ? projectBriefRepository.insertFirst(clientId, workspaceId, profileId, brief, now, callerUserId)
+                : 0;
+        if (written == 0) {
+            written = projectBriefRepository.updateIfRevision(clientId, workspaceId, brief, base, now, callerUserId);
+        }
+        if (written == 0) {
+            throw new xyz.hustlytasker.crm.service.BriefRevisionConflictException(toBriefResponse(clientId, workspaceId,
+                    projectBriefRepository.findByClientIdAndWorkspaceId(clientId, workspaceId).orElse(null)));
+        }
 
         try {
             auditLogService.record(workspaceId, profileId, callerUserId, "crm.client_brief_updated",
@@ -1023,17 +1086,19 @@ public class ClientServiceImpl implements ClientService {
             log.warn("crm.client.audit_write_failed action=brief", e);
         }
 
-        Client updated = clientRepository.findByIdAndProfileId(clientId, profileId)
-                .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE));
-        return toBriefResponse(updated);
+        return toBriefResponse(clientId, workspaceId,
+                projectBriefRepository.findByClientIdAndWorkspaceId(clientId, workspaceId).orElse(null));
     }
 
-    private static ClientBriefResponse toBriefResponse(Client c) {
+    private static ClientBriefResponse toBriefResponse(Integer clientId, String workspaceId,
+                                                       xyz.hustlytasker.crm.entity.ProjectWorkspaceBrief row) {
         return ClientBriefResponse.builder()
-                .clientId(c.getId())
-                .brief(c.getBrief())
-                .updatedAt(c.getBriefUpdatedAt())
-                .updatedById(c.getBriefUpdatedById())
+                .clientId(clientId)
+                .workspaceId(workspaceId)
+                .brief(row == null ? null : row.getContent())
+                .revision(row == null ? 0L : row.getRevision())
+                .updatedAt(row == null ? null : row.getUpdatedAt())
+                .updatedById(row == null ? null : row.getUpdatedById())
                 .build();
     }
 
@@ -1132,16 +1197,25 @@ public class ClientServiceImpl implements ClientService {
         return Normalizer.normalize(name, Normalizer.Form.NFC).toLowerCase();
     }
 
-    private ClientResponse toResponseWithSubsidiaries(Client root) {
+    private ClientResponse toResponseWithSubsidiaries(Client root, String callerUserId, String workspaceId) {
         List<ClientResponse> subsidiaries = clientRepository
                 .findByProfileIdAndParentIdAndStatus(root.getProfileId(), root.getId(), ACTIVE_STATUS)
                 .stream()
-                .map(c -> toResponse(c, null))
+                .map(c -> visibleResponse(c, null, callerUserId, workspaceId))
                 .toList();
-        return toResponse(root, subsidiaries);
+        return visibleResponse(root, subsidiaries, callerUserId, workspaceId);
     }
 
-    static ClientResponse toResponse(Client c, List<ClientResponse> subsidiaries) {
+    private boolean canSeeClientMoney(String callerUserId, String workspaceId, Integer clientId) {
+        return effectiveAccessService.effective(callerUserId, workspaceId)
+                .covers(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY, clientId);
+    }
+
+    private ClientResponse visibleResponse(Client c, List<ClientResponse> subsidiaries, String callerUserId, String workspaceId) {
+        return toResponse(c, subsidiaries, canSeeClientMoney(callerUserId, workspaceId, c.getId()));
+    }
+
+    static ClientResponse toResponse(Client c, List<ClientResponse> subsidiaries, boolean moneyVisible) {
         return ClientResponse.builder()
                 .id(c.getId())
                 .name(c.getName())
@@ -1150,7 +1224,7 @@ public class ClientServiceImpl implements ClientService {
                 .tier(c.getTier() == null ? null : c.getTier().name())
                 .inputQuality(c.getInputQuality())
                 .paymentRating(c.getPaymentRating())
-                .depositBalance(c.getDepositBalance())
+                .depositBalance(moneyVisible ? c.getDepositBalance() : null)
                 .acceptsRequests(c.getAcceptsRequests())
                 .requireLinkPassword(Boolean.TRUE.equals(c.getRequireLinkPassword()))
                 .brandFolderId(c.getBrandFolderId())

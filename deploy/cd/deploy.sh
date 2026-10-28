@@ -10,13 +10,15 @@
 # Dùng chung khoá với sync/neon-sync.sh: deploy không bao giờ chạy giữa lúc sync đang chép đè DB và restart api.
 # Rollback chỉ đổi image — migration Flyway mà bản mới đã chạy thì KHÔNG lùi lại (bản cũ bỏ qua migration "tương lai").
 set -euo pipefail
+# Mất SSH (runner bị cắt mạng) không được giết script giữa lúc đã đổi image mà chưa kiểm health / rollback.
+trap '' HUP PIPE
 
 ROOT=/opt/hustlytasker
 ENV_FILE="$ROOT/.env"
 LOG="$ROOT/deploy.log"
 REGISTRY=ghcr.io/lamphuoc-nguyen
 
-log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$LOG" >&2; }
+log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$LOG" >&2 || true; }  # || true: SSH đã đứt thì stderr hỏng, vẫn phải ghi log và chạy tiếp
 die() { log "FAIL: $*"; exit 1; }
 
 read -r svc tag extra <<< "${SSH_ORIGINAL_COMMAND:-$*}" || true
@@ -78,9 +80,7 @@ docker compose up -d --no-deps "$svc" >/dev/null 2>&1
 
 if wait_healthy; then
   log "OK $svc $image"
-  # Giữ bản đang chạy + bản trước + 3 bản gần nhất để rollback tay; còn lại xoá cho khỏi đầy đĩa.
-  docker images "$REGISTRY/hustlytasker-$svc" --format '{{.Repository}}:{{.Tag}}' \
-    | grep -vxF -e "$image" -e "$prev" | tail -n +4 | xargs -r docker rmi >/dev/null 2>&1 || true
+  # Incident recovery: retain all images until recovery is signed off.
   exit 0
 fi
 

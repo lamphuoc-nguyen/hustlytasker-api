@@ -271,7 +271,8 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         }
 
         String fromStatus = task.getStatus();
-        Task updated = flipStatus(task, targetStatus, staffButton(callerUserId, assetId));
+        // BE-FU (CO-20): the fix goes in as a new submission without a note — the last submission's note is cleared with it.
+        Task updated = flipStatus(task, targetStatus, staffButton(callerUserId, assetId), true);
 
         AUDIT_LOG.info("event=REVIEW_TASK_FIX_CONFIRMED userId={} taskId={} workspaceId={} assetId={} toStatus={}",
                 callerUserId, task.getId(), task.getWorkspaceId(), assetId, targetStatus);
@@ -646,6 +647,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             taskStatusRecorder.skipped(t3Move != null ? t3Skip : v7, SkipReason.LOST_OPTIMISTIC_LOCK);
             return new ClientRevoke(sharesRevoked, markCleared, null, true);
         }
+        if (newCut) {
+            // BE-FU (CO-20): a new cut back into review (V7 → A2, or T3 → A7) is a new submission without a note. A restore or
+            // stack is no submission (§9.2): the latest submission, and its note, stay.
+            clearSubmitNote(fresh.getId());
+        }
         if (t3Move != null) {
             taskStatusRecorder.changed(t3Move);
             // §14: V7 ran (the link is gone) but did not pull the task to A2 — T3 sent it on instead. One row each.
@@ -743,6 +749,11 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             int updated = taskRepository.casUpdateStatus(current.getId(), target, current.getDeadline(),
                     Boolean.TRUE.equals(current.getIsArchived()), current.getProductLink(), current.getVersion());
             if (updated == 1) {
+                if (TaskStatusCatalog.REVIEW_A2.equals(target)) {
+                    // BE-FU (CO-20): V1 — the ready cut is a new submission for review, without a note. (E1's Quá hạn is
+                    // no move into review: nothing to clear there.)
+                    clearSubmitNote(current.getId());
+                }
                 taskStatusRecorder.changed(cut.row(from, SwitchCode.C1).to(target).reason(reason).build());
                 return new ReadyResult(TaskStatusCatalog.OVERDUE.equals(target) ? ReadyMove.E1 : ReadyMove.V1, target);
             }
@@ -1118,6 +1129,15 @@ public class TaskSyncServiceImpl implements TaskSyncService {
      * "ai / nguồn / công tắc / bản" của dòng lịch sử (§14); from/to do chính hàm này điền từ cú lật thật.
      */
     private Task flipStatus(Task task, String targetStatus, TaskStatusChange.TaskStatusChangeBuilder history) {
+        return flipStatus(task, targetStatus, history, false);
+    }
+
+    /**
+     * @param newSubmission the move hands in new work without a note (Confirm fix done): B4r's submit note of the previous
+     *                      submission is cleared right after the CAS, in the same transaction (BE-FU, CO-20)
+     */
+    private Task flipStatus(Task task, String targetStatus, TaskStatusChange.TaskStatusChangeBuilder history,
+                            boolean newSubmission) {
         // Payroll period round A (§4.4): the review page's Hoàn tất (confirmTaskComplete) is a move into Completed — refused in
         // a LOCKED period (1197) like the status menu's. The other buttons here never touch Completed/cancelled.
         if (xyz.hustlytasker.task.util.TaskPayrollPeriods.guarded(task, targetStatus)) {
@@ -1130,12 +1150,26 @@ public class TaskSyncServiceImpl implements TaskSyncService {
         if (updated == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
+        if (newSubmission) {
+            clearSubmitNote(task.getId());
+        }
         Task updatedTask = taskRepository.findById(task.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
 
         taskStatusRecorder.changed(history.taskId(task.getId()).from(task.getStatus()).to(targetStatus).build());
 
         return updatedTask;
+    }
+
+    /**
+     * UX core-flow BE-FU (CO-20) — B4r's submit note is "the note of the latest submission". An automatic move into review
+     * that IS a new submission (V1: a ready cut → A2; V7 / T3 with a new cut → A2 / A4 / A7; Confirm fix done → A4 / A7)
+     * carries no note, so the previous submission's note, time and author are cleared — in the move's transaction, right
+     * after its CAS won (a lost CAS writes nothing, and a rollback takes this with it), the way TaskServiceImpl writes the
+     * note of a Submit. The editor's own Submit with a note still writes it there; every other move keeps it (B4r).
+     */
+    private void clearSubmitNote(String taskId) {
+        taskRepository.setSubmitNote(taskId, null, null, null);
     }
 
     /** §14 — a staff member pressed one of the review page's buttons (approve &amp; send, confirm fix, feedback done, Hoàn tất). */
@@ -1187,6 +1221,8 @@ public class TaskSyncServiceImpl implements TaskSyncService {
             taskStatusRecorder.skipped(t3, SkipReason.LOST_OPTIMISTIC_LOCK);
             return ReadyResult.NONE;
         }
+        // BE-FU (CO-20): T3 submits the revised cut — a new submission without a note.
+        clearSubmitNote(task.getId());
         taskStatusRecorder.changed(t3.toBuilder().reason(REASON_T3_SUBMITTED + label).build());
         // 11-5 / 11-10: the managers are told by the fix-confirmed listener (with the cut's number: T3 did it).
         afterwards.add(new ReviewFixConfirmedEvent(cut.workspaceId(), task.getId(), cut.assetId(), cut.uploaderId(),

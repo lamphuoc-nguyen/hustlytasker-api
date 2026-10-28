@@ -13,7 +13,6 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.task.dto.response.AssigneeSuggestionResponse;
 import xyz.hustlytasker.task.dto.response.LastTaskNoteResponse;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.service.VeloxHelperService;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -54,7 +53,6 @@ public class VeloxHelperServiceImpl implements VeloxHelperService {
     private final ClientRepository clientRepository;
     private final TaskRepository taskRepository;
     private final UserRepository userRepository;
-    private final MonthlyRankQuery monthlyRankQuery;
     private final AvailabilityCheckerService availabilityCheckerService;
     private final Clock clock;
 
@@ -103,11 +101,11 @@ public class VeloxHelperServiceImpl implements VeloxHelperService {
             return null;
         }
 
-        // Cùng mốc thời gian assignTask dùng để hỏi lịch bận: deadline của task sắp tạo, không có thì bây giờ.
+        // Cùng mốc thời gian assignTask dùng để hỏi lịch bận: deadline của task sắp tạo, không có thì bây giờ. Round A2 (Q6):
+        // không còn lọc rank D — assignTask không còn guard đó.
         LocalDateTime at = deadline != null ? deadline : LocalDateTime.now(clock);
         List<User> candidates = userRepository.findAllById(memberIds).stream()
                 .filter(user -> user.getRole() != UserRole.LOCKED)
-                .filter(user -> !"D".equalsIgnoreCase(monthlyRankQuery.latestRankFor(user.getId(), workspaceId)))
                 .filter(user -> availabilityCheckerService.isAvailable(workspaceId, user.getId(), at))
                 .toList();
         if (candidates.isEmpty()) {

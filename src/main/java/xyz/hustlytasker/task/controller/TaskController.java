@@ -62,7 +62,7 @@ public class TaskController {
 
     @GetMapping("/api/v1/workspaces/{workspaceId}/tasks")
     @Operation(summary = "Liệt kê danh sách Task của Workspace có phân trang và bộ lọc (yêu cầu MEMBER+). periodId = một kỳ lương; "
-            + "periodId=none = các task chưa có kỳ (Tasks without a period)")
+            + "periodId=none = các task chưa có kỳ (Tasks without a period); projectFolderId = các task trong một thư mục con")
     public ResponseEntity<ApiResponse<Page<TaskListItemResponse>>> getTasks(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -74,6 +74,8 @@ public class TaskController {
             @RequestParam(required = false) java.util.List<TaskKind> kinds,
             // Payroll period round A (§4.4): one period's tasks; the token "none" stands for the tasks without a period.
             @RequestParam(required = false) String periodId,
+            // Video review R1 (V08): the tasks filed in one project subfolder — the subfolder keeps its scope in List/Kanban.
+            @RequestParam(required = false) String projectFolderId,
             Pageable pageable
     ) {
         java.util.Set<String> people = assigneeIds == null ? java.util.Set.of()
@@ -82,9 +84,12 @@ public class TaskController {
         boolean unassigned = assigneeIds != null && assigneeIds.contains(UNASSIGNED);
         boolean withoutPeriod = periodId != null && WITHOUT_PERIOD.equalsIgnoreCase(periodId.trim());
         TaskListFilter filter = new TaskListFilter(people, unassigned, kinds == null ? null : java.util.Set.copyOf(kinds))
-                .withPeriod(withoutPeriod ? null : periodId, withoutPeriod);
-        Page<TaskListItemResponse> response =
-                taskService.getTasks(userId, workspaceId, status, assigneeId, clientId, filter, pageable);
+                .withPeriod(withoutPeriod ? null : periodId, withoutPeriod)
+                .withProjectFolder(projectFolderId);
+        // BE-SAL (D2): never ordered by pay or price — a Supervisor without Money sees every task here, and the order of a
+        // page sorted by wage would rank the masked figures (400 for every caller, like the Global list).
+        Page<TaskListItemResponse> response = taskService.getTasks(userId, workspaceId, status, assigneeId, clientId, filter,
+                xyz.hustlytasker.task.util.TaskFieldMasker.requireNoMoneySort(pageable));
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -233,7 +238,9 @@ public class TaskController {
             @AuthenticationPrincipal(expression = "id") String userId,
             Pageable pageable
     ) {
-        Page<TaskListItemResponse> response = taskService.getCancelledTasks(userId, workspaceId, pageable);
+        // BE-SAL (D2): same rule as the task list — no order by pay or price.
+        Page<TaskListItemResponse> response = taskService.getCancelledTasks(userId, workspaceId,
+                xyz.hustlytasker.task.util.TaskFieldMasker.requireNoMoneySort(pageable));
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 }

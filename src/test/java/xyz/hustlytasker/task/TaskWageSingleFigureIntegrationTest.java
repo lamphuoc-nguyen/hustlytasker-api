@@ -61,6 +61,7 @@ class TaskWageSingleFigureIntegrationTest extends AbstractIntegrationTest {
     @Autowired WorkspaceRepository workspaceRepository;
     @Autowired WorkspaceMemberRepository workspaceMemberRepository;
     @Autowired TaskRepository taskRepository;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     record Fixture(Workspace ws, User admin) {
     }
@@ -75,6 +76,8 @@ class TaskWageSingleFigureIntegrationTest extends AbstractIntegrationTest {
                 .emailVerified(true).build());
         workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
                 .role(WorkspaceRole.ADMIN).build());
+        // QA S5 (BUG-S5-008): changing a task's money needs Money access, like seeing it.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, ws.getId(), admin.getId(), "VIEW_MONEY");
         return new Fixture(ws, admin);
     }
 
@@ -86,7 +89,7 @@ class TaskWageSingleFigureIntegrationTest extends AbstractIntegrationTest {
                 .editorCurrency("VND").editorAmount(new BigDecimal("100000"))
                 .jobPriceUSD(new BigDecimal("10")).exchangeRate(new BigDecimal("25300"))
                 .profitVND(new BigDecimal("153000"))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     private Task reload(String id) {

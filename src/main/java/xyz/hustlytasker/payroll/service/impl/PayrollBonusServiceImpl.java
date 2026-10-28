@@ -19,9 +19,7 @@ import xyz.hustlytasker.payroll.entity.PayrollPeriod;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItem;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodItemKind;
 import xyz.hustlytasker.payroll.entity.PayrollPeriodStatus;
-import xyz.hustlytasker.payroll.rank.RankGrader;
 import xyz.hustlytasker.payroll.repository.BonusTierRepository;
-import xyz.hustlytasker.payroll.repository.ErrorLogRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
 import xyz.hustlytasker.payroll.repository.PayoutCurrencyRepository;
@@ -42,13 +40,11 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -62,8 +58,8 @@ import java.util.stream.Collectors;
  * {@code "payroll:period:{id}"} → read the period (AFTER the lock, so a second click sees the first one's LOCKED) → must be
  * OPEN (1197 otherwise) → no PAID row in it (1357) → the snapshot: one {@code PayrollPeriodItem} (TASK) per Completed task
  * of the period with an editor, archived ones included, with its pay, editor currency/amount, title, client / Brand /
- * Project / Sub-folder names and ids, completion time → one {@code MonthlyRank} per editor (snapshot base, task count,
- * penalties of the period's tasks, payout currency; letter still "UNRANKED", D8 shadow mode) → bonuses from the profile's
+ * Project / Sub-folder names and ids, completion time → one {@code MonthlyRank} per snapshot editor (snapshot base, task count,
+ * payout currency — round A2: no penalty, no grade; the legacy columns get their DB defaults) → bonuses from the profile's
  * {@code BonusTier}s ({@link BonusTierRanking}: base desc, then tasks desc, then userId) → {@code casLock} → audit
  * {@code payroll.bonus_calculated} (best-effort).
  *
@@ -87,7 +83,6 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
     private final PayrollPeriodRepository payrollPeriodRepository;
     private final PayrollPeriodItemRepository payrollPeriodItemRepository;
     private final TaskRepository taskRepository;
-    private final ErrorLogRepository errorLogRepository;
     private final BonusTierRepository bonusTierRepository;
     private final MonthlyRankRepository monthlyRankRepository;
     private final MonthlyBonusRepository monthlyBonusRepository;
@@ -114,12 +109,16 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
 
         List<TaskRepository.PayrollSnapshotRow> rows = taskRepository.findPayrollSnapshotRows(workspaceId, periodId,
                 TaskStatusCatalog.SALARY_COMPLETED);
-        if (rows.isEmpty()) {
+        // Round D (review finding): a period holding only adjustments (e.g. an OPEN period used to make up for an earlier
+        // one) is locked too — with an empty TASK snapshot, no rank and no bonus — so its adjustments can be paid and the
+        // period closed. Nothing at all to pay: 1199, as before.
+        if (rows.isEmpty() && payrollPeriodItemRepository.findByWorkspaceIdAndPayrollPeriodIdAndKind(workspaceId, periodId,
+                PayrollPeriodItemKind.ADJUSTMENT).isEmpty()) {
             throw new AppException(ErrorCode.PAYROLL_NO_COMPLETED_TASKS);
         }
         // A task is paid in ONE period, ever (plan §5). Through the API a snapshotted task never leaves its LOCKED/CLOSED
         // period, so this is a guard against data changed by hand: refuse with a clear code instead of the unique's 500.
-        List<String> alreadySnapshotted = payrollPeriodItemRepository.findTaskIdsHoldingTaskItem(
+        List<String> alreadySnapshotted = rows.isEmpty() ? List.of() : payrollPeriodItemRepository.findTaskIdsHoldingTaskItem(
                 rows.stream().map(TaskRepository.PayrollSnapshotRow::getId).toList());
         if (!alreadySnapshotted.isEmpty()) {
             log.warn("payroll.lock.refused period={} workspace={} tasksAlreadyInAnotherSnapshot={}", periodId, workspaceId,
@@ -166,10 +165,8 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         }
         payrollPeriodItemRepository.saveAll(items);
 
-        // 2. One summary per editor: the snapshot's editors and whoever was penalised on the period's tasks.
-        Map<String, Integer> penalties = errorLogRepository.sumCalculatedScoreByUserIdForPeriod(workspaceId, periodId).stream()
-                .collect(Collectors.toMap(ErrorLogRepository.UserPenaltyProjection::getUserId,
-                        p -> p.getTotalPenalty() != null ? p.getTotalPenalty() : 0, Integer::sum));
+        // 2. One pay summary per snapshot editor. Round A2 (owner Q3 + Q6, 2026-10-12): penalty points and the A/B/C/D grade are
+        //    gone — no ErrorLog read, no penalty-only editor, no grade; the bonus ranking below is by pay (base, tasks, userId).
         Map<String, String> payoutCurrencies = payoutCurrencyRepository.findByWorkspaceId(workspaceId).stream()
                 .collect(Collectors.toMap(PayoutCurrency::getUserId, PayoutCurrency::getCurrency, (a, b) -> a));
 
@@ -180,20 +177,15 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
         Map<String, BonusTierRanking.Award> awards = BonusTierRanking.award(editors, tiers).stream()
                 .collect(Collectors.toMap(BonusTierRanking.Award::userId, Function.identity(), (a, b) -> a, LinkedHashMap::new));
 
-        List<String> summaryOrder = new ArrayList<>(BonusTierRanking.rank(editors).stream()
-                .map(BonusTierRanking.EditorBase::userId).toList());
-        new TreeSet<>(penalties.keySet()).stream().filter(id -> !byEditor.containsKey(id)).forEach(summaryOrder::add);
+        List<String> summaryOrder = BonusTierRanking.rank(editors).stream()
+                .map(BonusTierRanking.EditorBase::userId).toList();
 
-        Map<String, Integer> shadowGrades = new HashMap<>();
         List<MonthlyRank> ranks = new ArrayList<>(summaryOrder.size());
         List<PayrollPeriodLockResponse.EditorSummary> summaries = new ArrayList<>(summaryOrder.size());
         for (String userId : summaryOrder) {
             EditorTotals totals = byEditor.get(userId);
-            BigDecimal base = totals != null ? totals.base : BigDecimal.ZERO;
-            int taskCount = totals != null ? totals.count : 0;
-            int totalPenalty = penalties.getOrDefault(userId, 0);
-            double errorRate = RankGrader.errorRateOf(totalPenalty, taskCount);
-            shadowGrades.merge(RankGrader.grade(errorRate), 1, Integer::sum);
+            BigDecimal base = totals.base;
+            int taskCount = totals.count;
             String currency = payoutCurrencies.getOrDefault(userId, "VND");
             ranks.add(MonthlyRank.builder()
                     .userId(userId)
@@ -205,10 +197,6 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
                     .baseVnd(base)
                     .payoutCurrency(currency)
                     .totalTasks(taskCount)
-                    .totalPenalty(totalPenalty)
-                    .errorRate(errorRate)
-                    // D8 shadow mode: the letter is never stored yet, whatever the grader says (log line below only).
-                    .rank("UNRANKED")
                     .isLocked(false)
                     .build());
             BonusTierRanking.Award award = awards.get(userId);
@@ -216,7 +204,6 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
                     .userId(userId)
                     .baseVnd(PayrollAmounts.clean(base))
                     .taskCount(taskCount)
-                    .totalPenalty(totalPenalty)
                     .payoutCurrency(currency)
                     .bonusRank(award != null ? award.rank() : null)
                     .bonusPercent(award != null ? PayrollAmounts.clean(award.percent()) : null)
@@ -224,7 +211,6 @@ public class PayrollBonusServiceImpl implements PayrollBonusService {
                     .build());
         }
         monthlyRankRepository.saveAll(ranks);
-        log.info("[F13 D8 shadow] workspace={} period={} would-be rank distribution={}", workspaceId, periodId, shadowGrades);
 
         // 3. Bonuses.
         List<MonthlyBonus> bonuses = new ArrayList<>(awards.size());

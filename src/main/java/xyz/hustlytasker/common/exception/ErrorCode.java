@@ -39,11 +39,9 @@ public enum ErrorCode {
     // Lỗi nghiệp vụ rõ ràng (không phải IDOR) — user đã được xác nhận có quyền OWNER trên Workspace tồn tại thật.
     WORKSPACE_NOT_SOFT_DELETED(1104, "Workspace hiện không ở trạng thái đã xoá", HttpStatus.BAD_REQUEST),
     WORKSPACE_RESTORE_WINDOW_EXPIRED(1105, "Đã quá thời hạn khôi phục Workspace (30 ngày)", HttpStatus.BAD_REQUEST),
-    // Lỗi rollover (E) — đều là thông tin nghiệp vụ hợp lệ để lộ (E3), không phải oracle bảo mật như C5/D6.
-    // Nguồn sự thật là cột cycleMonth/cycleYear (V4 migration), không phải parse lại tên hiển thị.
-    WORKSPACE_ROLLOVER_INVALID_CYCLE(1106, "Workspace nguồn không có thông tin chu kỳ hợp lệ để rollover", HttpStatus.BAD_REQUEST),
+    // 1106 (Roll over) retired in round E (owner decision 2026-10-13): never reuse the number (ErrorCodeRetiredNumbersTest).
     WORKSPACE_ALREADY_EXISTS(1107, "Workspace đã tồn tại", HttpStatus.BAD_REQUEST),
-    WORKSPACE_LIMIT_REACHED(1108, "Bạn đã đạt giới hạn 10 Workspace", HttpStatus.BAD_REQUEST),
+    WORKSPACE_LIMIT_REACHED(1108, "Bạn đã đạt giới hạn 50 thư mục", HttpStatus.BAD_REQUEST),
 
     // Lỗi Membership & Invite (F03 Giai đoạn B) - Bắt đầu từ 1109
     // B2 bước 2: business info hợp lệ để lộ cho ADMIN đã có quyền truy cập Workspace (không phải IDOR).
@@ -116,8 +114,7 @@ public enum ErrorCode {
     TASK_ADMIN_ONLY_STATUS(1130, "Chỉ admin được chuyển Task sang trạng thái này", HttpStatus.FORBIDDEN),
     // B1/C1: assigneeId được chỉ định không phải thành viên của Workspace.
     TASK_ASSIGNEE_NOT_IN_WORKSPACE(1131, "Người được giao không thuộc Workspace này", HttpStatus.BAD_REQUEST),
-    // A7/C1 (message #26-27): assignee đang bị "phạt thẻ đỏ" Rank D (MonthlyRank), chặn giao task mới.
-    TASK_ASSIGNEE_RANK_BLOCKED(1132, "Không thể giao task cho người dùng đang bị khoá do Rank D", HttpStatus.BAD_REQUEST),
+    // 1132 (rank D guard) retired in round E (owner decision 2026-10-13): never reuse the number (ErrorCodeRetiredNumbersTest).
     // A5/B1 (message #6): clientId không thuộc đúng profile hoặc không tồn tại trong module client.
     TASK_CLIENT_INVALID(1133, "Client không hợp lệ", HttpStatus.BAD_REQUEST),
     // B2: 1 row trong batch không hợp lệ (thiếu title, giá âm, type sai...) — dùng khi skipInvalid=false
@@ -147,6 +144,10 @@ public enum ErrorCode {
     TASK_REOPEN_EXPLICIT_ONLY(1545, "Task đã đóng chỉ mở lại được bằng thao tác của admin trên chính task đó", HttpStatus.CONFLICT),
     TASK_START_NOT_ALLOWED(1546, "Chỉ bắt đầu được task đang ở Nhận task", HttpStatus.CONFLICT),
     TASK_SUBMIT_NOT_ALLOWED(1547, "Chỉ nộp bài được từ Đang thực hiện, Revision hoặc Đã sửa feedback (nội bộ)", HttpStatus.CONFLICT),
+    // QA S3B-003: a hand-in needs something to review — an uploaded cut (a frozen revision for a document) or a delivery link.
+    // Raw footage and the delivery folder are the task's inputs/outputs folders, not the editor's submission. Every path that
+    // puts the task's own editor into A2: the Submit button, the status menu, a drag, MCP.
+    TASK_SUBMISSION_REQUIRED(1549, "Task chưa có gì để duyệt — tải video lên (hoặc chốt một phiên bản cho tài liệu) hoặc thêm link nộp trước khi nộp duyệt", HttpStatus.CONFLICT),
     // R1/R6: giao hay thu hồi task đã Hoàn tất là mở lại nó (về Nhận task / Đang đợi giao) và gỡ người được trả lương — mở lại
     // task bằng menu trạng thái trước (thao tác tường minh của admin), rồi mới giao lại. Mọi đường: giao lẻ, hàng loạt, MCP.
     TASK_COMPLETED_REOPEN_FIRST(1548, "Task đã Hoàn tất — mở lại task (đổi trạng thái) trước khi giao hoặc thu hồi", HttpStatus.CONFLICT),
@@ -220,8 +221,62 @@ public enum ErrorCode {
     PAYROLL_PERIOD_NAME_TAKEN(1606, "Workspace đã có kỳ lương trùng tên này", HttpStatus.BAD_REQUEST),
     // Q1=B: the base is computed by the server; recording another figure needs a reason ("Payroll_base_override_reason_check", V81).
     PAYROLL_BASE_OVERRIDE_NEEDS_REASON(1607, "Lương cơ bản khác số hệ thống tính — cần ghi lý do khi sửa", HttpStatus.BAD_REQUEST),
+    // Round B (§4.6): an invoice of a period bills only that period's tasks — refused by the preview, by create and by the
+    // atomic claim (TaskRepository.claimUnbilledTasksForInvoiceInPeriod), so an id sent straight to create cannot slip in.
+    FINANCE_TASK_PERIOD_MISMATCH(1608, "Một số task không thuộc kỳ lương đã chọn cho hoá đơn này", HttpStatus.BAD_REQUEST),
     // Delete period: only an OPEN period without tasks, snapshot rows, adjustments or payroll rows.
     PAYROLL_PERIOD_NOT_EMPTY(1609, "Chỉ xoá được kỳ lương đang mở và chưa có task, điều chỉnh hay dòng lương nào", HttpStatus.BAD_REQUEST),
+    // 1610 (PAYROLL_PERIOD_TASK_INVOICED, round D) was removed in round E (owner Q1=B of 2026-10-13: a task's payroll period and
+    // its client invoice are independent — an invoiced task changes period freely, the invoice keeps its own). The number stays
+    // retired: never reuse it (ErrorCodeRetiredNumbersTest).
+    // ---- Video review 2026-10-14, round R0 — member access (SPEC.md §3.1, D1 + D6). 1611-1626 are this plan's. ----
+    // Unknown permission or mode, OWN on a money/edit key, PROJECTS with an empty list, or a project outside the profile.
+    MEMBER_ACCESS_INVALID(1611, "Thiết lập quyền không hợp lệ — kiểm tra loại quyền, phạm vi và danh sách project", HttpStatus.BAD_REQUEST),
+    // The target is not a member, is an OWNER, is the caller, or is not ADMIN where a Supervisor is required.
+    MEMBER_ACCESS_TARGET_INVALID(1612, "Không đặt quyền được cho người này", HttpStatus.BAD_REQUEST),
+    // A Supervisor without an active delegation, or asking beyond it (key, editor group, ceiling) or beyond their own scope.
+    MEMBER_ACCESS_DELEGATION_DENIED(1613, "Bạn không được uỷ quyền cấp quyền này cho người này", HttpStatus.FORBIDDEN),
+    // The Owner's delegation itself is malformed: no key, unknown ceiling, PROJECTS without projects, editor not in workspace.
+    MEMBER_ACCESS_DELEGATION_INVALID(1614, "Thiết lập uỷ quyền không hợp lệ", HttpStatus.BAD_REQUEST),
+    // ---- Video review R2 (SPEC.md §3.2): a view that is OFF for the caller, a project/subfolder outside their grant (same
+    // answer: nothing to probe), or a money-only route (finance, the xlsx export) without VIEW_MONEY over the workspace.
+    VIEW_NOT_PERMITTED(1615, "Bạn không có quyền xem mục này trong phạm vi đang mở", HttpStatus.FORBIDDEN),
+    // Video review R3 (V01 autosave): a Brief save made on a revision that is no longer the stored one — nothing written; the
+    // response's data is the current brief (ClientController). Never overwrite newer content with an older draft.
+    BRIEF_REVISION_CONFLICT(1616, "Brief vừa được người khác lưu — tải lại hoặc lưu đè có chủ đích", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_NOT_ACTIVATED(1617, "Thư mục đang chờ thiết lập nội dung riêng", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_ALREADY_ACTIVATED(1618, "Thư mục đã có nội dung độc lập", HttpStatus.CONFLICT),
+    FOLDER_COPY_KEY_REUSED(1619, "Mã sao chép đã dùng cho lựa chọn khác", HttpStatus.CONFLICT),
+    FOLDER_COPY_NOT_PERMITTED(1620, "Không có quyền sao chép nội dung đã chọn", HttpStatus.FORBIDDEN),
+    FOLDER_COPY_NOT_REVERTIBLE(1621, "Lượt sao chép không thể phục hồi lần nữa", HttpStatus.CONFLICT),
+    PROJECT_FOLDER_RESOURCE_NOT_FOUND(1622, "Nội dung không tồn tại trong thư mục này", HttpStatus.NOT_FOUND),
+    TASK_PROPERTY_UNKNOWN(1623, "Unknown task property", HttpStatus.BAD_REQUEST),
+    TASK_RESOURCE_INVALID(1624, "Invalid task resource", HttpStatus.BAD_REQUEST),
+    TASK_RESOURCE_FILE_NOT_READY(1625, "Resource file is not ready", HttpStatus.CONFLICT),
+    TASK_RESOURCE_LIMIT(1626, "Task resource limit exceeded", HttpStatus.BAD_REQUEST),
+    FOLDER_COPY_SOURCE_CHANGED(1627, "Nguồn sao chép đã thay đổi — xem trước lại", HttpStatus.CONFLICT),
+    // ---- Invoice editor (2026-10-17, V99). 1628-1634 are this feature's; nothing is written when any of them fires. The
+    // checks live in ONE place (finance InvoiceSheet) used by the preview and by create: 1628/1630/1632 make the sheet
+    // uncomputable and fail both; 1629/1631/1633 are listed by the preview in `issues` (next to the figures) and raised by
+    // create. The ones about ONE field carry it in the error body's `data` ({"<field path>": "<message>"}, the shape of a
+    // bean-validation 400) and after ": " in the message. Contract: QA-OUTPUT/invoice-editor/API-CONTRACT.md. ----
+    // The sheet has no line at all (no `items`, or `items` empty, and no task selected).
+    FINANCE_INVOICE_NO_LINES(1628, "Hoá đơn phải có ít nhất một dòng", HttpStatus.BAD_REQUEST),
+    // A custom invoice number already used by another invoice ("Invoice_invoiceNumber_key" is global) — data: invoiceNumber.
+    FINANCE_INVOICE_NUMBER_TAKEN(1629, "Số hoá đơn này đã được dùng — chọn số khác", HttpStatus.CONFLICT),
+    // One line is unusable: its task is not one of taskIds, its description is blank, its quantity/price/discount is out of
+    // range — data: items[i] / items[i].<field>.
+    FINANCE_INVOICE_LINE_INVALID(1630, "Một dòng của hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST),
+    // The due date falls before the issue date (dates compared, not times) — data: dueDate.
+    FINANCE_INVOICE_DUE_BEFORE_ISSUE(1631, "Ngày đến hạn không được trước ngày phát hành", HttpStatus.BAD_REQUEST),
+    // The invoice discount given as an amount exceeds the subtotal — data: discountAmount.
+    FINANCE_INVOICE_DISCOUNT_TOO_LARGE(1632, "Giảm giá không được lớn hơn tạm tính", HttpStatus.BAD_REQUEST),
+    // One text field of the sheet is malformed: invoiceNumber, paymentLink (http/https only), billTo.email, issuer.email,
+    // currency, issueDate (more than a year away from today) — data: that field.
+    FINANCE_INVOICE_FIELD_INVALID(1633, "Một trường của hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST),
+    // The Idempotency-Key of a create was already used for an invoice with another content — create a new key per invoice.
+    FINANCE_INVOICE_KEY_REUSED(1634, "Idempotency-Key này đã được dùng cho một hoá đơn khác — tạo key mới cho hoá đơn mới",
+            HttpStatus.CONFLICT),
     // D1 (Bước 8 bước 4, message #16 "editor nộp productLink (isUserDelivery)"): chuyển Đang thực
     // hiện → Revision mà không kèm productLink là "nộp bài" không có gì để nộp — admin nhận task ở
     // Revision sẽ không có link nào để duyệt. Bắt buộc ở đúng transition này, không phải mọi lần đổi status.
@@ -730,17 +785,8 @@ public enum ErrorCode {
     LEADERBOARD_REFRESH_COOLDOWN(1245, "Bảng xếp hạng vừa được làm mới, vui lòng chờ 30 giây",
             HttpStatus.TOO_MANY_REQUESTS),
 
-    // P4 Giai doan D6 (2026-09-06) - go mot dong so ghi loi khong ton tai, HOAC thuoc workspace khac.
-    //
-    // MOT ma cho CA HAI tinh huong, co chu dich: `deleteByIdAndWorkspaceId` tra ve 0 hang ma khong noi
-    // vi sao, va endpoint cung khong duoc noi. Phan biet "id nay khong ton tai" voi "id nay ton tai
-    // nhung cua tenant khac" la dung mot ma loi de xac nhan su ton tai cua du lieu tenant khac - dung
-    // hinh dang WORKSPACE_ACCESS_DENIED (1103) da chan tu F02.
-    //
-    // He cu tra `{ success: false, error: e.message }` - tuc nem nguyen van thong diep cua Prisma ra
-    // client (`Record to delete does not exist`). Do la mot khac biet CO Y: mot thong diep ORB tho
-    // vua lo cau truc DB vua khong dich duoc sang tieng Viet cho nguoi dung.
-    ERROR_LOG_NOT_FOUND(1246, "Không tìm thấy dòng sổ ghi lỗi này", HttpStatus.NOT_FOUND),
+    // 1246 (error log entry not found) retired in round E (owner decision 2026-10-13): never reuse the number
+    // (ErrorCodeRetiredNumbersTest).
 
     // P4 Giai doan G3 (2026-09-06) - `trackingSessionId` gui len DA THUOC VE mot nguoi khac.
     //

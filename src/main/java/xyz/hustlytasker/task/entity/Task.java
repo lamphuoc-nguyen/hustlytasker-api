@@ -47,6 +47,17 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "type", nullable = false, columnDefinition = "text")
     private String type = "Short form";
 
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "\"propertySet\"", columnDefinition = "text[]", updatable = false)
+    private String[] propertySet;
+
+    @Column(name = "\"propertySetOrigin\"", updatable = false)
+    private String propertySetOrigin;
+
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @org.hibernate.annotations.Formula("task_property_catalog(\"profileId\", \"clientId\")")
+    private String[] legacyPropertyCatalog;
+
     // V38 (VX-D26) — media / document / parent deliverable, chosen at creation.
     @Builder.Default
     @Enumerated(EnumType.STRING)
@@ -95,9 +106,7 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "\"productLinkSource\"", columnDefinition = "text")
     private ProductLinkSource productLinkSource;
 
-    @Builder.Default
-    @Column(name = "\"isPenalized\"", nullable = false)
-    private Boolean isPenalized = false;
+    // Round E (owner decision 2026-10-13): the legacy penalty flag "isPenalized" is gone — V86 drops the column.
 
     @Builder.Default
     @Column(name = "\"exchangeRate\"", precision = 65, scale = 30)
@@ -252,6 +261,21 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
 
     @Column(name = "\"clientReviewedAt\"")
     private LocalDateTime clientReviewedAt;
+
+    /**
+     * V101 (UX core-flow B4r) — the note typed with the latest guided Submit, or with the editor's own delivery move (In
+     * progress → Revision, or into Submitted for review), when, and by whom. A Submit without a note clears all three,
+     * so an old note never reads as current. Written ONLY by {@code TaskRepository.setSubmitNote} in the move's transaction
+     * (a whole-entity save must never move it — hence not updatable here). Staff payload only; the portal never maps it.
+     */
+    @Column(name = "\"submitNote\"", columnDefinition = "text", updatable = false)
+    private String submitNote;
+
+    @Column(name = "\"submitNoteAt\"", updatable = false)
+    private LocalDateTime submitNoteAt;
+
+    @Column(name = "\"submitNoteById\"", columnDefinition = "text", updatable = false)
+    private String submitNoteById;
 
     /**
      * V48 (VX-E17) — when the task last became "Hoàn tất", and the due date it had at that moment (completing clears

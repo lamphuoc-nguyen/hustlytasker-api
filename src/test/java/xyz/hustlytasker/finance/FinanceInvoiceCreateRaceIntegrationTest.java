@@ -55,6 +55,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * partially-applied invoice.
  */
 class FinanceInvoiceCreateRaceIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -90,18 +92,18 @@ class FinanceInvoiceCreateRaceIntegrationTest extends AbstractIntegrationTest {
 
         Task t1 = taskRepository.save(Task.builder().title("F14 race task 1").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(100))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
         Task t2 = taskRepository.save(Task.builder().title("F14 race task 2").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(200))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
 
         int concurrency = 5;
         List<String> bearers = IntStream.range(0, concurrency).mapToObj(i -> {
             User admin = userRepository.save(User.builder()
                     .username("f14_race_admin_" + i + "_" + UUID.randomUUID()).email("f14race" + i + "@example.com")
                     .role(UserRole.USER).sessionVersion(0).build());
-            workspaceMemberRepository.save(WorkspaceMember.builder()
-                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+            xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
             return bearerFor(admin);
         }).collect(Collectors.toList());
 

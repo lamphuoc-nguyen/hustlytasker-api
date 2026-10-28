@@ -54,6 +54,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * loser must fail with {@code FINANCE_INVOICE_ALREADY_VOID} (1208/400) — never a double refund.
  */
 class FinanceVoidInvoiceRaceIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -85,7 +87,7 @@ class FinanceVoidInvoiceRaceIntegrationTest extends AbstractIntegrationTest {
 
         Task task = taskRepository.save(Task.builder().title("F14 void race task").workspaceId(ws.getId())
                 .clientId(clientId).status(TaskStatusCatalog.COMPLETED).jobPriceUSD(BigDecimal.valueOf(150))
-                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).isPenalized(false).version(0).build());
+                .invoiceStatus(InvoiceTaskStatus.UNBILLED).isArchived(false).version(0).build());
 
         Invoice invoice = invoiceRepository.save(Invoice.builder().invoiceNumber("INV-2026-VOIDRACE")
                 .clientId(clientId).workspaceId(ws.getId()).createdBy("seed").issueDate(LocalDateTime.now())
@@ -102,8 +104,8 @@ class FinanceVoidInvoiceRaceIntegrationTest extends AbstractIntegrationTest {
             User admin = userRepository.save(User.builder()
                     .username("f14_voidrace_admin_" + i + "_" + UUID.randomUUID())
                     .email("f14voidrace" + i + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-            workspaceMemberRepository.save(WorkspaceMember.builder()
-                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+            xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                    .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
             return bearerFor(admin);
         }).collect(Collectors.toList());
 

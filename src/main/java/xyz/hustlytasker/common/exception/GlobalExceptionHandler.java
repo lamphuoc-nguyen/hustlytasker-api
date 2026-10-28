@@ -19,16 +19,19 @@ public class GlobalExceptionHandler {
 
     // 1. Xử lý các Exception nghiệp vụ do chính mình ném ra (AppException)
     @ExceptionHandler(AppException.class)
-    public ResponseEntity<ApiResponse<Void>> handleAppException(AppException ex) {
+    public ResponseEntity<ApiResponse<Map<String, String>>> handleAppException(AppException ex) {
         ErrorCode errorCode = ex.getErrorCode();
         log.warn("AppException: {}", ex.getMessage());
 
         // AF G: AppException(code, detail) nối lý do vào message; constructor một tham số cho ra đúng errorCode.getMessage() như trước.
+        // Invoice editor: an error about one field (AppException.onField) also returns {"<path>": "<message>"} as data, the
+        // shape of a bean-validation 400; every other error has no data (omitted, NON_NULL) exactly as before.
         return ResponseEntity
                 .status(errorCode.getHttpStatus())
-                .body(ApiResponse.<Void>builder()
+                .body(ApiResponse.<Map<String, String>>builder()
                         .code(errorCode.getCode())
                         .message(ex.getMessage())
+                        .data(ex.getFieldErrors())
                         .build());
     }
 

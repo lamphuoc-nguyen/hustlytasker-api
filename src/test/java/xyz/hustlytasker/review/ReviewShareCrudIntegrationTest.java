@@ -367,7 +367,7 @@ class ReviewShareCrudIntegrationTest extends AbstractIntegrationTest {
         Scene s = scene();
         Task task = taskRepository.save(Task.builder().title("T_" + UUID.randomUUID()).workspaceId(s.workspace().getId())
                 .profileId(s.workspace().getProfileId()).status(TaskStatusCatalog.REVIEW_A5).value(BigDecimal.ZERO)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         ShareLink link = shareLinkRepository.save(ShareLink.builder().slug("c-" + UUID.randomUUID())
                 .workspaceId(s.workspace().getId()).taskId(task.getId()).name("CLIENT_BOARD")
                 .createdById(s.admin().getId()).build());

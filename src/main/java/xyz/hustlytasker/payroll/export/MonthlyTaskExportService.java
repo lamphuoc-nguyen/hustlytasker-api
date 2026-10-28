@@ -8,7 +8,13 @@ import java.time.YearMonth;
  * gọi từ trang payroll — Java làm đúng luồng đó (BG-9), đặt tên theo nội dung thật.
  *
  * <p>Guard (D-BG-9): workspace ADMIN, rồi {@code requireFeature(profileId, "PAYROLL_EXPORT")} (1272 khi cưỡng chế),
- * rate limit ở controller. Tháng (D-BG-10): {@code month} truyền vào, hoặc đọc {@code M/YYYY} từ tên workspace, không có ⇒ 1359.
+ * rate limit ở controller.
+ *
+ * <p><b>Round B (plan §4.6, 2026-10-13): theo kỳ lương.</b> {@code periodId} thay {@code month}: mọi task của kỳ đó (lưu trữ
+ * và huỷ vẫn có — đây là bản backup). Không truyền gì ⇒ kỳ mặc định của {@code PayrollPeriodQuery.reportScope} (OPEN mới nhất,
+ * rồi LOCKED/CLOSED mới nhất); workspace chưa có kỳ nào, hoặc {@code periodId=all} ⇒ toàn bộ task của workspace. Tên workspace
+ * không còn được đọc ra tháng (1359 không còn trả). {@code month} (YYYY-MM, luật tháng cũ: deadline → createdAt → toàn bộ)
+ * còn nhận MỘT bản phát hành cho ai đang gọi nó — web chưa gọi route này; bỏ ở lượt D.
  */
 public interface MonthlyTaskExportService {
 
@@ -17,7 +23,10 @@ public interface MonthlyTaskExportService {
     }
 
     /**
-     * @param month {@code null} = suy từ tên workspace
+     * @param periodId round B: the payroll period to export; null/blank = the default period; {@code "all"} = every task of
+     *                 the workspace; another workspace's / unknown ⇒ 404 / 1603
+     * @param month    deprecated (one release): the legacy month filter instead of a period; never together with
+     *                 {@code periodId} (400)
      */
-    ExportFile exportMonthlyTasks(String userId, String workspaceId, YearMonth month);
+    ExportFile exportMonthlyTasks(String userId, String workspaceId, String periodId, YearMonth month);
 }

@@ -4,29 +4,30 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.crm.dto.request.ClientLinkRequest;
 import xyz.hustlytasker.crm.dto.response.ClientLinkResponse;
-import xyz.hustlytasker.crm.entity.ClientLink;
-import xyz.hustlytasker.crm.repository.ClientLinkRepository;
+import xyz.hustlytasker.crm.entity.ProjectWorkspaceLink;
+import xyz.hustlytasker.crm.repository.ProjectWorkspaceLinkRepository;
 import xyz.hustlytasker.crm.service.ClientLinkService;
 import xyz.hustlytasker.portal.audit.AuditLogService;
-import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
-import xyz.hustlytasker.tenant.service.ProfileAccessService;
-import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
 
+/**
+ * A project's "Links" card. Video review R3: the links belong to ONE workspace (owner answer Q1 = C; the shared
+ * {@code ClientLink} rows are kept untouched as the V91 conversion's source and are never read here), and writing them is
+ * the D1 edit {@code EDIT_LINKS} ({@link ProjectEditGuard}: Owner always, anyone else with a grant covering the project).
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -37,24 +38,24 @@ public class ClientLinkServiceImpl implements ClientLinkService {
     private static final String ACTIVE_STATUS = "ACTIVE";
 
     private final WorkspaceRepository workspaceRepository;
-    private final WorkspaceAccessService workspaceAccessService;
-    private final ProfileAccessService profileAccessService;
-    private final EntitlementsService entitlementsService;
     private final ClientRepository clientRepository;
-    private final ClientLinkRepository clientLinkRepository;
+    private final ProjectWorkspaceLinkRepository linkRepository;
     private final AuditLogService auditLogService;
     private final EditorClientScope editorClientScope;
+    private final ProjectEditGuard projectEditGuard;
 
     @Override
     @Transactional(readOnly = true)
     public List<ClientLinkResponse> getLinks(String callerUserId, String workspaceId, Integer clientId) {
-        // Same order as ClientService#getClients: verifyAccess before any read of the Workspace row. An editor reads
-        // the links of a project in their scope; writing stays admin.
+        // Same order as ClientService#getClients: verifyAccess before any read of the Workspace row. A member reads the
+        // links of a project in their scope; an EDIT_LINKS grant covering the project opens the read as well.
         WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = profileIdOf(workspaceId);
-        editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
+        if (!projectEditGuard.canEdit(callerUserId, workspaceId, ProjectEditGuard.EditKind.LINKS, clientId)) {
+            editorClientScope.requireVisible(callerUserId, workspaceId, role, profileId, clientId);
+        }
         loadClient(clientId, profileId);
-        return clientLinkRepository.findByProfileIdAndClientIdOrderByCreatedAtAsc(profileId, clientId).stream()
+        return linkRepository.findByWorkspaceIdAndClientIdOrderByCreatedAtAscIdAsc(workspaceId, clientId).stream()
                 .map(ClientLinkResponse::fromEntity)
                 .toList();
     }
@@ -63,15 +64,16 @@ public class ClientLinkServiceImpl implements ClientLinkService {
     @Transactional
     public ClientLinkResponse createLink(String callerUserId, String workspaceId, Integer clientId,
                                          ClientLinkRequest request) {
-        String profileId = authorizeWrite(callerUserId, workspaceId);
+        String profileId = authorizeWrite(callerUserId, workspaceId, clientId);
         requireActive(loadClient(clientId, profileId));
         String url = validUrl(request.getUrl());
-        if (clientLinkRepository.countByProfileIdAndClientId(profileId, clientId) >= MAX_LINKS_PER_CLIENT) {
+        if (linkRepository.countByWorkspaceIdAndClientId(workspaceId, clientId) >= MAX_LINKS_PER_CLIENT) {
             throw new AppException(ErrorCode.CRM_CLIENT_LINK_LIMIT);
         }
 
-        ClientLink saved = clientLinkRepository.save(ClientLink.builder()
+        ProjectWorkspaceLink saved = linkRepository.save(ProjectWorkspaceLink.builder()
                 .clientId(clientId)
+                .workspaceId(workspaceId)
                 .profileId(profileId)
                 .url(url)
                 .label(request.getLabel().trim())
@@ -86,15 +88,15 @@ public class ClientLinkServiceImpl implements ClientLinkService {
     @Transactional
     public ClientLinkResponse updateLink(String callerUserId, String workspaceId, Integer clientId, String linkId,
                                          ClientLinkRequest request) {
-        String profileId = authorizeWrite(callerUserId, workspaceId);
+        String profileId = authorizeWrite(callerUserId, workspaceId, clientId);
         requireActive(loadClient(clientId, profileId));
-        ClientLink link = clientLinkRepository.findByIdAndProfileIdAndClientId(linkId, profileId, clientId)
+        ProjectWorkspaceLink link = linkRepository.findByIdAndWorkspaceIdAndClientId(linkId, workspaceId, clientId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_LINK_NOT_FOUND));
 
         link.setUrl(validUrl(request.getUrl()));
         link.setLabel(request.getLabel().trim());
         link.setAccess(request.getAccess());
-        ClientLink saved = clientLinkRepository.saveAndFlush(link);
+        ProjectWorkspaceLink saved = linkRepository.saveAndFlush(link);
         audit(workspaceId, profileId, callerUserId, "crm.client_link_updated", linkId);
         return ClientLinkResponse.fromEntity(saved);
     }
@@ -102,23 +104,20 @@ public class ClientLinkServiceImpl implements ClientLinkService {
     @Override
     @Transactional
     public void deleteLink(String callerUserId, String workspaceId, Integer clientId, String linkId) {
-        String profileId = authorizeWrite(callerUserId, workspaceId);
+        String profileId = authorizeWrite(callerUserId, workspaceId, clientId);
         loadClient(clientId, profileId);
-        ClientLink link = clientLinkRepository.findByIdAndProfileIdAndClientId(linkId, profileId, clientId)
+        ProjectWorkspaceLink link = linkRepository.findByIdAndWorkspaceIdAndClientId(linkId, workspaceId, clientId)
                 .orElseThrow(() -> new AppException(ErrorCode.CRM_CLIENT_LINK_NOT_FOUND));
-        clientLinkRepository.delete(link);
+        linkRepository.delete(link);
         audit(workspaceId, profileId, callerUserId, "crm.client_link_deleted", linkId);
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    /** Same IDOR order, profile-admin rule and plan write lock as every ClientService write. */
-    private String authorizeWrite(String callerUserId, String workspaceId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
-        String profileId = profileIdOf(workspaceId);
-        profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
-        entitlementsService.assertWriteAllowed(profileId);
-        return profileId;
+    /** D1 (V02): membership + plan lock, then Owner or EDIT_LINKS covering this project in this workspace (1103). */
+    private String authorizeWrite(String callerUserId, String workspaceId, Integer clientId) {
+        return projectEditGuard.requireEdit(callerUserId, workspaceId, ProjectEditGuard.EditKind.LINKS,
+                List.of(clientId)).profileId();
     }
 
     private String profileIdOf(String workspaceId) {

@@ -1,9 +1,13 @@
 package xyz.hustlytasker.finance.dto.request;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -54,6 +58,12 @@ public class GenerateInvoicePdfRequest {
     @Valid
     private List<ItemPayload> items;
 
+    // Invoice editor (V99), final review 2026-10-19: the sheet-level editor fields (title, notes, terms, payment link, BILL TO,
+    // discount, tax, ...) are NOT accepted here. A stored invoice prints its own frozen fields and ignores the payload
+    // (QA R3 VQ-07); an unissued sheet is printed only by the editor's preview route (POST .../invoice-preview/pdf), which
+    // validates and cleans every field like create and stamps the page PREVIEW. Taking them here would only add an
+    // unbounded, unstamped way to print an invoice-looking page from arbitrary text.
+
     @Getter
     @Setter
     @NoArgsConstructor
@@ -78,5 +88,13 @@ public class GenerateInvoicePdfRequest {
         private Integer quantity;
         private BigDecimal unitPrice;
         private BigDecimal amount;
+        /** Invoice editor (V99) — per-line discount in percent; null = none. Bounded like the editor's own line. */
+        @DecimalMin(value = "0")
+        @DecimalMax(value = "100")
+        @Digits(integer = 3, fraction = CreateInvoiceRequest.MAX_DECIMALS)
+        private BigDecimal discountPercent;
+        /** Invoice editor (V99) — the heading of the group the line prints under; null = none. */
+        @Size(max = CreateInvoiceRequest.SHORT_TEXT)
+        private String groupLabel;
     }
 }

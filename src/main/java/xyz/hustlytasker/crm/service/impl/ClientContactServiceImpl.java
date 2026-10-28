@@ -4,7 +4,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.billing.service.EntitlementsService;
 import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.clientchannel.api.ClientAddresses;
@@ -19,12 +18,10 @@ import xyz.hustlytasker.crm.repository.ClientContactRepository;
 import xyz.hustlytasker.crm.repository.ClientInviteRepository;
 import xyz.hustlytasker.crm.service.ClientContactService;
 import xyz.hustlytasker.portal.audit.AuditLogService;
-import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
-import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
 import java.time.Clock;
@@ -43,8 +40,8 @@ public class ClientContactServiceImpl implements ClientContactService {
 
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceAccessService workspaceAccessService;
-    private final ProfileAccessService profileAccessService;
-    private final EntitlementsService entitlementsService;
+    private final EditorClientScope editorClientScope;
+    private final ProjectEditGuard projectEditGuard;
     private final ClientRepository clientRepository;
     private final ClientContactRepository contactRepository;
     private final ClientInviteRepository inviteRepository;
@@ -53,6 +50,7 @@ public class ClientContactServiceImpl implements ClientContactService {
     private final ClientContactLinks links;
     private final AuditLogService auditLogService;
     private final Clock clock;
+    private final xyz.hustlytasker.task.service.ProjectFolderService projectFolderService;
 
     /** The brand a path names, and the project when the path named one of its projects. */
     private record Scope(Client brand, Client project) {
@@ -62,14 +60,20 @@ public class ClientContactServiceImpl implements ClientContactService {
     @Transactional(readOnly = true)
     public List<ClientContactResponse> listContacts(String callerUserId, String workspaceId, Integer clientId,
                                                     Integer projectId, boolean includeArchived) {
-        // PII: OWNER/ADMIN only — an editor (MEMBER) or a CLIENT user is refused here, before any row is read.
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        WorkspaceRole role = editorClientScope.requireMember(callerUserId, workspaceId);
         String profileId = profileIdOf(workspaceId);
         Scope scope = scopeOf(clientId, profileId);
         Integer project = projectId != null ? requireProjectOf(scope.brand(), projectId, profileId).getId()
                 : scope.project() == null ? null : scope.project().getId();
-        return contactRepository.findByProfileIdAndClientIdOrderByNameAscIdAsc(profileId, scope.brand().getId()).stream()
+        Integer requestedScope = project == null ? scope.brand().getId() : project;
+        if (role == WorkspaceRole.MEMBER
+                && !projectEditGuard.canEdit(callerUserId, workspaceId, ProjectEditGuard.EditKind.CONTACTS, requestedScope)) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
+        return contactRepository.findByProfileIdAndClientIdAndWorkspaceIdOrderByNameAscIdAsc(
+                        profileId, scope.brand().getId(), workspaceId).stream()
                 .filter(c -> includeArchived || !c.isArchived())
+                .filter(c -> c.getProjectFolderId() == null)
                 .filter(c -> project == null || c.getProjectId() == null || project.equals(c.getProjectId()))
                 .map(ClientContactResponse::fromEntity)
                 .toList();
@@ -79,11 +83,13 @@ public class ClientContactServiceImpl implements ClientContactService {
     @Transactional
     public ClientContactResponse createContact(String callerUserId, String workspaceId, Integer clientId,
                                                ClientContactRequest request) {
-        String profileId = authorizeWrite(callerUserId, workspaceId);
+        String profileId = authorizeWrite(callerUserId, workspaceId, clientId);
         Scope scope = scopeOf(clientId, profileId);
         requireActive(scope.brand());
+        requireContactScope(callerUserId, workspaceId, scope.brand(), request.getProjectId());
         ClientContact contact = ClientContact.builder()
                 .profileId(profileId)
+                .workspaceId(workspaceId)
                 .clientId(scope.brand().getId())
                 .emailUnsubscribeToken(ClientContactLinks.newToken())
                 .createdById(callerUserId)
@@ -99,10 +105,12 @@ public class ClientContactServiceImpl implements ClientContactService {
     @Transactional
     public ClientContactResponse updateContact(String callerUserId, String workspaceId, Integer clientId,
                                                String contactId, ClientContactRequest request) {
-        String profileId = authorizeWrite(callerUserId, workspaceId);
+        String profileId = authorizeWrite(callerUserId, workspaceId, clientId);
         Scope scope = scopeOf(clientId, profileId);
         requireActive(scope.brand());
-        ClientContact contact = loadContact(contactId, profileId, scope.brand());
+        ClientContact contact = loadContact(contactId, profileId, scope.brand(), workspaceId);
+        requireContactScope(callerUserId, workspaceId, scope.brand(), contact.getProjectId());
+        requireContactScope(callerUserId, workspaceId, scope.brand(), request.getProjectId());
         if (contact.isArchived()) {
             throw new AppException(ErrorCode.CLIENT_CONTACT_ARCHIVED);
         }
@@ -114,6 +122,11 @@ public class ClientContactServiceImpl implements ClientContactService {
             // (open, messages); the sessions and unlocks its links already opened there end as well.
             inviteAccess.endWhereNoLongerEligible(profileId,
                     inviteRepository.findByContactIdAndRevokedAtIsNull(saved.getId()), saved);
+            if (saved.getLegacyContactId() != null) {
+                List<String> ended = inviteAccess.endWhereNoLongerEligible(profileId,
+                        inviteRepository.findByWorkspaceIdAndContactIdAndRevokedAtIsNull(workspaceId, saved.getLegacyContactId()), saved);
+                revokeLegacyAccess(ended, callerUserId);
+            }
         }
         audit(workspaceId, profileId, callerUserId, "crm.client_contact_updated", saved.getId(),
                 Map.of("clientId", saved.getClientId(), "channels", channelNames(saved)));
@@ -123,12 +136,14 @@ public class ClientContactServiceImpl implements ClientContactService {
     @Override
     @Transactional
     public void archiveContact(String callerUserId, String workspaceId, Integer clientId, String contactId) {
-        String profileId = authorizeWrite(callerUserId, workspaceId);
+        String profileId = authorizeWrite(callerUserId, workspaceId, clientId);
         Scope scope = scopeOf(clientId, profileId);
         // FOR UPDATE (W5 review fix): a personal-link open reads the contact FOR SHARE, so it either finished before this
         // — and its session is among those ended below — or it waits and then finds the contact archived.
-        ClientContact contact = contactRepository.findForUpdate(contactId, profileId, scope.brand().getId())
+        ClientContact contact = contactRepository.findForUpdateInWorkspace(contactId, profileId, scope.brand().getId(), workspaceId)
+                .filter(c -> c.getProjectFolderId() == null)
                 .orElseThrow(() -> new AppException(ErrorCode.CLIENT_CONTACT_NOT_FOUND));
+        requireContactScope(callerUserId, workspaceId, scope.brand(), contact.getProjectId());
         if (contact.isArchived()) {
             return; // already archived: same answer twice
         }
@@ -140,6 +155,12 @@ public class ClientContactServiceImpl implements ClientContactService {
         List<String> inviteIds = inviteRepository.findByContactIdAndRevokedAtIsNull(contact.getId()).stream()
                 .map(ClientInvite::getId).toList();
         inviteAccess.endAccess(inviteIds);
+        if (contact.getLegacyContactId() != null) {
+            // Only an explicit archive changes old invitations, and only in this workspace. Conversion itself never does.
+            List<String> legacyIds = inviteRepository.findByWorkspaceIdAndContactIdAndRevokedAtIsNull(workspaceId, contact.getLegacyContactId())
+                    .stream().map(ClientInvite::getId).toList();
+            revokeLegacyAccess(legacyIds, callerUserId);
+        }
         audit(workspaceId, profileId, callerUserId, "crm.client_contact_archived", contact.getId(),
                 Map.of("clientId", contact.getClientId(), "liveInvites", inviteIds.size()));
     }
@@ -170,7 +191,108 @@ public class ClientContactServiceImpl implements ClientContactService {
         return new ClientContactUnsubscribeResponse(maskEmail(contact.getEmail()), true);
     }
 
+    // Folder-owned contacts never fall back to the project, even when their list is empty.
+    @Transactional(readOnly = true)
+    public List<ClientContactResponse> listFolderContacts(String caller, String ws, String folderId, boolean archived) {
+        var folder = projectFolderService.requireReadable(caller, ws, folderId);
+        requireIndependent(folder);
+        WorkspaceRole role = editorClientScope.requireMember(caller, ws);
+        if (role == WorkspaceRole.MEMBER && !projectEditGuard.canEdit(caller, ws,
+                ProjectEditGuard.EditKind.CONTACTS, folder.getClientId())) {
+            throw new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED);
+        }
+        String profile = profileIdOf(ws);
+        Scope scope = scopeOf(folder.getClientId(), profile);
+        return contactRepository.findByProfileIdAndClientIdAndWorkspaceIdOrderByNameAscIdAsc(profile, scope.brand().getId(), ws)
+                .stream().filter(c -> folderId.equals(c.getProjectFolderId()))
+                .filter(c -> archived || !c.isArchived()).map(ClientContactResponse::fromEntity).toList();
+    }
+
+    @Transactional
+    public ClientContactResponse saveFolderContact(String caller, String ws, String folderId, String contactId,
+                                                   ClientContactRequest request) {
+        var folder = projectFolderService.lockForContent(caller, ws, folderId);
+        requireIndependent(folder);
+        String profile = projectEditGuard.requireEdit(caller, ws, ProjectEditGuard.EditKind.CONTACTS,
+                List.of(folder.getClientId())).profileId();
+        Scope scope = scopeOf(folder.getClientId(), profile);
+        requireActive(scope.brand());
+        if (scope.project() != null) requireActive(scope.project());
+        Integer project = scope.project() == null ? null : scope.project().getId();
+        if (request.getProjectId() != null && !Objects.equals(request.getProjectId(), project)) {
+            throw new AppException(ErrorCode.CRM_CLIENT_NOT_FOUND_IN_PROFILE);
+        }
+        request.setProjectId(project);
+        ClientContact contact = contactId == null ? ClientContact.builder().profileId(profile).workspaceId(ws)
+                .clientId(scope.brand().getId()).projectFolderId(folderId)
+                .emailUnsubscribeToken(ClientContactLinks.newToken()).createdById(caller).build()
+                : contactRepository.findForUpdateInWorkspace(contactId, profile, scope.brand().getId(), ws)
+                .filter(c -> folderId.equals(c.getProjectFolderId()))
+                .orElseThrow(() -> new AppException(ErrorCode.PROJECT_FOLDER_RESOURCE_NOT_FOUND));
+        if (contact.isArchived()) throw new AppException(ErrorCode.CLIENT_CONTACT_ARCHIVED);
+        apply(contact, request, scope.brand(), profile, contactId == null);
+        ClientContact saved = contactRepository.saveAndFlush(contact);
+        audit(ws, profile, caller, contactId == null ? "crm.folder_contact_created" : "crm.folder_contact_updated",
+                saved.getId(), Map.of("folderId", folderId));
+        return ClientContactResponse.fromEntity(saved);
+    }
+
+    @Transactional
+    public void archiveFolderContact(String caller, String ws, String folderId, String contactId) {
+        var folder = projectFolderService.lockForContent(caller, ws, folderId);
+        requireIndependent(folder);
+        String profile = projectEditGuard.requireEdit(caller, ws, ProjectEditGuard.EditKind.CONTACTS,
+                List.of(folder.getClientId())).profileId();
+        Scope scope = scopeOf(folder.getClientId(), profile);
+        ClientContact contact = contactRepository.findForUpdateInWorkspace(contactId, profile, scope.brand().getId(), ws)
+                .filter(c -> folderId.equals(c.getProjectFolderId()))
+                .orElseThrow(() -> new AppException(ErrorCode.PROJECT_FOLDER_RESOURCE_NOT_FOUND));
+        if (contact.isArchived()) return;
+        contact.setArchivedAt(LocalDateTime.now(clock));
+        contactRepository.saveAndFlush(contact);
+        inviteAccess.endAccess(inviteRepository.findByContactIdAndRevokedAtIsNull(contactId).stream()
+                .map(ClientInvite::getId).toList());
+        audit(ws, profile, caller, "crm.folder_contact_archived", contactId, Map.of("folderId", folderId));
+    }
+
+    private static void requireIndependent(xyz.hustlytasker.task.entity.ProjectFolder folder) {
+        if (!"INDEPENDENT".equals(folder.getResourceMode())) throw new AppException(ErrorCode.PROJECT_FOLDER_NOT_ACTIVATED);
+    }
+
+    /** D7 copies details only. No transport credentials, subscription, invitation or legacy access identity. */
+    @Transactional
+    public String copyFolderContact(String caller, String ws, String folderId, ClientContactResponse source, String operationId) {
+        var folder = projectFolderService.lockForContent(caller, ws, folderId);
+        String profile = projectEditGuard.requireEdit(caller, ws, ProjectEditGuard.EditKind.CONTACTS,
+                List.of(folder.getClientId())).profileId();
+        Scope scope = scopeOf(folder.getClientId(), profile);
+        requireActive(scope.brand());
+        if (scope.project() != null) requireActive(scope.project());
+        // Source must still be an accessible project contact; folder-to-folder or cross-workspace copies are not admitted.
+        boolean visible = listContacts(caller, ws, folder.getClientId(), null, false).stream()
+                .anyMatch(c -> c.getId().equals(source.getId()));
+        if (!visible) throw new AppException(ErrorCode.FOLDER_COPY_NOT_PERMITTED);
+        var contact = ClientContact.builder().profileId(profile).workspaceId(ws).clientId(scope.brand().getId())
+                .projectFolderId(folderId).copiedFromContactId(source.getId()).copyOperationId(operationId)
+                .emailUnsubscribeToken(ClientContactLinks.newToken()).createdById(caller).build();
+        var request = ClientContactRequest.builder().name(source.getName()).email(source.getEmail())
+                .phone(source.getPhoneE164()).note(source.getNote())
+                .projectId(scope.project() == null ? null : scope.project().getId())
+                .emailEnabled(false).whatsappEnabled(false).slackEnabled(false).build();
+        apply(contact, request, scope.brand(), profile, true);
+        if (source.isEmailUnsubscribed() && contact.getEmailUnsubscribedAt() == null) {
+            contact.setEmailUnsubscribedAt(LocalDateTime.now(clock));
+        }
+        return contactRepository.saveAndFlush(contact).getId();
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------
+
+    private void revokeLegacyAccess(List<String> inviteIds, String callerUserId) {
+        for (String id : inviteIds) inviteRepository.revokeIfLive(id, callerUserId, LocalDateTime.now(clock));
+        // Re-read sessions after taking each invite lock: includes an open that completed concurrently before revocation.
+        inviteAccess.endAccess(inviteIds);
+    }
 
     /**
      * Writes every field of the request onto the contact, validated: addresses normalised (email lower-cased, phone to
@@ -232,13 +354,18 @@ public class ClientContactServiceImpl implements ClientContactService {
         contact.setNote(request.getNote() == null || request.getNote().isBlank() ? null : request.getNote().trim());
     }
 
-    /** Same IDOR order, profile-admin rule and plan write lock as every ClientService / ClientLinkService write. */
-    private String authorizeWrite(String callerUserId, String workspaceId) {
-        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+    private String authorizeWrite(String callerUserId, String workspaceId, Integer clientId) {
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.MEMBER);
         String profileId = profileIdOf(workspaceId);
-        profileAccessService.verifyAccess(callerUserId, profileId, ProfileRole.ADMIN);
-        entitlementsService.assertWriteAllowed(profileId);
+        // A project-scoped editor may use the brand route with projectId in the request. The actual old/new contact
+        // scopes are checked below; the route's brand itself is not edited by changing that project's contact.
+        scopeOf(clientId, profileId);
         return profileId;
+    }
+
+    private void requireContactScope(String callerUserId, String workspaceId, Client brand, Integer projectId) {
+        projectEditGuard.requireEdit(callerUserId, workspaceId, ProjectEditGuard.EditKind.CONTACTS,
+                List.of(projectId == null ? brand.getId() : projectId));
     }
 
     private String profileIdOf(String workspaceId) {
@@ -271,8 +398,9 @@ public class ClientContactServiceImpl implements ClientContactService {
                 .orElseThrow(() -> new AppException(ErrorCode.CLIENT_CONTACT_PROJECT_INVALID));
     }
 
-    private ClientContact loadContact(String contactId, String profileId, Client brand) {
-        return contactRepository.findByIdAndProfileIdAndClientId(contactId, profileId, brand.getId())
+    private ClientContact loadContact(String contactId, String profileId, Client brand, String workspaceId) {
+        return contactRepository.findByIdAndProfileIdAndClientIdAndWorkspaceId(contactId, profileId, brand.getId(), workspaceId)
+                .filter(c -> c.getProjectFolderId() == null)
                 .orElseThrow(() -> new AppException(ErrorCode.CLIENT_CONTACT_NOT_FOUND));
     }
 

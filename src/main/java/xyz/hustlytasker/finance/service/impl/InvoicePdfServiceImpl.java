@@ -41,12 +41,16 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
     private final InvoicePortalQuery invoicePortalQuery;
     // Jackson 3 (tools.jackson) — the bean Spring Boot 4 configures, the same one the portal reads snapshots with.
     private final ObjectMapper objectMapper;
+    // Video review R2 (SPEC.md §2.1.5 / §3.2): every finance read and write needs VIEW_MONEY over the workspace (1615).
+    private final xyz.hustlytasker.task.scope.ViewScopeResolver viewScopeResolver;
 
     @Override
     /** AF A3 allowlist (Q-AF-7 = (b)): PDF hoá đơn là dữ liệu cần lấy về khi gói LOCKED — IgnoringLock. */
     public byte[] generateInvoicePDF(String callerUserId, GenerateInvoicePdfRequest request) {
         // msg#32-33 — verifyFinanceAccess(workspaceId), resolve về cùng WorkspaceAccessService (§0).
         workspaceAccessService.verifyAccessIgnoringLock(callerUserId, request.getWorkspaceId(), WorkspaceRole.ADMIN);
+        // Video review R2 (SPEC.md §2.1.5): finance is money — VIEW_MONEY over the workspace, else 1615.
+        viewScopeResolver.requireWorkspaceMoney(callerUserId, request.getWorkspaceId());
 
         InvoicePdfData data = issued(request).orElseGet(() -> InvoicePdfData.builder()
                 // OC F1 (BG6) D-OC-4: tra từ workspace đã qua guard ADMIN, không tin một trường tên trong payload.
@@ -59,11 +63,21 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
                 .currency(request.getCurrency())
                 .billing(toBillingInfo(request.getBilling()))
                 .items(toItems(request.getItems()))
+                // Final review 2026-10-19: no editor sheet field from the payload — see GenerateInvoicePdfRequest.
                 .build());
 
         // msg#36-37 — lỗi render (renderer đã tự bắt và ném PORTAL_INVOICE_PDF_RENDER_FAILED, cùng thất
         // bại mode với đường portal, tái dùng chứ không mint mã Finance-riêng).
         return invoicePdfRenderer.render(data);
+    }
+
+    @Override
+    public byte[] renderPreview(InvoicePdfData previewData) {
+        if (previewData == null || !previewData.preview()) {
+            // Never a way to print an unstamped sheet from arbitrary data: only the editor's preview goes through here.
+            throw new IllegalArgumentException("not a preview sheet");
+        }
+        return invoicePdfRenderer.render(previewData);
     }
 
     /** QA R3 VQ-07 — the stored invoice this number names in the caller's workspace, as its PDF prints it. */
@@ -101,6 +115,8 @@ public class InvoicePdfServiceImpl implements InvoicePdfService {
                         .quantity(it.getQuantity())
                         .unitPrice(it.getUnitPrice())
                         .amount(it.getAmount())
+                        .discountPercent(it.getDiscountPercent())
+                        .groupLabel(it.getGroupLabel())
                         .build())
                 .toList();
     }

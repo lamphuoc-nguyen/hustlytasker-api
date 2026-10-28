@@ -9,7 +9,9 @@ import java.time.LocalDateTime;
 
 /**
  * Payroll period round A (KE-HOACH-KY-LUONG §2.1, §4.2; V80) — a pay period of a workspace, detached from the folder tree.
- * Every task carries one ({@code Task.payrollPeriodId}); editor pay and the client invoice of a task follow it.
+ * Every task carries one ({@code Task.payrollPeriodId}); the editor's pay follows it. A client invoice is stamped with the
+ * period of its tasks when issued (1608) and keeps it when a task moves later — round E, owner Q1=B of 2026-10-13: pay and
+ * invoice are independent.
  *
  * <p>Identified by {@link #id} only: {@link #name} is a label (unique per workspace ignoring case, 1606), renaming never
  * reopens anything. "The newest open period" of a workspace — the default for new tasks — is the OPEN row with the greatest

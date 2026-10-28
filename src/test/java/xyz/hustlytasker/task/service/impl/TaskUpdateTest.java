@@ -18,7 +18,6 @@ import xyz.hustlytasker.notification.repository.NotificationRepository;
 import xyz.hustlytasker.notification.service.NotificationEmailGate;
 import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
 import xyz.hustlytasker.task.entity.Task;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskTransitionGuard;
@@ -75,7 +74,6 @@ class TaskUpdateTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
 
     // F17 F: TaskServiceImpl giờ gọi EntitlementsService trên MỌI đường ghi — thiếu mock này thì @InjectMocks để field null và NPE.
@@ -87,6 +85,7 @@ class TaskUpdateTest {
     // QA VQ-16: who may be picked as the task's Manager.
     @Mock private xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 

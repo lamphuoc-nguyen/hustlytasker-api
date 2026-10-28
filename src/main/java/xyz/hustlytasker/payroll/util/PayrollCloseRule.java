@@ -23,6 +23,8 @@ import java.util.stream.Collectors;
  *       period" and is given an open period there — no task is ever worked on inside a CLOSED period unpaid, and no old
  *       month needs an extra OPEN period just to hold its cancelled tasks.</li>
  * </ul>
+ * Round E (owner Q1=B of 2026-10-13): a task's client invoice plays no part — an unfinished task on an invoice of this period
+ * moves like any other; the invoice keeps the period it was issued for.
  */
 public final class PayrollCloseRule {
 

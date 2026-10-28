@@ -50,6 +50,8 @@ import static org.mockito.Mockito.verify;
  * đổi ngữ nghĩa từng-workspace-một-transaction của ba listener — dời sang §3B, kích hoạt khi Giai đoạn E đụng scheduler.
  */
 class FinanceHardDeleteAuditIntegrationTest extends AbstractAuditLogServiceIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     /** Mock để ép "audit down" đúng tại bước ghi audit; Mockito reset sau mỗi test nên các test "audit OK" không bị ảnh hưởng. */
 
@@ -75,7 +77,7 @@ class FinanceHardDeleteAuditIntegrationTest extends AbstractAuditLogServiceInteg
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId()).role(ProfileRole.ADMIN).build());
         Workspace workspace = workspaceRepository.save(Workspace.builder().name("D4WS_" + tag + "_" + suffix)
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(workspace.getId()).role(WorkspaceRole.ADMIN).build()));
         return new Fixture(admin, profile, workspace);
     }
 

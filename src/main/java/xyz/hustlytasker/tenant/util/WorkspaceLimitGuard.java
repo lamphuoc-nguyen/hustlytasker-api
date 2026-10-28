@@ -9,7 +9,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 
 /**
- * F02-3: giới hạn "1 user sở hữu tối đa 10 Workspace ACTIVE trong 1 Profile" là rule của hệ thống,
+ * F02-3: a bounded number of active storage contexts per owner in a Profile (now 50 root folders),
  * không phải guard riêng của rollover. Trước khi sửa, nó chỉ enforce ở E1 rollover — chạm trần rồi
  * chỉ cần đổi sang {@code POST /api/v1/profiles/{profileId}/workspaces} là tạo tiếp được (rate
  * limit 20/giờ giới hạn tốc độ, không giới hạn tổng số). Đặt ở đây để cả 2 path tạo Workspace dùng
@@ -19,7 +19,9 @@ import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 @RequiredArgsConstructor
 public class WorkspaceLimitGuard {
 
-    public static final int MAX_OWNED_ACTIVE_WORKSPACES_PER_PROFILE = 10;
+    // 2026-10-16: these storage scopes now appear as root folders; retain enough for several years of monthly work.
+    // Same bounded limit as the existing brand-group folders, without merging any permission or payroll contexts.
+    public static final int MAX_OWNED_ACTIVE_WORKSPACES_PER_PROFILE = 50;
 
     private final WorkspaceMemberRepository workspaceMemberRepository;
 

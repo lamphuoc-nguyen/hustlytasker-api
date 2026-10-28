@@ -15,10 +15,8 @@ import xyz.hustlytasker.payroll.service.PayrollAdjustmentService;
 import xyz.hustlytasker.payroll.entity.MonthlyBonus;
 import xyz.hustlytasker.payroll.entity.MonthlyRank;
 import xyz.hustlytasker.payroll.entity.Payroll;
-import xyz.hustlytasker.payroll.entity.PayrollLock;
 import xyz.hustlytasker.payroll.repository.MonthlyBonusRepository;
 import xyz.hustlytasker.payroll.repository.MonthlyRankRepository;
-import xyz.hustlytasker.payroll.repository.PayrollLockRepository;
 import xyz.hustlytasker.payroll.repository.PayrollRepository;
 import xyz.hustlytasker.payroll.service.PayrollBonusService;
 import xyz.hustlytasker.payroll.service.PayrollPaymentService;
@@ -87,13 +85,13 @@ class AuditFailureRollbackIntegrationTest extends AbstractAuditLogServiceIntegra
 
     /** Cổng ghi audit bị ép hỏng — xem javadoc lớp về vì sao đây là mock chứ không phải bean thật. */
 
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
     @Autowired private PayrollPaymentService payrollPaymentService;
     @Autowired private PayrollAdjustmentService payrollAdjustmentService;
     @Autowired private PayrollPeriodRepository payrollPeriodRepository;
     @Autowired private PayrollPeriodItemRepository payrollPeriodItemRepository;
     @Autowired private PayrollBonusService payrollBonusService;
     @Autowired private PayrollRepository payrollRepository;
-    @Autowired private PayrollLockRepository payrollLockRepository;
     @Autowired private MonthlyBonusRepository monthlyBonusRepository;
     @Autowired private MonthlyRankRepository monthlyRankRepository;
     @Autowired private ProfileRepository profileRepository;
@@ -116,6 +114,7 @@ class AuditFailureRollbackIntegrationTest extends AbstractAuditLogServiceIntegra
                 .role(UserRole.USER).sessionVersion(0).build());
         workspaceMemberRepository.save(WorkspaceMember.builder()
                 .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.grant(accessFixtureJdbc, ws.getId(), admin.getId(), "VIEW_MONEY");
         User editor = userRepository.save(User.builder()
                 .username("p7f1_editor_" + UUID.randomUUID()).email("p7f1ed_" + UUID.randomUUID() + "@example.com")
                 .role(UserRole.USER).sessionVersion(0).build());
@@ -219,7 +218,7 @@ class AuditFailureRollbackIntegrationTest extends AbstractAuditLogServiceIntegra
         monthlyRankRepository.save(MonthlyRank.builder()
                 .userId(f.editorId()).payrollPeriodId(locked.getId())
                 .workspaceId(f.workspaceId()).profileId(f.profileId())
-                .totalTasks(1).totalPenalty(0).errorRate(0d).rank("UNRANKED").build());
+                .totalTasks(1).build());
         makeAuditWriteFail();
 
         assertThrows(IllegalStateException.class,

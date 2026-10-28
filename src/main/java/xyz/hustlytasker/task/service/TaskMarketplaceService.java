@@ -15,8 +15,8 @@ public interface TaskMarketplaceService {
     // vẫn áp dụng như mọi endpoint workspace-scoped khác.
     Page<TaskListItemResponse> getMarketplaceTasks(String callerUserId, String workspaceId, Pageable pageable);
 
-    // D1: A4 — version bắt buộc, CAS thủ công. Rank D (A8) + marketplaceOpen (note 1, check TRONG
-    // transaction) đều áp dụng trước khi chạm tới CAS.
+    // D1: A4 — version bắt buộc, CAS thủ công. marketplaceOpen (note 1, check TRONG transaction) áp dụng trước khi chạm
+    // tới CAS. Round A2 (Q6): không còn guard Rank D (A8).
     TaskResponse claimTask(String callerUserId, String taskId, Integer expectedVersion);
 
     // E1: chỉ chính assignee hiện tại, chỉ task claimSource=MARKET (A5), trong cửa sổ 10 phút kể từ

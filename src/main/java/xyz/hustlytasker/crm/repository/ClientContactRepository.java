@@ -18,6 +18,17 @@ public interface ClientContactRepository extends JpaRepository<ClientContact, St
     /** A brand's contacts (brand-wide and every project's), A to Z. The service filters archived / project. */
     List<ClientContact> findByProfileIdAndClientIdOrderByNameAscIdAsc(String profileId, Integer clientId);
 
+    /**
+     * Video review R3 (Q1 = C) — ONE workspace's contacts of a brand (brand-wide and every project's), A to Z. The original
+     * shared rows ({@code workspaceId} null) are never in it.
+     */
+    List<ClientContact> findByProfileIdAndClientIdAndWorkspaceIdOrderByNameAscIdAsc(String profileId, Integer clientId,
+                                                                                  String workspaceId);
+
+    /** Probe-safe lookup inside one workspace's list: another workspace's copy reads exactly like a missing one. */
+    Optional<ClientContact> findByIdAndProfileIdAndClientIdAndWorkspaceId(String id, String profileId, Integer clientId,
+                                                                          String workspaceId);
+
     /** Probe-safe lookup: another profile's contact id reads exactly like a missing one. */
     Optional<ClientContact> findByIdAndProfileIdAndClientId(String id, String profileId, Integer clientId);
 
@@ -32,6 +43,14 @@ public interface ClientContactRepository extends JpaRepository<ClientContact, St
     @Query("SELECT c FROM ClientContact c WHERE c.id = :id AND c.profileId = :profileId AND c.clientId = :clientId")
     Optional<ClientContact> findForUpdate(@Param("id") String id, @Param("profileId") String profileId,
                                           @Param("clientId") Integer clientId);
+
+    /** {@link #findForUpdate} inside one workspace's list (video review R3). */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM ClientContact c WHERE c.id = :id AND c.profileId = :profileId AND c.clientId = :clientId "
+            + "AND c.workspaceId = :workspaceId")
+    Optional<ClientContact> findForUpdateInWorkspace(@Param("id") String id, @Param("profileId") String profileId,
+                                                     @Param("clientId") Integer clientId,
+                                                     @Param("workspaceId") String workspaceId);
 
     /** W5 review fix — the contact FOR SHARE, for opening a personal link (see {@link #findForUpdate}). */
     @Lock(LockModeType.PESSIMISTIC_READ)

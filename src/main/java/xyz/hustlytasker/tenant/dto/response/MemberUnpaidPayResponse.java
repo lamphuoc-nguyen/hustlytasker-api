@@ -21,7 +21,10 @@ public class MemberUnpaidPayResponse {
     private boolean hasUnpaidPay;
     /** Completed tasks not yet paid, all periods together. */
     private long taskCount;
-    /** Their pay in VND (task wages + adjustments), all periods together. */
+    /**
+     * Their pay in VND (task wages + adjustments), all periods together. Round D: null (and every {@code periods[].amountVnd}
+     * null) when the caller may not read payroll money (not Profile ADMIN) — the counts stay.
+     */
     private BigDecimal amountVnd;
     /** Newest period first; the tasks without a period last (periodId/periodName null, status "NONE"). */
     private List<Period> periods;
@@ -35,6 +38,25 @@ public class MemberUnpaidPayResponse {
         private String status;
         private long taskCount;
         private BigDecimal amountVnd;
+    }
+
+    /** Round D: the same warning without any amount (for a workspace ADMIN who may not read payroll money). */
+    public MemberUnpaidPayResponse withoutAmounts() {
+        return MemberUnpaidPayResponse.builder()
+                .userId(userId)
+                .hasUnpaidPay(hasUnpaidPay)
+                .taskCount(taskCount)
+                .amountVnd(null)
+                .periods(periods == null ? List.of() : periods.stream()
+                        .map(line -> Period.builder()
+                                .periodId(line.getPeriodId())
+                                .periodName(line.getPeriodName())
+                                .status(line.getStatus())
+                                .taskCount(line.getTaskCount())
+                                .amountVnd(null)
+                                .build())
+                        .toList())
+                .build();
     }
 
     public static MemberUnpaidPayResponse of(String userId, MemberUnpaidPayQuery.UnpaidPay pay) {

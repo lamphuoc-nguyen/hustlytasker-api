@@ -121,7 +121,9 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/cd_key && chmod 600 ~/.ssh/cd_key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # ServerAlive*: deploy.sh chờ healthcheck tới 600 s mà không in gì; mạng của runner (Azure) cắt kết nối TCP im lặng
+          # sau ~4 phút ("client_loop: send disconnect: Broken pipe", run 38769072596) và deploy.sh bị dừng giữa chừng.
           # Lệnh thật do authorized_keys ép (command=deploy.sh); chuỗi dưới đây chỉ là tham số. stdin = actor + token pull GHCR.
           printf '%s\n%s\n' "$GITHUB_ACTOR" "$GH_TOKEN" \
-            | ssh -i ~/.ssh/cd_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+            | ssh -i ~/.ssh/cd_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
                 "deploy@${VPS_HOST}" "api ${TAG}"

@@ -48,7 +48,7 @@ class InvoicePdfServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new InvoicePdfServiceImpl(workspaceAccessService, invoicePdfRenderer, agencyBrandService,
-                invoiceRepository, invoicePortalQuery, new tools.jackson.databind.ObjectMapper());
+                invoiceRepository, invoicePortalQuery, new tools.jackson.databind.ObjectMapper(), org.mockito.Mockito.mock(xyz.hustlytasker.task.scope.ViewScopeResolver.class));
         when(agencyBrandService.forWorkspace(WORKSPACE_ID)).thenReturn(
                 new xyz.hustlytasker.billing.service.AgencyBrand("Blue Fox Studio", null, null, true, true));
     }

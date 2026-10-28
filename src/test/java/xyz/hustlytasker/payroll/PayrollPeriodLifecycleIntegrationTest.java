@@ -71,6 +71,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * (1603). Concurrent Locks: {@code PayrollBonusCalculationRaceIntegrationTest}.
  */
 class PayrollPeriodLifecycleIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
 
 
@@ -443,8 +445,8 @@ class PayrollPeriodLifecycleIntegrationTest extends AbstractIntegrationTest {
         Workspace ws = workspaceRepository.save(Workspace.builder().name(tag + "_ws_" + UUID.randomUUID())
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = user(tag + "_admin");
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
-                .role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(admin.getId()).workspaceId(ws.getId())
+                .role(WorkspaceRole.ADMIN).build()));
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
         return new Tenant(profile, ws, admin, bearer(admin));
@@ -452,8 +454,8 @@ class PayrollPeriodLifecycleIntegrationTest extends AbstractIntegrationTest {
 
     private User editor(Tenant t, String tag) {
         User u = user(tag);
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(u.getId()).workspaceId(t.ws.getId())
-                .role(WorkspaceRole.MEMBER).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(u.getId()).workspaceId(t.ws.getId())
+                .role(WorkspaceRole.MEMBER).build()));
         return u;
     }
 
@@ -478,7 +480,7 @@ class PayrollPeriodLifecycleIntegrationTest extends AbstractIntegrationTest {
                 .payrollPeriodId(period.getId()).assigneeId(assignee != null ? assignee.getId() : null)
                 .status(status).value(new BigDecimal(value))
                 .completedAt(TaskStatusCatalog.COMPLETED.equals(status) ? LocalDateTime.now() : null)
-                .isArchived(false).isPenalized(false).version(0).build();
+                .isArchived(false).version(0).build();
     }
 
     private static String base(Tenant t) {

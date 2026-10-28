@@ -173,6 +173,54 @@ class TaskPayrollPeriodsTest {
         verifyNoInteractions(untouched, untouchedRepo);
     }
 
+    // ---- round D -------------------------------------------------------------------------------------------------------
+
+    private static Task task(String status, String periodId, String assigneeId) {
+        return Task.builder().id("t-1").workspaceId(WS).status(status).payrollPeriodId(periodId).assigneeId(assigneeId).build();
+    }
+
+    @Test
+    void roundD_closedPeriod_refusesCompletingAnEditorsTaskItsSnapshotDoesNotHold_1197() {
+        given("p-closed", PeriodStatus.CLOSED);
+        when(query.snapshotHolds("p-closed", "t-1")).thenReturn(false);
+
+        AppException ex = assertThrows(AppException.class, () -> periods.ensureStatusMoveAllowed(
+                task(TaskStatusCatalog.REVIEW_A5, "p-closed", "editor-1"), TaskStatusCatalog.COMPLETED));
+        assertEquals(ErrorCode.PAYROLL_CYCLE_LOCKED, ex.getErrorCode());
+
+        // Without an editor nothing is owed: allowed. Leaving Completed (reopen) is allowed too (a discrepancy).
+        assertDoesNotThrow(() -> periods.ensureStatusMoveAllowed(task(TaskStatusCatalog.REVIEW_A5, "p-closed", null),
+                TaskStatusCatalog.COMPLETED));
+        assertDoesNotThrow(() -> periods.ensureStatusMoveAllowed(task(TaskStatusCatalog.COMPLETED, "p-closed", "editor-1"),
+                TaskStatusCatalog.REVIEW_A6));
+
+        // A snapshotted task completed again: its snapshot pays it.
+        when(query.snapshotHolds("p-closed", "t-1")).thenReturn(true);
+        assertDoesNotThrow(() -> periods.ensureStatusMoveAllowed(task(TaskStatusCatalog.REVIEW_A5, "p-closed", "editor-1"),
+                TaskStatusCatalog.COMPLETED));
+    }
+
+    @Test
+    void roundD_requireSourceReleasable_openYes_closedOnlyOutsideItsSnapshot_lockedNever_unknown1604() {
+        given("p-open", PeriodStatus.OPEN);
+        given("p-closed", PeriodStatus.CLOSED);
+        given("p-locked", PeriodStatus.LOCKED);
+        when(query.stateOf("ghost", WS)).thenReturn(Optional.empty());
+        Task t = task(TaskStatusCatalog.COMPLETED, "p-closed", "editor-1");
+
+        assertDoesNotThrow(() -> periods.requireSourceReleasable("p-open", t));
+        when(query.snapshotHolds("p-closed", "t-1")).thenReturn(false);
+        assertDoesNotThrow(() -> periods.requireSourceReleasable("p-closed", t));
+        when(query.snapshotHolds("p-closed", "t-1")).thenReturn(true);
+        assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_OPEN,
+                assertThrows(AppException.class, () -> periods.requireSourceReleasable("p-closed", t)).getErrorCode());
+        when(query.snapshotHolds("p-locked", "t-1")).thenReturn(false);
+        assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_OPEN,
+                assertThrows(AppException.class, () -> periods.requireSourceReleasable("p-locked", t)).getErrorCode());
+        assertEquals(ErrorCode.PAYROLL_PERIOD_NOT_OPEN,
+                assertThrows(AppException.class, () -> periods.requireSourceReleasable("ghost", t)).getErrorCode());
+    }
+
     @Test
     void holdForMove_takesBothPeriodsInIdOrder_andSkipsANullSource() {
         periods.holdForMove("p-b", "p-a");

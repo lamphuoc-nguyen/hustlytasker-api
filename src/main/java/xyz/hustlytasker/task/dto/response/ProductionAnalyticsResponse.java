@@ -21,6 +21,9 @@ import java.util.Map;
  *       Revision), review (internal A2–A4), clientReview (A5–A7), overdue, completed.</li>
  *   <li>{@code overdue}: tasks marked "Quá hạn", plus — while switch C3 is on — tasks with an editor or in review past their
  *       due instant (a date-only due date ends at 23:59:59); the same rule as a task's own {@code overdue} flag.</li>
+ *   <li>Round B (plan §4.6): only the tasks of ONE payroll period ({@code Task.payrollPeriodId}) — the one asked for, else the
+ *       default (newest OPEN, else newest LOCKED/CLOSED). {@code periodId == null} ⇒ the whole workspace ({@code periodId=all}
+ *       was asked, or the workspace has no period). The date range and the other filters apply inside that scope.</li>
  * </ul>
  */
 public record ProductionAnalyticsResponse(
@@ -37,7 +40,15 @@ public record ProductionAnalyticsResponse(
         List<Member> team,
         int unassignedOpen,
         /** The zone due dates and completion times are read in (the server's). */
-        String timeZone
+        String timeZone,
+        /** Round B: the payroll period counted; null = the whole workspace. */
+        String periodId,
+        /** Round B: its name (a label); null for the whole workspace. */
+        String periodName,
+        /** Round B: {@code OPEN | LOCKED | CLOSED}; null for the whole workspace. */
+        String periodStatus,
+        /** Round B: true when no {@code periodId} was sent and the server chose the period (or found none). */
+        boolean periodDefaulted
 ) {
 
     /** One assignee's load in scope: open (not completed) tasks, overdue among them, and completed. */

@@ -264,6 +264,27 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
         assertNull(unassigned.get("assigneeId"));
     }
 
+    /**
+     * Round A2 (owner Q6, 2026-10-12): rank grading is gone — a member is assigned through assign_task / bulk_assign and claims
+     * through claim_task with no rank guard on any of the three (round E dropped the legacy grade columns, V86).
+     */
+    @Test
+    void noRankGuard_onAssignBulkAssignOrClaim() throws Exception {
+        Task second = task(ws, null, TaskStatusCatalog.WAITING_FOR_ASSIGN, "Open 2 " + tag, false);
+        Task third = task(ws, null, TaskStatusCatalog.WAITING_FOR_ASSIGN, "Open 3 " + tag, false);
+
+        Map<String, Object> assigned = ok(adminToken.value, "assign_task",
+                Map.of("taskId", open.getId(), "assigneeId", member.getId(), "version", 0));
+        assertEquals(member.getId(), assigned.get("assigneeId"));
+
+        ok(adminToken.value, "bulk_assign", Map.of("workspaceId", ws.getId(), "assigneeId", member.getId(),
+                "items", List.of(Map.of("taskId", second.getId(), "version", 0))));
+        assertEquals(member.getId(), taskRepository.findById(second.getId()).orElseThrow().getAssigneeId());
+
+        Map<String, Object> claimed = ok(memberToken.value, "claim_task", Map.of("taskId", third.getId(), "version", 0));
+        assertEquals(member.getId(), claimed.get("assigneeId"));
+    }
+
     // ---- payroll period round A (KE-HOACH-KY-LUONG §4.4) ------------------------------------------------------------
 
     /**
@@ -312,7 +333,7 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
         // all — 1545 comes first, whatever the period.)
         Task running = taskRepository.save(Task.builder().title("Running " + tag).workspaceId(ws.getId())
                 .profileId(ws.getProfileId()).assigneeId(member.getId()).status(TaskStatusCatalog.IN_PROGRESS)
-                .value(BigDecimal.TEN).payrollPeriodId(locked.getId()).isArchived(false).isPenalized(false).version(0).build());
+                .value(BigDecimal.TEN).payrollPeriodId(locked.getId()).isArchived(false).version(0).build());
         assertEquals(ErrorCode.PAYROLL_CYCLE_LOCKED.getCode(), toolError(adminToken.value, "update_task_status",
                 Map.of("taskId", running.getId(), "status", TaskStatusCatalog.COMPLETED, "version", 0)).get("code"));
         assertEquals(TaskStatusCatalog.IN_PROGRESS, taskRepository.findById(running.getId()).orElseThrow().getStatus());
@@ -461,7 +482,7 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
     void completingThroughMcpSendsTheEditorTheirWage_11_11() throws Exception {
         Task review = taskRepository.save(Task.builder().title("Wage " + tag).workspaceId(ws.getId()).profileId(ws.getProfileId())
                 .assigneeId(member.getId()).status(TaskStatusCatalog.REVIEW_A2).value(BigDecimal.ZERO)
-                .wageVND(new BigDecimal("450000")).isArchived(false).isPenalized(false).version(0).build());
+                .wageVND(new BigDecimal("450000")).isArchived(false).version(0).build());
 
         assertEquals(TaskStatusCatalog.COMPLETED, ok(adminToken.value, "update_task_status",
                 Map.of("taskId", review.getId(), "status", TaskStatusCatalog.COMPLETED, "version", 0)).get("status"));
@@ -471,7 +492,7 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
                         && "Task completed".equals(n.getTitle()))
                 .toList();
         assertEquals(1, done.size());
-        assertTrue(done.get(0).getBody().contains("Your wage for this task: 450,000 VND."), done.get(0).getBody());
+        assertTrue(done.get(0).getBody().contains("Your wage for this task: 450.000 đ."), done.get(0).getBody());
         assertNotNull(done.get(0).getEmailSentAt(), "11-11: the wage goes by email");
     }
 
@@ -572,6 +593,8 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
     @Test
     void mcpMoneyWritesKeepValueAndWageVndOneFigure_VQ05() throws Exception {
         final int taskWageMismatch = 1601;
+        // QA S5 (BUG-S5-008): changing a task's money needs Money access, like seeing it; this Admin is given it here.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, ws.getId(), admin.getId(), "VIEW_MONEY");
         Map<String, Object> updated = ok(adminToken.value, "update_task",
                 Map.of("taskId", adminTask.getId(), "value", 250000, "version", 0));
         Task single = taskRepository.findById(adminTask.getId()).orElseThrow();
@@ -827,7 +850,7 @@ class McpWriteToolsIntegrationTest extends AbstractIntegrationTest {
     private Task task(Workspace w, String assigneeId, String status, String title, boolean archived) {
         return taskRepository.save(Task.builder().title(title).workspaceId(w.getId()).profileId(w.getProfileId())
                 .assigneeId(assigneeId).status(status).value(BigDecimal.ZERO)
-                .isArchived(archived).isPenalized(false).version(0).build());
+                .isArchived(archived).version(0).build());
     }
 
     private Token token(User user, Profile p, McpTokenScope scope) {

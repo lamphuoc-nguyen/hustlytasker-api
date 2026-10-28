@@ -34,6 +34,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code PortalInvoicePdfIntegrationTest}.
  */
 class FinanceInvoicePdfBrandIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
     @Autowired private MockMvc mockMvc;
     @Autowired private UserRepository userRepository;
@@ -51,8 +53,8 @@ class FinanceInvoicePdfBrandIntegrationTest extends AbstractIntegrationTest {
                 .name("F1_pdf_" + UUID.randomUUID()).profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = userRepository.save(User.builder().username("f1_pdf_admin_" + UUID.randomUUID())
                 .email("f1pdf_" + UUID.randomUUID() + "@example.com").role(UserRole.USER).sessionVersion(0).build());
-        workspaceMemberRepository.save(WorkspaceMember.builder()
-                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder()
+                .userId(admin.getId()).workspaceId(ws.getId()).role(WorkspaceRole.ADMIN).build()));
 
         String body = "{\"workspaceId\":\"" + ws.getId() + "\",\"invoiceNumber\":\"INV-F1-1\",\"totalDue\":45,"
                 + "\"currency\":\"$\",\"items\":[{\"description\":\"Edit\",\"quantity\":1,\"unitPrice\":45,\"amount\":45}]}";

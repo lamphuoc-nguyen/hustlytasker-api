@@ -45,6 +45,8 @@ import xyz.hustlytasker.support.AbstractIntegrationTest;
  * page that lists everyone stays admin-only); a stranger gets the generic denial, byte-identical to a random id.
  */
 class PayrollMyPendingPayIntegrationTest extends AbstractIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.JdbcTemplate accessFixtureJdbc;
 
 
 
@@ -75,7 +77,7 @@ class PayrollMyPendingPayIntegrationTest extends AbstractIntegrationTest {
     }
 
     private void join(Workspace ws, User user, WorkspaceRole role) {
-        workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build());
+        xyz.hustlytasker.support.TestAccess.withMoney(accessFixtureJdbc, workspaceMemberRepository.save(WorkspaceMember.builder().userId(user.getId()).workspaceId(ws.getId()).role(role).build()));
     }
 
     private void task(Agency agency, PayrollPeriod period, User assignee, String status, String value) {
@@ -85,7 +87,7 @@ class PayrollMyPendingPayIntegrationTest extends AbstractIntegrationTest {
                 .assigneeId(assignee.getId()).assignedById(agency.admin().getId())
                 .value(new BigDecimal(value)).wageVND(new BigDecimal(value))
                 .editorCurrency("VND").editorAmount(new BigDecimal(value))
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     /**

@@ -31,6 +31,12 @@ public class TaskMediaSummaryResponse {
     private Integer durationMs;
     /** Unresolved top-level review comments across the outputs' current versions. */
     private int openFeedbackCount;
+    /**
+     * UX core-flow B6 — unresolved, live top-level review comments on EVERY live version (not trashed) of every live output:
+     * notes left on v1 that nobody closed still count once v2 is the head. Internal and client alike, replies excluded —
+     * the same rule as {@link #openFeedbackCount}, which keeps its meaning (current versions only).
+     */
+    private int openFeedbackAllVersions;
     /** Every live output, oldest first — the board card's "expand variants" list. */
     private List<Output> outputs;
 
@@ -50,6 +56,8 @@ public class TaskMediaSummaryResponse {
         private String thumbnailToken;
         private Integer durationMs;
         private int openFeedbackCount;
+        /** UX core-flow B6 — this output's open feedback on all its live versions (see the task-level field). */
+        private int openFeedbackAllVersions;
         /**
          * VX-E10 — the output's own saved decisions, read from the server on every load (never inferred from the task's
          * column): {@code statusId} is the team's ("Hoàn tất" = approved), {@code reviewState} the client's verdict on

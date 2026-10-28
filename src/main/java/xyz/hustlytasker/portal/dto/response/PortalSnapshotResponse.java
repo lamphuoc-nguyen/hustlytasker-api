@@ -54,8 +54,17 @@ import java.util.List;
 public record PortalSnapshotResponse(
         List<PortalTask> tasks,
         List<PortalInvoice> invoices,
-        /** msg#39 "period" picker of the new-request wizard — the link's ACTIVE workspaces, newest first. */
+        /**
+         * Payroll period round B (plan §2.5, §10.3: the client sees period names, because invoices go by period) — the payroll
+         * periods of the tasks and invoices in this snapshot, newest first. Until round B this field was the new-request
+         * wizard's picker (the link's workspaces): that list is {@link #workspaces} now.
+         */
         List<PortalPeriod> periods,
+        /**
+         * msg#39 picker of the new-request wizard — the link's ACTIVE workspaces, newest first ({@code periods} before round
+         * B). {@code submitClientRequest.workspaceId} must be one of these ids.
+         */
+        List<PortalWorkspace> workspaces,
         /** msg#39 "brand" picker — the link's own client first (parentId null), then its sub-clients. */
         List<PortalBrand> brands,
         /** Velox (VX-D20): the agency's portal look — see {@link PortalAppearanceView}. */
@@ -69,11 +78,24 @@ public record PortalSnapshotResponse(
     }
 
     /**
-     * A workspace a new request can be filed under. Name only — no cycle, member or marketplace fields: the
-     * client picks a label, and {@code workspaceId} is all {@code submitClientRequest} takes.
+     * Payroll period round B — a payroll period the client sees on its tasks/invoices: id, the agency's label for it, and
+     * the workspace it belongs to. No status, dates or money: how the agency runs its payroll is internal.
      */
     @Builder
     public record PortalPeriod(
+            String id,
+            String name,
+            String workspaceId
+    ) {
+    }
+
+    /**
+     * A workspace a new request can be filed under (the {@code PortalPeriod} of before round B). Name only — no cycle,
+     * member or marketplace fields: the client picks a label, and {@code workspaceId} is all {@code submitClientRequest}
+     * takes.
+     */
+    @Builder
+    public record PortalWorkspace(
             String id,
             String name
     ) {
@@ -108,7 +130,9 @@ public record PortalSnapshotResponse(
             String workspaceId,
             Integer clientId,
             /** The latest output as sent to the client — null while the task hasn't reached the client, or has no output. */
-            PortalDeliverable deliverable
+            PortalDeliverable deliverable,
+            /** Payroll period round B — the task's period (its name is in {@code periods}); null = none. */
+            String payrollPeriodId
     ) {
     }
 
@@ -174,8 +198,45 @@ public record PortalSnapshotResponse(
             List<PortalInvoiceItem> items,
             boolean downloadable,
             String workspaceId,
-            Integer clientId
+            Integer clientId,
+            /** Payroll period round B (V85) — the period the invoice bills (null = none) and its current name. */
+            String payrollPeriodId,
+            String payrollPeriodName,
+            // ---- Invoice editor (2026-10-17, V99): the sheet as edited and frozen at issue. Every field null on invoices
+            // issued before, where the portal renders exactly what it rendered until then. ----
+            /** The heading; null = "Invoice". */
+            String title,
+            /** The label next to the due date; null = "Due". */
+            String dueDateLabel,
+            String poReference,
+            String notes,
+            String terms,
+            /** An http(s) link, validated at issue; null = none. */
+            String paymentLink,
+            BigDecimal discountPercent,
+            /** The invoice-level discount applied; 0/null = no row. */
+            BigDecimal discountAmount,
+            BigDecimal taxPercent,
+            /** 0/null = no tax row (A13). */
+            BigDecimal taxAmount,
+            /**
+             * The "Less Deposit" figure, exactly as the PDF prints it ({@code portal.pdf.InvoiceFigures.printedDeposit}: the
+             * deposit recorded at issue when the figures add up with it, else the printed gap); 0 = no deposit row. Null only
+             * when the invoice has no subtotal/total.
+             */
+            BigDecimal depositApplied,
+            /** The decimals the amounts are rounded to for {@link #currency}: 0 for the dong, 2 otherwise. */
+            Integer currencyScale,
+            /** The BILL TO block frozen at issue; null on invoices issued before. */
+            PortalParty billTo,
+            /** The issuer block frozen at issue (name = the snapshot's issuerName, QA R3 VQ-07). */
+            PortalParty issuer
     ) {
+    }
+
+    /** Invoice editor (V99) — a name / address / email block of an issued invoice, read from its frozen snapshots. */
+    @Builder
+    public record PortalParty(String name, String address, String email) {
     }
 
     /**
@@ -192,8 +253,12 @@ public record PortalSnapshotResponse(
             Integer quantity,
             /** Cột RATE trên hoá đơn. */
             BigDecimal unitPrice,
-            /** Cột AMOUNT trên hoá đơn. */
-            BigDecimal amount
+            /** Cột AMOUNT trên hoá đơn (already net of the line discount). */
+            BigDecimal amount,
+            /** Invoice editor (V99) — per-line discount in percent; null = none. */
+            BigDecimal discountPercent,
+            /** Invoice editor (V99) — the heading of the group the line prints under; null = none. */
+            String groupLabel
     ) {
     }
 }

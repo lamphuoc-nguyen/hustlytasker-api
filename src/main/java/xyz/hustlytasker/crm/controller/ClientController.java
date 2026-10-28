@@ -52,6 +52,22 @@ public class ClientController {
         return ResponseEntity.ok(ApiResponse.success(clientService.getClients(userId, workspaceId)));
     }
 
+    @GetMapping("/api/v1/workspaces/{workspaceId}/crm/clients/available")
+    @Operation(summary = "Add existing picker: the profile directory, including empty unfiled projects; ADMIN + Profile ADMIN")
+    public ResponseEntity<ApiResponse<List<ClientResponse>>> availableClients(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.getAvailableClients(userId, workspaceId)));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/include")
+    @Operation(summary = "Include one existing brand/project in this folder, preserving the original identity and content")
+    public ResponseEntity<ApiResponse<ClientResponse>> includeClient(
+            @PathVariable String workspaceId, @PathVariable Integer clientId,
+            @AuthenticationPrincipal(expression = "id") String userId) {
+        return ResponseEntity.ok(ApiResponse.success(clientService.includeClient(userId, workspaceId, clientId)));
+    }
+
     @PostMapping("/api/v1/workspaces/{workspaceId}/crm/clients")
     @Operation(summary = "msg#9-19: tạo Client mới (root hoặc sub-client), khoá advisory + chống trùng tên")
     public ResponseEntity<ApiResponse<ClientResponse>> createClient(
@@ -372,15 +388,15 @@ public class ClientController {
     }
 
     @PutMapping("/api/v1/workspaces/{workspaceId}/crm/clients/{clientId}/brief")
-    @Operation(summary = "Thay brief của một project; brief rỗng/null = xoá")
+    @Operation(summary = "Thay brief của project trong workspace này (CAS theo baseRevision, 1616 khi lệch); brief rỗng/null = xoá")
     public ResponseEntity<ApiResponse<ClientBriefResponse>> setBrief(
             @PathVariable String workspaceId,
             @PathVariable Integer clientId,
             @AuthenticationPrincipal(expression = "id") String userId,
             @Valid @RequestBody SetClientBriefRequest request
     ) {
-        // Single-field edit, shares rename's limiter — same precedent as setAcceptsRequests.
-        if (!rateLimitService.isCrmClientRenameAllowed(userId)) {
+        // Video review R3 (V01): autosave — its own, larger limiter (rename's 30/h would stop a writer mid-sentence).
+        if (!rateLimitService.isProjectBriefSaveAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
         return ResponseEntity.ok(ApiResponse.success(clientService.setBrief(userId, workspaceId, clientId, request)));
@@ -397,5 +413,21 @@ public class ClientController {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
         return ResponseEntity.ok(ApiResponse.success(clientService.swapWithParent(userId, workspaceId, clientId)));
+    }
+
+    /**
+     * Video review R3 (V01) — a stale Brief save: 409 / 1616 with the CURRENT brief as {@code data} (its revision, content and
+     * who saved it), so the editor can offer "Keep mine" / "Use theirs" without another round trip. Handled here, ahead of
+     * the global handler, because only this route carries a body on its error.
+     */
+    @ExceptionHandler(xyz.hustlytasker.crm.service.BriefRevisionConflictException.class)
+    public ResponseEntity<ApiResponse<ClientBriefResponse>> onBriefRevisionConflict(
+            xyz.hustlytasker.crm.service.BriefRevisionConflictException ex) {
+        return ResponseEntity.status(ex.getErrorCode().getHttpStatus())
+                .body(ApiResponse.<ClientBriefResponse>builder()
+                        .code(ex.getErrorCode().getCode())
+                        .message(ex.getMessage())
+                        .data(ex.getCurrent())
+                        .build());
     }
 }

@@ -96,7 +96,11 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
             new Setting<Boolean>("T5", "idleClientEnabled", WorkspaceSettings::isIdleClientEnabled,
                     WorkspaceSettings::setIdleClientEnabled, UpdateWorkspaceSettingsRequest::getIdleClientEnabled),
             new Setting<Integer>("T5", "idleClientDays", WorkspaceSettings::getIdleClientDays,
-                    WorkspaceSettings::setIdleClientDays, UpdateWorkspaceSettingsRequest::getIdleClientDays)
+                    WorkspaceSettings::setIdleClientDays, UpdateWorkspaceSettingsRequest::getIdleClientDays),
+            // V87 (payroll round E2, owner answer 2026-10-14) — General › Payroll: the Monthly rank counts adjustments.
+            new Setting<Boolean>(null, "monthlyRankCountsAdjustments", WorkspaceSettings::isMonthlyRankCountsAdjustments,
+                    WorkspaceSettings::setMonthlyRankCountsAdjustments,
+                    UpdateWorkspaceSettingsRequest::getMonthlyRankCountsAdjustments)
     );
 
     /** One changed setting of a save. */
@@ -182,6 +186,12 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     @Transactional(readOnly = true)
     public ClientDownloadPolicy clientDownloadPolicy(String workspaceId) {
         return load(workspaceId).getClientDownloadPolicy();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean monthlyRankCountsAdjustments(String workspaceId) {
+        return load(workspaceId).isMonthlyRankCountsAdjustments();
     }
 
     @Override

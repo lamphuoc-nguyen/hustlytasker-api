@@ -12,6 +12,8 @@
 //        đã đa-provider từ F16 D8 và giờ có provider thứ hai là `paddle`; `review` chỉ còn là MỘT caller)
 //   F07: ShareLink, ShareLinkItem, ReviewComment, ReviewActivity
 //   F08: GuestSession, GuestEmailVerification, GuestSubscription, ShareLinkUnlock
+//   UX core-flow B2 (V101, 2026-10-21): TaskClientNote — the client's portal "Request changes" notes per version. The
+//        portal writes it ONLY through this module's port `review.portal.ClientNoteRecorder` (rule A1 above).
 //
 // Hai chiều phụ thuộc mới so với F01-F05:
 //   review -> task  : đọc Task để guard "chỉ assignee mới được bàn giao" (C2, sequence #10), và đọc
@@ -30,6 +32,7 @@
                 "tenant::repository",
                 "tenant::service",
                 "task::entity",
+                "task::resource",
                 "task::repository",
                 "task::util",
                 // Status automation v2 W5-A (2026-10-04): review's Confirm fix done / T3 / confirm Hoàn tất publish the task-level

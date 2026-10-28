@@ -46,6 +46,10 @@ public class CreateTaskBatchRequest {
         @Size(max = 500, message = "Title tối đa 500 ký tự")
         private String title;
 
+        /** FULL (default), MINIMAL, or an explicit array of property keys. */
+        private Object propertySet;
+        private java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Input> resourceItems;
+
         private Integer clientId;
 
         private String assigneeId;
@@ -91,5 +95,24 @@ public class CreateTaskBatchRequest {
         // The resource links, packed inside the batch's transaction (all-or-nothing) — see CreateTaskRequest.links.
         @Valid
         private BulkTaskLinks links;
+
+        // Video review R1 (V08) — same field and rule as CreateTaskRequest.projectFolderId (1363/1366 when skipInvalid is
+        // false; a skipped row otherwise), written in the batch's transaction.
+        private String projectFolderId;
+
+        // Bulk-create currency: the price in the client's own currency and the editor's pay in theirs — the Pricing cell's
+        // fields (UpdateTaskPricingRequest), converted by the server at its current rate (TaskPricingConversion); the caller
+        // never sends a rate. Absent = jobPriceUSD/wageVND/value/exchangeRate apply as before. Sent with any of those = a
+        // refused row. No annotations: checked in validateRow (same rules as CreateTaskRequest), so skipInvalid keeps
+        // working (the F04-11 pattern) — 1511 for a currency, 1134 otherwise, or a skipped row with the reason.
+        /** VND, USD, AUD, CAD, SGD, HKD, NZD, EUR, GBP or CNY (any case); absent = USD. */
+        private String clientCurrency;
+
+        private BigDecimal clientPrice;
+
+        /** Same list; absent = VND. */
+        private String editorCurrency;
+
+        private BigDecimal editorAmount;
     }
 }

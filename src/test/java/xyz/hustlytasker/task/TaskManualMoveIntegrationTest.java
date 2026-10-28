@@ -24,7 +24,9 @@ import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskDocumentComment;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskStatusHistory;
+import xyz.hustlytasker.task.entity.TaskDocumentRevision;
 import xyz.hustlytasker.task.repository.TaskDocumentCommentRepository;
+import xyz.hustlytasker.task.repository.TaskDocumentRevisionRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.repository.TaskStatusHistoryRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
@@ -78,6 +80,7 @@ class TaskManualMoveIntegrationTest extends AbstractIntegrationTest {
     @Autowired private TaskRepository taskRepository;
     @Autowired private TaskStatusHistoryRepository historyRepository;
     @Autowired private TaskDocumentCommentRepository documentCommentRepository;
+    @Autowired private TaskDocumentRevisionRepository documentRevisionRepository;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private ReviewFolderRepository folderRepository;
     @Autowired private ReviewAssetRepository assetRepository;
@@ -131,6 +134,7 @@ class TaskManualMoveIntegrationTest extends AbstractIntegrationTest {
     @Test
     void ac41_anEditorDragsTheirTaskBetweenInProgressAndA2() throws Exception {
         Scene s = scene(TaskStatusCatalog.IN_PROGRESS);
+        asset(s, s.task()); // S3B-003: handing in needs something to review
 
         move(s.editor(), s.task(), TaskStatusCatalog.REVIEW_A2, "DRAG").andExpect(status().isOk());
         assertEquals(TaskStatusCatalog.REVIEW_A2, reload(s.task()).getStatus());
@@ -230,6 +234,105 @@ class TaskManualMoveIntegrationTest extends AbstractIntegrationTest {
                 guidedRows.stream().map(TaskStatusHistory::getToStatus).toList());
     }
 
+    // ============================================================================================ S3B-003: a hand-in needs work
+
+    /** The status menu, a drag and the Submit button ask the same thing of the task's editor: a link, or work to review. */
+    @Test
+    void s3b003_theEditorCannotHandInATaskWithNothingToReview_byMenuDragOrButton() throws Exception {
+        Scene s = scene(TaskStatusCatalog.IN_PROGRESS);
+        // Raw footage and the delivery folder are the task's own folders, never the editor's submission.
+        Task t = reload(s.task());
+        t.setFileLink("https://drive.example.com/delivery-folder");
+        t.setResources(xyz.hustlytasker.task.util.TaskResourceFormat.packResources(
+                new xyz.hustlytasker.task.util.TaskResourceFormat.ResourceLinks("https://drive.example.com/raw", null, null)));
+        taskRepository.save(t);
+
+        move(s.editor(), s.task(), TaskStatusCatalog.REVIEW_A2, "MENU").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+        move(s.editor(), s.task(), TaskStatusCatalog.REVIEW_A2, "DRAG").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+        guided(s.editor(), s.task(), "submit", Map.of()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(s.task()).getStatus());
+        assertTrue(historyRepository.findByTaskIdOrderByCreatedAtAsc(s.task().getId()).isEmpty(), "nothing was written");
+        // T4 never lets the guided button skip it either.
+        settings(s, Map.of("lockStatusForEditors", true));
+        guided(s.editor(), s.task(), "submit", Map.of()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+    }
+
+    @Test
+    void s3b003_aDeliveryLinkOrAnUploadedCutIsASubmission() throws Exception {
+        // The link the move itself carries.
+        Scene byLink = scene(TaskStatusCatalog.IN_PROGRESS);
+        mockMvc.perform(patch("/api/v1/tasks/" + byLink.task().getId() + "/status").with(csrf())
+                        .header("Authorization", bearer(byLink.editor())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("status", TaskStatusCatalog.REVIEW_A2, "version", reload(byLink.task()).getVersion(),
+                                "productLink", LINK))))
+                .andExpect(status().isOk());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(byLink.task()).getStatus());
+
+        // A link the task already has (a manager typed it earlier).
+        Scene known = scene(TaskStatusCatalog.IN_PROGRESS);
+        Task withLink = reload(known.task());
+        withLink.setProductLink(LINK);
+        taskRepository.save(withLink);
+        move(known.editor(), known.task(), TaskStatusCatalog.REVIEW_A2, "MENU").andExpect(status().isOk());
+
+        // A cut whose upload finished; the Submit button needs no link then.
+        Scene byCut = scene(TaskStatusCatalog.IN_PROGRESS);
+        asset(byCut, byCut.task());
+        guided(byCut.editor(), byCut.task(), "submit", Map.of()).andExpect(status().isOk());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(byCut.task()).getStatus());
+
+        // A link that is not a web address is nothing.
+        Scene junk = scene(TaskStatusCatalog.IN_PROGRESS);
+        mockMvc.perform(patch("/api/v1/tasks/" + junk.task().getId() + "/status").with(csrf())
+                        .header("Authorization", bearer(junk.editor())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("status", TaskStatusCatalog.REVIEW_A2, "version", reload(junk.task()).getVersion(),
+                                "productLink", "not a link"))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1549));
+    }
+
+    @Test
+    void s3b003_anUploadThatFailedOrIsStillGoingUpIsNotWorkToReview() throws Exception {
+        Scene s = scene(TaskStatusCatalog.IN_PROGRESS);
+        Asset cut = asset(s, s.task());
+        ReviewVersion version = cut.version();
+        version.setPipelineStatus(ReviewPipelineStatus.FAILED);
+        versionRepository.save(version);
+        move(s.editor(), s.task(), TaskStatusCatalog.REVIEW_A2, "MENU").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+        version.setPipelineStatus(ReviewPipelineStatus.UPLOADING);
+        versionRepository.save(version);
+        move(s.editor(), s.task(), TaskStatusCatalog.REVIEW_A2, "MENU").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+        version.setPipelineStatus(ReviewPipelineStatus.PROCESSING);
+        versionRepository.save(version);
+        move(s.editor(), s.task(), TaskStatusCatalog.REVIEW_A2, "MENU").andExpect(status().isOk());
+    }
+
+    @Test
+    void s3b003_aDocumentIsHandedInWithAFrozenRevision_notAVideo() throws Exception {
+        Scene s = scene(TaskStatusCatalog.IN_PROGRESS, TaskKind.DOCUMENT);
+        move(s.editor(), s.task(), TaskStatusCatalog.REVIEW_A2, "MENU").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+        guided(s.editor(), s.task(), "submit", Map.of()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(1549));
+        documentRevisionRepository.save(TaskDocumentRevision.builder().workspaceId(s.workspace().getId())
+                .taskId(s.task().getId()).number(1).html("<p>Brief</p>").createdById(s.editor().getId())
+                .createdAt(LocalDateTime.now()).build());
+        guided(s.editor(), s.task(), "submit", Map.of()).andExpect(status().isOk());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(s.task()).getStatus());
+    }
+
+    @Test
+    void s3b003_aManagerStillPlacesATaskInReviewFreely() throws Exception {
+        Scene s = scene(TaskStatusCatalog.IN_PROGRESS);
+        move(s.admin(), s.task(), TaskStatusCatalog.REVIEW_A2, "DRAG").andExpect(status().isOk());
+        assertEquals(TaskStatusCatalog.REVIEW_A2, reload(s.task()).getStatus());
+    }
+
     // ============================================================================================ guided Start / Submit
 
     @Test
@@ -249,6 +352,7 @@ class TaskManualMoveIntegrationTest extends AbstractIntegrationTest {
         awaitUntil("manager told the editor started", () -> noticesFor(s.admin(), "Editor started the task").size() == 1);
         assertTrue(noticesFor(s.editor(), "Editor started the task").isEmpty(), "never the actor");
 
+        asset(s, s.task()); // S3B-003: the stale-version check below needs a task that holds something to hand in
         // A second press (a fresh version, nothing to start any more) is refused, not a second move.
         guided(s.editor(), s.task(), "start", Map.of()).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1546));
         // A stale version loses the race (R7).
@@ -517,7 +621,7 @@ class TaskManualMoveIntegrationTest extends AbstractIntegrationTest {
         Task task = taskRepository.save(Task.builder().title("Cut_" + UUID.randomUUID()).workspaceId(ws.getId())
                 .profileId(profile.getId()).status(status).kind(kind).assigneeId(editor.getId()).assignedById(admin.getId())
                 .deadline(DEADLINE).value(BigDecimal.ZERO).isArchived(TaskStatusCatalog.CANCELLED_ANY.contains(status))
-                .isPenalized(false).version(0).build());
+                .version(0).build());
         return new Scene(ws, admin, editor, other, task);
     }
 

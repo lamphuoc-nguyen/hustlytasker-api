@@ -48,9 +48,31 @@ public interface InvoiceRepository extends JpaRepository<Invoice, String> {
      */
     Optional<Invoice> findByWorkspaceIdAndInvoiceNumber(String workspaceId, String invoiceNumber);
 
+    /**
+     * Invoice editor (V99) — a custom invoice number must be free across every workspace ({@code Invoice_invoiceNumber_key}
+     * is global). Pre-check for 1629; the unique index is the arbiter under a race (the service maps its violation to 1629).
+     */
+    boolean existsByInvoiceNumber(String invoiceNumber);
+
+    /**
+     * Invoice editor (V99) — the invoice a create with this {@code Idempotency-Key} already issued in this workspace (the
+     * partial unique index {@code Invoice_workspaceId_idempotencyKey_key} makes it at most one).
+     */
+    Optional<Invoice> findByWorkspaceIdAndIdempotencyKey(String workspaceId, String idempotencyKey);
+
+    /** The global unique index on {@code "invoiceNumber"} (baseline) — named in a custom-number collision. */
+    String NUMBER_INDEX = "Invoice_invoiceNumber_key";
+
     // getClientInvoices (D8, không sequence coverage) — cùng khuôn findPortalInvoicesByWorkspaceIdIn nhưng
     // cho một client/workspace cụ thể thay vì tập hợp nhiều.
     List<Invoice> findByWorkspaceIdAndClientIdOrderByIssueDateDesc(String workspaceId, Integer clientId);
+
+    /** Payroll period round B — {@code GET …/finance/invoices?clientId=&periodId=<id>}: the client's invoices of ONE period. */
+    List<Invoice> findByWorkspaceIdAndClientIdAndPayrollPeriodIdOrderByIssueDateDesc(String workspaceId, Integer clientId,
+                                                                                   String payrollPeriodId);
+
+    /** Payroll period round B — {@code …?periodId=none}: the client's invoices without a period. */
+    List<Invoice> findByWorkspaceIdAndClientIdAndPayrollPeriodIdIsNullOrderByIssueDateDesc(String workspaceId, Integer clientId);
 
     /**
      * voidInvoice (§4 state diagram) — {@code pg_advisory_xact_lock}: tự giải phóng khi transaction hiện
@@ -89,8 +111,13 @@ public interface InvoiceRepository extends JpaRepository<Invoice, String> {
      * thường) trong khi type Postgres là {@code "InvoiceStatus"} ⇒ {@code type "invoicestatus" does not exist} ngay
      * lần đầu Studio tạo hoá đơn sau enforcement-start. Test ghim: BillingGateRuleByPathIntegrationTest
      * .monthlyInvoiceCapOnStudioIsFive — đỏ trước bản vá này.
+     *
+     * <p>Invoice editor (V99): the issue date is editable, so an invoice also counts in the month it was CREATED
+     * ({@code createdAt}) — a back-dated (or forward-dated) invoice never escapes this month's cap. Every invoice before
+     * V99 was issued at its creation, so for them the two months are the same and the count is unchanged.
      */
-    @Query("SELECT COUNT(i) FROM Invoice i WHERE i.workspaceId IN :workspaceIds AND i.issueDate >= :from AND i.issueDate < :to "
+    @Query("SELECT COUNT(i) FROM Invoice i WHERE i.workspaceId IN :workspaceIds "
+            + "AND ((i.issueDate >= :from AND i.issueDate < :to) OR (i.createdAt >= :from AND i.createdAt < :to)) "
             + "AND i.status <> :excluded")
     long countIssuedBetween(@Param("workspaceIds") Collection<String> workspaceIds,
                             @Param("from") LocalDateTime from, @Param("to") LocalDateTime to,

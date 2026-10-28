@@ -31,7 +31,9 @@ public class TaskMarketplaceController {
             @AuthenticationPrincipal(expression = "id") String userId,
             Pageable pageable
     ) {
-        Page<TaskListItemResponse> response = taskMarketplaceService.getMarketplaceTasks(userId, workspaceId, pageable);
+        // BE-SAL (D2): never ordered by pay or price — the order would rank masked figures (400 for every caller).
+        Page<TaskListItemResponse> response = taskMarketplaceService.getMarketplaceTasks(userId, workspaceId,
+                xyz.hustlytasker.task.util.TaskFieldMasker.requireNoMoneySort(pageable));
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

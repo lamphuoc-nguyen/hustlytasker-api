@@ -59,6 +59,8 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
     private final PortalDecisionNotifier decisionNotifier;
     // W5-A: who the client was, for the client messages — the link's verified notify email.
     private final xyz.hustlytasker.portal.repository.ClientShareLinkRepository clientShareLinkRepository;
+    // UX core-flow B2: the staff-side record of each Request changes note (review owns the table; this is its port).
+    private final xyz.hustlytasker.review.portal.ClientNoteRecorder clientNoteRecorder;
     private final Clock clock;
 
     @Override
@@ -131,6 +133,10 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
         if (updated == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
+        // UX core-flow B2 (V101): every saved note is also kept on the staff side, with the version the portal showed the
+        // client and the date — in this transaction, so a note is never on the task without its record (or the reverse).
+        // Task.clientFeedback above stays (compatibility): it is still the latest note.
+        clientNoteRecorder.recordPortalNote(task.getWorkspaceId(), task.getId(), feedback, clientName(scope));
 
         TaskStatusChange change = clientChange(scope, task)
                 .to(target)
@@ -201,14 +207,19 @@ public class ClientDecisionServiceImpl implements ClientDecisionService {
      * survive a rename or delete of the client). The CASes pin the status read here, so it is the true "from".
      */
     private TaskStatusChange.TaskStatusChangeBuilder clientChange(ShareLinkScope scope, Task task) {
-        String clientName = scope.rootClientId() == null ? null
-                : clientRepository.findByIdAndProfileId(scope.rootClientId(), scope.profileId()).map(Client::getName).orElse(null);
+        String clientName = clientName(scope);
         return TaskStatusChange.builder()
                 .taskId(task.getId())
                 .from(task.getStatus())
                 .trigger(TaskStatusHistory.Trigger.PORTAL)
                 .actorType(TaskStatusHistory.ActorType.CLIENT)
                 .actorName(clientName);
+    }
+
+    /** The portal link's client by name (null when the link has none, or it is gone) — who "the client" was. */
+    private String clientName(ShareLinkScope scope) {
+        return scope.rootClientId() == null ? null
+                : clientRepository.findByIdAndProfileId(scope.rootClientId(), scope.profileId()).map(Client::getName).orElse(null);
     }
 
     /** {@code ClientShareLink.canApprove=false} đóng CẢ HAI cụm — cùng lỗi uniform với token hỏng. */

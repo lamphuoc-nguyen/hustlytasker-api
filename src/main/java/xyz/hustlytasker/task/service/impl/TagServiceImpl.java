@@ -179,6 +179,7 @@ public class TagServiceImpl implements TagService {
         // TRƯỚC các INSERT bên dưới: cùng transaction, Hibernate có quyền sắp xếp lại thứ tự câu
         // lệnh, và INSERT chạy trước DELETE sẽ đụng UNIQUE (taskId, tagCategoryId) với đúng những
         // tag đang có sẵn — tức lượt "giữ nguyên một tag cũ, thêm một tag mới" sẽ vỡ.
+        taskRepository.enableProperties(task.getId(), new String[]{"TAGS"});
         taskTagRepository.deleteByTaskId(task.getId());
         taskTagRepository.flush();
 

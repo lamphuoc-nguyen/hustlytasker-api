@@ -25,5 +25,8 @@ public class BulkTaskStatusRequest {
     @NotBlank(message = "status không được để trống")
     private String status;
 
+    // UX core-flow B4r (BE-REVIEW): each row goes through the single-task path, which may store the notes on the task —
+    // the same cap as UpdateTaskStatusRequest.notes and the guided Submit.
+    @Size(max = 5_000, message = "notes must be at most 5000 characters")
     private String notes;
 }

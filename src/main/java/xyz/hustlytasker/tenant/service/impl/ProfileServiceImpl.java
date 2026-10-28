@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import xyz.hustlytasker.auth.service.RateLimitService;
 import xyz.hustlytasker.auth.util.JwtUtil;
 import xyz.hustlytasker.common.exception.AppException;
@@ -39,7 +41,6 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.common.audit.AuditPort;
 import xyz.hustlytasker.tenant.service.ProfileService;
-import xyz.hustlytasker.tenant.service.WorkspaceCreatedHook;
 import xyz.hustlytasker.tenant.util.WorkspaceCycleParser;
 import xyz.hustlytasker.tenant.util.WorkspaceLimitGuard;
 import xyz.hustlytasker.user.entity.User;
@@ -69,8 +70,6 @@ public class ProfileServiceImpl implements ProfileService {
     private final MediaService mediaService;
     private final UserRepository userRepository;
     private final WorkspaceLimitGuard workspaceLimitGuard;
-    /** Payroll period round A (review fix ka-final): payroll's first-period opener (see {@link WorkspaceCreatedHook}). */
-    private final List<WorkspaceCreatedHook> workspaceCreatedHooks;
 
     /**
      * P6 C7 — cổng ghi AuditLog của {@code tenant}. Port, không phải {@code portal::audit} trực tiếp:
@@ -237,16 +236,31 @@ public class ProfileServiceImpl implements ProfileService {
                 .role(WorkspaceRole.OWNER)
                 .build());
 
-        // Payroll period round A (review fix ka-final): payroll opens the workspace's first period (WorkspaceCreatedHook —
-        // a port, tenant never depends on payroll), so the first task already gets the "newest open period" default.
-        if (workspaceCreatedHooks != null) {
-            for (WorkspaceCreatedHook hook : workspaceCreatedHooks) {
-                hook.workspaceCreated(workspace.getId(), profileId, userId);
-            }
-        }
+        // Payroll period round A2 (owner Q2, 2026-10-12): periods are created by hand only — a new workspace starts with no
+        // payroll period, its tasks go to "Tasks without a period" until the admin creates one.
 
         log.info("Workspace created: id={}, profileId={}, creatorId={}", workspace.getId(), profileId, userId);
         AUDIT_LOG.info("event=WORKSPACE_CREATE userId={} profileId={} workspaceId={}", userId, profileId, workspace.getId());
+        // The activity log lists who created a folder (BUG-S2-011). The audit row is written in its own transaction and
+        // references the workspace, so it goes in once this one has committed; best-effort, like the rename's row.
+        String createdId = workspace.getId();
+        Runnable audit = () -> {
+            try {
+                tenantAuditPort.record(createdId, profileId, userId, "workspace.created", "Workspace", createdId);
+            } catch (RuntimeException e) {
+                log.warn("tenant.workspace.audit_write_failed action=workspace.created workspaceId={}", createdId, e);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    audit.run();
+                }
+            });
+        } else {
+            audit.run();
+        }
         return WorkspaceResponse.fromEntity(workspace);
     }
 

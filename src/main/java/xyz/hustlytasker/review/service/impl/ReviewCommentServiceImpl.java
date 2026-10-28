@@ -120,6 +120,8 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     private final GuestSessionService guestSessionService;
     private final GuestWriteContextResolver guestWriteContextResolver;
     private final GuestShareVersionResolver guestShareVersionResolver;
+    // UX core-flow B3: a client's comment on the task's client link tells the editor and managers (in-app).
+    private final xyz.hustlytasker.review.util.GuestCommentNotifier guestCommentNotifier;
     private final RateLimitService rateLimitService;
     private final R2Storage r2Storage;
     private final Clock clock;
@@ -418,6 +420,12 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
 
         AUDIT_LOG.info("event=REVIEW_GUEST_COMMENT_CREATE shareLinkId={} guestSessionId={} versionId={} commentId={} attachments={}",
                 ctx.share().getId(), ctx.guest().getId(), version.getId(), comment.getId(), attachments.size());
+        // UX core-flow B3: the client's comment reaches the task's editor and managers (in-app, after commit, burst rule) —
+        // only through the task's client link, the rule T2 uses (a staff-made link's guest is not the client). Last step of
+        // the write; T2's own reopen is unchanged.
+        if (SharesServiceImpl.isTaskClientLink(ctx.share())) {
+            guestCommentNotifier.posted(ctx.share().getTaskId(), version.getWorkspaceId(), comment);
+        }
 
         return CommentResponse.fromEntity(comment,
                 toAttachmentResponses(attachments, String.format(GUEST_ATTACHMENT_RAW_PATH_TEMPLATE, slug)), List.of(), true);
@@ -667,6 +675,12 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
             return;
         }
         if (timecodeMs < 0 || (version.getDurationMs() != null && timecodeMs > version.getDurationMs())) {
+            throw new AppException(ErrorCode.REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE);
+        }
+        // Video-review R6 (V12, spec §3.7): a range must end inside the video too — start + length ≤ the version's length
+        // when it is known. long arithmetic: two large ints must not wrap round into a "valid" negative end.
+        if (durationMs != null && version.getDurationMs() != null
+                && (long) timecodeMs + durationMs > version.getDurationMs()) {
             throw new AppException(ErrorCode.REVIEW_COMMENT_TIMECODE_OUT_OF_RANGE);
         }
     }

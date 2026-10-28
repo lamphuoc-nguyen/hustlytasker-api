@@ -192,4 +192,94 @@ class StaffNotifierImplTest {
         verify(emailGate, never()).maybeSend(any(Notification.class));
         assertFalse(org.mockito.Mockito.mockingDetails(emailGate).getInvocations().stream().findAny().isPresent());
     }
+
+    /**
+     * UX core-flow BE-FU (CO-19, owner decision D8 "no email"): an in-app-only notice is written to the bell with the marker
+     * the digest query leaves out, and never goes to the email gate — even if a caller also asked for an email.
+     */
+    @Test
+    void anInAppOnlyNoticeIsMarkedForTheDigest_andNeverEmailed() {
+        StaffNotice b3 = notice("editor", "Anna left a comment", true).toBuilder()
+                .type(NotificationType.TASK_COMMENT).inAppOnly(true)
+                .matrixEvent(AgencyNotificationEvent.CLIENT_FEEDBACK_RECEIVED).profileId("agency").build();
+
+        notifier.onStaffNotices(new StaffNotifier.StaffNoticesEvent(List.of(b3, notice("manager", "t", true))));
+
+        ArgumentCaptor<Notification> rows = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).saveAndFlush(rows.capture());
+        Notification inAppOnly = rows.getAllValues().get(0);
+        assertEquals(NotificationRepository.IN_APP_ONLY_METADATA, inAppOnly.getMetadata());
+        assertFalse(inAppOnly.isArchived(), "in the inbox");
+        assertEquals(null, inAppOnly.getEmailSentAt(), "not settled as sent: the Notification log reads NOT_SENT");
+        assertEquals(null, rows.getAllValues().get(1).getMetadata(), "every other notice: no marker, digest as before");
+        verify(emailGate, never()).maybeSend(argThat((Notification n) -> "editor".equals(n.getUserId())));
+        verify(emailGate).maybeSend(argThat((Notification n) -> "manager".equals(n.getUserId())));
+    }
+
+    /** The builder and the 9-argument constructor (every other sender) leave a notice digest-eligible, as before. */
+    @Test
+    void aNoticeIsNotInAppOnlyUnlessItSaysSo() {
+        assertFalse(notice("editor", "t", true).inAppOnly());
+        assertFalse(new StaffNotice("editor", NotificationType.TASK_STATUS_CHANGED, "t", "b", "task-1", null, true, null, null)
+                .inAppOnly());
+    }
+
+    /**
+     * The event registry stores {@link StaffNotifier.StaffNoticesEvent} as JSON and may replay it after a restart: the flag
+     * survives the round trip, and an event stored before the flag existed reads as an ordinary notice.
+     */
+    @Test
+    void theFlagSurvivesTheEventRegistry_andAnOlderStoredEventStillReads() {
+        tools.jackson.databind.ObjectMapper json = new tools.jackson.databind.ObjectMapper();
+        StaffNotice b3 = notice("editor", "Anna left a comment", false).toBuilder().inAppOnly(true).build();
+
+        StaffNotifier.StaffNoticesEvent back = json.readValue(
+                json.writeValueAsString(new StaffNotifier.StaffNoticesEvent(List.of(b3))), StaffNotifier.StaffNoticesEvent.class);
+        assertEquals(List.of(b3), back.notices());
+
+        String before = "{\"notices\":[{\"userId\":\"editor\",\"type\":\"TASK_COMMENT\",\"title\":\"t\",\"body\":\"b\","
+                + "\"taskId\":\"task-1\",\"actorId\":null,\"email\":false,\"matrixEvent\":\"CLIENT_FEEDBACK_RECEIVED\","
+                + "\"profileId\":\"agency\"}]}";
+        StaffNotice old = json.readValue(before, StaffNotifier.StaffNoticesEvent.class).notices().get(0);
+        assertEquals("editor", old.userId());
+        assertFalse(old.inAppOnly());
+    }
+
+    /**
+     * UX core-flow D13: a person no longer on the task's folder (removed from it or from the agency, or locked) gets neither
+     * the row nor the email of a notice about that task — asked when the notice is delivered. The others still get theirs,
+     * and a notice that names no task is not concerned.
+     */
+    @Test
+    void aTaskNoticeSkipsSomeoneNoLongerOnTheFolder_theOthersAndTasklessNoticesStillGo_D13() {
+        java.util.List<String[]> asked = new java.util.ArrayList<>();
+        notifier.setTaskNoticeAudience((userId, taskId) -> {
+            asked.add(new String[]{userId, taskId});
+            return !"removed".equals(userId);
+        });
+
+        notifier.onStaffNotices(new StaffNotifier.StaffNoticesEvent(List.of(
+                notice("removed", "Task completed", true),
+                notice("manager", "Task completed", true),
+                notice("removed", "Not about a task", true).toBuilder().taskId(null).build())));
+
+        ArgumentCaptor<Notification> rows = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).saveAndFlush(rows.capture());
+        assertEquals(List.of("manager", "removed"), rows.getAllValues().stream().map(Notification::getUserId).toList());
+        assertEquals(List.of("Task completed", "Not about a task"),
+                rows.getAllValues().stream().map(Notification::getTitle).toList());
+        verify(emailGate, never()).maybeSend(argThat((Notification n) -> n != null && n.getTaskId() != null
+                && "removed".equals(n.getUserId())));
+        // Asked once per notice that names a task, with the task — never for the taskless one.
+        assertEquals(2, asked.size());
+        assertTrue(asked.stream().allMatch(pair -> "task-1".equals(pair[1])));
+    }
+
+    /** D13: without an answer (a path built by hand, as in the other tests here) every notice goes, as before. */
+    @Test
+    void withoutAnAudienceEveryNoticeGoes_D13() {
+        notifier.onStaffNotices(new StaffNotifier.StaffNoticesEvent(List.of(notice("anyone", "t", false))));
+
+        verify(notificationRepository).saveAndFlush(any(Notification.class));
+    }
 }

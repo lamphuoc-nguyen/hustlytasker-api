@@ -1,70 +1,99 @@
 package xyz.hustlytasker.task.util;
 
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import xyz.hustlytasker.common.exception.AppException;
+import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.dto.response.TaskResponse;
+import xyz.hustlytasker.task.scope.MoneyVisibility;
+
+import java.util.Set;
 
 public class TaskFieldMasker {
 
     /**
-     * Masks sensitive client price/profit fields (non-admin) and Frame.io login credentials AND
-     * {@code wageVND} (non-admin, non-owner). {@code isOwner} = caller is the task's CURRENT assignee —
-     * an unclaimed task or one assigned to someone else must not leak its credentials or pay either.
+     * Masks a task's money by the caller's {@link MoneyVisibility} (video review R2, SPEC.md §2.1.3 / §3.2 — D6 money is its
+     * own permission, VIEW_MONEY) and its Frame.io login by the role rule that predates it.
      *
-     * <p><b>OPEN_ITEMS H3, closed 2026-08-30 (F13 Giai đoạn E):</b> {@code wageVND} used to pass through
-     * unmasked for every workspace MEMBER, same shape the framePassword/frameUsername leak had before the
-     * F05 2026-08-19 patch — any editor could read any OTHER editor's per-task pay on every endpoint that
-     * routes through this method. Joined into the same {@code !isAdmin && !isOwner} branch as the
-     * credential fields rather than a new one: the assignee of a task obviously still needs to see their
-     * own wage, exactly the same "self" exception credentials already had.
+     * <ul>
+     *   <li>Client money — {@code jobPriceUSD}, {@code profitVND}, {@code clientPrice}, {@code exchangeRate}: only when
+     *       VIEW_MONEY covers the task's project. Before R2 this was "workspace OWNER/ADMIN"; a Supervisor without Money now
+     *       sees none of it (owner answer Q2 = A).</li>
+     *   <li>Editor pay — {@code wageVND}, {@code editorAmount}, {@code value}: the same, or the caller is the task's CURRENT
+     *       assignee (their own pay, exactly as before; OPEN_ITEMS H3).</li>
+     *   <li>Frame.io credentials — not money and unchanged: a workspace admin ({@code isAdmin}) or the current assignee.</li>
+     * </ul>
+     *
+     * <p>A null {@code money} hides every figure (fail closed).
      */
-    public static TaskResponse mask(TaskResponse res, boolean isAdmin, boolean isOwner) {
+    public static TaskResponse mask(TaskResponse res, MoneyVisibility money, boolean isAdmin) {
         if (res == null) {
             return null;
         }
-        if (!isAdmin) {
+        String viewer = money == null ? null : money.viewerUserId();
+        boolean isAssignee = viewer != null && viewer.equals(res.getAssigneeId());
+        if (money == null || !money.clientMoney(res.getClientId())) {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
             res.setClientPrice(null);
             // The VND per dollar the client's price was converted at — the agency's figure, like the price itself.
             res.setExchangeRate(null);
         }
-        if (!isAdmin && !isOwner) {
-            res.setFramePassword(null);
-            res.setFrameUsername(null);
+        if (money == null || !money.wage(res.getClientId(), res.getAssigneeId())) {
             res.setWageVND(null);
             res.setEditorAmount(null);
-            // `value` is the editor's pay too (payroll counts it; wageVND falls back to it) — it leaked another
-            // editor's pay through GET /tasks/{id} while wageVND was hidden.
+            // `value` is the editor's pay too (payroll counts it; wageVND falls back to it).
             res.setValue(null);
+        }
+        if (!isAdmin && !isAssignee) {
+            res.setFramePassword(null);
+            res.setFrameUsername(null);
         }
         return res;
     }
 
     /**
-     * Overload for TaskListItemResponse list items, when the caller isn't known: a non-admin sees no money at all.
+     * BE-SAL (D2): the {@code Task} fields that are money — editor pay ({@code value}, {@code wageVND}, {@code editorAmount})
+     * and client money ({@code jobPriceUSD}, {@code profitVND}, {@code clientPrice}, {@code exchangeRate}).
      */
-    public static TaskListItemResponse mask(TaskListItemResponse res, boolean isAdmin) {
-        return mask(res, isAdmin, null);
-    }
+    public static final Set<String> MONEY_SORT_PROPERTIES = Set.of(
+            "value", "wageVND", "editorAmount", "jobPriceUSD", "profitVND", "clientPrice", "exchangeRate");
 
     /**
-     * List items, same rule as the detail: client price and profit are admin-only; the editor's pay is shown to an
-     * admin and to the task's own assignee (their pay), never to another member.
+     * BE-SAL (D2): a task list may not be ordered by money. The figures are masked per row, but the ORDER of a page sorted by
+     * pay would still rank other people's wages for a reader without VIEW_MONEY (a ranking oracle). Refused for every
+     * caller — as the Global list ({@code ProfileTaskService}) and the MCP tools already do — so the answer itself says
+     * nothing about the caller's access. Sorting by pay is a screen-side matter for readers who see the figures.
      */
-    public static TaskListItemResponse mask(TaskListItemResponse res, boolean isAdmin, String callerUserId) {
+    public static Pageable requireNoMoneySort(Pageable pageable) {
+        if (pageable == null) {
+            return null;
+        }
+        for (Sort.Order order : pageable.getSort()) {
+            String property = order.getProperty();
+            String leaf = property.substring(property.lastIndexOf('.') + 1);
+            if (MONEY_SORT_PROPERTIES.stream().anyMatch(money -> money.equalsIgnoreCase(leaf))) {
+                throw new AppException(ErrorCode.BAD_REQUEST, "Task lists cannot be sorted by pay or price");
+            }
+        }
+        return pageable;
+    }
+
+    /** List items, same money rule as the detail (list items carry no Frame.io login). */
+    public static TaskListItemResponse mask(TaskListItemResponse res, MoneyVisibility money) {
         if (res == null) {
             return null;
         }
-        if (!isAdmin) {
+        if (money == null || !money.clientMoney(res.getClientId())) {
             res.setJobPriceUSD(null);
             res.setProfitVND(null);
             res.setClientPrice(null);
             res.setExchangeRate(null);
-            boolean isOwner = callerUserId != null && callerUserId.equals(res.getAssigneeId());
-            if (!isOwner) {
-                res.setWageVND(null);
+        }
+        if (money == null || !money.wage(res.getClientId(), res.getAssigneeId())) {
+            res.setWageVND(null);
             res.setEditorAmount(null);
-            }
         }
         return res;
     }

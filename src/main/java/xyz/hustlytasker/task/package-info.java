@@ -4,7 +4,11 @@
                 "tenant::entity",
                 "tenant::repository",
                 "tenant::service",
+                "tenant::dto-response",
                 "tenant::event",
+                // Video review R2 (SPEC.md §3.2): the scope resolver (task::scope) reads each person's effective access — the
+                // read side only (EffectiveAccessService and its value types); tenant never depends on task.
+                "tenant::access",
                 "notification::entity",
                 "notification::repository",
                 // F12 Giai đoạn C: NotificationEmailGate + NotificationActionsService. Cạnh này đi

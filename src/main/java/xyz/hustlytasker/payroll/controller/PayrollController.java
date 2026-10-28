@@ -17,6 +17,7 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.payroll.dto.request.UpdatePayoutCurrencyRequest;
+import xyz.hustlytasker.payroll.dto.response.MyPayItemsResponse;
 import xyz.hustlytasker.payroll.dto.response.MyPendingPayResponse;
 import xyz.hustlytasker.payroll.dto.response.PayoutCurrencyResponse;
 import xyz.hustlytasker.payroll.dto.response.PayrollResponse;
@@ -61,6 +62,18 @@ public class PayrollController {
             @AuthenticationPrincipal(expression = "id") String userId
     ) {
         return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getMyPendingPay(userId, workspaceId, periodId)));
+    }
+
+    @GetMapping("/api/v1/workspaces/{workspaceId}/payroll/me/items")
+    @Operation(summary = "My pay, row by row (BE-SAL, D2): the caller's OWN tasks of one payroll period — In progress, Quá hạn "
+            + "(not counted), Approved (live while OPEN; the caller's snapshot rows and adjustments when LOCKED/CLOSED) — each with "
+            + "the caller's own pay. Same default period and guard as me/pending (any member; 1103, 1271, 1603). No user parameter")
+    public ResponseEntity<ApiResponse<MyPayItemsResponse>> getMyPayItems(
+            @PathVariable String workspaceId,
+            @RequestParam(name = "periodId", required = false) String periodId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(payrollQueryService.getMyPayItems(userId, workspaceId, periodId)));
     }
 
     @PutMapping("/api/v1/workspaces/{workspaceId}/payroll/members/{targetUserId}/payout-currency")

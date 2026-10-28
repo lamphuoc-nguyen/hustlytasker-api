@@ -80,6 +80,9 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
     private final RateLimitService rateLimitService;
     private final Clock clock;
     private final EntitlementsService entitlementsService;
+    // UX core-flow D13: the person who handed out an action item is told it was done only while still an active member of
+    // the task's folder (the mentions and the "assigned to you" notice already require a member row).
+    private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
 
     @Override
     @Transactional(readOnly = true)
@@ -287,7 +290,8 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         comment.setActionResolvedById(userId);
         commentRepository.saveAndFlush(comment);
 
-        if (comment.getActionAssignedById() != null && !comment.getActionAssignedById().equals(userId)) {
+        if (comment.getActionAssignedById() != null && !comment.getActionAssignedById().equals(userId)
+                && (taskPeople == null || taskPeople.isActiveMember(comment.getActionAssignedById(), ctx.task().getWorkspaceId()))) {
             notifyUser(comment.getActionAssignedById(), NotificationType.COMMENT_RESOLVED, userId, comment,
                     "Một action item bạn giao đã được xử lý",
                     displayName(userId) + " đã đánh dấu hoàn thành một action item bạn từng giao.");
@@ -452,6 +456,8 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
                     .title(title)
                     .body(body)
                     .actorId(actorId)
+                    // Without the task id the notification list has nothing to open (BUG-S3B-013).
+                    .taskId(comment.getTaskId())
                     .build());
         } catch (Exception e) {
             log.error("F11: không gửi được thông báo {} cho userId={} (commentId={})",

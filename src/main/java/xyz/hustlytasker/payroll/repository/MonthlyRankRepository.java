@@ -24,10 +24,10 @@ public interface MonthlyRankRepository extends JpaRepository<MonthlyRank, String
 
     // ---- Payroll period round A (V81): unique (payrollPeriodId, userId); the per-editor summary of a Lock. ----
 
-    /** Every editor's summary of a period. */
+    /** Every editor's summary of a period — round E: the "Monthly rank" view reads it ({@code PayrollRankingServiceImpl}). */
     List<MonthlyRank> findByWorkspaceIdAndPayrollPeriodId(String workspaceId, String payrollPeriodId);
 
-    /** One editor's summary in a period — {@code MonthlyRankQueryAdapter.latestRankFor} reads it for the newest LOCKED/CLOSED period. */
+    /** One editor's summary in a period (round A2: no main code reads it any more since the rank D guard is gone; tests do). */
     Optional<MonthlyRank> findByPayrollPeriodIdAndUserId(String payrollPeriodId, String userId);
 
     /** Unlock / re-Lock: drop the period's summaries (bulk, runs at once). */

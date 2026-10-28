@@ -250,7 +250,7 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
                 .profileId(t.profile().getId()).status(TaskStatusCatalog.REVIEW_A2).kind(TaskKind.MEDIA)
                 .assigneeId(t.editor().getId()).assignedById(t.admin().getId())
                 .deadline(vietnamNow().plusDays(5).withNano(0)).value(wage).wageVND(wage)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
         Cut cut = readyCut(t, task);
         String follower = "follower-" + UUID.randomUUID() + "@client.example";
         follow(t, follower, cut.asset());
@@ -297,7 +297,7 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
 
         awaitUntil("the editor hears it is completed", () -> titled(t.editor(), "Task completed").size() == 1);
         Notification congrats = titled(t.editor(), "Task completed").get(0);
-        assertTrue(congrats.getBody().contains("Your wage for this task: 750,000 VND."), congrats.getBody());
+        assertTrue(congrats.getBody().contains("Your wage for this task: 750.000 đ."), congrats.getBody());
         assertNotNull(congrats.getEmailSentAt(), "11-11: the wage goes by email");
 
         List<ClientMessageDelivery> completed = settled(task, ClientMessageKind.COMPLETED, 1);
@@ -375,6 +375,8 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
         LocalDateTime deadline = vietnamNow().plusDays(4).withNano(0);
         Task submitted = task(t, TaskStatusCatalog.IN_PROGRESS, TaskKind.MEDIA, deadline, null);
         Task dragged = task(t, TaskStatusCatalog.IN_PROGRESS, TaskKind.MEDIA, deadline, null);
+        // S3B-003: the editor's own drag into A2 is a hand-in too — it needs a cut on the task (the Submit above brings a link).
+        readyCut(t, dragged);
 
         mockMvc.perform(post("/api/v1/tasks/" + submitted.getId() + "/submit").with(csrf())
                         .header("Authorization", bearer(t.editor())).contentType(MediaType.APPLICATION_JSON)
@@ -513,6 +515,7 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
         }
         User admin = newUser("w7_admin");
         member(ws, admin, WorkspaceRole.ADMIN);
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, ws.getId(), admin.getId(), "VIEW_MONEY");
         profileAccessRepository.save(ProfileAccess.builder().userId(admin.getId()).profileId(profile.getId())
                 .role(ProfileRole.ADMIN).build());
         User editor = newUser("w7_editor");
@@ -524,7 +527,7 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
         return taskRepository.save(Task.builder().title("W7_" + UUID.randomUUID()).workspaceId(t.ws().getId())
                 .profileId(t.profile().getId()).status(status).kind(kind).assigneeId(t.editor().getId())
                 .assignedById(t.admin().getId()).deadline(deadline).value(value == null ? BigDecimal.ZERO : value)
-                .isArchived(false).isPenalized(false).version(0).build());
+                .isArchived(false).version(0).build());
     }
 
     /** A cut of the task on the review page: its folder, the asset, and a READY v1 as the head. */

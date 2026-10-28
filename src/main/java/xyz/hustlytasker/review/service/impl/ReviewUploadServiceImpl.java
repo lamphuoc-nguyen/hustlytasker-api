@@ -17,6 +17,7 @@ import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.review.config.ReviewProperties;
 import xyz.hustlytasker.review.dto.request.CompleteUploadRequest;
 import xyz.hustlytasker.review.dto.request.InitiateUploadRequest;
+import xyz.hustlytasker.review.dto.request.UploadIntent;
 import xyz.hustlytasker.review.dto.response.InitiateUploadResponse;
 import xyz.hustlytasker.review.dto.response.TaskReviewAssetResponse;
 import xyz.hustlytasker.review.dto.response.UploadStatusResponse;
@@ -51,6 +52,7 @@ import xyz.hustlytasker.tenant.entity.WorkspaceRole;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -171,11 +173,26 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
             case FOLDER -> {
                 ReviewFolder folder = requireLiveTargetFolder(request);
                 editorFileScope.requireOpen(editorScope, folder);
-                // Thả vào thư mục task vẫn đồng bộ task: asset mới mang taskId của thư mục.
+                // An editor never files into a colleague's task folder (it is "open" when it sits under one of their
+                // projects): the same "not found" as a folder they cannot open.
+                if (editorScope.isPresent() && folder.getTaskId() != null
+                        && !editorScope.get().taskIds().contains(folder.getTaskId())) {
+                    throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
+                }
+                // Legacy (no intent): dropping into a task folder links the new asset to that task (sync runs on READY).
+                // Video-review R6: a Storage upload with an explicit intent is a library file — never an implicit task
+                // deliverable, exactly like the pre-R6 "upload to root, then move" flow. A task gets a new version only
+                // explicitly: NEW_VERSION on its asset, or the task handoff (C2).
+                String folderTaskId = request.getIntent() != null ? null : folder.getTaskId();
                 yield resolveAssetTarget(folder, ReviewExplorerServiceImpl.normalizeName(request.getFileName()),
-                        folder.getTaskId(), request, userId, mediaKind);
+                        folderTaskId, request, userId, mediaKind);
             }
             case ASSET -> {
+                if (taskHandoff) {
+                    // Video-review R6 (spec §3.7): "New version" on the task's review page names the task's own output,
+                    // so a different file name still becomes its next version. Anything else stays 1327.
+                    yield new AssetTarget(lockTaskOwnAsset(request, mediaKind), false);
+                }
                 ReviewAsset asset = lockLiveTargetAsset(request, mediaKind);
                 editorFileScope.requireVisible(editorScope, asset);
                 yield new AssetTarget(asset, false);
@@ -296,17 +313,50 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
 
     private enum UploadTarget { NONE, FOLDER, ASSET }
 
-    /** RV H2 — đích tường minh chỉ ở C1, đúng một cái, không kèm {@code taskId} (task đi theo thư mục / asset đích). */
+    /**
+     * RV H2 — đích tường minh ở C1: đúng một cái, không kèm {@code taskId} (task đi theo thư mục / asset đích).
+     *
+     * <p>Video-review R6 (spec §3.7): C2 (the task handoff) may name an {@code assetId} — the task's own output, checked in
+     * {@link #lockTaskOwnAsset} — but never a folder. The explicit intent is checked on both routes:
+     * {@link UploadIntent#NEW_VERSION} needs an {@code assetId}, {@link UploadIntent#NEW_ASSET} must not carry one.
+     */
     private static UploadTarget requireTargetShape(InitiateUploadRequest request, boolean taskHandoff) {
         boolean toFolder = !isBlank(request.getFolderId());
         boolean toAsset = !isBlank(request.getAssetId());
+        UploadIntent intent = request.getIntent();
+        if ((intent == UploadIntent.NEW_VERSION && !toAsset) || (intent == UploadIntent.NEW_ASSET && toAsset)) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_TARGET_INVALID);
+        }
+        if (taskHandoff) {
+            if (toFolder) {
+                throw new AppException(ErrorCode.REVIEW_UPLOAD_TARGET_INVALID);
+            }
+            return toAsset ? UploadTarget.ASSET : UploadTarget.NONE;
+        }
         if (!toFolder && !toAsset) {
             return UploadTarget.NONE;
         }
-        if ((toFolder && toAsset) || taskHandoff || !isBlank(request.getTaskId())) {
+        if ((toFolder && toAsset) || !isBlank(request.getTaskId())) {
             throw new AppException(ErrorCode.REVIEW_UPLOAD_TARGET_INVALID);
         }
         return toFolder ? UploadTarget.FOLDER : UploadTarget.ASSET;
+    }
+
+    /**
+     * Video-review R6 — C2's explicit target: a live asset of this workspace that belongs to the very task being handed
+     * over. Missing, binned, foreign or another task's asset all answer the same 1327 (the handoff never probes ids); the
+     * media kind is checked after, as on C1 (1328). Locked first for the same reason as {@link #lockLiveTargetAsset}.
+     */
+    private ReviewAsset lockTaskOwnAsset(InitiateUploadRequest request, ReviewMediaKind mediaKind) {
+        ReviewAsset asset = assetRepository.findAndLockById(request.getAssetId())
+                .filter(a -> a.getDeletedAt() == null
+                        && request.getWorkspaceId().equals(a.getWorkspaceId())
+                        && request.getTaskId().equals(a.getTaskId()))
+                .orElseThrow(() -> new AppException(ErrorCode.REVIEW_UPLOAD_TARGET_INVALID));
+        if (asset.getMediaKind() != mediaKind) {
+            throw new AppException(ErrorCode.REVIEW_UPLOAD_MEDIA_KIND_MISMATCH);
+        }
+        return asset;
     }
 
     /**
@@ -370,16 +420,24 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                                            InitiateUploadRequest request,
                                            String userId,
                                            ReviewMediaKind mediaKind) {
-        Optional<ReviewAsset> existing = assetRepository
-                .findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(folder.getId(), assetName);
-        if (existing.isPresent()) {
-            return new AssetTarget(existing.get(), false);
+        String name = assetName;
+        if (request.getIntent() == UploadIntent.NEW_ASSET) {
+            // Video-review R6 (V14): an explicit new file is never stacked by name — a taken name gets " (n)" before the
+            // extension, the same rule as Storage copy (ReviewExplorerServiceImpl#uniqueFileName).
+            name = ReviewExplorerServiceImpl.uniqueFileName(assetName,
+                    new HashSet<>(assetRepository.findLiveLowerNamesInFolder(request.getWorkspaceId(), folder.getId())));
+        } else {
+            Optional<ReviewAsset> existing = assetRepository
+                    .findByFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(folder.getId(), assetName);
+            if (existing.isPresent()) {
+                return new AssetTarget(existing.get(), false);
+            }
         }
         ReviewAsset asset = ReviewAsset.builder()
                 .folderId(folder.getId())
                 .workspaceId(request.getWorkspaceId())
                 .taskId(taskId)
-                .name(assetName)
+                .name(name)
                 .mediaKind(mediaKind)
                 .createdById(userId)
                 .build();

@@ -121,6 +121,8 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
                 + "/accept"), null).andExpect(status().isOk()));
         assertEquals(october.getId(), task(JsonPath.read(accepted, "$.data.taskId")).getPayrollPeriodId());
 
+        // Creating the sample also writes its Brief; Profile ADMIN is no longer an implicit D1 grant.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "EDIT_BRIEF");
         String sample = json(send(t.admin(), post("/api/v1/workspaces/" + t.id() + "/crm/sample-project"), null)
                 .andExpect(status().isOk()));
         Integer projectId = JsonPath.read(sample, "$.data.projectId");
@@ -137,27 +139,40 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
     }
 
     /**
-     * Review fix (ka-final): a workspace created after the deploy (V80 only gave the existing ones a period) opens its first
-     * OPEN period, named after the current month — so its very first task gets the default instead of "no period".
+     * Round A2 (owner Q2, 2026-10-12): periods are created by hand only. A new workspace has NO period: its first task has none
+     * ("Tasks without a period"), and the period list tells the web so (no period, defaultPeriodId null, the suggested name of a
+     * first period = the current month) for its "Create your first period" prompt. Creating one by hand makes it the default.
      */
     @Test
-    void aNewWorkspaceOpensItsFirstPeriod_soItsFirstTaskHasOne() throws Exception {
+    void aNewWorkspaceHasNoPeriod_itsFirstTaskHasNone_untilTheAdminCreatesOne() throws Exception {
         Team t = team("new_ws");
         String created = json(send(t.admin(), post("/api/v1/profiles/" + t.profile().getId() + "/workspaces"),
                 Map.of("name", "Fresh " + UUID.randomUUID().toString().substring(0, 8))).andExpect(status().isOk()));
         String workspaceId = JsonPath.read(created, "$.data.id");
 
-        List<PayrollPeriod> periods = payrollPeriodRepository.findByWorkspaceIdOrderByCreatedAtDescIdDesc(workspaceId);
-        assertEquals(1, periods.size());
-        assertEquals(PayrollPeriodStatus.OPEN, periods.get(0).getStatus());
-        assertEquals(xyz.hustlytasker.payroll.util.PayrollPeriodNames.monthName(java.time.YearMonth.now(clock)),
-                periods.get(0).getName());
-        assertEquals(t.admin().getId(), periods.get(0).getOpenedById());
-        assertEquals(t.profile().getId(), periods.get(0).getProfileId());
+        assertEquals(0, payrollPeriodRepository.findByWorkspaceIdOrderByCreatedAtDescIdDesc(workspaceId).size(),
+                "no automatic first period");
 
         String task = json(send(t.admin(), post("/api/v1/workspaces/" + workspaceId + "/tasks"), Map.of("title", "First"))
                 .andExpect(status().isOk()));
-        assertEquals(periods.get(0).getId(), JsonPath.read(task, "$.data.payrollPeriodId"));
+        assertNull(JsonPath.read(task, "$.data.payrollPeriodId"));
+        assertNull(task(JsonPath.read(task, "$.data.id")).getPayrollPeriodId());
+
+        String periods = json(send(t.admin(), get("/api/v1/workspaces/" + workspaceId + "/payroll/periods"), null)
+                .andExpect(status().isOk()));
+        assertEquals(0, (int) JsonPath.read(periods, "$.data.periods.length()"));
+        assertNull(JsonPath.read(periods, "$.data.defaultPeriodId"));
+        String firstName = xyz.hustlytasker.payroll.util.PayrollPeriodNames.monthName(java.time.YearMonth.now(clock));
+        assertEquals(firstName, JsonPath.read(periods, "$.data.suggestedName"));
+        assertEquals(1, ((Number) JsonPath.read(periods, "$.data.tasksWithoutPeriodCount")).intValue());
+
+        // The admin creates the first period by hand: it becomes the default of the next task (the first one stays without).
+        String first = json(send(t.admin(), post("/api/v1/workspaces/" + workspaceId + "/payroll/periods"), Map.of())
+                .andExpect(status().isOk()));
+        assertEquals(firstName, JsonPath.read(first, "$.data.name"));
+        String second = json(send(t.admin(), post("/api/v1/workspaces/" + workspaceId + "/tasks"), Map.of("title", "Second"))
+                .andExpect(status().isOk()));
+        assertEquals((String) JsonPath.read(first, "$.data.id"), JsonPath.read(second, "$.data.payrollPeriodId"));
     }
 
     @Test
@@ -377,6 +392,9 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
         save(t, open, TaskStatusCatalog.COMPLETED, "100");
         save(t, open, TaskStatusCatalog.IN_PROGRESS, "999"); // not done: not owed yet
         save(t, null, TaskStatusCatalog.COMPLETED, "5");
+        // UX core-flow BE-FU (L3): the amounts follow the Salary page's rule — Profile ADMIN AND Money on the whole board. This
+        // agency admin holds the Owner's per-person grant; without it see removingAMember_anAgencyAdminWithoutMoney….
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "VIEW_MONEY");
 
         String warning = json(send(t.admin(), get("/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId()
                 + "/unpaid-pay"), null).andExpect(status().isOk()));
@@ -393,6 +411,8 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk()));
         assertEquals(true, JsonPath.read(removed, "$.data.removed"));
         assertEquals(true, JsonPath.read(removed, "$.data.unpaidPay.hasUnpaidPay"));
+        assertEquals(0, new BigDecimal(JsonPath.read(removed, "$.data.unpaidPay.amountVnd").toString())
+                .compareTo(new BigDecimal("155")));
         assertFalse(workspaceMemberRepository.findByUserIdAndWorkspaceId(t.editor().getId(), t.id()).isPresent());
 
         // Someone with nothing owed: no warning. The pre-check needs a member (1117) and an ADMIN.
@@ -405,6 +425,43 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
                 null), ErrorCode.WORKSPACE_MEMBER_NOT_FOUND);
         expectCode(send(clean, get("/api/v1/workspaces/" + t.id() + "/members/" + clean.getId() + "/unpaid-pay"), null),
                 ErrorCode.WORKSPACE_ACCESS_DENIED);
+    }
+
+    /**
+     * UX core-flow BE-FU (L3, the owner's "lock pay down hard"): an agency admin (Profile ADMIN) acting as the board's
+     * Supervisor WITHOUT Money — refused the Salary page (1615) — gets the warning and the counts before removing a member,
+     * never the amounts: not in the pre-check, not in the Remove response. Granted Money on the whole board, the same caller
+     * reads them (removingAMemberWithUnpaidWorkWarnsButStillRemoves). Revoking the grant takes them away on the next request.
+     */
+    @Test
+    void removingAMember_anAgencyAdminWithoutMoneyGetsCountsNotAmounts() throws Exception {
+        Team t = team("unpaid_nomoney");
+        PayrollPeriod open = period(t, "September", PayrollPeriodStatus.OPEN, 2);
+        save(t, open, TaskStatusCatalog.COMPLETED, "100");
+        save(t, open, TaskStatusCatalog.COMPLETED, "55");
+        String url = "/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId() + "/unpaid-pay";
+
+        String masked = json(send(t.admin(), get(url), null).andExpect(status().isOk()));
+        assertEquals(true, JsonPath.read(masked, "$.data.hasUnpaidPay"));
+        assertEquals(2, (int) JsonPath.read(masked, "$.data.taskCount"));
+        assertNull(JsonPath.read(masked, "$.data.amountVnd"));
+        List<Object> periodAmounts = JsonPath.read(masked, "$.data.periods[*].amountVnd");
+        assertFalse(periodAmounts.isEmpty());
+        assertTrue(periodAmounts.stream().allMatch(java.util.Objects::isNull), masked);
+
+        // Granted, then revoked: read per request, so the amounts come and go with the grant.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "VIEW_MONEY");
+        String full = json(send(t.admin(), get(url), null).andExpect(status().isOk()));
+        assertEquals(0, new BigDecimal(JsonPath.read(full, "$.data.amountVnd").toString()).compareTo(new BigDecimal("155")));
+        jdbcTemplate.update("DELETE FROM \"MemberAccessGrant\" WHERE \"workspaceId\" = ? AND \"userId\" = ? AND permission = ?",
+                t.id(), t.admin().getId(), "VIEW_MONEY");
+
+        String removed = json(send(t.admin(), delete("/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId()), null)
+                .andExpect(status().isOk()));
+        assertEquals(true, JsonPath.read(removed, "$.data.removed"));
+        assertEquals(true, JsonPath.read(removed, "$.data.unpaidPay.hasUnpaidPay"));
+        assertEquals(2, (int) JsonPath.read(removed, "$.data.unpaidPay.taskCount"));
+        assertNull(JsonPath.read(removed, "$.data.unpaidPay.amountVnd"));
     }
 
     /**
@@ -422,6 +479,8 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
                 .profileId(t.profile().getId()).baseSalary(new BigDecimal("100")).bonus(BigDecimal.ZERO)
                 .totalAmount(new BigDecimal("100")).status(Payroll.STATUS_PAID).paidAt(LocalDateTime.now()).build());
         save(t, locked, TaskStatusCatalog.COMPLETED, "60"); // completed after the payment: outside the snapshot
+        // L3 (BE-FU): the amounts need Money on the whole board as well — this agency admin holds it.
+        xyz.hustlytasker.support.TestAccess.grant(jdbcTemplate, t.id(), t.admin().getId(), "VIEW_MONEY");
 
         String warning = json(send(t.admin(), get("/api/v1/workspaces/" + t.id() + "/members/" + t.editor().getId()
                 + "/unpaid-pay"), null).andExpect(status().isOk()));
@@ -491,7 +550,7 @@ class TaskPayrollPeriodIntegrationTest extends AbstractIntegrationTest {
         return Task.builder().title("T_" + UUID.randomUUID()).workspaceId(t.id()).profileId(t.profile().getId())
                 .payrollPeriodId(period == null ? null : period.getId()).assigneeId(t.editor().getId())
                 .status(status).value(new BigDecimal(value)).wageVND(new BigDecimal(value))
-                .isArchived(false).isPenalized(false).version(0);
+                .isArchived(false).version(0);
     }
 
     private Task save(Team t, PayrollPeriod period, String status, String value) {

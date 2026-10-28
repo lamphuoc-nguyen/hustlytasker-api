@@ -81,11 +81,11 @@ class PayrollLockBackfillFlushIntegrationTest extends AbstractIntegrationTest {
 
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             MonthlyRank managed = monthlyRankRepository.findById(rank.getId()).orElseThrow();
-            managed.setTotalPenalty(7);
+            managed.setTotalTasks(7); // round A2: was totalPenalty, no longer mapped — any managed column pins the rule
             monthlyRankRepository.save(managed);
             assertEquals(1, payrollPeriodRepository.casClose(period.getId(), LocalDateTime.now(), "admin", 1));
         });
-        assertEquals(7, monthlyRankRepository.findById(rank.getId()).orElseThrow().getTotalPenalty());
+        assertEquals(7, monthlyRankRepository.findById(rank.getId()).orElseThrow().getTotalTasks());
         assertEquals(PayrollPeriodStatus.CLOSED, payrollPeriodRepository.findById(period.getId()).orElseThrow().getStatus());
     }
 }

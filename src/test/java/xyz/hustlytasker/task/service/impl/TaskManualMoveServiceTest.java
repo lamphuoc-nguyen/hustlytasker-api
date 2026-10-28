@@ -27,7 +27,6 @@ import xyz.hustlytasker.task.entity.TaskDocumentComment;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskDocumentCommentRepository;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskManagerResolver;
@@ -94,7 +93,6 @@ class TaskManualMoveServiceTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
     @Mock private AgencyNotificationDefaults agencyNotificationDefaults;
     @Mock private TaskStatusRecorder taskStatusRecorder;
@@ -111,7 +109,10 @@ class TaskManualMoveServiceTest {
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
     // W3-A (§9.4): an admin's manual move into A5 is a send — the review module's chain, stubbed here.
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientSender clientSender;
+    // S3B-003: does the task hold work to review? Yes by default (see setUp); a test says no to try the refusal.
+    @org.mockito.Mock private xyz.hustlytasker.task.util.TaskSubmissionLookup taskSubmissionLookup;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 
@@ -130,6 +131,7 @@ class TaskManualMoveServiceTest {
         when(workspaceMemberRepository.findByUserIdAndWorkspaceId(EDITOR_ID, WORKSPACE_ID)).thenReturn(Optional.of(
                 WorkspaceMember.builder().userId(EDITOR_ID).workspaceId(WORKSPACE_ID).role(WorkspaceRole.MEMBER).build()));
         when(taskRepository.casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt())).thenReturn(1);
+        when(taskSubmissionLookup.hasWorkToReview(any(Task.class))).thenReturn(true);
         // "The manager" includes the editor here on purpose: the actor must still never be told about their own move.
         when(taskManagerResolver.managersOf(any(Task.class))).thenReturn(List.of(ADMIN_ID, EDITOR_ID));
         when(agencyNotificationDefaults.allows(any(), any(), any())).thenReturn(true);
@@ -248,6 +250,91 @@ class TaskManualMoveServiceTest {
         verify(taskRepository).casUpdateStatus(TASK_ID, TaskStatusCatalog.REVIEW_A2, DEADLINE, false, LINK, 3);
     }
 
+    // ================================================================== UX core-flow B4r: the submit note on the task
+
+    /** The mocked clock's instant (2026-10-04T03:00Z) in its zone (UTC). */
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 4, 3, 0);
+
+    @Test
+    void b4r_submitWithANoteStoresItTrimmed_withTheTimeAndTheAuthor() {
+        givenMove(task(TaskStatusCatalog.IN_PROGRESS), task(TaskStatusCatalog.REVIEW_A2));
+
+        taskService.submitTask(EDITOR_ID, TASK_ID, SubmitTaskRequest.builder().version(3)
+                .notes("  v2: colour fixed in the intro  ").build());
+
+        verify(taskRepository).setSubmitNote(TASK_ID, "v2: colour fixed in the intro", NOW, EDITOR_ID);
+    }
+
+    /** A Submit without a note (none, or blank) clears the last one, so an old note never reads as current. */
+    @Test
+    void b4r_submitWithoutANoteClearsTheLastOne() {
+        givenMove(task(TaskStatusCatalog.REVIEW_A4), task(TaskStatusCatalog.REVIEW_A2));
+        taskService.submitTask(EDITOR_ID, TASK_ID, SubmitTaskRequest.builder().version(3).notes("   ").build());
+
+        givenMove(task(TaskStatusCatalog.REVIEW_A4), task(TaskStatusCatalog.REVIEW_A2));
+        taskService.submitTask(EDITOR_ID, TASK_ID, SubmitTaskRequest.builder().version(3).build());
+
+        verify(taskRepository, org.mockito.Mockito.times(2)).setSubmitNote(TASK_ID, null, null, null);
+    }
+
+    /** An admin pressing Submit on their own behalf writes the note as theirs (submitNoteById names who wrote it). */
+    @Test
+    void b4r_anAdminsSubmitNoteIsTheAdmins() {
+        givenMove(task(TaskStatusCatalog.REVIEW_A4), task(TaskStatusCatalog.REVIEW_A2));
+
+        taskService.submitTask(ADMIN_ID, TASK_ID, SubmitTaskRequest.builder().version(3).notes("Checked, ready").build());
+
+        verify(taskRepository).setSubmitNote(TASK_ID, "Checked, ready", NOW, ADMIN_ID);
+    }
+
+    /** A refused Submit (Start first) writes nothing — the guard runs before any write. */
+    @Test
+    void b4r_aRefusedSubmitWritesNoNote() {
+        givenMove(task(TaskStatusCatalog.ASSIGNED), task(TaskStatusCatalog.ASSIGNED));
+
+        assertEquals(ErrorCode.TASK_START_REQUIRED, refusal(() -> taskService.submitTask(EDITOR_ID, TASK_ID,
+                SubmitTaskRequest.builder().version(3).notes("too early").build())));
+
+        verify(taskRepository, never()).setSubmitNote(anyString(), any(), any(), any());
+    }
+
+    /** The editor's own delivery by link through the status menu (In progress → In Revisions) carries its note. */
+    @Test
+    void b4r_theEditorsOwnDeliveryMoveCarriesItsNote() {
+        givenMove(task(TaskStatusCatalog.IN_PROGRESS), task(TaskStatusCatalog.REVISION, TaskKind.MEDIA, LINK));
+
+        taskService.updateTaskStatus(EDITOR_ID, TASK_ID, UpdateTaskStatusRequest.builder()
+                .status(TaskStatusCatalog.REVISION).version(3).productLink(LINK).notes("Rendered at 4K").build());
+
+        verify(taskRepository).setSubmitNote(TASK_ID, "Rendered at 4K", NOW, EDITOR_ID);
+    }
+
+    /** The editor's own move into Submitted for review is a submission too: without a note it clears the last one. */
+    @Test
+    void b4r_theEditorsMoveIntoSubmittedForReviewWithoutANoteClearsIt() {
+        givenMove(task(TaskStatusCatalog.IN_PROGRESS), task(TaskStatusCatalog.REVIEW_A2));
+
+        taskService.updateTaskStatus(EDITOR_ID, TASK_ID, UpdateTaskStatusRequest.builder()
+                .status(TaskStatusCatalog.REVIEW_A2).version(3).build());
+
+        verify(taskRepository).setSubmitNote(TASK_ID, null, null, null);
+    }
+
+    /** A manager's move is no submission: their notes go to the editor's notice as before, the task's note stays. */
+    @Test
+    void b4r_aManagersMoveNeverTouchesTheSubmitNote() {
+        givenMove(task(TaskStatusCatalog.IN_PROGRESS), task(TaskStatusCatalog.REVIEW_A2));
+        taskService.updateTaskStatus(ADMIN_ID, TASK_ID, UpdateTaskStatusRequest.builder()
+                .status(TaskStatusCatalog.REVIEW_A2).version(3).notes("Moved for you").build());
+
+        // Nor an editor's move that is not a delivery (back to In progress).
+        givenMove(task(TaskStatusCatalog.REVISION), task(TaskStatusCatalog.IN_PROGRESS));
+        taskService.updateTaskStatus(EDITOR_ID, TASK_ID, UpdateTaskStatusRequest.builder()
+                .status(TaskStatusCatalog.IN_PROGRESS).version(3).notes("Reworking").build());
+
+        verify(taskRepository, never()).setSubmitNote(anyString(), any(), any(), any());
+    }
+
     @Test
     void submitRefusesALinkThatIsNotHttp() {
         when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task(TaskStatusCatalog.IN_PROGRESS)));
@@ -308,6 +395,62 @@ class TaskManualMoveServiceTest {
         assertEquals(EDITOR_ID, row.actorUserId());
         // The same notice as the Submit button — it is the editor's submission either way.
         assertEquals(TaskServiceImpl.TITLE_SUBMITTED, managerNotices().get(0).title());
+    }
+
+    // ====================================================== S3B-003: a hand-in needs something to review, on every path
+
+    @Test
+    void s3b003_theEditorsMenuMoveIntoReviewIsRefusedWhenThereIsNothingToReview_andWritesNothing() {
+        when(taskSubmissionLookup.hasWorkToReview(any(Task.class))).thenReturn(false);
+        // Every read finds the task still In progress: nothing was written, so each attempt starts from there.
+        when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task(TaskStatusCatalog.IN_PROGRESS)));
+
+        assertEquals(ErrorCode.TASK_SUBMISSION_REQUIRED, refusal(() -> taskService.updateTaskStatus(EDITOR_ID, TASK_ID,
+                UpdateTaskStatusRequest.builder().status(TaskStatusCatalog.REVIEW_A2).version(3).build())));
+        assertEquals(ErrorCode.TASK_SUBMISSION_REQUIRED, refusal(() -> taskService.updateTaskStatus(EDITOR_ID, TASK_ID,
+                UpdateTaskStatusRequest.builder().status(TaskStatusCatalog.REVIEW_A2).version(3)
+                        .via(UpdateTaskStatusRequest.Via.DRAG).build())));
+        verify(taskRepository, never()).casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt());
+        verify(taskStatusRecorder, never()).changed(any());
+    }
+
+    @Test
+    void s3b003_aLinkOnTheMoveOrOnTheTaskSettlesIt_withoutAskingTheReviewModule() {
+        when(taskSubmissionLookup.hasWorkToReview(any(Task.class))).thenThrow(new AssertionError("must not be asked"));
+        givenMove(task(TaskStatusCatalog.IN_PROGRESS), task(TaskStatusCatalog.REVIEW_A2, TaskKind.MEDIA, LINK));
+        taskService.updateTaskStatus(EDITOR_ID, TASK_ID, UpdateTaskStatusRequest.builder()
+                .status(TaskStatusCatalog.REVIEW_A2).version(3).productLink(LINK).build());
+        verify(taskRepository).casUpdateStatus(TASK_ID, TaskStatusCatalog.REVIEW_A2, DEADLINE, false, LINK, 3);
+    }
+
+    @Test
+    void s3b003_theDeliveryFolderIsNotASubmission_andAManagersMoveIsNotAsked() {
+        when(taskSubmissionLookup.hasWorkToReview(any(Task.class))).thenReturn(false);
+        Task withFolderOnly = task(TaskStatusCatalog.IN_PROGRESS);
+        withFolderOnly.setFileLink("https://drive.example.com/delivery-folder");
+        givenMove(withFolderOnly, task(TaskStatusCatalog.REVIEW_A2));
+        assertEquals(ErrorCode.TASK_SUBMISSION_REQUIRED, refusal(() -> taskService.updateTaskStatus(EDITOR_ID, TASK_ID,
+                UpdateTaskStatusRequest.builder().status(TaskStatusCatalog.REVIEW_A2).version(3).build())));
+
+        // §10: a manager places a task anywhere.
+        givenMove(task(TaskStatusCatalog.IN_PROGRESS), task(TaskStatusCatalog.REVIEW_A2));
+        taskService.updateTaskStatus(ADMIN_ID, TASK_ID, UpdateTaskStatusRequest.builder()
+                .status(TaskStatusCatalog.REVIEW_A2).version(3).build());
+        verify(taskRepository).casUpdateStatus(TASK_ID, TaskStatusCatalog.REVIEW_A2, DEADLINE, false, null, 3);
+    }
+
+    @Test
+    void s3b003_theSubmitButtonAsksTheSameThing_forAnEditorAndForAManager() {
+        when(taskSubmissionLookup.hasWorkToReview(any(Task.class))).thenReturn(false);
+        when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task(TaskStatusCatalog.IN_PROGRESS)));
+
+        assertEquals(ErrorCode.TASK_SUBMISSION_REQUIRED,
+                refusal(() -> taskService.submitTask(EDITOR_ID, TASK_ID, SubmitTaskRequest.builder().version(3).build())));
+        assertEquals(ErrorCode.TASK_SUBMISSION_REQUIRED,
+                refusal(() -> taskService.submitTask(ADMIN_ID, TASK_ID, SubmitTaskRequest.builder().version(3).build())));
+        verify(taskRepository, never()).casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt());
+        verify(taskRepository, never()).setProductLinkSource(anyString(), any());
+        verify(taskRepository, never()).setSubmitNote(anyString(), any(), any(), any());
     }
 
     @Test
@@ -552,6 +695,8 @@ class TaskManualMoveServiceTest {
         taskService.confirmDocumentFix(EDITOR_ID, TASK_ID, 3);
 
         verify(taskRepository).casUpdateStatus(TASK_ID, TaskStatusCatalog.REVIEW_A4, DEADLINE, false, null, 3);
+        // BE-FU (CO-20): the fix is a new submission without a note — the last submission's note is cleared with the move.
+        verify(taskRepository).setSubmitNote(TASK_ID, null, null, null);
         assertEquals(Trigger.GUIDED_BUTTON, recordedRow().trigger());
         assertEquals(TaskDocumentComment.RESOLVED, openRemark.getStatus());
         assertEquals(EDITOR_ID, openRemark.getResolvedById());
@@ -570,6 +715,7 @@ class TaskManualMoveServiceTest {
 
         assertEquals(ErrorCode.TASK_NOT_DOCUMENT, refusal(() -> taskService.confirmDocumentFix(EDITOR_ID, TASK_ID, 3)));
         verify(taskRepository, never()).casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt());
+        verify(taskRepository, never()).setSubmitNote(anyString(), any(), any(), any());
     }
 
     private static TaskDocumentComment note(String id, String parentId, String kind, String status) {

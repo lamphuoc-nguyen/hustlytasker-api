@@ -26,8 +26,8 @@ public class GetTaskTool implements McpTool {
     @Override
     public String description() {
         return "Returns one task with all its details, including its current version (every tool that changes a task needs "
-                + "it); cancelled tasks too. Price and profit are hidden unless you are a workspace admin; the wage is shown only "
-                + "to admins and the task's assignee. " + McpArgs.UNTRUSTED;
+                + "it); cancelled tasks too. Price and profit require Money access covering the task; the wage is shown "
+                + "with that permission or to the task's own assignee. " + McpArgs.UNTRUSTED;
     }
 
     @Override

@@ -256,4 +256,65 @@ class TaskColumnIntegrationTest extends AbstractIntegrationTest {
 
         assertEquals(1, 1);
     }
+
+    @Test
+    void sharedColumnsNeverExposeOrWriteAnotherFoldersValuesThroughAnOwnersFolder() throws Exception {
+        Scene s = scene();
+        String profileId = s.workspace().getProfileId();
+        Workspace memberFolder = workspaceRepository.save(Workspace.builder().name("Member month")
+                .profileId(profileId).status(WorkspaceStatus.ACTIVE).build());
+        Workspace hiddenFolder = workspaceRepository.save(Workspace.builder().name("Hidden month")
+                .profileId(profileId).status(WorkspaceStatus.ACTIVE).build());
+        jdbc.update("UPDATE \"WorkspaceMember\" SET role='OWNER' WHERE \"workspaceId\"=? AND \"userId\"=?",
+                s.workspace().getId(), s.admin().getId());
+        workspaceMemberRepository.save(WorkspaceMember.builder().userId(s.admin().getId())
+                .workspaceId(memberFolder.getId()).role(WorkspaceRole.MEMBER).build());
+        Task ownMemberTask = task(memberFolder.getId(), s.brandId());
+        ownMemberTask.setAssigneeId(s.admin().getId()); taskRepository.save(ownMemberTask);
+        Task otherMemberTask = task(memberFolder.getId(), s.brandId());
+        otherMemberTask.setAssigneeId(s.editor().getId()); taskRepository.save(otherMemberTask);
+        Task hiddenTask = task(hiddenFolder.getId(), s.brandId());
+        hiddenTask.setAssigneeId(s.admin().getId()); taskRepository.save(hiddenTask);
+        String base = columns(s, s.brandId());
+        String columnId = idOf(mockMvc.perform(post(base).with(csrf()).header("Authorization", auth(s.admin()))
+                        .contentType("application/json").content("{\"name\":\"Private context notes\",\"type\":\"TEXT\"}"))
+                .andExpect(status().isOk()).andReturn());
+        for (Task task : java.util.List.of(s.brandTask(), ownMemberTask, otherMemberTask, hiddenTask)) {
+            jdbc.update("INSERT INTO \"TaskColumnValue\" (id, \"columnId\", \"taskId\", \"profileId\", value, \"updatedAt\") VALUES (?, ?, ?, ?, ?, now())",
+                    UUID.randomUUID().toString(), columnId, task.getId(), profileId, "Private " + task.getId());
+        }
+        String memberBase = "/api/v1/workspaces/" + memberFolder.getId() + "/projects/" + s.brandId() + "/task-columns";
+        String hiddenBase = "/api/v1/workspaces/" + hiddenFolder.getId() + "/projects/" + s.brandId() + "/task-columns";
+        mockMvc.perform(get(base).header("Authorization", auth(s.admin())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.values.length()").value(1))
+                .andExpect(jsonPath("$.data.values[0].taskId").value(s.brandTask().getId()));
+        mockMvc.perform(get(memberBase).header("Authorization", auth(s.admin())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.values.length()").value(1))
+                .andExpect(jsonPath("$.data.values[0].taskId").value(ownMemberTask.getId()));
+        mockMvc.perform(get(hiddenBase).header("Authorization", auth(s.admin()))).andExpect(status().isForbidden());
+
+        // Cell writes derive the real folder from taskId, never from the owner's current UI context.
+        mockMvc.perform(put("/api/v1/tasks/" + s.brandTask().getId() + "/columns/" + columnId).with(csrf())
+                        .header("Authorization", auth(s.admin())).contentType("application/json").content("{\"value\":\"Allowed\"}"))
+                .andExpect(status().isOk());
+        for (Task task : java.util.List.of(ownMemberTask, otherMemberTask, hiddenTask)) {
+            mockMvc.perform(put("/api/v1/tasks/" + task.getId() + "/columns/" + columnId).with(csrf())
+                            .header("Authorization", auth(s.admin())).contentType("application/json").content("{\"value\":\"Forbidden\"}"))
+                    .andExpect(status().isForbidden());
+            assertEquals("Private " + task.getId(), jdbc.queryForObject(
+                    "SELECT value FROM \"TaskColumnValue\" WHERE \"columnId\"=? AND \"taskId\"=?", String.class, columnId, task.getId()));
+        }
+        for (String deniedBase : java.util.List.of(memberBase, hiddenBase)) {
+            mockMvc.perform(patch(deniedBase + "/" + columnId).with(csrf()).header("Authorization", auth(s.admin()))
+                            .contentType("application/json").content("{\"name\":\"Forbidden\"}"))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(delete(deniedBase + "/" + columnId).with(csrf()).header("Authorization", auth(s.admin())))
+                    .andExpect(status().isForbidden());
+        }
+        jdbc.update("DELETE FROM \"WorkspaceMember\" WHERE \"workspaceId\"=? AND \"userId\"=?", memberFolder.getId(), s.admin().getId());
+        mockMvc.perform(get(memberBase).header("Authorization", auth(s.admin()))).andExpect(status().isForbidden());
+        mockMvc.perform(get(base).header("Authorization", auth(s.admin())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.values.length()").value(1))
+                .andExpect(jsonPath("$.data.values[0].value").value("Allowed"));
+    }
 }

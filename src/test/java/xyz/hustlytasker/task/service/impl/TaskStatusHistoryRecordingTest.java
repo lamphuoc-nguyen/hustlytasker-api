@@ -20,7 +20,6 @@ import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.ActorType;
 import xyz.hustlytasker.task.entity.TaskStatusHistory.Trigger;
-import xyz.hustlytasker.task.rank.MonthlyRankQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.task.util.TaskStatusChange;
@@ -73,7 +72,6 @@ class TaskStatusHistoryRecordingTest {
     @Mock private EmailService emailService;
     @Mock private RateLimitService rateLimitService;
     @Mock private WorkspaceAccessService workspaceAccessService;
-    @Mock private MonthlyRankQuery monthlyRankQuery;
     @Mock private TaskTransitionGuard taskTransitionGuard;
     @Mock private AvailabilityCheckerService availabilityCheckerService;
     @Mock private xyz.hustlytasker.billing.service.EntitlementsService entitlementsService;
@@ -86,6 +84,7 @@ class TaskStatusHistoryRecordingTest {
     // W4 (§9.4/R5): an admin's manual move into A5–A7 asks the review module for a live client link — none by default.
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
+    @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
     @InjectMocks
     private TaskServiceImpl taskService;
 
