@@ -151,6 +151,9 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
     // "Duplicate task": what a copy carries and its side tables. Only duplicateTask reaches it (null in @InjectMocks tests).
     private final TaskDuplicator taskDuplicator;
+    // Start gate (V102, CONTRACT 2026-10-28): the assigned editor of a not-started task gets it without content while the
+    // workspace requires Start — every read and single-task response built here. Null in @InjectMocks unit tests: no gate.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     @Transactional
@@ -743,8 +746,10 @@ public class TaskServiceImpl implements TaskService {
         }
         // Video review R2 (SPEC.md §3.2): who sees which tasks is unchanged here; their money follows VIEW_MONEY.
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
+        // Start gate: which rows are the caller's own not-started tasks while the workspace requires Start.
+        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, member.getRole());
         return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
-                resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))))));
+                listRow(callerUserId, task, money, gate)))));
     }
 
     /**
@@ -796,8 +801,9 @@ public class TaskServiceImpl implements TaskService {
                 ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
                 : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
+        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, member.getRole());
         return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
-                found.map(task -> resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money))))));
+                found.map(task -> listRow(callerUserId, task, money, gate)))));
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -843,10 +849,30 @@ public class TaskServiceImpl implements TaskService {
     }
 
     private TaskResponse masked(String callerUserId, Task task, boolean isAdmin) {
+        // Start gate: the caller's own not-started task while the workspace requires Start — identity and status only, no
+        // resource items or tags looked up at all (StartGate.lockedView is a whitelist, built from the entity).
+        if (!isAdmin && startGate != null && startGate.isLocked(callerUserId, task)) {
+            TaskResponse locked = xyz.hustlytasker.task.util.StartGate.lockedView(task);
+            return taskPeople == null ? locked : taskPeople.mark(locked);
+        }
         var response=TaskFieldMasker.mask(TaskResponse.fromEntity(task), moneyFor(callerUserId, task.getWorkspaceId()), isAdmin);
         taskResources.fill(response,callerUserId);
         // D13: whether the assignee / Manager is still on the folder — every single-task response of this service.
         return taskPeople == null ? response : taskPeople.mark(response);
+    }
+
+    /** One list row as the caller may see it: the Start gate's locked row, else money-masked with resources and tags. */
+    private TaskListItemResponse listRow(String callerUserId, Task task, xyz.hustlytasker.task.scope.MoneyVisibility money,
+                                         xyz.hustlytasker.task.util.StartGate.Viewer gate) {
+        if (gate != null && gate.locked(task)) {
+            return xyz.hustlytasker.task.util.StartGate.lockedListItem(task);
+        }
+        return resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money));
+    }
+
+    /** The Start gate for one page of one workspace (the switch read at most once); null when unwired (unit tests). */
+    private xyz.hustlytasker.task.util.StartGate.Viewer gateFor(String callerUserId, String workspaceId, WorkspaceRole role) {
+        return startGate == null ? null : startGate.viewer(callerUserId, workspaceId, role);
     }
 
     /** D13: the removed-member marker on a page of rows (one member query per page); unwired in @InjectMocks unit tests. */
@@ -1717,14 +1743,40 @@ public class TaskServiceImpl implements TaskService {
         TaskAccessGuard.TaskContext ctx = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
         Task task = ctx.task();
         entitlementsService.assertWriteAllowed(loadActiveWorkspace(task).getProfileId());
-        // No T4 here, on purpose (§10/§18.4): Start is how a locked editor keeps working.
+        // Start gate (CONTRACT 2026-10-28): a repeated Start (double click, retry after a lost answer) is not a second
+        // start — the editor's task already in progress answers as it is now: no move, no history row, no notice.
+        if (isAlreadyStartedBy(callerUserId, task)) {
+            return taskDeadlineFlags.apply(masked(callerUserId, task, ctx.isAdmin()));
+        }
+        // No T4 here, on purpose (§10/§18.4): Start is how a locked editor keeps working. Nor the Start gate: Start is how
+        // the gate opens.
         taskTransitionGuard.ensureCanStart(callerUserId, task);
 
-        Task started = guidedMove(task, TaskStatusCatalog.IN_PROGRESS, task.getProductLink(), expectedVersion, callerUserId);
+        Task started;
+        try {
+            started = guidedMove(task, TaskStatusCatalog.IN_PROGRESS, task.getProductLink(), expectedVersion, callerUserId);
+        } catch (AppException e) {
+            // Two Starts at once: the other one won the CAS (R7). If it is this editor's task now in progress, that IS
+            // the outcome asked for — answer it (one history row: the winner's). Any other change stays a conflict.
+            if (e.getErrorCode() != ErrorCode.TASK_VERSION_CONFLICT) {
+                throw e;
+            }
+            Task now = taskRepository.findById(taskId).orElseThrow(() -> e);
+            if (!isAlreadyStartedBy(callerUserId, now)) {
+                throw e;
+            }
+            return taskDeadlineFlags.apply(masked(callerUserId, now, ctx.isAdmin()));
+        }
         // The same side effects as the editor's own menu move to Đang thực hiện today: the manager hears about it.
         sendDeliveryOrStartEvents(callerUserId, task, started, null,
                 TaskStatusOrigin.triggerOr(TaskStatusHistory.Trigger.GUIDED_BUTTON));
         return taskDeadlineFlags.apply(masked(callerUserId, started, ctx.isAdmin()));
+    }
+
+    /** The caller's own task, already In progress (and not archived) — what Start would make it. */
+    private static boolean isAlreadyStartedBy(String callerUserId, Task task) {
+        return task != null && callerUserId != null && callerUserId.equals(task.getAssigneeId())
+                && TaskStatusCatalog.IN_PROGRESS.equals(task.getStatus()) && !Boolean.TRUE.equals(task.getIsArchived());
     }
 
     @Override

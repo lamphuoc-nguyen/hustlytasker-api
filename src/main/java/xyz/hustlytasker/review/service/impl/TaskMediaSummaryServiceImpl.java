@@ -44,6 +44,7 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
     private final MuxPlaybackTokenIssuer tokenIssuer;
     private final xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
     private final xyz.hustlytasker.task.repository.TaskRepository taskRepository;
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     @Transactional(readOnly = true)
@@ -60,6 +61,12 @@ public class TaskMediaSummaryServiceImpl implements TaskMediaSummaryService {
         if (!admin && !ids.isEmpty()) {
             Set<String> mine = new java.util.HashSet<>(taskRepository.findAssignedTaskIds(workspaceId, callerUserId));
             ids = ids.stream().filter(mine::contains).collect(Collectors.toSet());
+            // Start gate (V102): no media summary (posters, versions, feedback counts) for the editor's tasks they have not
+            // started while the workspace requires Start — the tasks are read only while the switch is on.
+            if (!ids.isEmpty() && startGate.switchedOn(workspaceId)) {
+                Set<String> locked = startGate.lockedIds(callerUserId, taskRepository.findAllById(ids));
+                ids = ids.stream().filter(id -> !locked.contains(id)).collect(Collectors.toSet());
+            }
         }
         if (ids.isEmpty()) {
             return List.of();

@@ -25,6 +25,8 @@ public class TaskResourceService {
     private final EntitlementsService entitlements;
     private final ResourceFileLookup storage;
     private final TaskRepository tasks;
+    // Start gate (V102): GET /tasks/{id}/resources is task content — closed to the assigned editor until Start.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     // URL is the existing wire/storage kind for typed content, including free text.
     // Consumers must only make actual http(s) URLs clickable; this service never fetches the value.
@@ -36,8 +38,9 @@ public class TaskResourceService {
 
     @Transactional(readOnly=true)
     public List<Item> list(String caller,String taskId) {
-        Task task=guard.loadTaskForCaller(caller,taskId,WorkspaceRole.MEMBER).task();
-        return visibleItems(caller,task);
+        var ctx=guard.loadTaskForCaller(caller,taskId,WorkspaceRole.MEMBER);
+        startGate.requireOpen(ctx,caller);
+        return visibleItems(caller,ctx.task());
     }
     private List<Item> visibleItems(String caller,Task task) {
         return rows(task).stream().map(r->response(caller,task,r)).toList();
@@ -191,7 +194,9 @@ public class TaskResourceService {
         response.setResourceItems(items);
     }
     public void fill(xyz.hustlytasker.task.dto.response.TaskListItemResponse response,String caller) {
-        var items=list(caller,response.getId());
+        // Not the endpoint's Start gate: a row the caller is gated for is never filled — its caller builds the locked row
+        // (StartGate.lockedListItem) instead, and the marketplace pool (no assignee) is never gated.
+        var items=visibleItems(caller,guard.loadTaskForCaller(caller,response.getId(),WorkspaceRole.MEMBER).task());
         response.setResourceItems(items);
         response.setRawFootageUrl(first(items,"RAW_FOOTAGE"));
         var raw=items.stream().filter(i->i.slot.equals("RAW_FOOTAGE")).toList();

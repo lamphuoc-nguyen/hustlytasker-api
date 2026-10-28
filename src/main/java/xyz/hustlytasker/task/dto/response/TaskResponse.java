@@ -131,6 +131,12 @@ public class TaskResponse {
     private LocalDateTime clientReviewedAt;
     /** VX-R02 — the team opened client downloads for this task (only decides anything under the MANUAL policy). */
     private boolean clientDownloadGranted;
+    /**
+     * Start gate (V102, CONTRACT 2026-10-28) — true when the caller is the task's assigned editor, the workspace requires
+     * Start before editors see a task, and the task is not started yet: this payload then carries only identity, status,
+     * people, dates and version ({@code task.util.StartGate}); every content field is null/empty. False for everyone else.
+     */
+    private boolean contentLocked;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

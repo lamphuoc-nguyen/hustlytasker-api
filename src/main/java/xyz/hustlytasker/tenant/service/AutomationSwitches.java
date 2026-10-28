@@ -71,6 +71,11 @@ public interface AutomationSwitches {
         return of(workspaceId).t4();
     }
 
+    /** V102 Start gate — the assigned editor sees a task's content only after Start (task.util.StartGate reads it). */
+    default boolean requireStartToView(String workspaceId) {
+        return of(workspaceId).requireStartToView();
+    }
+
     /** T5 — idle reminders, with each sub-item's day count. */
     default IdleReminders t5(String workspaceId) {
         return of(workspaceId).t5();
@@ -91,7 +96,18 @@ public interface AutomationSwitches {
                     LocalDateTime reopenAfterClientFeedbackSince,
                     boolean autoSubmitRevisedVersions,
                     boolean lockStatusForEditors,
-                    IdleReminders idleReminders) {
+                    IdleReminders idleReminders,
+                    boolean requireStartToView) {
+
+        /** The shape before V102 (Start gate off) — kept for callers and tests that build switches by hand. */
+        public Switches(String workspaceId, boolean moveToReviewWhenReady, boolean moveOnClientChanges,
+                        boolean markOverdueAndRemind, boolean advanceParentOnOutputsApproved,
+                        boolean reopenAfterClientFeedback, LocalDateTime reopenAfterClientFeedbackSince,
+                        boolean autoSubmitRevisedVersions, boolean lockStatusForEditors, IdleReminders idleReminders) {
+            this(workspaceId, moveToReviewWhenReady, moveOnClientChanges, markOverdueAndRemind,
+                    advanceParentOnOutputsApproved, reopenAfterClientFeedback, reopenAfterClientFeedbackSince,
+                    autoSubmitRevisedVersions, lockStatusForEditors, idleReminders, false);
+        }
 
         public static Switches from(WorkspaceSettings s) {
             return new Switches(s.getWorkspaceId(),
@@ -101,7 +117,8 @@ public interface AutomationSwitches {
                     new IdleReminders(s.isRemindWhenIdle(),
                             new IdleRule(s.isIdleManagerReviewEnabled(), s.getIdleManagerReviewDays()),
                             new IdleRule(s.isIdleEditorFixEnabled(), s.getIdleEditorFixDays()),
-                            new IdleRule(s.isIdleClientEnabled(), s.getIdleClientDays())));
+                            new IdleRule(s.isIdleClientEnabled(), s.getIdleClientDays())),
+                    s.isRequireStartToView());
         }
 
         /**

@@ -41,12 +41,25 @@ public class EditorFileScope {
     private final ReviewFolderRepository folderRepository;
     private final xyz.hustlytasker.task.repository.ProjectFolderRepository projectFolderRepository;
     private final TrashedProjectFolders trashedProjectFolders;
+    // Start gate (V102): an editor's task they have not started (while the workspace requires Start) opens nothing here -
+    // its folders and files stay shut until Start, and reaching one of its files directly answers 403 / 1550.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     /**
      * What one editor may see in one workspace, worked out once per request: {@code open} folders (theirs, with
      * everything below) and {@code navigable} folders (open ones plus the folders above them).
      */
-    public record Scope(Set<String> taskIds, Set<String> clientIds, Set<String> open, Set<String> navigable) {
+    public record Scope(Set<String> taskIds, Set<String> clientIds, Set<String> open, Set<String> navigable,
+                        Set<String> lockedTaskIds) {
+
+        public Scope(Set<String> taskIds, Set<String> clientIds, Set<String> open, Set<String> navigable) {
+            this(taskIds, clientIds, open, navigable, Set.of());
+        }
+
+        /** A file of one of the editor's tasks they have not started yet (Start gate). */
+        public boolean isLocked(ReviewAsset asset) {
+            return asset.getTaskId() != null && lockedTaskIds.contains(asset.getTaskId());
+        }
 
         /** A project (client id) one of the editor's tasks belongs to. */
         public boolean hasProject(Integer clientId) {
@@ -62,6 +75,9 @@ public class EditorFileScope {
         }
 
         public boolean canSee(ReviewAsset asset) {
+            if (isLocked(asset)) {
+                return false;
+            }
             return (asset.getTaskId() != null && taskIds.contains(asset.getTaskId()))
                     || (asset.getFolderId() != null && open.contains(asset.getFolderId()));
         }
@@ -81,6 +97,10 @@ public class EditorFileScope {
         Set<String> taskIds = new HashSet<>(taskRepository.findAssignedTaskIds(workspaceId, callerUserId));
         // A task of a project in the Trash is out of the explorer until the project is restored.
         taskIds.removeAll(trashedProjectFolders.trashedTaskIds(taskIds));
+        // Start gate: the tasks the editor has not started (only looked up while the workspace requires Start) grant
+        // nothing - their own folders stay shut even under an open project folder (grantedThroughAncestors).
+        Set<String> lockedTaskIds = lockedTaskIds(callerUserId, workspaceId, taskIds);
+        taskIds.removeAll(lockedTaskIds);
         Set<String> projectFolderIds = new HashSet<>(taskRepository.findAssignedProjectFolderIds(workspaceId, callerUserId));
         projectFolderIds.removeIf(id -> projectFolderRepository.findByIdAndWorkspaceId(id, workspaceId)
                 .filter(f -> "INDEPENDENT".equals(f.getResourceMode())).isEmpty());
@@ -102,7 +122,7 @@ public class EditorFileScope {
         Set<String> open = new HashSet<>();
         Set<String> navigable = new HashSet<>();
         for (ReviewFolder folder : folders) {
-            if (grantedThroughAncestors(folder, byId, taskIds, clientIds, projectFolderIds)) {
+            if (grantedThroughAncestors(folder, byId, taskIds, clientIds, projectFolderIds, lockedTaskIds)) {
                 open.add(folder.getId());
                 // The way down: every folder above an open one can be entered, to list just this path.
                 String parent = folder.getParentId();
@@ -114,7 +134,7 @@ public class EditorFileScope {
             }
         }
         navigable.addAll(open);
-        return Optional.of(new Scope(taskIds, clientIds, open, navigable));
+        return Optional.of(new Scope(taskIds, clientIds, open, navigable, Set.copyOf(lockedTaskIds)));
     }
 
     /** Throws the explorer's one "not found" when an editor may not open {@code folder} (admins always may). */
@@ -131,6 +151,9 @@ public class EditorFileScope {
     }
 
     public void requireVisible(Optional<Scope> scope, ReviewAsset asset) {
+        if (scope.isPresent() && scope.get().isLocked(asset)) {
+            throw new AppException(ErrorCode.TASK_START_REQUIRED_TO_VIEW);
+        }
         if (scope.isPresent() && !scope.get().canSee(asset)) {
             throw new AppException(ErrorCode.REVIEW_FOLDER_NOT_FOUND);
         }
@@ -144,11 +167,43 @@ public class EditorFileScope {
         if (isAdmin(callerUserId, workspaceId)) {
             return true;
         }
+        if (isStartLocked(callerUserId, workspaceId, asset)) {
+            return false;
+        }
         if (asset.getTaskId() != null
                 && taskRepository.findAssignedTaskIds(workspaceId, callerUserId).contains(asset.getTaskId())) {
             return true;
         }
         return of(callerUserId, workspaceId).map(scope -> scope.canSee(asset)).orElse(true);
+    }
+
+    /**
+     * Start gate: 403 / 1550 when {@code asset} is a file of the caller's task they have not started while the workspace
+     * requires Start (admins and the task's Manager never are). Asked before the file-scope check, so the answer says
+     * "press Start", not "not found".
+     */
+    public void requireStarted(String callerUserId, String workspaceId, ReviewAsset asset) {
+        if (isStartLocked(callerUserId, workspaceId, asset)) {
+            throw new AppException(ErrorCode.TASK_START_REQUIRED_TO_VIEW);
+        }
+    }
+
+    private boolean isStartLocked(String callerUserId, String workspaceId, ReviewAsset asset) {
+        if (asset == null || asset.getTaskId() == null || !startGate.switchedOn(workspaceId)) {
+            return false;
+        }
+        return taskRepository.findById(asset.getTaskId())
+                .filter(task -> workspaceId.equals(task.getWorkspaceId()))
+                .map(task -> startGate.isLocked(callerUserId, task))
+                .orElse(false);
+    }
+
+    /** The caller's tasks among {@code taskIds} they are gated for; nothing is loaded while the switch is off. */
+    private Set<String> lockedTaskIds(String callerUserId, String workspaceId, Set<String> taskIds) {
+        if (taskIds.isEmpty() || !startGate.switchedOn(workspaceId)) {
+            return Set.of();
+        }
+        return startGate.lockedIds(callerUserId, taskRepository.findAllById(taskIds));
     }
 
     /** Explorer writes other than adding files and folders (rename, move, copy, group, stack, detach): admins only. */
@@ -159,11 +214,16 @@ public class EditorFileScope {
     }
 
     private static boolean grantedThroughAncestors(ReviewFolder folder, Map<String, ReviewFolder> byId,
-                                                   Set<String> taskIds, Set<String> clientIds, Set<String> projectFolderIds) {
+                                                   Set<String> taskIds, Set<String> clientIds, Set<String> projectFolderIds,
+                                                   Set<String> lockedTaskIds) {
         ReviewFolder current = folder;
         int guard = 0;
         boolean granted = false;
         while (current != null && guard++ < 256) {
+            // Start gate: a folder of (or under) a task its editor has not started is shut, whatever opens above it.
+            if (current.getTaskId() != null && lockedTaskIds.contains(current.getTaskId())) {
+                return false;
+            }
             if (current.getProjectFolderId() != null) {
                 // D1/D6 grants and a readable project root do not open a sibling folder's raw files.
                 return projectFolderIds.contains(current.getProjectFolderId());

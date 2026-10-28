@@ -10,7 +10,8 @@ import java.time.LocalDateTime;
  * the defaults. {@code reopenAfterClientFeedback} is the stored T2 value; {@code reopenAfterClientFeedbackEffective}
  * says whether T2 actually acts (it needs C2, {@code moveOnClientChanges}) — the screen greys T2 out when they differ.
  * {@code monthlyRankCountsAdjustments} (V87, payroll round E2): the Monthly rank adds each editor's adjustments of the
- * period before ranking (off by default).
+ * period before ranking (off by default). {@code requireStartToView} (V102, Start gate): a task's assigned editor sees its
+ * content only after pressing Start (off by default).
  */
 public record WorkspaceSettingsResponse(
         String workspaceId,
@@ -26,6 +27,7 @@ public record WorkspaceSettingsResponse(
         boolean moveOnClientChanges,
         boolean markOverdueAndRemind,
         boolean lockStatusForEditors,
+        boolean requireStartToView,
         boolean remindWhenIdle,
         boolean idleManagerReviewEnabled,
         int idleManagerReviewDays,
@@ -43,7 +45,7 @@ public record WorkspaceSettingsResponse(
                 s.isReopenAfterClientFeedback() && s.isMoveOnClientChanges(), s.getReopenAfterClientFeedbackSince(),
                 s.isAutoSubmitRevisedVersions(), s.getClientDownloadPolicy(),
                 s.isMoveToReviewWhenReady(), s.isMoveOnClientChanges(), s.isMarkOverdueAndRemind(),
-                s.isLockStatusForEditors(), s.isRemindWhenIdle(),
+                s.isLockStatusForEditors(), s.isRequireStartToView(), s.isRemindWhenIdle(),
                 s.isIdleManagerReviewEnabled(), s.getIdleManagerReviewDays(),
                 s.isIdleEditorFixEnabled(), s.getIdleEditorFixDays(),
                 s.isIdleClientEnabled(), s.getIdleClientDays(),

@@ -89,6 +89,14 @@ public class WorkspaceSettings implements WorkspaceScopedEntity {
     @Column(name = "\"lockStatusForEditors\"", nullable = false)
     private boolean lockStatusForEditors = false;
 
+    /**
+     * V102 (Start gate, owner decisions 2026-10-28) — "Require Start before editors see a task": a task's assigned editor
+     * gets it without its content until they press Start (task.util.StartGate). Separate from T4; off by default.
+     */
+    @Builder.Default
+    @Column(name = "\"requireStartToView\"", nullable = false)
+    private boolean requireStartToView = false;
+
     /** T5 — master switch for the idle reminders below; a sub-item only reminds while this is on too. */
     @Builder.Default
     @Column(name = "\"remindWhenIdle\"", nullable = false)
