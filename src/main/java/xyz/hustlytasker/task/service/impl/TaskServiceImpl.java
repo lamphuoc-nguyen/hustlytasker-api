@@ -149,10 +149,44 @@ public class TaskServiceImpl implements TaskService {
     // UX core-flow D13: the removed-member marker on every task response built here — the reads (list, search, cancelled,
     // detail) and the single-task writes, like the overdue flag. Unit tests built with @InjectMocks get null: no marker.
     private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
+    // "Duplicate task": what a copy carries and its side tables. Only duplicateTask reaches it (null in @InjectMocks tests).
+    private final TaskDuplicator taskDuplicator;
 
     @Override
     @Transactional
     public TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request) {
+        Task task = create(callerUserId, workspaceId, request, null);
+        return taskDeadlineFlags.apply(masked(callerUserId, task, true));
+    }
+
+    /**
+     * "Duplicate task" — a new task in the source's folder, made by {@link #create} (every check, the fresh status, the audit
+     * and the assignment notice of a plain create) from what {@link TaskDuplicator} says the copy carries. The source is read
+     * as GET /tasks/{id} reads it (a task of another folder, or none, is 404 — also when the path names another workspace);
+     * the creating is checked as POST /tasks checks it (OWNER/ADMIN, ACTIVE, plan write lock); a copy that carries a price or
+     * a pay also needs the caller's Money over the project (1615, nothing written). The source is never written.
+     */
+    @Override
+    @Transactional
+    public TaskResponse duplicateTask(String callerUserId, String workspaceId, String taskId,
+                                      xyz.hustlytasker.task.dto.request.DuplicateTaskRequest request) {
+        Task source = loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER).task();
+        if (!source.getWorkspaceId().equals(workspaceId)) {
+            throw new AppException(ErrorCode.TASK_NOT_FOUND);
+        }
+        // The create's own access check, before anything about the copy is looked up (create() asks it again).
+        workspaceAccessService.verifyAccess(callerUserId, workspaceId, WorkspaceRole.ADMIN);
+        TaskDuplicator.Copy copy = taskDuplicator.prepare(source, request);
+        Task task = create(callerUserId, workspaceId, copy.request(), copy);
+        Task fresh = taskRepository.findById(task.getId()).orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
+        return taskDeadlineFlags.apply(masked(callerUserId, fresh, true));
+    }
+
+    /**
+     * The one create of a single task — POST /tasks ({@code copy} null) and "Duplicate task" ({@code copy} = what the copy
+     * carries: stamped on the row before the INSERT, its side tables written after it, instead of the request's own links).
+     */
+    private Task create(String callerUserId, String workspaceId, CreateTaskRequest request, TaskDuplicator.Copy copy) {
         // Rate limit check
         if (!rateLimitService.isTaskCreateAllowed(callerUserId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
@@ -164,6 +198,10 @@ public class TaskServiceImpl implements TaskService {
         Workspace workspace = loadActiveWorkspace(workspaceId);
         // F17 E: khoá ghi theo gói (GRACE/LOCKED) — rule×path hàng "tạo task".
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
+        // Duplicate: a copied price or pay is a money write — the same gate as editing one (QA S5, 1615), before any write.
+        if (copy != null && copy.carriesMoney()) {
+            requireMoneyScope(callerUserId, copy.source());
+        }
 
         // Validate client if present
         if (request.getClientId() != null) {
@@ -213,9 +251,17 @@ public class TaskServiceImpl implements TaskService {
                 workspace.getProfileId(), this::currentUsdRate, this::currentRates,
                 () -> taskPayrollPeriods.defaultFor(workspaceId), LocalDateTime.now()).build();
         xyz.hustlytasker.task.util.TaskProperties.initialise(task, fields.propertySet(), taskRepository.propertyCatalog(workspace.getProfileId(), fields.clientId()));
+        if (copy != null) {
+            copy.applyTo(task);
+        }
         task = taskRepository.save(task);
         taskRepository.flush();
-        taskResources.legacy(callerUserId, task, xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(task.getResources(),task.getReferences(),task.getCollectFilesLink(),task.getSubmissionFolder()));
+        if (copy == null) {
+            taskResources.legacy(callerUserId, task, xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(task.getResources(),task.getReferences(),task.getCollectFilesLink(),task.getSubmissionFolder()));
+        } else {
+            // The source's own items (every link, in order, plus file references) — not re-derived from the packed columns.
+            taskDuplicator.copyInto(callerUserId, copy, task);
+        }
         taskResources.addCreated(callerUserId, task, fields.resourceItems());
 
         // F04-12 (audit half): B1 tạo task chưa từng có dòng audit nào, khác F02/F03 log mọi thay đổi
@@ -223,13 +269,17 @@ public class TaskServiceImpl implements TaskService {
         // 1 lần notification/email lỗi không được xoá luôn dấu vết kiểm toán việc tạo task.
         AUDIT_LOG.info("event=TASK_CREATE userId={} taskId={} workspaceId={} assigneeId={} payrollPeriodId={}",
                 callerUserId, task.getId(), workspaceId, task.getAssigneeId(), task.getPayrollPeriodId());
+        if (copy != null) {
+            AUDIT_LOG.info("event=TASK_DUPLICATE userId={} taskId={} workspaceId={} duplicatedFrom={}",
+                    callerUserId, task.getId(), workspaceId, copy.source().getId());
+        }
 
         // Notify and email (fire-and-forget, try-catch)
         if (task.getAssigneeId() != null) {
             sendAssignmentNotificationAndEmail(task, workspace);
         }
 
-        return taskDeadlineFlags.apply(masked(callerUserId, task, true));
+        return task;
     }
 
     @Override

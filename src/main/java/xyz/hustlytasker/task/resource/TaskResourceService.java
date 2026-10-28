@@ -68,6 +68,27 @@ public class TaskResourceService {
         if(inputs.size()>120)throw limit();
         for(var input:inputs)insert(caller,task,input);
     }
+    /**
+     * "Duplicate task": called inside the copy's creation, after its INSERT is flushed — the source's items onto the copy, in
+     * the same slots and order. {@code urls} = the URL items (the links group), {@code files} = the FILE and library items:
+     * references to the SAME stored file / library item, never a new upload or a copied blob. A file or library item the
+     * caller can no longer open from the source (not ready, deleted, out of their sight) is left behind, as the source's own
+     * list shows it unavailable. The caller already read the source and passed the create's checks.
+     */
+    @Transactional
+    public void copyCreated(String caller,Task source,Task target,boolean urls,boolean files) {
+        if(!urls&&!files)return;
+        Set<String> slots=new LinkedHashSet<>();
+        for(var r:rows(source)) {
+            boolean url=r.kind.equals("URL");
+            if(url?!urls:!files)continue;
+            if(!url&&!response(caller,source,r).available())continue;
+            db.update("INSERT INTO \"TaskResourceItem\" (id,\"taskId\",\"workspaceId\",slot,kind,url,\"resourceFileId\",\"libraryAssetId\",\"libraryFolderId\",label,\"sortOrder\",\"createdById\") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                UUID.randomUUID().toString(),target.getId(),target.getWorkspaceId(),r.slot,r.kind,r.url,r.fileId,r.assetId,r.folderId,r.label,r.sortOrder,caller);
+            slots.add(r.slot.equals("SCRIPT")?"REFERENCES":r.slot);
+        }
+        if(!slots.isEmpty())tasks.enableProperties(target.getId(),slots.toArray(String[]::new));
+    }
     /** Preflight every batch row before creating tasks or sending assignment notifications. */
     @Transactional(noRollbackFor=AppException.class)
     public void validateCreated(String caller,Task task,List<Input> inputs,Map<String,String> legacy) {

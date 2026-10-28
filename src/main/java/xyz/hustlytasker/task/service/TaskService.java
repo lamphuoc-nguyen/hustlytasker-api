@@ -17,6 +17,15 @@ public interface TaskService {
 
     TaskResponse createTask(String callerUserId, String workspaceId, CreateTaskRequest request);
 
+    /**
+     * "Duplicate task" — a new task in the same folder, project, subfolder and kind as {@code taskId}, carrying the groups
+     * {@code request.include} ticks (defaults: all but the assignee), made by the create path (its checks, fresh status,
+     * audit and notices). Source unreadable or in another workspace = 404; the create's checks as POST /tasks; a copied
+     * price or pay without the caller's Money over the project = 1615. Never writes the source.
+     */
+    TaskResponse duplicateTask(String callerUserId, String workspaceId, String taskId,
+                               xyz.hustlytasker.task.dto.request.DuplicateTaskRequest request);
+
     // Sửa thông tin task — KHÔNG đụng status/assignee (D1/C1/C2 có CAS + guard riêng). Field null
     // trong request nghĩa là "giữ nguyên", không phải "xoá" — merge với giá trị hiện có trước khi CAS.
     TaskResponse updateTask(String callerUserId, String taskId, UpdateTaskRequest request);
