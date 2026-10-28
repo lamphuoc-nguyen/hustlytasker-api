@@ -21,6 +21,7 @@ import xyz.hustlytasker.billing.entity.BillingInterval;
 import xyz.hustlytasker.billing.entity.Plan;
 import xyz.hustlytasker.billing.gateway.GatewayPrice;
 import xyz.hustlytasker.billing.repository.PlanRepository;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionGatewayHistoryRepository;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.billing.repository.SubscriptionEventRepository;
 import xyz.hustlytasker.billing.service.BillingNotifier;
@@ -35,9 +36,10 @@ import java.util.Optional;
 
 /**
  * §4 — máy trạng thái, nửa WEBHOOK. Mỗi lần đổi {@code status} ghi một {@code SubscriptionEvent}
- * ({@code source = WEBHOOK}, mang {@code webhookEventId}); CAS bằng {@code @Version} — hai webhook cùng thuê bao
- * chạy song song thì lượt sau va {@code OptimisticLock}, ném ra, dòng sổ ở lại chưa xử lý, sweep phát lại sau
- * (idempotent theo cấu tạo). Nửa còn lại (nhập code, override, cron hết hạn) ở {@code SubscriptionServiceImpl} /
+ * ({@code source = WEBHOOK}, mang {@code webhookEventId}); thuê bao được nạp bằng {@code SELECT … FOR UPDATE}
+ * (N72, B2): hai webhook cùng thuê bao chạy song song thì lượt sau CHỜ lượt trước commit rồi áp lên bản mới — không còn
+ * va {@code OptimisticLock} rồi nằm chờ sweep. {@code @Version} giữ làm hàng rào thứ hai; sự kiện {@code subscription.*}
+ * cũ hơn sự kiện đã áp được ack mà không áp (B3, {@code lastEventOccurredAt}). Nửa còn lại (nhập code, override, cron hết hạn) ở {@code SubscriptionServiceImpl} /
  * {@code BillingAdminServiceImpl} / {@code BillingJanitor} với {@code source} tương ứng.
  *
  * <p>Ánh xạ trạng thái Paddle → ta: {@code trialing→TRIALING}, {@code active→ACTIVE}, {@code past_due→PAST_DUE},
@@ -51,6 +53,7 @@ import java.util.Optional;
 public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleService {
 
     private final PlanSubscriptionRepository subscriptionRepository;
+    private final PlanSubscriptionGatewayHistoryRepository gatewayHistoryRepository;
     private final SubscriptionEventRepository eventRepository;
     private final GatewayTransactionRepository transactionRepository;
     private final PaymentGateway gateway;
@@ -270,6 +273,18 @@ public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleSe
             return true;
         }
         PlanSubscription s = sub.get();
+        // N72 (B3, V102): Paddle không bảo đảm thứ tự. Sự kiện subscription.* xảy ra TRƯỚC sự kiện đã áp gần nhất là ảnh
+        // chụp cũ — áp nó là kéo trạng thái lùi (đo được: updated/active tới trễ kéo CANCELED về ACTIVE). Ack, không áp.
+        // Bằng nhau thì vẫn áp (Paddle có thể đóng dấu hai sự kiện cùng thời điểm; áp lại cùng ảnh chụp là vô hại).
+        LocalDateTime occurredAt = event.occurredAt();
+        if (occurredAt != null && s.getLastEventOccurredAt() != null && occurredAt.isBefore(s.getLastEventOccurredAt())) {
+            log.warn("F17: {} ({}) xảy ra lúc {} — cũ hơn sự kiện subscription.* đã áp ({}) của {} ⇒ ack, không áp",
+                    event.type(), event.id(), occurredAt, s.getLastEventOccurredAt(), s.getId());
+            return true;
+        }
+        if (occurredAt != null) {
+            s.setLastEventOccurredAt(occurredAt);
+        }
         attachGatewayIds(s, p);
         if (p.periodStart() != null) {
             s.setCurrentPeriodStart(p.periodStart());
@@ -346,10 +361,21 @@ public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleSe
      * Còn lại (chấp nhận): thuê bao PENDING chưa gắn id vẫn nhận được sự kiện đầu tiên mang custom_data của nó — cần đúng
      * UUID của một checkout đang chờ; chủ dự án xác minh ở G8 xem Paddle.js có cho khách tự đặt {@code customData} không.
      */
+    // N72 (B2): cả hai đường tra đều KHOÁ dòng (SELECT … FOR UPDATE) — sự kiện thứ hai của cùng thuê bao chờ sự kiện đầu
+    // commit rồi đọc bản mới, không va @Version. Kể cả thuê bao PENDING chưa gắn id: tra theo id Paddle chưa thấy (chưa
+    // commit) thì rơi xuống tra custom_data, cũng khoá, và lúc được khoá thì id Paddle đã gắn ⇒ luật 3 bên dưới vẫn khớp.
     private Optional<PlanSubscription> resolve(PaddleEventPayload p) {
         String gatewayId = p.gatewaySubscriptionId();
+        // N71 (C4, V103): id Paddle đã bị gỡ khi khách huỷ hẳn rồi mua lại ⇒ sự kiện trễ của thuê bao CŨ. Không khớp với bất
+        // kỳ thuê bao nào — kể cả qua custom_data, vốn vẫn trỏ đúng bản ghi (nay đang gắn sub_ mới hoặc chờ nó). transaction.*
+        // của nó vẫn vào sổ tiền dạng chưa khớp ở applyTransaction.
+        if (gatewayId != null && gatewayHistoryRepository.existsById(gatewayId)) {
+            log.warn("F17: {} mang Paddle {} — id đã gỡ khỏi thuê bao (mua lại sau khi huỷ hẳn) ⇒ sự kiện trễ của thuê bao cũ, bỏ qua",
+                    p.eventType(), gatewayId);
+            return Optional.empty();
+        }
         if (gatewayId != null) {
-            Optional<PlanSubscription> byGateway = subscriptionRepository.findByPaddleSubscriptionId(gatewayId);
+            Optional<PlanSubscription> byGateway = subscriptionRepository.findByPaddleSubscriptionIdForUpdate(gatewayId);
             if (byGateway.isPresent()) {
                 return byGateway;
             }
@@ -357,7 +383,7 @@ public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleSe
         if (p.ourSubscriptionId() == null) {
             return Optional.empty();
         }
-        Optional<PlanSubscription> byOurs = subscriptionRepository.findById(p.ourSubscriptionId());
+        Optional<PlanSubscription> byOurs = subscriptionRepository.findByIdForUpdate(p.ourSubscriptionId());
         if (byOurs.isPresent() && byOurs.get().getPaddleSubscriptionId() != null
                 && !byOurs.get().getPaddleSubscriptionId().equals(gatewayId)) {
             log.warn("F17: {} mang custom_data.subscriptionId={} nhưng thuê bao đó đã gắn Paddle {} (sự kiện: {}) — bỏ qua",

@@ -1,7 +1,9 @@
 package xyz.hustlytasker.billing.repository;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -31,6 +33,25 @@ public interface PlanSubscriptionRepository extends JpaRepository<PlanSubscripti
     Optional<PlanSubscription> findByOwnerProfileId(String ownerProfileId);
 
     Optional<PlanSubscription> findByPaddleSubscriptionId(String paddleSubscriptionId);
+
+    // ---- N72 (E2E_BILLING_FIX_CHECKLIST B2/B2b) — khoá tuần tự theo thuê bao ----------------------------------------
+    //
+    // Mọi đường GHI thuê bao (webhook + request người dùng/admin) nạp dòng bằng một trong ba câu này: SELECT … FOR UPDATE
+    // ⇒ hai lượt ghi cùng thuê bao chờ nhau thay vì cùng đọc một @Version rồi một bên ném OptimisticLock (webhook kẹt chờ
+    // sweep, request người dùng ăn 500). Phải là lần NẠP ĐẦU TIÊN trong transaction: dòng đã nằm trong persistence context
+    // thì Hibernate trả lại bản cũ dù có khoá. Postgres READ COMMITTED: lượt chờ được khoá rồi đọc bản đã commit mới nhất.
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from PlanSubscription s where s.id = :id")
+    Optional<PlanSubscription> findByIdForUpdate(@Param("id") String id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from PlanSubscription s where s.paddleSubscriptionId = :paddleSubscriptionId")
+    Optional<PlanSubscription> findByPaddleSubscriptionIdForUpdate(@Param("paddleSubscriptionId") String paddleSubscriptionId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from PlanSubscription s where s.ownerProfileId = :ownerProfileId")
+    Optional<PlanSubscription> findByOwnerProfileIdForUpdate(@Param("ownerProfileId") String ownerProfileId);
 
     /**
      * Gói mà một profile ĐANG DÙNG — đi qua pool (Q-A2-3), nên profile sở hữu lẫn profile thành viên đều ra

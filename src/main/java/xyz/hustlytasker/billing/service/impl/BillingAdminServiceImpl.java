@@ -218,8 +218,9 @@ public class BillingAdminServiceImpl implements BillingAdminService {
 
     // ---- helpers ------------------------------------------------------------------------------------------
 
+    // N72 (B2b): grant/clear override là đường ghi thuê bao — cùng khoá FOR UPDATE với webhook và request người dùng.
     private PlanSubscription load(String subscriptionId) {
-        return subscriptionRepository.findById(subscriptionId)
+        return subscriptionRepository.findByIdForUpdate(subscriptionId)
                 .orElseThrow(() -> new AppException(ErrorCode.BILLING_SUBSCRIPTION_NOT_FOUND));
     }
 

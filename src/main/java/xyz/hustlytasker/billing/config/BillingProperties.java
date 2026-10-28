@@ -49,12 +49,17 @@ public class BillingProperties {
 
     private Webhook webhook = new Webhook();
 
-    /** Cửa sổ sweep (a) của {@code BillingJanitor} — cùng số với {@code app.review.webhook} (F16 D8, diagram 1h..7d). */
+    /**
+     * Cửa sổ sweep (a) của {@code BillingJanitor}. Từng cùng số với {@code app.review.webhook} (F16 D8, 1h..7d); N72 (B4,
+     * 2026-10-28) hạ cận trên xuống PHÚT: một {@code subscription.canceled}/{@code past_due} kẹt lại không được chờ thêm
+     * cả giờ. Phát lại khi listener còn chạy là vô hại — dòng sổ khoá FOR UPDATE + CAS {@code markProcessed}, sổ tiền
+     * chống trùng, {@code subscription.*} cũ hơn bị bỏ (B3).
+     */
     @Getter
     @Setter
     public static class Webhook {
-        /** Chưa xử lý mà mới đến dưới ngần này giờ thì bỏ qua lượt này: listener có thể đang chạy dở. */
-        private int reenqueueMinAgeHours = 1;
+        /** Chưa xử lý mà mới đến dưới ngần này phút thì bỏ qua lượt này: listener có thể đang chạy dở. */
+        private int reenqueueMinAgeMinutes = 5;
         /** Quá ngần này ngày ⇒ thôi phát lại, log WARN thư chết, GIỮ dòng (bằng chứng một sự kiện tiền nong mất). */
         private int reenqueueMaxAgeDays = 7;
         private int deadLetterLogLimit = 20;

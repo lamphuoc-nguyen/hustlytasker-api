@@ -48,9 +48,18 @@ public interface PaymentGateway {
     void cancelSubscription(String gatewaySubscriptionId, boolean atPeriodEnd);
 
     /**
+     * E2E_BILLING_FIX C5 (bảng §0.1) — "Tiếp tục gói": gỡ lịch huỷ cuối kỳ của một thuê bao còn sống bên cổng. KHÔNG thu
+     * tiền, không đổi ngày gia hạn. Thuê bao đã huỷ hẳn bên cổng (terminal) không đi đường này — service chặn trước (1635).
+     */
+    void resumeSubscription(String gatewaySubscriptionId);
+
+    /**
      * D9: đổi gói / đổi chu kỳ / đổi số ghế. Lên gói ⇒ {@code prorateImmediately=true} (tính ngay + quyền mới
      * ngay); xuống gói ⇒ {@code false} (áp cuối kỳ, không hoàn tiền). Adapter KHÔNG được để cổng áp mặc định
      * của nó — truyền tường minh.
+     *
+     * <p>N73 (C7): nếu bên cổng đang giữ LỊCH HUỶ, adapter gỡ nó trong CÙNG lượt đổi gói (đổi gói = khách muốn tiếp tục,
+     * chuẩn Stripe/Recurly) và tính proration như thuê bao không có lịch huỷ. Lịch thay đổi khác (tạm dừng) giữ nguyên.
      */
     void changePlan(String gatewaySubscriptionId, PlanCode planCode, BillingInterval interval,
                     int extraSeats, boolean prorateImmediately);

@@ -11,6 +11,9 @@ public enum ErrorCode {
     UNAUTHORIZED(401, "Chưa xác thực", HttpStatus.UNAUTHORIZED),
     FORBIDDEN(403, "Không có quyền truy cập", HttpStatus.FORBIDDEN),
     NOT_FOUND(404, "Không tìm thấy tài nguyên", HttpStatus.NOT_FOUND),
+    // N75: lỗi giao thức của client — trước đây rơi xuống backstop thành 500 (GlobalExceptionHandler).
+    METHOD_NOT_ALLOWED(405, "Phương thức HTTP không được hỗ trợ cho đường dẫn này", HttpStatus.METHOD_NOT_ALLOWED),
+    UNSUPPORTED_MEDIA_TYPE(415, "Kiểu nội dung (Content-Type) không được hỗ trợ", HttpStatus.UNSUPPORTED_MEDIA_TYPE),
     TOO_MANY_REQUESTS(429, "Thao tác quá nhiều lần, vui lòng thử lại sau", HttpStatus.TOO_MANY_REQUESTS),
     INTERNAL_SERVER_ERROR(500, "Lỗi hệ thống không xác định", HttpStatus.INTERNAL_SERVER_ERROR),
 
@@ -277,6 +280,13 @@ public enum ErrorCode {
     // The Idempotency-Key of a create was already used for an invoice with another content — create a new key per invoice.
     FINANCE_INVOICE_KEY_REUSED(1634, "Idempotency-Key này đã được dùng cho một hoá đơn khác — tạo key mới cho hoá đơn mới",
             HttpStatus.CONFLICT),
+    // E2E_BILLING_FIX C5 (bảng §0.1): "Tiếp tục gói" chỉ hợp lệ khi đang chờ huỷ cuối kỳ (canceledAt) và kỳ chưa hết; thuê bao
+    // Paddle đã huỷ HẲN (terminal) hoặc đã hết hạn thì không tiếp tục được — mua lại bằng checkout.
+    BILLING_NOTHING_TO_RESUME(1635, "Gói không ở trạng thái chờ huỷ — không có gì để tiếp tục", HttpStatus.BAD_REQUEST),
+    // E2E_BILLING_FIX C6: checkout khi gói Paddle đang chờ huỷ cuối kỳ — thay mã 1281 chung chung để FE hiện nút "Tiếp tục gói"
+    // (POST /billing/resume) thay vì mua chồng một thuê bao thứ hai.
+    BILLING_CANCEL_PENDING_USE_RESUME(1636, "Gói đang chờ huỷ cuối kỳ — bấm \"Tiếp tục gói\" thay vì mua lại",
+            HttpStatus.BAD_REQUEST),
     // D1 (Bước 8 bước 4, message #16 "editor nộp productLink (isUserDelivery)"): chuyển Đang thực
     // hiện → Revision mà không kèm productLink là "nộp bài" không có gì để nộp — admin nhận task ở
     // Revision sẽ không có link nào để duyệt. Bắt buộc ở đúng transition này, không phải mọi lần đổi status.

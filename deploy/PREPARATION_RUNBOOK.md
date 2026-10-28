@@ -42,7 +42,7 @@ Chạy song song hai VPS từ nay tới ~14/11: thêm ~15–20 USD một lần.
 | 13/10 | Commit + PR + đóng băng `dev` · tạo VPS · dựng máy · dựng sao lưu | §1–§4 |
 | 14/10 | Build + push image RC · DNS staging · staging lên · **tập lần 3 trên VPS** | §5–§7 |
 | 15–22/10 | Review code (plan Phase 2) · E2E theo vai trò (plan §8.3) · sửa lỗi → RC mới | plan |
-| 23–24/10 | Diễn tập rollback · **hạ TTL DNS** `hustlytasker.xyz` xuống 300 s | §8 |
+| 23–24/10 | Diễn tập rollback · ~~hạ TTL DNS `hustlytasker.xyz`~~ **bỏ: không vào được DNS .xyz** | §8 |
 | 27–29/10 | Tập lần cuối (dữ liệu mới nhất) · email báo bảo trì · go/no-go | §8 |
 | 30/10 | Xoá hàng `global-system-settings` trên Neon prod · chốt lương tháng 10 ở hệ cũ | §8.2 |
 | **31/10 tối** | **Cutover** | §9 |
@@ -419,12 +419,26 @@ bộ — hai schema khác nhau), nên `.com` là **bản thử**: ghi được, 
 | Thành phần | Chế độ thử | Đêm cutover đổi thành |
 |---|---|---|
 | Stack | `/opt/hustlytasker` (compose prod), staging **tắt** (volume giữ nguyên) | giữ |
-| Dữ liệu | `sync/neon-sync.sh` (repo `deploy/preview/`) chép Neon → DB prod, cron `0 19 * * 6` (thứ Bảy 19:00 UTC = 02:00 VN Chủ nhật); lần đầu 13/10 chạy `--use-dump` 165 s | **gỡ cron**, chạy tay lần cuối |
+| Dữ liệu | `sync/neon-sync.sh` (repo `deploy/preview/`) chép Neon → DB prod, cron `0 19 * * 6` (thứ Bảy 19:00 UTC = 02:00 VN Chủ nhật); lần đầu 13/10 chạy `--use-dump` 165 s | **gỡ cron**, chạy tay lần cuối, rồi `date -u > /opt/hustlytasker/CUTOVER_DONE` (xem 🔴 dưới bảng) |
 | Caddy | `caddy.d/trial-mode.caddy`: chặn đăng ký / mật khẩu / link + lời mời gửi khách / ghi của khách (423). `preview-readonly.caddy.off` = bản chỉ-xem cũ | **xoá file**, `caddy reload` |
 | Web | image `hustlytasker-web:trial-2026-10-13b` (banner có nút ✕ nhớ theo trình duyệt, chữ "Chủ nhật hằng tuần"; build `--build-arg NEXT_PUBLIC_TRIAL_MODE=true`, không token Paddle). Đổi `WEB_IMAGE` trong `.env` ⇒ deploy bằng `docker compose up -d --no-deps web`, không thì api bị tạo lại theo | image production (không banner, Paddle live khi có) |
 | `.env` khối đầu | `APP_SCHEDULING_ENABLED=false`, `APP_EMAIL_MOCK`/`SLACK_MOCK`/`WHATSAPP_MOCK=true`; `REVIEW_MOCK=false` (từ 13/10, Mux + R2 thật); `MEDIA_MOCK=true` | xoá khối, `SLACK_MOCK=false`, `MEDIA_MOCK=false` |
 | Video | **THẬT từ 13/10**: Mux environment Production (token/signing key riêng của `.com`, webhook `https://hustlytasker.com/api/v1/webhooks/mux` chạy song song webhook `.xyz`) + R2 `hustly-review` (CORS thêm origin `.com`). Chủ dự án chấp nhận: xoá trên `.com` xoá file thật của `.xyz`; upload trên `.com` thành rác (vẫn tính phí Mux) sau sync đêm. `.env.bak-before-mux` = bản trước khi bật | giữ |
 | Ảnh | kho giả trong RAM (`MEDIA_MOCK=true`) | thật |
+
+🔴 **Cron của sync bắn ĐÚNG đêm cutover.** 31/10/2026 là **thứ Bảy**, nên `0 19 * * 6` = **19:00 UTC thứ Bảy
+31/10 = 02:00 VN Chủ nhật 1/11** — vài giờ SAU khi `.com` mở cho người dùng thật. Script `dropdb --force` +
+`createdb` DB prod vô điều kiện, và `backup.sh` chạy 19:30 UTC ngay sau đó sẽ sao lưu **bản đã bị xoá**
+⇒ mọi thứ người dùng ghi trong đêm đầu tiên không nằm trong bản sao lưu nào. Hai chốt chặn độc lập:
+
+1. **Gỡ cron** trước khi bắt đầu đêm cutover, rồi `crontab -l -u deploy` **đọc lại để chứng minh đã mất** (§9 bước 1b).
+2. **Tripwire trong script** (từ 2026-10-28): có `/opt/hustlytasker/CUTOVER_DONE` thì `neon-sync.sh` log
+   `REFUSING: cutover done …`, ping Healthchecks `/fail` và `exit 1` **trước** `docker compose stop api` và `dropdb`.
+   Bước cuối của đêm cutover là tạo file đó. Muốn ghi đè DB prod lần nữa thì phải xoá file bằng tay — một việc có chủ ý.
+
+⚠️ Script trên VPS **không** tự cập nhật theo repo: sửa `deploy/preview/neon-sync.sh` rồi phải chép tay lên
+`/opt/hustlytasker/sync/neon-sync.sh` (giống `deploy.sh`). Diff hai bản trước đêm cutover. **Đo 2026-10-28:** bản trên VPS (sha256 `8c674700…`, 13/10 15:03 UTC) lệch bản repo (`d84d0a10…`) **chỉ ở khối chú thích cron** (hằng đêm → hằng tuần) — không lệch chức năng. ⚠️ Chép TỪ MÁY WINDOWS thì file sang VPS mang CRLF (`core.autocrlf=true`) và bash Linux sẽ lỗi — lấy bằng `git` ngay trên VPS, hoặc `dos2unix neon-sync.sh` sau khi chép, rồi `bash -n` kiểm.
+
 
 Còn mở: role Neon chỉ-đọc `sync_reader` + `sync/sync.env` + cron; `backup.env` trỏ sang stack prod (sudo).
 
@@ -533,7 +547,7 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 ### 8.1 Tuần 23–29/10
 
 - [ ] Diễn tập rollback trên staging: snapshot DB → đổi image tag cũ → restore snapshot; ghi thời gian (plan AC6).
-- [ ] **24/10: hạ TTL** bản ghi A `hustlytasker.xyz` (và `www`) xuống **300 s** — đổi DNS đêm cutover lan nhanh, rollback nhanh.
+- [x] ~~**24/10: hạ TTL** bản ghi A `hustlytasker.xyz`~~ — **KHÔNG LÀM ĐƯỢC và KHÔNG CẦN.** DNS `.xyz` nằm ở tài khoản Vercel **đang bị suspend** (§0.1), không sửa được bản ghi nào; mà `.com` thì đã trỏ về VPS mới từ 13/10 và đang chạy. **Đêm cutover không đổi DNS gì cả** — xem §9 bước 8.
 - [ ] PR `dev` → `main` ở cả hai repo (CI xanh) → merge → tag `v1.0.0` trên `main` → image **production** build từ tag đó:
       API + web build với Paddle production (§5, §1.4 bước 4).
 - [ ] `.env` production trên VPS mới (`/opt/hustlytasker/.env`, `chmod 600`) từ `env.example`: khoá **mới** (Postgres, JWT,
@@ -550,6 +564,9 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 
 - [ ] **Xoá hàng `Task` `global-system-settings` trên Neon prod** (`agency_manager/scripts/delete-frame-credential-row.ts --apply`)
       — còn hàng này thì V72 thất bại (runbook §0.1).
+      ↳ **Rà 2026-10-28: lý do V72 không còn áp dụng.** `neon-sync.sh` đã xoá hàng này trên **bản sao** trước Flyway
+      (dòng `DELETE FROM "Task" WHERE id = 'global-system-settings'`), và hai lần sync 17/10, 24/10 qua V72 bình thường.
+      Bỏ mục này thì bớt được lần ghi DUY NHẤT đã lên lịch vào Neon prod (luật an toàn §0.4 số 3).
 - [ ] Chốt lương tháng 10 ở hệ cũ (kỳ lương sang hệ mới ở trạng thái OPEN).
 - [ ] Profile đang trả tiền ở hệ cũ: chuẩn bị override / trial (runbook §5, F17 D12 bước 2).
 - [ ] Restore thử bản sao lưu gần nhất (§4.5).
@@ -561,19 +578,58 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 | **G3** — email trùng | Hệ cũ còn gửi thư; khi hệ mới chạy prod, thư nhắc/giao task có thể đi hai lần trong đêm chuyển. Tắt nguồn gửi của hệ cũ đúng lúc đóng băng |
 | Thư lúc boot | Từ log §7 bước 5: nếu boot đầu tiên gửi hàng loạt thư (deadline quá hạn…), quyết định chấp nhận / tạm tắt scheduler đó. **Lần tập 3 (13/10, boot 05:45:56 → 06:07:46 UTC, đủ một vòng mọi job theo giờ):** 0 `[DEV EMAIL - NOT SENT]`, 0 `Notification` mới, 0 `Task` bị chạm, 0 ERROR (ngoài thông báo billing-mock). Đo lại ở lần tập cuối — cuối tháng có thể nhiều deadline hơn |
 | Kế hoạch review code + E2E | Plan Phase 2 + §8.3 — chưa bắt đầu |
+| **Digest DAILY gửi lại thông báo CŨ** (rà 2026-10-28) | `findUndeliveredForDigest` **không có cửa sổ thời gian**: nhặt MỌI `Notification` có `emailSentAt IS NULL`, chưa lưu trữ, cũ nhất trước, 50 dòng/lượt, cho người đặt `emailDigestMode` = `HOURLY`/`DAILY` (mặc định `REALTIME`). Hàng nghìn thông báo của hệ cũ mang sang sẽ được kể lại. Lần tập 3 đo "0 thư lúc boot" trong cửa sổ 05:45–06:07 UTC — **có** lượt HOURLY (06:05) nhưng **không** có lượt DAILY (chỉ chạy 01:05 UTC = **08:05 VN**) ⇒ con số 0 không phủ người nhận DAILY. Lượt DAILY đầu tiên sau cutover: **08:05 VN Chủ nhật 1/11**. Đo trước: câu đếm dưới bảng. Nếu muốn chặn: ngay sau restore, đánh dấu thông báo cũ là chỉ-trong-app (đúng cơ chế `IN_APP_ONLY` mà code đã dùng — nhật ký vẫn ghi trung thực NOT_SENT, chuông trong app không đổi). Nhắc hạn chót (C3) và nhắc task đứng yên (T5) **không** gây đợt thư: cả hai TẮT mặc định cho mọi workspace từ V70 |
+| **Tắt HẲN hệ cũ lúc đóng băng, không chỉ trang bảo trì** (G3, rà 2026-10-28) | Mọi email của hệ cũ đi từ server action + 8 cron (`send-digest`, `check-deadline` mỗi giờ; `billing-sweep`, `review-janitor`, `hard-delete-*`… mỗi ngày — `agency_manager/vercel.json`). Trang bảo trì ở nginx chặn người dùng nhưng **không** chặn một cron gọi thẳng vào container. Sau cutover cron cũ còn sống thì: thư nhắc trùng với hệ mới, và `review-janitor` có thể xoá asset Mux mà `.com` đang dùng (chung environment Mux, §6b). ⇒ Trên VPS cũ: `docker stop` container app **và** gỡ mọi `crontab`/`systemd timer` gọi `/api/cron/*`. Làm vậy thì G3 mục 1 (`notify.ts`) tự đóng — không còn process nào để gửi |
+
+
+Đếm người sẽ nhận digest thông báo cũ (chỉ đọc; chạy trên DB `.com` hiện tại — bản Neon 25/10 + migration, xấp xỉ đủ):
+
+```sql
+SELECT p."emailDigestMode", count(DISTINCT p."userId") AS users, count(n.id) AS pending
+FROM "NotificationPreference" p JOIN "Notification" n ON n."userId" = p."userId"
+WHERE p."emailEnabled" AND p."emailDigestMode" IN ('HOURLY', 'DAILY')
+  AND n."emailSentAt" IS NULL AND n."isArchived" = false
+  AND (n.metadata ->> 'delivery') IS DISTINCT FROM 'IN_APP_ONLY'
+GROUP BY 1;
+```
+
+Chặn (chỉ nếu chủ dự án quyết; chạy đêm cutover ngay sau restore, TRƯỚC khi bật `APP_SCHEDULING_ENABLED`):
+
+```sql
+UPDATE "Notification" SET metadata = coalesce(metadata, '{}'::jsonb) || '{"delivery":"IN_APP_ONLY"}'::jsonb
+WHERE "emailSentAt" IS NULL;
+```
 
 ---
 
 ## 9. Đêm cutover (31/10) — tóm tắt, chi tiết ở `NEON_DATA_MIGRATION_RUNBOOK.md`
 
 1. Trên VPS mới: `docker compose ... down -v` **staging** (giải phóng 80/443 và RAM).
-2. **Đóng băng hệ cũ** (VPS cũ): bật trang bảo trì ở nginx (hoặc `docker stop agency_manager_web` + trang 503 tĩnh), xác nhận
+1b. **Gỡ cron sync — việc ĐẦU TIÊN của đêm, trước cả khi đóng băng** (31/10 là thứ Bảy: cron `0 19 * * 6` sẽ bắn
+    02:00 VN 1/11, tức sau khi hệ mới đã nhận ghi thật — xem 🔴 ở §6b):
+    ```bash
+    crontab -l -u deploy | grep -v neon-sync.sh | crontab -u deploy -
+    crontab -l -u deploy            # đọc lại: KHÔNG còn dòng neon-sync.sh
+    ```
+2. **Đóng băng hệ cũ** (VPS cũ): bật trang bảo trì ở nginx **VÀ** `docker stop agency_manager_web` + gỡ cron `/api/cron/*` (bắt buộc cả hai — §8.3, rà 2026-10-28; trang 503 tĩnh), xác nhận
    không còn kết nối ghi vào Neon (`pg_stat_activity`).
 3. Preflight trên Neon prod (runbook Bước 1) — so với lần tập cuối.
 4. `pg_dump` **Neon prod** (direct) trên VPS mới (§7 bước 3) → lưu bản mã hoá `age` lên R2 làm **bản lưu trữ cuối của Neon**.
+   ⚠️ **Đừng lấy bản lưu trữ cuối bằng cách "chạy `neon-sync.sh` bằng tay"** (rà 2026-10-28): script **xoá** file dump
+   của chính nó khi xong (`neon-sync.sh` dòng cuối `rm -f "$DUMP"`), nên chạy trơn thì bản chụp cuối cùng của Neon
+   biến mất. Làm theo thứ tự: (1) `pg_dump` ra file **riêng**, ví dụ `/opt/hustlytasker/sync/neon-final-20261031.custom`;
+   (2) mã hoá `age` + đẩy lên R2 + kéo một bản về máy Windows, kiểm mở được; (3) `neon-sync.sh --use-dump <file đó>` —
+   nhánh `--use-dump` **chép** file vào chỗ làm việc rồi chỉ xoá bản chép, bản gốc còn nguyên. Bước 5–7b bên dưới chính
+   là những gì script làm tự động (đã chạy xanh 17/10 và 24/10), nên dùng script thay vì gõ tay từng bước.
+   Bước (2) cần **R2 hoạt động** — tới 28/10 R2 đang tắt vì chưa thanh toán.
 5. Khởi động **chỉ** `db` của stack prod (`/opt/hustlytasker`), restore có lọc (runbook Bước 5), xoá 2 thứ thừa, đếm số dòng.
 6. Thêm tạm `SPRING_FLYWAY_BASELINEONMIGRATE=true` + `SPRING_FLYWAY_BASELINEVERSION=1` vào `.env`, `up -d` cả stack
    (Caddy cần DNS đã trỏ về máy mới mới xin được cert — xem bước 8), đợi Flyway xong, xoá hai dòng.
+   **Khối `.env` phải đổi khi mở `.com` thành production** (đọc trên VPS 2026-10-28, chỉ tên biến + cờ):
+   `APP_SCHEDULING_ENABLED=false` → `true` · `APP_EMAIL_MOCK=true` → `false` · `SLACK_MOCK=true` → `false` ·
+   `MEDIA_MOCK=true` → `false` (cần R2 đã thanh toán + đủ `MEDIA_R2_*`) · `WHATSAPP_MOCK=true` giữ nếu chưa có khoá Meta ·
+   **`BILLING_MOCK=true` → `false` chỉ khi Paddle live đã duyệt cho `.com` (G8)** — bảng §6b không nhắc dòng này. Để
+   `true` thì an toàn (prod từ chối mọi webhook giả, G10) nhưng không thu được tiền.
 7. Runbook Bước 9: §1.7 ReviewFolder, `VALIDATE`, `updatedAt` khớp, schema khớp. Sao lưu ngay (`backup.sh`) — mốc "sau migrate".
 7b. **Ảnh Vercel Blob → R2** (hệ cũ lưu avatar / QR thanh toán / logo / banner ở Vercel Blob `umihqfq1tpwcul3m`, nằm trong
     tài khoản Vercel đã bị suspend). 13/10 đã chép 43/43 file (sha256 khớp) vào `hustly-public/legacy-blob/<tên file>`.
@@ -591,12 +647,19 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
     Kiểm: không còn cột nào chứa `blob.vercel-storage.com` (lúc tập 13/10: 27 QR + 13 avatar + 1 logo + 1 banner + 1657 Notification).
     Đã kiểm 13/10: `User`/`Profile`/`Notification` không có trigger nào (7 trigger đều trên `Task`) ⇒ các UPDATE này không
     đổi `updatedAt`. Thấy migration mới thêm trigger cho ba bảng này thì kiểm lại.
-8. **Đổi bản ghi A** `hustlytasker.xyz` (+ `www`) → `<NEW_IP>`. Caddy tự xin cert khi DNS tới (vài phút với TTL 300 s).
+8. ~~**Đổi bản ghi A** `hustlytasker.xyz`~~ — **BỎ (2026-10-28).** Hệ mới đã sống trên `hustlytasker.com` từ 13/10, cert Caddy đã có; không có bản ghi nào cần đổi. Và `.xyz` thì **không thể** trỏ đi đâu: DNS của nó ở tài khoản Vercel bị suspend (§0.1). ⇒ Người dùng `.xyz` phải được **báo bằng email** (§8.1) rằng hệ thống chuyển sang `hustlytasker.com`; `.xyz` chỉ còn phục vụ trang bảo trì ở VPS cũ cho tới khi xoá máy (§10). Hệ quả: **không còn đường rollback bằng DNS** — rollback = bật lại app cũ trên VPS cũ ở `.xyz` và nói người dùng quay về đó.
 9. Smoke test (runbook Bước 10) từ máy bạn và một mạng khác (4G).
 10. Mở lại: gỡ trang bảo trì của VPS cũ — **không** bật lại app cũ ghi vào Neon.
 11. Đổi `backup.env` sang stack prod (`COMPOSE_DIR=/opt/hustlytasker`, `COMPOSE_FILE=docker-compose.yml`, `ENV_FILE=` rỗng).
+12. **Khoá sync lại — việc CUỐI CÙNG của đêm**, sau khi smoke test xanh:
+    ```bash
+    date -u > /opt/hustlytasker/CUTOVER_DONE
+    /opt/hustlytasker/sync/neon-sync.sh ; echo "exit=$?"   # phải in REFUSING: cutover done … và exit=1
+    ```
+    Từ đây `neon-sync.sh` không thể chép đè DB prod nữa (tripwire trong script, §6b). Cron đã gỡ ở bước 1b —
+    đây là chốt thứ hai, cố ý trùng lặp: một dòng cron bị bỏ quên không được phép xoá dữ liệu thật.
 
-**Rollback** (trước khi có ghi thật đáng kể trên hệ mới): đổi A về IP cũ, bật lại `agency_manager_web` trên VPS cũ — Neon
+**Rollback** (trước khi có ghi thật đáng kể trên hệ mới) — **không còn là đổi DNS** (bước 8): `.xyz` vẫn trỏ VPS cũ suốt, nên rollback = gỡ trang bảo trì và bật lại `agency_manager_web` trên VPS cũ, đưa `.com` về trang bảo trì, rồi báo người dùng quay lại `.xyz` — Neon
 chưa bị sửa gì kể từ lúc đóng băng. Sau khi người dùng đã ghi nhiều trên hệ mới, rollback = mất dữ liệu mới ⇒ chỉ dùng khi sự cố
 nặng và có quyết định của chủ dự án.
 
@@ -610,6 +673,7 @@ nặng và có quyết định của chủ dự án.
 - [ ] Xoá branch Neon còn lại (`dual link database` có 2 DB tập), rồi **xoá project Neon / hạ gói** → hết 20–25 USD/tháng.
 - [ ] Xoá VPS cũ (`ubuntu-s-1vcpu-2gb-nyc1`) → hết 12 USD/tháng. Trước khi xoá: lấy `docker-compose`/nginx config của hệ cũ nếu
       muốn giữ làm tham khảo.
+- [ ] Dỡ hạ tầng sync: xoá `/opt/hustlytasker/sync/` (gồm `sync.env`), xoá role Neon chỉ-đọc `sync_reader`, xoá check Healthchecks của sync. **Giữ lại** `/opt/hustlytasker/CUTOVER_DONE`.
 - [ ] Xoá biến môi trường `REHEARSAL_SRC_URL` / `REHEARSAL_DST_URL` trên máy Windows
       (`reg delete HKCU\Environment /F /V REHEARSAL_SRC_URL`, tương tự cho `_DST_`).
-- [ ] Nâng TTL DNS về lại 3600 s.
+- [x] ~~Nâng TTL DNS về lại 3600 s~~ — bỏ, TTL `.xyz` chưa từng hạ được (§8.1).

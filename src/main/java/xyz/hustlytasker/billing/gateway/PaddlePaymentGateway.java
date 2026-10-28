@@ -252,6 +252,18 @@ public class PaddlePaymentGateway implements PaymentGateway {
                 "cancelSubscription");
     }
 
+    /**
+     * C5 — gỡ lịch huỷ bằng {@code PATCH /subscriptions/{id}} chỉ mang {@code scheduled_change: null} (tài liệu Paddle: "set
+     * to null to remove a scheduled change"). ⚠️ Chưa chạy trên sandbox — checklist D1 xác minh, kể cả Paddle phát
+     * {@code subscription.updated} với {@code scheduled_change: null} sau đó.
+     */
+    @Override
+    public void resumeSubscription(String gatewaySubscriptionId) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("scheduled_change", null);
+        patch(api, "/subscriptions/" + gatewaySubscriptionId, body, "resumeSubscription");
+    }
+
     @Override
     public void changePlan(String gatewaySubscriptionId, PlanCode planCode, BillingInterval interval,
                            int extraSeats, boolean prorateImmediately) {
@@ -263,6 +275,12 @@ public class PaddlePaymentGateway implements PaymentGateway {
         Map<String, Object> body = new LinkedHashMap<>();
         // "Gửi TRỌN danh sách items — bỏ sót dòng nào là xoá dòng đó khỏi thuê bao" (tài liệu Paddle).
         body.put("items", itemsFor(planCode, interval, extraSeats));
+        if (hasScheduledChange && "cancel".equals(text(scheduled, "action"))) {
+            // N73 (C7): đổi gói khi đang chờ huỷ ⇒ gỡ lịch huỷ trong CÙNG lượt PATCH, rồi tính proration như thuê bao không có
+            // lịch (ràng buộc "*_next_billing_period bị cấm khi có scheduled_change" không còn áp). Xác minh ở checklist D2.
+            body.put("scheduled_change", null);
+            hasScheduledChange = false;
+        }
         body.put("proration_billing_mode",
                 prorationMode(text(current, "status"), hasScheduledChange, prorateImmediately));
         patch(api, "/subscriptions/" + gatewaySubscriptionId, body, "changePlan");

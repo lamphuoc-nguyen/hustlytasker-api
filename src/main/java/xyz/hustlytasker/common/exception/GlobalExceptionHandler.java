@@ -174,6 +174,63 @@ public class GlobalExceptionHandler {
                         .build());
     }
 
+    /**
+     * 3d (N75). Đúng đường dẫn nhưng sai HTTP method — {@code GET} vào một route chỉ có {@code POST} (vd
+     * {@code GET /api/v1/webhooks/paddle}, máy quét, công cụ thử API). Trước handler này nó rơi xuống backstop bên dưới
+     * ⇒ 500 kèm traceId và một dòng ERROR đầy stacktrace, cùng loại bẫy với 3c. Trả 405 + header {@code Allow} (RFC 9110
+     * bắt buộc với 405), log {@code debug} như 3c vì máy quét gọi liên tục.
+     */
+    @ExceptionHandler(org.springframework.web.HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(
+            org.springframework.web.HttpRequestMethodNotSupportedException ex, HttpServletRequest req) {
+        log.debug("Sai method {} cho {}", req.getMethod(), req.getRequestURI());
+        ErrorCode errorCode = ErrorCode.METHOD_NOT_ALLOWED;
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        if (ex.getSupportedHttpMethods() != null) {
+            headers.setAllow(ex.getSupportedHttpMethods());
+        }
+        return ResponseEntity
+                .status(errorCode.getHttpStatus())
+                .headers(headers)
+                .body(ApiResponse.<Void>builder()
+                        .code(errorCode.getCode())
+                        .message(errorCode.getMessage())
+                        .build());
+    }
+
+    /**
+     * 3e (N75). Content-Type mà endpoint không nhận — gửi {@code text/plain} tới endpoint JSON. Lỗi của client: 415,
+     * {@code warn}, không traceId (cùng lý lẽ 3b).
+     */
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(
+            org.springframework.web.HttpMediaTypeNotSupportedException ex, HttpServletRequest req) {
+        log.warn("Content-Type {} không được nhận tại {}", ex.getContentType(), req.getRequestURI());
+        ErrorCode errorCode = ErrorCode.UNSUPPORTED_MEDIA_TYPE;
+        return ResponseEntity
+                .status(errorCode.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(errorCode.getCode())
+                        .message(errorCode.getMessage())
+                        .build());
+    }
+
+    /**
+     * 3f (N75, cùng lỗ). Thiếu tham số query bắt buộc ({@code @RequestParam} không có {@code required = false}). Trước
+     * đây cũng thành 500. Trả 400 nêu TÊN tham số (như 3b), {@code warn}, không traceId.
+     */
+    @ExceptionHandler(org.springframework.web.bind.MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingParameter(
+            org.springframework.web.bind.MissingServletRequestParameterException ex, HttpServletRequest req) {
+        log.warn("Thiếu tham số '{}' tại {}", ex.getParameterName(), req.getRequestURI());
+        return ResponseEntity
+                .status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                .body(ApiResponse.<Void>builder()
+                        .code(ErrorCode.BAD_REQUEST.getCode())
+                        .message("Thiếu tham số '" + ex.getParameterName() + "'.")
+                        .build());
+    }
+
     // 4. Xử lý tất cả các lỗi Runtime chưa lường trước được (tránh lộ stacktrace cho user)
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGlobalException(Exception ex, HttpServletRequest req) {

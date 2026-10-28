@@ -1,0 +1,33 @@
+# Hạ tầng RIÊNG cho e2e — tách hẳn khỏi docker-compose.local.yml: project khác, cổng khác, DB nằm trong tmpfs.
+# Mỗi lượt chạy bắt đầu từ DB rỗng (Flyway dựng schema + seed V*), rồi e2e/seed/e2e-seed.sql phủ dữ liệu test lên.
+# Redis cũng sạch mỗi lượt ⇒ không dính rate limit (đăng ký 5/giờ/IP) của lượt trước.
+name: hustlytasker-e2e
+
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: hustlytasker-e2e-db
+    environment:
+      POSTGRES_DB: hustlytasker_e2e
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d hustlytasker_e2e"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    container_name: hustlytasker-e2e-redis
+    ports:
+      - "56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

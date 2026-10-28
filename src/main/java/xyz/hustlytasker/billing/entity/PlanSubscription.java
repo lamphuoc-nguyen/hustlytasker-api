@@ -153,7 +153,18 @@ public class PlanSubscription extends BaseEntity implements ProfileScopedEntity 
     @Column(name = "\"overrideNote\"", columnDefinition = "text")
     private String overrideNote;
 
-    /** CAS cho chuyển trạng thái từ webhook (§4) — cùng khuôn {@code Task.version} của F04. */
+    /**
+     * N72 / B3 ({@code V102}) — {@code occurred_at} của sự kiện {@code subscription.*} mới nhất đã áp. Paddle không bảo đảm
+     * thứ tự; sự kiện {@code subscription.*} cũ hơn mốc này được ack mà không áp. Null = chưa áp sự kiện nào.
+     */
+    @Column(name = "\"lastEventOccurredAt\"")
+    private LocalDateTime lastEventOccurredAt;
+
+    /**
+     * CAS cho chuyển trạng thái (§4) — cùng khuôn {@code Task.version} của F04. Từ N72 (B2) mọi đường ghi webhook + người
+     * dùng nạp dòng bằng {@code SELECT … FOR UPDATE} ({@code PlanSubscriptionRepository.*ForUpdate}) nên chúng chờ nhau;
+     * {@code @Version} còn là hàng rào thứ hai cho đường không khoá (cron).
+     */
     @Version
     @Builder.Default
     @Column(name = "version", nullable = false)

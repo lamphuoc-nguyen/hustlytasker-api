@@ -117,12 +117,21 @@ public class FakePaymentGateway implements PaymentGateway {
                 LocalDateTime.now(clock)));
     }
 
+    /**
+     * C9 — no-op + log, cùng khuôn {@link #changePlan}: ở bản giả id do bên gửi webhook bịa ra. Bên gọi (e2e/test) đóng vai
+     * Paddle và tự phát {@code subscription.updated} với {@code scheduled_change: null} nếu muốn mô phỏng xác nhận.
+     */
+    @Override
+    public void resumeSubscription(String gatewaySubscriptionId) {
+        log.info("F17 fake: resumeSubscription {} (gỡ lịch huỷ)", gatewaySubscriptionId);
+    }
+
     @Override
     public void changePlan(String gatewaySubscriptionId, PlanCode planCode, BillingInterval interval,
                            int extraSeats, boolean prorateImmediately) {
-        if (!subscriptions.containsKey(gatewaySubscriptionId)) {
-            throw new AppException(ErrorCode.BILLING_GATEWAY_ERROR);
-        }
+        // Không đòi id có trong bảng giả, cùng khuôn cancelSubscription: ở bản giả, id Paddle do chính bên gửi webhook bịa
+        // ra, nên "chưa nạp" là ca THƯỜNG chứ không phải lỗi cổng. Đòi nạp trước ⇒ mọi lượt đổi gói chạy qua HTTP (e2e,
+        // chạy tay ở local) đều ăn 1283, và H24 (xuống gói giữ quyền tới cuối kỳ) không đi được tới đâu ngoài test Java.
         log.info("F17 fake: changePlan {} -> {} {} extraSeats={} prorateImmediately={}",
                 gatewaySubscriptionId, planCode, interval, extraSeats, prorateImmediately);
     }

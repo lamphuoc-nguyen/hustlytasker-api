@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.billing.event.BillingWebhookReceivedEvent;
 import xyz.hustlytasker.billing.gateway.GatewayEvent;
@@ -51,10 +52,22 @@ public class BillingWebhookServiceImpl implements BillingWebhookService {
         return true;
     }
 
+    /**
+     * N72 (E2E_BILLING_FIX_CHECKLIST B4/B5):
+     * <ul>
+     *   <li>Dòng sổ được nạp bằng {@code SELECT … FOR UPDATE}: sweep (a) nay phát lại sau vài phút nên một sự kiện có thể
+     *       được phát hai lần cùng lúc (sweep đè listener đang chạy, hoặc hai lượt sweep). Lượt sau chờ lượt đầu commit rồi
+     *       thấy {@code processedAt} ⇒ no-op — áp đúng một lần, không thêm dòng {@code SubscriptionEvent} trùng. Thứ tự khoá
+     *       luôn là dòng sổ → thuê bao, nên không có vòng chờ.</li>
+     *   <li>{@code REQUIRES_NEW}: transaction của lượt áp commit ngay ở ranh giới method này, nên một va chạm còn sót (ném lúc
+     *       flush/commit) nổi lên TRONG {@code BillingWebhookListener.onWebhook} — nơi nó được log WARN kèm eventId — thay vì
+     *       nổ ở commit của listener thành ERROR "không ai bắt". Caller duy nhất là listener.</li>
+     * </ul>
+     */
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void applyWebhook(String webhookEventId) {
-        WebhookEvent row = webhookEventRepository.findById(webhookEventId).orElse(null);
+        WebhookEvent row = webhookEventRepository.findByIdForUpdate(webhookEventId).orElse(null);
         if (row == null) {
             log.warn("F17: webhook {} không có trong sổ — bỏ qua", webhookEventId);
             return;
