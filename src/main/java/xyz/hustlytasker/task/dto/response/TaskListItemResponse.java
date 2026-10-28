@@ -97,6 +97,12 @@ public class TaskListItemResponse {
     private String rawFootageUrl;
     private int rawResourceCount;
     private String rawResourceLabel;
+    /**
+     * Start gate (V102, CONTRACT 2026-10-28) — true when the caller is the task's assigned editor, the workspace requires
+     * Start before editors see a task, and the task is not started yet: this row then carries only identity, status,
+     * people, dates and version ({@code task.util.StartGate}); every content field is null/empty. False for everyone else.
+     */
+    private boolean contentLocked;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

@@ -39,6 +39,9 @@ public class UpdateWorkspaceSettingsRequest {
 
     private Boolean lockStatusForEditors;
 
+    /** V102 — Start gate: editors see a task's content only after Start (same permission as lockStatusForEditors). */
+    private Boolean requireStartToView;
+
     private Boolean remindWhenIdle;
 
     private Boolean idleManagerReviewEnabled;

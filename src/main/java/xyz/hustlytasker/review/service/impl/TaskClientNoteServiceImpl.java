@@ -24,11 +24,15 @@ public class TaskClientNoteServiceImpl implements TaskClientNoteService {
 
     private final TaskAccessGuard taskAccessGuard;
     private final TaskClientNoteRepository noteRepository;
+    // Start gate (V102): the client's notes are task content — 403 / 1550 for the assigned editor before Start.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     @Transactional(readOnly = true)
     public List<TaskClientNoteResponse> list(String callerUserId, String taskId) {
-        Task task = taskAccessGuard.loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER).task();
+        TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        startGate.requireOpen(ctx, callerUserId);
+        Task task = ctx.task();
         return noteRepository.findByWorkspaceIdAndTaskIdOrderByCreatedAtDescIdDesc(task.getWorkspaceId(), task.getId())
                 .stream()
                 .map(TaskClientNoteResponse::fromEntity)

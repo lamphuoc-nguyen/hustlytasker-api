@@ -18,9 +18,12 @@ public record CalendarTasksResponse(List<Item> items, boolean truncated, int lim
 
     public static final int MAX_ITEMS = 1000;
 
-    /** One calendar entry: identity, status and the deadline it is drawn at. */
+    /**
+     * One calendar entry: identity, status and the deadline it is drawn at. {@code contentLocked} (Start gate, V102): the
+     * caller's own task they have not started while the workspace requires Start — the entry is the same, minus the period.
+     */
     public record Item(String id, String title, TaskKind kind, String status, LocalDateTime deadline,
                        LocalDateTime completedAt, String assigneeId, String assigneeName, Integer clientId,
-                       String projectFolderId, String payrollPeriodId) {
+                       String projectFolderId, String payrollPeriodId, boolean contentLocked) {
     }
 }

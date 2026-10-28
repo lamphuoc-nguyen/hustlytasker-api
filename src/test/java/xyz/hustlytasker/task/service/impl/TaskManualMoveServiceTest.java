@@ -213,10 +213,31 @@ class TaskManualMoveServiceTest {
 
     @Test
     void aLostRaceOnStartIsAVersionConflict_R7() {
-        givenMove(task(TaskStatusCatalog.ASSIGNED), task(TaskStatusCatalog.IN_PROGRESS));
+        // Someone else changed the task meanwhile (it is still not started): a real conflict.
+        givenMove(task(TaskStatusCatalog.ASSIGNED), task(TaskStatusCatalog.ASSIGNED));
         when(taskRepository.casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt())).thenReturn(0);
 
         assertEquals(ErrorCode.TASK_VERSION_CONFLICT, refusal(() -> taskService.startTask(EDITOR_ID, TASK_ID, 2)));
+        verify(taskStatusRecorder, never()).changed(any());
+    }
+
+    @Test
+    void startGate_aStartThatLosesTheRaceToTheEditorsOwnStart_answersTheStartedTask_withoutASecondRow() {
+        // Double click: the other request won the CAS and the task is now this editor's, In progress.
+        givenMove(task(TaskStatusCatalog.ASSIGNED), task(TaskStatusCatalog.IN_PROGRESS));
+        when(taskRepository.casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt())).thenReturn(0);
+
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, taskService.startTask(EDITOR_ID, TASK_ID, 3).getStatus());
+        verify(taskStatusRecorder, never()).changed(any());
+        verify(taskStaffNotifier, never()).send(any());
+    }
+
+    @Test
+    void startGate_aRepeatedStartOnTheEditorsTaskInProgress_answersItAsItIs_noMoveNoRow() {
+        givenMove(task(TaskStatusCatalog.IN_PROGRESS), task(TaskStatusCatalog.IN_PROGRESS));
+
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, taskService.startTask(EDITOR_ID, TASK_ID, 4).getStatus());
+        verify(taskRepository, never()).casUpdateStatus(anyString(), anyString(), any(), anyBoolean(), any(), anyInt());
         verify(taskStatusRecorder, never()).changed(any());
     }
 

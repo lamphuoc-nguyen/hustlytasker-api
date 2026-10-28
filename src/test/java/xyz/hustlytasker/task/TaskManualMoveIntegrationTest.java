@@ -353,8 +353,12 @@ class TaskManualMoveIntegrationTest extends AbstractIntegrationTest {
         assertTrue(noticesFor(s.editor(), "Editor started the task").isEmpty(), "never the actor");
 
         asset(s, s.task()); // S3B-003: the stale-version check below needs a task that holds something to hand in
-        // A second press (a fresh version, nothing to start any more) is refused, not a second move.
-        guided(s.editor(), s.task(), "start", Map.of()).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(1546));
+        // A second press (double click, retry) is not a second move (Start gate contract 2026-10-28): it answers the task as
+        // it is now, In progress, and writes no second history row.
+        String rowBefore = lastRow(s.task()).getId();
+        guided(s.editor(), s.task(), "start", Map.of()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(TaskStatusCatalog.IN_PROGRESS));
+        assertEquals(rowBefore, lastRow(s.task()).getId(), "no second history row");
         // A stale version loses the race (R7).
         mockMvc.perform(post("/api/v1/tasks/" + s.task().getId() + "/submit").with(csrf()).header("Authorization", bearer(s.editor()))
                         .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("version", 0))))

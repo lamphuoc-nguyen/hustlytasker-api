@@ -64,6 +64,7 @@ public class TaskProjectFileServiceImpl implements TaskProjectFileService {
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final TaskAccessGuard taskAccessGuard;
+    private final xyz.hustlytasker.task.util.StartGate startGate;
     private final WorkspaceRepository workspaceRepository;
     private final TaskProjectFileRepository fileRepository;
     private final TaskHandoffRepository handoffRepository;
@@ -245,6 +246,8 @@ public class TaskProjectFileServiceImpl implements TaskProjectFileService {
     /** A member of the task's workspace (another workspace's task looks like a missing one). */
     private Access read(String callerUserId, String taskId) {
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        // Start gate (V102): the task's project files (list, upload, download, handoff) wait for its editor's Start.
+        startGate.requireOpen(ctx, callerUserId);
         Workspace workspace = workspaceRepository.findById(ctx.task().getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         boolean canEdit = ctx.isAdmin() || callerUserId.equals(ctx.task().getAssigneeId());

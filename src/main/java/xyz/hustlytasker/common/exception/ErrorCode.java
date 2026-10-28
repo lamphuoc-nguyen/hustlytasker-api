@@ -151,6 +151,12 @@ public enum ErrorCode {
     // R1/R6: giao hay thu hồi task đã Hoàn tất là mở lại nó (về Nhận task / Đang đợi giao) và gỡ người được trả lương — mở lại
     // task bằng menu trạng thái trước (thao tác tường minh của admin), rồi mới giao lại. Mọi đường: giao lẻ, hàng loạt, MCP.
     TASK_COMPLETED_REOPEN_FIRST(1548, "Task đã Hoàn tất — mở lại task (đổi trạng thái) trước khi giao hoặc thu hồi", HttpStatus.CONFLICT),
+    // ---- Start gate (V102, owner decisions 2026-10-28, QA-OUTPUT/start-gate/CONTRACT.md): 1550. The contract calls it
+    // TASK_START_REQUIRED; that Java name is already 1542 (Submit before Start), so the constant is ..._TO_VIEW — only the
+    // number goes on the wire. The switch "requireStartToView" is on and the caller is the task's assigned editor who has not
+    // pressed Start: every content endpoint of the task answers this (task.util.StartGate). The web shows "Press Start to
+    // open this task."
+    TASK_START_REQUIRED_TO_VIEW(1550, "Bấm Bắt đầu để mở nội dung task này", HttpStatus.FORBIDDEN),
     // ---- Status automation v2 W3-A (spec §9.4, R5, AC19): sending to the client. 1560-1569.
     // AC19: two managers pressed send together — the other one already sent it (or the task is already with the client).
     REVIEW_TASK_ALREADY_SENT(1560, "Task vừa được gửi khách — tải lại để xem link khách", HttpStatus.CONFLICT),

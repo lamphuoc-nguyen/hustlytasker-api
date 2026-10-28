@@ -43,6 +43,8 @@ public class CalendarServiceImpl implements CalendarService {
     private final TaskRepository taskRepository;
     private final UserRepository userRepository;
     private final PayrollPeriodQuery payrollPeriodQuery;
+    // Start gate (V102): the caller's own not-started tasks while the workspace requires Start are flagged contentLocked.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     @Transactional(readOnly = true)
@@ -77,10 +79,12 @@ public class CalendarServiceImpl implements CalendarService {
         Map<String, User> users = userRepository.findAllById(shown.stream().map(Task::getAssigneeId)
                         .filter(Objects::nonNull).distinct().toList()).stream()
                 .collect(Collectors.toMap(User::getId, Function.identity()));
+        java.util.Set<String> locked = startGate == null ? java.util.Set.of() : startGate.lockedIds(callerUserId, shown);
         List<CalendarTasksResponse.Item> items = shown.stream()
                 .map(t -> new CalendarTasksResponse.Item(t.getId(), t.getTitle(), t.getKind(), t.getStatus(), t.getDeadline(),
                         t.getCompletedAt(), t.getAssigneeId(), nameOf(users.get(t.getAssigneeId())), t.getClientId(),
-                        t.getProjectFolderId(), t.getPayrollPeriodId()))
+                        t.getProjectFolderId(), locked.contains(t.getId()) ? null : t.getPayrollPeriodId(),
+                        locked.contains(t.getId())))
                 .toList();
         return new CalendarTasksResponse(items, truncated, CalendarTasksResponse.MAX_ITEMS);
     }

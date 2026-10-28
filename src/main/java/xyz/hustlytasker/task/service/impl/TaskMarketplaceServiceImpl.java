@@ -68,6 +68,15 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         this.taskPeople = taskPeople;
     }
 
+    // Start gate (V102): a claimed task is the caller's own, not started yet — while the workspace requires Start, the claim
+    // answers it without content like GET /tasks/{id} would. Optional for the same reason as taskPeople (unset = no gate).
+    private xyz.hustlytasker.task.util.StartGate startGate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setStartGate(xyz.hustlytasker.task.util.StartGate startGate) {
+        this.startGate = startGate;
+    }
+
     @Override
     @Transactional(readOnly = true)
     public Page<TaskListItemResponse> getMarketplaceTasks(String callerUserId, String workspaceId, Pageable pageable) {
@@ -163,6 +172,11 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
                 "\"" + claimed.getTitle() + "\" was claimed from the marketplace in " + workspace.getName() + ".",
                 callerUserId);
 
+        // Start gate: the caller now holds the task, not started — while the workspace requires Start, no content in the answer.
+        if (startGate != null && startGate.isLocked(callerUserId, ctx.callerRole(), claimed)) {
+            var locked = xyz.hustlytasker.task.util.StartGate.lockedView(claimed);
+            return taskPeople == null ? locked : taskPeople.mark(locked);
+        }
         // D2: claim thành công ⇒ caller LÀ assignee ngay trong transaction này ⇒ framePassword/frameUsername và tiền công
         // của chính họ hiện ra (A11). R2: client money by VIEW_MONEY.
         var response=TaskFieldMasker.mask(TaskResponse.fromEntity(claimed),

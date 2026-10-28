@@ -83,6 +83,9 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
                     WorkspaceSettings::setAutoSubmitRevisedVersions, UpdateWorkspaceSettingsRequest::getAutoSubmitRevisedVersions),
             new Setting<Boolean>("T4", "lockStatusForEditors", WorkspaceSettings::isLockStatusForEditors,
                     WorkspaceSettings::setLockStatusForEditors, UpdateWorkspaceSettingsRequest::getLockStatusForEditors),
+            // V102 (Start gate, 2026-10-28) — Team permissions, next to T4; no switch code (not a status automation).
+            new Setting<Boolean>(null, "requireStartToView", WorkspaceSettings::isRequireStartToView,
+                    WorkspaceSettings::setRequireStartToView, UpdateWorkspaceSettingsRequest::getRequireStartToView),
             new Setting<Boolean>("T5", "remindWhenIdle", WorkspaceSettings::isRemindWhenIdle,
                     WorkspaceSettings::setRemindWhenIdle, UpdateWorkspaceSettingsRequest::getRemindWhenIdle),
             new Setting<Boolean>("T5", "idleManagerReviewEnabled", WorkspaceSettings::isIdleManagerReviewEnabled,
