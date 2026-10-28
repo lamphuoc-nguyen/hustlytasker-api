@@ -55,7 +55,10 @@ public class UpdateTaskTool implements McpTool {
         String taskId = scope.requireTask(context.caller(), McpArgs.string(args, "taskId"));
         UpdateTaskRequest request = validation.valid(UpdateTaskRequest.builder()
                 .title(McpArgs.string(args, "title"))
-                .deadline(McpArgs.dateTime(args, "deadline"))
+                .deadline(McpArgs.string(args, "deadline"))
+                .deadlineDate(McpArgs.string(args, "deadlineDate"))
+                .deadlineAllDay(McpArgs.bool(args, "deadlineAllDay"))
+                .deadlineTimeZone(McpArgs.string(args, "deadlineTimeZone"))
                 .type(McpArgs.string(args, "type"))
                 .value(McpArgs.decimal(args, "value"))
                 .jobPriceUSD(McpArgs.decimal(args, "jobPriceUSD"))

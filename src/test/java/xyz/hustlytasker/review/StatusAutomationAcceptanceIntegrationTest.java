@@ -418,7 +418,7 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
         LocalDateTime fresh = vietnamNow().plusDays(2).withNano(0).withSecond(0);
         mockMvc.perform(patch("/api/v1/tasks/" + getsNew.getId()).with(csrf())
                         .header("Authorization", bearer(t.admin())).contentType(MediaType.APPLICATION_JSON)
-                        .content(json(Map.of("deadline", fresh.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                        .content(json(Map.of("deadline", fresh.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME) + "Z",
                                 "version", reload(getsNew).getVersion()))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.deadlinePassed").value(false));
@@ -725,9 +725,9 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
         }
     }
 
-    /** Deadlines are Vietnam wall time (TaskDeadlines.now), whatever the container's zone. */
+    /** V103: deadlines are UTC moments (TaskDeadlines.now), whatever the container's zone. */
     private static LocalDateTime vietnamNow() {
-        return LocalDateTime.now(VIETNAM);
+        return xyz.hustlytasker.task.util.TaskDeadlines.now(java.time.Clock.systemUTC());
     }
 
     private String json(Object body) throws Exception {

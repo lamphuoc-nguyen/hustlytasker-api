@@ -58,7 +58,10 @@ public class BulkUpdateTool implements McpTool {
         String workspaceId = scope.requireWorkspace(context.caller(), McpArgs.string(args, "workspaceId"));
         BulkTaskUpdateRequest request = validation.valid(BulkTaskUpdateRequest.builder()
                 .items(BulkItems.parse(args))
-                .deadline(McpArgs.dateTime(args, "deadline"))
+                .deadline(McpArgs.string(args, "deadline"))
+                .deadlineDate(McpArgs.string(args, "deadlineDate"))
+                .deadlineAllDay(McpArgs.bool(args, "deadlineAllDay"))
+                .deadlineTimeZone(McpArgs.string(args, "deadlineTimeZone"))
                 .type(McpArgs.string(args, "type"))
                 .value(McpArgs.decimal(args, "value"))
                 .jobPriceUSD(McpArgs.decimal(args, "jobPriceUSD"))

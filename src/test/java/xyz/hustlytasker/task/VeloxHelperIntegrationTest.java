@@ -337,7 +337,9 @@ class VeloxHelperIntegrationTest extends AbstractIntegrationTest {
     private ResultActions suggestion(User caller, Workspace ws, LocalDateTime deadline) throws Exception {
         var request = get("/api/v1/workspaces/" + ws.getId() + "/assignee-suggestion").header("Authorization", bearer(caller));
         if (deadline != null) {
-            request.param("deadline", deadline.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
+            // V103: the moment with the offset of the clock's zone (the availability rows below are in that zone); a
+            // zone-less value would be read as Vietnam time.
+            request.param("deadline", deadline.atZone(ZoneId.systemDefault()).toOffsetDateTime().toString());
         }
         return mockMvc.perform(request);
     }

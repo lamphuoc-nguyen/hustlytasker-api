@@ -148,7 +148,7 @@ public class WorkspaceSettings implements WorkspaceScopedEntity {
 
     /**
      * V75 (spec 7.1, no retroactive effect) — when C3 ({@link #markOverdueAndRemind}) was last switched on, in the deadlines'
-     * frame (Vietnam wall time): a deadline that fell due before it passed while C3 was off, and is never flipped nor
+     * frame (UTC since V103; Vietnam wall time before): a deadline that fell due before it passed while C3 was off, and is never flipped nor
      * announced. Stamped by the settings service; null while C3 is off. Null with C3 on (a row written outside the service)
      * reads as "on since always" — see {@code TaskDeadlineSweepRepository}.
      */

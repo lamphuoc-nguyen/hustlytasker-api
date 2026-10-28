@@ -38,7 +38,7 @@ public final class TaskProperties {
     public static String[] touched(UpdateTaskRequest r) {
         var keys = new LinkedHashSet<String>();
         if (r.getManagerId()!=null) keys.add("MANAGER");
-        if (r.getDeadline()!=null || r.getClearDeadline()!=null) keys.add("DEADLINE");
+        if (r.getDeadline()!=null || r.getDeadlineDate()!=null || r.getClearDeadline()!=null) keys.add("DEADLINE");
         if (r.getType()!=null) keys.add("TASK_TYPE");
         if (r.getValue()!=null || r.getWageVND()!=null || r.getJobPriceUSD()!=null || r.getExchangeRate()!=null) keys.add("PRICING");
         if (r.getPayrollPeriodId()!=null) keys.add("PERIOD");

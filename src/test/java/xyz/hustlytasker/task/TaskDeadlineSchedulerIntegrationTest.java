@@ -116,6 +116,17 @@ class TaskDeadlineSchedulerIntegrationTest extends AbstractIntegrationTest {
                 .isArchived(false).version(0).build());
     }
 
+    /** V103 — an all-day deadline on {@code day} in {@code zone}, written as the API writes it. */
+    private Task newAllDayTask(Team team, LocalDate day, String zone) {
+        Task task = Task.builder()
+                .title("All-day task " + UUID.randomUUID()).workspaceId(team.ws().getId())
+                .status(TaskStatusCatalog.IN_PROGRESS)
+                .assigneeId(team.editor().getId()).assignedById(team.manager().getId())
+                .isArchived(false).version(0).build();
+        TaskDeadlines.apply(task, TaskDeadlines.parse(null, day.toString(), true, zone, TaskDeadlines.ZONE));
+        return taskRepository.save(task);
+    }
+
     private Task reload(Task task) {
         return taskRepository.findById(task.getId()).orElseThrow();
     }
@@ -129,18 +140,15 @@ class TaskDeadlineSchedulerIntegrationTest extends AbstractIntegrationTest {
     }
 
     /**
-     * The real "now" in the deadlines' frame: Vietnam wall time (TaskDeadlines.now), not the container's zone (UTC, like
-     * production). A deadline is what the agency typed in Vietnam; tests that build one from the server's own wall clock
-     * would sit 7 hours off.
+     * The real "now" in the deadlines' frame: UTC since V103 (TaskDeadlines.now), whatever the container's zone.
      */
     private static LocalDateTime wallNow() {
         return TaskDeadlines.now(Clock.systemDefaultZone());
     }
 
     /**
-     * The "now" of a test: this hour + 7 minutes (Vietnam time). With offsets of whole hours and 10/30/40 minutes no
-     * deadline built from it lands on 00:00 (which would make it a date-only deadline, due at the end of the day) — a test
-     * that wants a date-only deadline says so. At most 53 minutes ahead of the real clock, so "base - 1h" is in the real
+     * The "now" of a test: this hour + 7 minutes (UTC). (Before V103 a 00:00 value was a date-only deadline; since V103 an
+     * all-day deadline is its own flag — a test that wants one says so, {@link #newAllDayTask}.) At most 53 minutes ahead of the real clock, so "base - 1h" is in the real
      * past for the flag checks.
      */
     private static LocalDateTime now() {
@@ -221,19 +229,38 @@ class TaskDeadlineSchedulerIntegrationTest extends AbstractIntegrationTest {
         assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(future).getStatus());
     }
 
-    /** A date-only deadline (00:00:00) is due at the end of that day, not at its first second. */
+    /** An all-day deadline is due at the end of that day in its zone (V103: stored as that moment), not at its first second. */
     @Test
-    void aDateOnlyDeadlineIsOnTimeUntilTheEndOfThatDay() {
+    void anAllDayDeadlineIsOnTimeUntilTheEndOfThatDay() {
         Team team = newTeam(true);
+        java.time.ZoneId vn = TaskDeadlines.ZONE;
         LocalDate day = wallNow().toLocalDate().plusDays(3);
-        Task task = newTask(team, TaskStatusCatalog.IN_PROGRESS, day.atStartOfDay());
+        Task task = newAllDayTask(team, day, "Asia/Ho_Chi_Minh");
 
-        scheduler.sweepOverdue(day.atTime(15, 0));
+        scheduler.sweepOverdue(TaskDeadlines.toUtc(day.atTime(15, 0), vn));
         assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus());
-        assertFalse(TaskResponse.fromEntity(reload(task), day.atTime(23, 59, 59), true).isOverdue());
+        assertFalse(TaskResponse.fromEntity(reload(task), TaskDeadlines.toUtc(day.atTime(23, 59, 59), vn), true).isOverdue());
 
-        scheduler.sweepOverdue(day.plusDays(1).atTime(0, 0, 1));
+        scheduler.sweepOverdue(TaskDeadlines.toUtc(day.plusDays(1).atTime(0, 0, 1), vn));
         assertEquals(TaskStatusCatalog.OVERDUE, reload(task).getStatus());
+    }
+
+    /**
+     * V103 — overdue across zones, through the real SQL finders: a London all-day deadline is NOT overdue at 23:30 London
+     * time (already 06:30 the next morning in Vietnam), and is at 00:01.
+     */
+    @Test
+    void aLondonAllDayDeadlineIsOverdueOnlyAfterTheLondonDayEnds() {
+        Team team = newTeam(true);
+        java.time.ZoneId london = java.time.ZoneId.of("Europe/London");
+        LocalDate day = wallNow().toLocalDate().plusDays(3);
+        Task task = newAllDayTask(team, day, "Europe/London");
+
+        scheduler.sweepOverdue(TaskDeadlines.toUtc(day.atTime(23, 30), london));
+        assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(task).getStatus(), "23:30 in London: the day is not over");
+
+        scheduler.sweepOverdue(TaskDeadlines.toUtc(day.plusDays(1).atTime(0, 1), london));
+        assertEquals(TaskStatusCatalog.OVERDUE, reload(task).getStatus(), "00:01 in London: overdue");
     }
 
     /**

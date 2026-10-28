@@ -37,18 +37,47 @@ public final class StaffNoticeText {
         return serverWallTime == null ? "" : vietnamTime(serverWallTime.atZone(serverZone).toInstant());
     }
 
+    /** "29 Oct 2026, 18:00 (GMT+7)": an instant in the reader's zone, with that zone's offset at that moment. */
+    private static final DateTimeFormatter ZONED = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm '('O')'", Locale.ENGLISH);
+
     /**
-     * A value that is ALREADY Vietnam wall time (a task deadline is stored as typed) — printed unshifted. A date-only
-     * deadline (exactly 00:00) reads "end of 05 Oct 2026", as the deadline rules treat it.
+     * V103 (deadline time zones) — a person's zone ({@code User.timeZone}), leniently: null, blank or unknown reads as
+     * {@link #VIETNAM}, the default every account had before.
      */
-    public static String vietnamWallTime(LocalDateTime vietnamWallTime) {
-        if (vietnamWallTime == null) {
+    public static ZoneId zoneOf(String userTimeZone) {
+        if (userTimeZone == null || userTimeZone.isBlank()) {
+            return VIETNAM;
+        }
+        try {
+            return ZoneId.of(userTimeZone.trim());
+        } catch (java.time.DateTimeException e) {
+            return VIETNAM;
+        }
+    }
+
+    /** An instant in {@code readerZone}, labelled: {@code "29 Oct 2026, 18:00 (GMT+7)"}. */
+    public static String zonedTime(Instant instant, ZoneId readerZone) {
+        return instant == null ? "" : ZONED.format(instant.atZone(readerZone == null ? VIETNAM : readerZone));
+    }
+
+    /**
+     * V103 — a task deadline as ONE reader sees it. Timed: the due moment in the reader's zone, labelled
+     * ({@code "29 Oct 2026, 18:00 (GMT+7)"}). All-day: the date only — the date the deadline was set for, in the zone it was
+     * set in ({@code "29 Oct 2026"}); when that zone is not the reader's, it is named ({@code "29 Oct 2026 (Europe/London)"}),
+     * since that day ends at another hour for the reader.
+     */
+    public static String deadline(Instant due, boolean allDay, ZoneId deadlineZone, ZoneId readerZone) {
+        if (due == null) {
             return "";
         }
-        if (vietnamWallTime.toLocalTime().equals(java.time.LocalTime.MIDNIGHT)) {
-            return "end of " + DATE.format(vietnamWallTime);
+        ZoneId setIn = deadlineZone == null ? VIETNAM : deadlineZone;
+        ZoneId reader = readerZone == null ? VIETNAM : readerZone;
+        if (!allDay) {
+            return zonedTime(due, reader);
         }
-        return DATE_TIME.format(vietnamWallTime);
+        String day = DATE.format(due.atZone(setIn));
+        boolean sameDayEnd = setIn.getRules().getOffset(due).equals(reader.getRules().getOffset(due));
+        return sameDayEnd ? day : day + " (" + setIn.getId() + ")";
     }
 
     /** {@code "1.500.000 đ"}; {@code null} when there is no amount. */

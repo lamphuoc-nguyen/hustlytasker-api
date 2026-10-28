@@ -61,7 +61,12 @@ public class UserController {
                     giá trị đang có — giữ đúng hành vi hệ cũ. Email và username KHÔNG sửa được ở
                     đây; đổi email phải đi luồng xác thực OTP riêng. Thông tin ngân hàng
                     (paymentBankName / paymentAccountNum) chỉ ĐỌC được qua GET /me và được ghi cùng
-                    lượt tải ảnh QR, không phải ở endpoint này.""")
+                    lượt tải ảnh QR, không phải ở endpoint này.
+
+                    V103 (deadline time zones): timeZone (IANA id, e.g. "Europe/London") is MERGED —
+                    absent/null keeps it, "" clears it (back to Asia/Ho_Chi_Minh), an unknown id is 400.
+                    A body naming neither nickname nor phoneNumber (e.g. {"timeZone": "..."}, the web's
+                    automatic zone sync) leaves both untouched.""")
     public ResponseEntity<ApiResponse<UserResponse>> updateCurrentUser(
             @AuthenticationPrincipal(expression = "user") User user,
             // OC B1: claim của phiên đóng vai — null ở phiên thường. Service chặn 1252 khi có.

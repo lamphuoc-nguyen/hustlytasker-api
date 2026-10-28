@@ -9,6 +9,7 @@ import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
 import xyz.hustlytasker.task.entity.ClaimSource;
 import xyz.hustlytasker.task.entity.Task;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.util.TaskPricingConversion;
 import xyz.hustlytasker.task.util.TaskProfitCalculator;
@@ -51,22 +52,30 @@ final class TaskCreateMapper {
             + "hoặc jobPriceUSD/wageVND/value/exchangeRate, không gửi cả hai";
 
     /** What a create request carries — the single request and a batch row alike. */
-    record Fields(String title, Integer clientId, String assigneeId, String managerId, LocalDateTime deadline, String type,
+    record Fields(String title, Integer clientId, String assigneeId, String managerId, TaskDeadlines.Value deadline, String type,
                   TaskKind kind, BigDecimal value, BigDecimal jobPriceUSD, BigDecimal wageVND, BigDecimal exchangeRate,
                   String references, String resources, BulkTaskLinks links, String notesVi, String notesEn,
                   String collectFilesLink, String payrollPeriodId, String projectFolderId, Object propertySet, java.util.List<xyz.hustlytasker.task.resource.TaskResourceService.Input> resourceItems,
                   String clientCurrency, BigDecimal clientPrice, String editorCurrency, BigDecimal editorAmount) {
 
-        static Fields of(CreateTaskRequest r) {
-            return new Fields(r.getTitle(), r.getClientId(), r.getAssigneeId(), r.getManagerId(), r.getDeadline(),
+        /**
+         * V103: the deadline is read here ({@link TaskDeadlines#parse}, 400 on a malformed one); {@code callerZone} is the
+         * zone of a deadline sent with an offset or as a date but without {@code deadlineTimeZone} — the caller's own.
+         */
+        static Fields of(CreateTaskRequest r, java.time.ZoneId callerZone) {
+            return new Fields(r.getTitle(), r.getClientId(), r.getAssigneeId(), r.getManagerId(),
+                    TaskDeadlines.parse(r.getDeadline(), r.getDeadlineDate(), r.getDeadlineAllDay(), r.getDeadlineTimeZone(),
+                            callerZone),
                     r.getType(), r.getKind(), r.getValue(), r.getJobPriceUSD(), r.getWageVND(), r.getExchangeRate(),
                     r.getReferences(), r.getResources(), r.getLinks(), r.getNotesVi(), r.getNotesEn(),
                     r.getCollectFilesLink(), r.getPayrollPeriodId(), r.getProjectFolderId(), r.getPropertySet(), r.getResourceItems(),
                     r.getClientCurrency(), r.getClientPrice(), r.getEditorCurrency(), r.getEditorAmount());
         }
 
-        static Fields of(CreateTaskBatchRequest.Row r) {
-            return new Fields(r.getTitle(), r.getClientId(), r.getAssigneeId(), r.getManagerId(), r.getDeadline(),
+        static Fields of(CreateTaskBatchRequest.Row r, java.time.ZoneId callerZone) {
+            return new Fields(r.getTitle(), r.getClientId(), r.getAssigneeId(), r.getManagerId(),
+                    TaskDeadlines.parse(r.getDeadline(), r.getDeadlineDate(), r.getDeadlineAllDay(), r.getDeadlineTimeZone(),
+                            callerZone),
                     r.getType(), r.getKind(), r.getValue(), r.getJobPriceUSD(), r.getWageVND(), r.getExchangeRate(),
                     r.getReferences(), r.getResources(), r.getLinks(), r.getNotesVi(), r.getNotesEn(),
                     r.getCollectFilesLink(), r.getPayrollPeriodId(), r.getProjectFolderId(), r.getPropertySet(), r.getResourceItems(),
@@ -177,7 +186,9 @@ final class TaskCreateMapper {
                 // Its own column (V76): no assignment CAS ever touches it — the assigner below is another thing. [ADD-11] a:
                 // nothing picked = the creator.
                 .managerId(f.pickedManagerId() != null ? f.pickedManagerId() : creatorAsManager)
-                .deadline(f.deadline())
+                .deadline(f.deadline() == null ? null : f.deadline().utc())
+                .deadlineAllDay(f.deadline() != null && f.deadline().allDay())
+                .deadlineTimeZone(f.deadline() == null ? null : f.deadline().timeZone())
                 .type(f.type() != null ? f.type() : "Short form")
                 .kind(f.kind() != null ? f.kind() : TaskKind.MEDIA);
         if (f.namesCurrencyPricing()) {

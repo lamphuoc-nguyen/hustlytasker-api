@@ -81,8 +81,20 @@ public class ClientTaskRequest extends BaseEntity implements WorkspaceScopedEnti
     @Column(name = "\"desiredType\"", columnDefinition = "text")
     private String desiredType;
 
+    /**
+     * V103 (deadline time zones) — the deadline the client asked for, as a UTC moment (same rules as {@code Task.deadline}:
+     * an all-day wish is 23:59:59 of that local day in {@link #desiredDeadlineTimeZone}). Copied into the task on accept.
+     */
     @Column(name = "\"desiredDeadline\"")
     private LocalDateTime desiredDeadline;
+
+    @Builder.Default
+    @Column(name = "\"desiredDeadlineAllDay\"", nullable = false)
+    private Boolean desiredDeadlineAllDay = false;
+
+    /** IANA zone the client's wish was read in; null reads as Asia/Ho_Chi_Minh. */
+    @Column(name = "\"desiredDeadlineTimeZone\"", columnDefinition = "text")
+    private String desiredDeadlineTimeZone;
 
     @Column(name = "\"rawFootage\"", columnDefinition = "text")
     private String rawFootage;

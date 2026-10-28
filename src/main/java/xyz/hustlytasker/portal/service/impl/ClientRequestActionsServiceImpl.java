@@ -112,7 +112,14 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         TaskResponse task = taskService.createTask(callerUserId, workspaceId, CreateTaskRequest.builder()
                 .title(HtmlUtils.htmlUnescape(request.getTitle()))
                 .clientId(request.getClientId())
-                .deadline(request.getDesiredDeadline())
+                // V103: the wish's three deadline fields — the moment, all-day or not, and the zone the client picked it in.
+                .deadline(request.getDesiredDeadline() == null ? null
+                        : request.getDesiredDeadline().toInstant(java.time.ZoneOffset.UTC).toString())
+                .deadlineAllDay(request.getDesiredDeadline() == null ? null
+                        : Boolean.TRUE.equals(request.getDesiredDeadlineAllDay()))
+                .deadlineTimeZone(request.getDesiredDeadline() == null ? null
+                        : request.getDesiredDeadlineTimeZone() != null ? request.getDesiredDeadlineTimeZone()
+                        : "Asia/Ho_Chi_Minh")
                 .notesEn(ClientRequestTaskContent.notesHtml(request))
                 .links(ClientRequestTaskContent.links(request))
                 .collectFilesLink(ClientRequestTaskContent.singleUrl(request.getCollectFile()))

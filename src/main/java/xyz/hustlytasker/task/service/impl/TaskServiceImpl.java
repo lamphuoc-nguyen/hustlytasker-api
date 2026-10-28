@@ -59,6 +59,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 
 import java.math.BigDecimal;
 import xyz.hustlytasker.common.fx.FxRateService;
@@ -210,7 +211,7 @@ public class TaskServiceImpl implements TaskService {
         }
 
         // QA VQ-16: the one mapping shared with every batch row — and the picked Manager is checked like the editor below.
-        TaskCreateMapper.Fields fields = TaskCreateMapper.Fields.of(request);
+        TaskCreateMapper.Fields fields = TaskCreateMapper.Fields.of(request, callerZone(callerUserId));
         // Bulk-create currency: one way of pricing per request (the currency fields or the dollar/dong ones) — else 400 — and a
         // currency nobody bills in is 1511, both before anything else is looked up or held. The amounts were already checked
         // by the request's annotations (400) over HTTP; a Java caller gets the same rule here.
@@ -238,7 +239,7 @@ public class TaskServiceImpl implements TaskService {
             workspaceMemberRepository.findByUserIdAndWorkspaceId(request.getAssigneeId(), workspaceId)
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
             
-            LocalDateTime taskDate = request.getDeadline() != null ? request.getDeadline() : LocalDateTime.now(clock);
+            LocalDateTime taskDate = availabilityTime(fields.deadline());
             if (!availabilityCheckerService.isAvailable(workspaceId, request.getAssigneeId(), taskDate)) {
                 // Xem giải thích ở nhánh cùng loại trong `assignTask` — `IllegalArgumentException`
                 // ở đây từng biến một lời từ chối nghiệp vụ thành 500.
@@ -395,16 +396,21 @@ public class TaskServiceImpl implements TaskService {
         }
 
         String title = request.getTitle() != null ? request.getTitle().trim() : task.getTitle();
-        LocalDateTime deadline = Boolean.TRUE.equals(request.getClearDeadline())
+        // V103: the deadline is read once (TaskDeadlines.parse - 400 on a malformed value or zone), then written as its three
+        // fields; a request without one keeps the task's own three.
+        TaskDeadlines.Value requestedDeadline = TaskDeadlines.parse(request.getDeadline(), request.getDeadlineDate(),
+                request.getDeadlineAllDay(), request.getDeadlineTimeZone(), callerZone(callerUserId));
+        TaskDeadlines.Value deadlineValue = Boolean.TRUE.equals(request.getClearDeadline())
                 ? null
-                : request.getDeadline() != null ? request.getDeadline() : task.getDeadline();
+                : requestedDeadline != null ? requestedDeadline : TaskDeadlines.Value.of(task);
         // R3' (rule "deadline null khi Hoàn tất" × path sửa task): endpoint này không đổi status nên status hiện tại của
         // task là status hiệu lực — task đã Hoàn tất không được đặt lại deadline, kể cả qua đường sửa thông tin. Revision
         // thì nay GIỮ và SỬA được hạn như mọi trạng thái khác (spec v2 Q5). Derive chứ không reject, cùng lý do C4 ở D1:
         // luật thuộc về status, giữ ở một chỗ (TaskStatusCatalog) và mọi path áp lại.
         if (TaskStatusCatalog.requiresNullDeadline(task.getStatus())) {
-            deadline = null;
+            deadlineValue = null;
         }
+        LocalDateTime deadline = deadlineValue == null ? null : deadlineValue.utc();
         String type = request.getType() != null ? request.getType() : task.getType();
         // QA R3 VQ-05: value (payroll) and wageVND (profit, list, agreed pay) are ONE wage — one sent sets both, both sent must
         // agree (else 1601, nothing written). Neither sent keeps the task's own pair untouched.
@@ -443,6 +449,10 @@ public class TaskServiceImpl implements TaskService {
         );
         if (updatedRows == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
+        }
+        // V103: how the deadline reads (all day, zone) - same transaction, right after the version-checked write above.
+        if (deadlineValue != null) {
+            taskRepository.setDeadlineReading(taskId, deadlineValue.allDay(), deadlineValue.timeZone());
         }
 
         var legacyChanges=xyz.hustlytasker.task.resource.TaskResourceService.legacyValues(request.getResources(),request.getReferences(),request.getCollectFilesLink(),null);
@@ -594,6 +604,8 @@ public class TaskServiceImpl implements TaskService {
 
         List<String> taskIds = new ArrayList<>();
         List<TaskBatchResultResponse.SkippedRow> skipped = new ArrayList<>();
+        // V103: the zone of a row deadline sent with an offset or as a date but no deadlineTimeZone - the caller's own.
+        java.time.ZoneId callerZone = callerZone(callerUserId);
 
         // QA VQ-16: every row is checked BEFORE the first one is written. A refused batch (skipInvalid false) used to have
         // saved — and told the editors about — the rows before the bad one, then rolled them back: all-or-nothing in the
@@ -603,10 +615,10 @@ public class TaskServiceImpl implements TaskService {
         Map<String, java.util.Optional<String>> periodVerdicts = new java.util.HashMap<>();
         for (int i = 0; i < request.getRows().size(); i++) {
             CreateTaskBatchRequest.Row row = request.getRows().get(i);
-            String reason = validateRow(row, workspaceId, workspace.getProfileId(), periodVerdicts);
+            String reason = validateRow(row, workspaceId, workspace.getProfileId(), periodVerdicts, callerZone);
             if (reason == null) {
                 try {
-                    Task probe=TaskCreateMapper.toTask(TaskCreateMapper.Fields.of(row),callerUserId,null,workspaceId,
+                    Task probe=TaskCreateMapper.toTask(TaskCreateMapper.Fields.of(row, callerZone),callerUserId,null,workspaceId,
                         workspace.getProfileId(),()->TaskProfitCalculator.DEFAULT_EXCHANGE_RATE,
                         ()->TaskPricingConversion.FALLBACK_RATES,()->null,LocalDateTime.now(clock)).build();
                     xyz.hustlytasker.task.util.TaskProperties.initialise(probe,row.getPropertySet(),taskRepository.propertyCatalog(workspace.getProfileId(),row.getClientId()));
@@ -645,7 +657,7 @@ public class TaskServiceImpl implements TaskService {
                         ? ErrorCode.PROJECT_FOLDER_CLIENT_MISMATCH
                         : ErrorCode.TASK_BATCH_ROW_INVALID);
             }
-            accepted.add(TaskCreateMapper.Fields.of(row));
+            accepted.add(TaskCreateMapper.Fields.of(row, callerZone));
         }
 
         // [ADD-11] a: a row without a picked Manager gets the creator — asked once for the whole batch.
@@ -953,7 +965,7 @@ public class TaskServiceImpl implements TaskService {
         
         // Round A2 (owner Q6, 2026-10-12): rank grading is gone — no rank guard (its error code was retired in round E).
 
-        LocalDateTime taskDate = task.getDeadline() != null ? task.getDeadline() : LocalDateTime.now(clock);
+        LocalDateTime taskDate = availabilityTime(TaskDeadlines.Value.of(task));
         if (!availabilityCheckerService.isAvailable(task.getWorkspaceId(), assigneeId, taskDate)) {
             // P1 Giai đoạn E. Trước đây `IllegalArgumentException` ⇒ không handler ⇒ **500**: một
             // lời từ chối nghiệp vụ bình thường ("người này đang bận") hiện ra với client như sự cố
@@ -1128,10 +1140,35 @@ public class TaskServiceImpl implements TaskService {
         return taskManagerResolver.canBeManager(callerUserId, workspaceId) ? callerUserId : null;
     }
 
+    /**
+     * V103 - the caller's own zone ({@code User.timeZone}; Vietnam when unset or unknown): the zone of a deadline they send
+     * with an offset or as a date without naming {@code deadlineTimeZone}.
+     */
+    private java.time.ZoneId callerZone(String callerUserId) {
+        if (callerUserId == null || userRepository == null) {
+            return TaskDeadlines.ZONE;
+        }
+        return TaskDeadlines.zoneOr(userRepository.findById(callerUserId).map(User::getTimeZone).orElse(null),
+                TaskDeadlines.ZONE);
+    }
+
+    /** {@link TaskDeadlines#availabilityTime} on the bean clock. */
+    private LocalDateTime availabilityTime(TaskDeadlines.Value deadline) {
+        return TaskDeadlines.availabilityTime(deadline, clock);
+    }
+
     private String validateRow(CreateTaskBatchRequest.Row row, String workspaceId, String profileId,
-                               Map<String, java.util.Optional<String>> periodVerdicts) {
+                               Map<String, java.util.Optional<String>> periodVerdicts, java.time.ZoneId callerZone) {
         if (row.getTitle() == null || row.getTitle().trim().isEmpty()) {
             return "Title is required";
+        }
+        // V103: a malformed deadline or zone skips the row (or refuses the batch, 1134) instead of failing the whole call.
+        TaskDeadlines.Value rowDeadline;
+        try {
+            rowDeadline = TaskDeadlines.parse(row.getDeadline(), row.getDeadlineDate(), row.getDeadlineAllDay(),
+                    row.getDeadlineTimeZone(), callerZone);
+        } catch (AppException e) {
+            return e.getMessage();
         }
         if (row.getJobPriceUSD() != null && row.getJobPriceUSD().compareTo(BigDecimal.ZERO) < 0) {
             return "jobPriceUSD không được âm";
@@ -1151,7 +1188,7 @@ public class TaskServiceImpl implements TaskService {
         }
         // Bulk-create currency — the single request's rules (one way of pricing, amounts, currency); the 1511 message doubles
         // as the batch's marker.
-        String pricingRefusal = TaskCreateMapper.pricingRefusal(TaskCreateMapper.Fields.of(row));
+        String pricingRefusal = TaskCreateMapper.pricingRefusal(TaskCreateMapper.Fields.of(row, callerZone));
         if (pricingRefusal != null) {
             return pricingRefusal;
         }
@@ -1161,12 +1198,12 @@ public class TaskServiceImpl implements TaskService {
             }
         }
         // QA VQ-16 — same rule as createTask (requirePickableManager); the message doubles as the batch's 1595 marker.
-        String managerId = TaskCreateMapper.Fields.of(row).pickedManagerId();
+        String managerId = TaskCreateMapper.Fields.of(row, callerZone).pickedManagerId();
         if (managerId != null && !taskManagerResolver.canBeManager(managerId, workspaceId)) {
             return ErrorCode.TASK_MANAGER_INVALID.getMessage();
         }
         // Payroll period round A — same rule as createTask (1603/1604); the message doubles as the batch's marker.
-        String periodId = TaskCreateMapper.Fields.of(row).pickedPeriodId();
+        String periodId = TaskCreateMapper.Fields.of(row, callerZone).pickedPeriodId();
         if (periodId != null) {
             String periodReason = periodVerdicts.computeIfAbsent(periodId,
                     id -> java.util.Optional.ofNullable(taskPayrollPeriods.openOrReason(id, workspaceId))).orElse(null);
@@ -1175,7 +1212,7 @@ public class TaskServiceImpl implements TaskService {
             }
         }
         // Video review R1 (V08) — same rule as createTask; the message doubles as the batch's 1363/1366 marker.
-        ErrorCode folderRefusal = projectFolderRefusal(TaskCreateMapper.Fields.of(row).pickedProjectFolderId(),
+        ErrorCode folderRefusal = projectFolderRefusal(TaskCreateMapper.Fields.of(row, callerZone).pickedProjectFolderId(),
                 row.getClientId(), workspaceId);
         if (folderRefusal != null) {
             return folderRefusal.getMessage();
@@ -1184,7 +1221,7 @@ public class TaskServiceImpl implements TaskService {
             if (workspaceMemberRepository.findByUserIdAndWorkspaceId(row.getAssigneeId(), workspaceId).isEmpty()) {
                 return "Người được giao không thuộc Workspace này";
             }
-            LocalDateTime taskDate = row.getDeadline() != null ? row.getDeadline() : LocalDateTime.now(clock);
+            LocalDateTime taskDate = availabilityTime(rowDeadline);
             if (!availabilityCheckerService.isAvailable(workspaceId, row.getAssigneeId(), taskDate)) {
                 // Nhánh này TRẢ VỀ chuỗi chứ không ném — đúng, đây là đường `skipInvalid` chấm điểm
                 // từng dòng của lô. Chỉ đồng bộ lại thông điệp với `TASK_ASSIGNEE_UNAVAILABLE` và

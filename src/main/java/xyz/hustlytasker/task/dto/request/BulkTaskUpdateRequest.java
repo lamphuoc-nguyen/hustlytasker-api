@@ -7,7 +7,6 @@ import jakarta.validation.constraints.Size;
 import lombok.*;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.List;
 
 // AF F4 — POST /workspaces/{ws}/tasks/bulk/update. Cùng ngữ nghĩa UpdateTaskRequest: null = giữ nguyên. Cố ý KHÔNG có:
@@ -26,7 +25,21 @@ public class BulkTaskUpdateRequest {
     @Valid
     private List<BulkTaskItem> items;
 
-    private LocalDateTime deadline;
+    /**
+     * V103 (deadline time zones) — see API-CONTRACT (QA-OUTPUT/deadline-timezone): ISO-8601 with an offset or Z
+     * ({@code "2026-10-29T11:00:00Z"}, {@code "2026-10-29T18:00:00+07:00"}); a value WITHOUT an offset is the old format and
+     * is read the old way (Vietnam wall time, {@code T00:00:00} = the whole day). Read by {@code TaskDeadlines.parse}.
+     */
+    private String deadline;
+
+    /** V103 — an all-day deadline by its date ({@code "2026-10-29"}), instead of {@link #deadline}. */
+    private String deadlineDate;
+
+    /** V103 — true = the whole day; with {@link #deadlineDate} it may be omitted. */
+    private Boolean deadlineAllDay;
+
+    /** V103 — IANA zone the deadline is set in ("Europe/London"); default the caller's own zone (Vietnam when unset). */
+    private String deadlineTimeZone;
 
     private String type;
 
@@ -63,7 +76,7 @@ public class BulkTaskUpdateRequest {
 
     /** Có ít nhất một trường thường (ngoài {@code links}) được gửi. */
     public boolean hasPlainField() {
-        return deadline != null || type != null || value != null || jobPriceUSD != null || wageVND != null
+        return deadline != null || deadlineDate != null || type != null || value != null || jobPriceUSD != null || wageVND != null
                 || exchangeRate != null || notesVi != null || notesEn != null || fileLink != null || collectFilesLink != null
                 || payrollPeriodId != null;
     }

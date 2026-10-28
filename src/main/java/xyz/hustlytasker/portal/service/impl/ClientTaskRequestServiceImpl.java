@@ -1,6 +1,7 @@
 package xyz.hustlytasker.portal.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -65,6 +66,10 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
             throw new AppException(ErrorCode.PORTAL_REQUEST_SCOPE_INVALID);
         }
 
+        // V103: the wished deadline is read like a task's (400 on a malformed value or zone), before anything is written.
+        TaskDeadlines.Value desired = TaskDeadlines.parse(request.getDesiredDeadline(), request.getDesiredDeadlineDate(),
+                request.getDesiredDeadlineAllDay(), request.getDesiredDeadlineTimeZone(), TaskDeadlines.ZONE);
+
         ClientTaskRequest saved;
         try {
             saved = requestRepository.saveAndFlush(ClientTaskRequest.builder()
@@ -76,7 +81,9 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
                     .title(title)
                     .videoList(PortalTextSanitizer.sanitizeClientText(request.getVideoList()))
                     .desiredType(PortalTextSanitizer.sanitizeClientText(request.getDesiredType()))
-                    .desiredDeadline(request.getDesiredDeadline())
+                    .desiredDeadline(desired == null ? null : desired.utc())
+                    .desiredDeadlineAllDay(desired != null && desired.allDay())
+                    .desiredDeadlineTimeZone(desired == null ? null : desired.timeZone())
                     .rawFootage(PortalTextSanitizer.sanitizeClientText(request.getRawFootage()))
                     .collectFile(PortalTextSanitizer.sanitizeClientText(request.getCollectFile()))
                     .bRoll(PortalTextSanitizer.sanitizeClientText(request.getBRoll()))

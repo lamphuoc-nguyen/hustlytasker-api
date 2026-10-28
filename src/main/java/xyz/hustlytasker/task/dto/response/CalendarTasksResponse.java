@@ -18,8 +18,13 @@ public record CalendarTasksResponse(List<Item> items, boolean truncated, int lim
 
     public static final int MAX_ITEMS = 1000;
 
-    /** One calendar entry: identity, status and the deadline it is drawn at. */
-    public record Item(String id, String title, TaskKind kind, String status, LocalDateTime deadline,
+    /**
+     * One calendar entry: identity, status and the deadline it is drawn at. V103: {@code deadline} is the due moment
+     * (ISO-8601, Z); an all-day one ({@code deadlineAllDay}) is drawn on {@code deadlineDate}, the date it was set for in
+     * {@code deadlineTimeZone}, whatever the viewer's zone.
+     */
+    public record Item(String id, String title, TaskKind kind, String status, java.time.Instant deadline,
+                       boolean deadlineAllDay, String deadlineTimeZone, java.time.LocalDate deadlineDate,
                        LocalDateTime completedAt, String assigneeId, String assigneeName, Integer clientId,
                        String projectFolderId, String payrollPeriodId) {
     }

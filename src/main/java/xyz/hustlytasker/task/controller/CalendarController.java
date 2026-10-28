@@ -30,7 +30,8 @@ public class CalendarController {
             + "managed projects; Editor: own tasks) ∩ clientId / projectFolderId. OFF or a location outside the grant ⇒ 403 / "
             + "1615. from/to (yyyy-MM-dd, inclusive) bound the deadline; assigneeIds (repeat or comma list) and periodId "
             + "('all' = every period, the default) narrow it. Cancelled/archived left out. At most 1000 rows, newest deadline "
-            + "first, `truncated` when more matched. Never carries a money field; read-only.")
+            + "first, `truncated` when more matched. Never carries a money field; read-only. from/to are days of timeZone (IANA, "
+            + "default the caller's zone); an all-day deadline counts on the date it was set for.")
     public ResponseEntity<ApiResponse<CalendarTasksResponse>> getCalendarTasks(
             @PathVariable String workspaceId,
             @AuthenticationPrincipal(expression = "id") String userId,
@@ -39,8 +40,9 @@ public class CalendarController {
             @RequestParam(required = false) Integer clientId,
             @RequestParam(required = false) String projectFolderId,
             @RequestParam(required = false) List<String> assigneeIds,
-            @RequestParam(required = false) String periodId) {
+            @RequestParam(required = false) String periodId,
+            @RequestParam(required = false) String timeZone) {
         return ResponseEntity.ok(ApiResponse.success(calendarService.getCalendarTasks(userId, workspaceId, from, to, clientId,
-                projectFolderId, assigneeIds, periodId)));
+                projectFolderId, assigneeIds, periodId, timeZone)));
     }
 }

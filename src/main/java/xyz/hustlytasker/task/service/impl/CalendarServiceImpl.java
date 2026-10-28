@@ -15,6 +15,7 @@ import xyz.hustlytasker.task.scope.ViewKey;
 import xyz.hustlytasker.task.scope.ViewLocation;
 import xyz.hustlytasker.task.scope.ViewScopeResolver;
 import xyz.hustlytasker.task.service.CalendarService;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.user.entity.User;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -48,7 +49,7 @@ public class CalendarServiceImpl implements CalendarService {
     @Transactional(readOnly = true)
     public CalendarTasksResponse getCalendarTasks(String callerUserId, String workspaceId, LocalDate from, LocalDate to,
                                                   Integer clientId, String projectFolderId, Collection<String> assigneeIds,
-                                                  String periodId) {
+                                                  String periodId, String timeZone) {
         ResolvedViewScope view = viewScopeResolver.resolve(callerUserId, workspaceId, ViewKey.CALENDAR,
                 ViewLocation.of(clientId, projectFolderId));
         if (from != null && to != null && from.isAfter(to)) {
@@ -60,17 +61,26 @@ public class CalendarServiceImpl implements CalendarService {
         if (periodId != null && !periodId.isBlank() && !PayrollPeriodQuery.ALL_PERIODS.equalsIgnoreCase(periodId.trim())) {
             period = payrollPeriodQuery.reportScope(workspaceId, periodId).periodId();
         }
+        // V103: the window is days of the viewer's zone. The SQL bound is widened by a day each side (an all-day deadline is
+        // stored as the end of its day in ITS zone, up to ~26 hours from the viewer's), and the exact rule is applied below.
+        java.time.ZoneId viewZone = timeZone != null && !timeZone.isBlank()
+                ? TaskDeadlines.requireZone(timeZone, "timeZone")
+                : TaskDeadlines.zoneOr(userRepository.findById(callerUserId).map(User::getTimeZone).orElse(null),
+                        TaskDeadlines.ZONE);
+        java.time.Instant windowStart = from == null ? null : from.atStartOfDay(viewZone).toInstant();
+        java.time.Instant windowEnd = to == null ? null : to.plusDays(1).atStartOfDay(viewZone).toInstant();
         List<String> assignees = assigneeIds == null ? List.of()
                 : assigneeIds.stream().filter(Objects::nonNull).map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
 
         List<Task> rows = taskRepository.findForCalendar(workspaceId, TaskStatusCatalog.CANCELLED_ANY,
-                from == null, from == null ? NO_DATE : from.atStartOfDay(),
-                to == null, to == null ? NO_DATE : to.plusDays(1).atStartOfDay(),
+                from == null, from == null ? NO_DATE : TaskDeadlines.utc(windowStart).minusDays(1),
+                to == null, to == null ? NO_DATE : TaskDeadlines.utc(windowEnd).plusDays(1),
                 assignees.isEmpty(), assignees.isEmpty() ? List.of("") : assignees,
                 period == null, period == null ? "" : period,
                 view.anyClient(), view.clientIdsParam(), view.anyOwner(), view.ownUserIdParam(),
                 view.anyFolder(), view.projectFolderIdParam(),
                 PageRequest.of(0, CalendarTasksResponse.MAX_ITEMS + 1));
+        rows = rows.stream().filter(t -> inWindow(TaskDeadlines.Value.of(t), from, to, windowStart, windowEnd)).toList();
         boolean truncated = rows.size() > CalendarTasksResponse.MAX_ITEMS;
         List<Task> shown = truncated ? rows.subList(0, CalendarTasksResponse.MAX_ITEMS) : rows;
 
@@ -78,11 +88,27 @@ public class CalendarServiceImpl implements CalendarService {
                         .filter(Objects::nonNull).distinct().toList()).stream()
                 .collect(Collectors.toMap(User::getId, Function.identity()));
         List<CalendarTasksResponse.Item> items = shown.stream()
-                .map(t -> new CalendarTasksResponse.Item(t.getId(), t.getTitle(), t.getKind(), t.getStatus(), t.getDeadline(),
+                .map(t -> new CalendarTasksResponse.Item(t.getId(), t.getTitle(), t.getKind(), t.getStatus(),
+                        TaskDeadlines.instant(t.getDeadline()), Boolean.TRUE.equals(t.getDeadlineAllDay()),
+                        TaskDeadlines.Value.of(t).timeZone(), TaskDeadlines.Value.of(t).date(),
                         t.getCompletedAt(), t.getAssigneeId(), nameOf(users.get(t.getAssigneeId())), t.getClientId(),
                         t.getProjectFolderId(), t.getPayrollPeriodId()))
                 .toList();
         return new CalendarTasksResponse(items, truncated, CalendarTasksResponse.MAX_ITEMS);
+    }
+
+    /** All-day: the date it was set for, in [from, to]; timed: its moment in [start of from, end of to) of the viewer. */
+    private static boolean inWindow(TaskDeadlines.Value deadline, LocalDate from, LocalDate to,
+                                    java.time.Instant windowStart, java.time.Instant windowEnd) {
+        if (deadline == null) {
+            return false;
+        }
+        if (deadline.allDay()) {
+            LocalDate day = deadline.date();
+            return (from == null || !day.isBefore(from)) && (to == null || !day.isAfter(to));
+        }
+        java.time.Instant at = deadline.instant();
+        return (windowStart == null || !at.isBefore(windowStart)) && (windowEnd == null || at.isBefore(windowEnd));
     }
 
     private static String nameOf(User user) {

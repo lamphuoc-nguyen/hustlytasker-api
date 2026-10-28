@@ -30,8 +30,27 @@ public class Task extends BaseEntity implements WorkspaceScopedEntity {
     @Column(name = "title", nullable = false, columnDefinition = "text")
     private String title;
 
+    /**
+     * V103 (deadline time zones) — the DUE MOMENT as a UTC wall time, like every other moment of the schema ({@code createdAt},
+     * {@code completedAt}...): "is it due?" is one comparison with {@code TaskDeadlines.now(clock)}. Never a Vietnam wall time
+     * any more. How it was set is in {@link #deadlineAllDay} and {@link #deadlineTimeZone}; write all three through
+     * {@code TaskDeadlines.apply}.
+     */
     @Column(name = "deadline")
     private LocalDateTime deadline;
+
+    /**
+     * V103 — the deadline is the whole calendar day in {@link #deadlineTimeZone}: {@link #deadline} is then 23:59:59 of that
+     * local day, as UTC. Meaningless while {@link #deadline} is null (kept as it was, so a completed task's
+     * {@code deadlineAtCompletion} can still be read in its zone).
+     */
+    @Builder.Default
+    @Column(name = "\"deadlineAllDay\"", nullable = false)
+    private Boolean deadlineAllDay = false;
+
+    /** V103 — IANA zone of whoever set the deadline; null reads as {@code TaskDeadlines.ZONE} (Asia/Ho_Chi_Minh). */
+    @Column(name = "\"deadlineTimeZone\"", columnDefinition = "text")
+    private String deadlineTimeZone;
 
     @Builder.Default
     @Column(name = "value", nullable = false, precision = 65, scale = 30)

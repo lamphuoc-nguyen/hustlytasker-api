@@ -18,6 +18,7 @@ import xyz.hustlytasker.task.entity.ProductLinkSource;
 import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.rank.PayrollPeriodQuery;
 import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.PortalAppearance;
 import xyz.hustlytasker.tenant.entity.Profile;
@@ -256,7 +257,10 @@ public class PortalSnapshotServiceImpl implements PortalSnapshotService {
                 .title(t.getTitle())
                 .status(clientStatus(t))
                 .needsYourAction(PortalDerive.needsClientAction(t.getStatus(), t.getClientReview(), archived))
-                .deadline(t.getDeadline())
+                .deadline(TaskDeadlines.instant(t.getDeadline()))
+                .deadlineAllDay(t.getDeadline() != null && Boolean.TRUE.equals(t.getDeadlineAllDay()))
+                .deadlineTimeZone(t.getDeadline() == null ? null : TaskDeadlines.Value.of(t).timeZone())
+                .deadlineDate(t.getDeadline() == null ? null : TaskDeadlines.Value.of(t).date())
                 .productLink(deliveryLinkForClient(t))
                 .clientFeedback(t.getClientFeedback())
                 .clientReviewedAt(t.getClientReviewedAt())

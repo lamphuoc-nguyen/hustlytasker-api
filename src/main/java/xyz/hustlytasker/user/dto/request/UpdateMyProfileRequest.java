@@ -1,5 +1,6 @@
 package xyz.hustlytasker.user.dto.request;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.constraints.Size;
 import lombok.*;
 
@@ -69,4 +70,23 @@ public class UpdateMyProfileRequest {
      */
     @Size(max = 30, message = "Số điện thoại không được quá 30 ký tự")
     private String phoneNumber;
+
+    /**
+     * V103 (deadline time zones) — the person's IANA time zone ({@code "Europe/London"}); the web sends the browser's zone.
+     * Unlike the two fields above it is MERGED: absent/null keeps the stored zone, {@code ""} clears it (back to the
+     * Asia/Ho_Chi_Minh default), an unknown id is 400. A body carrying only {@code timeZone} changes only the zone — it does
+     * NOT clear the nickname and phone number (see {@link #touchesProfile()}).
+     */
+    @Size(max = 64, message = "timeZone is at most 64 characters")
+    private String timeZone;
+
+    /**
+     * The request is a profile write (the legacy overwrite of nickname AND phone number): it carries a value for either
+     * field ({@code ""} counts — it clears). False for a body that carries neither — e.g. {@code {"timeZone": "Europe/London"}},
+     * the web's automatic zone sync, which must never wipe the profile. (The legacy form always sends both fields.)
+     */
+    @JsonIgnore
+    public boolean touchesProfile() {
+        return nickname != null || phoneNumber != null;
+    }
 }
