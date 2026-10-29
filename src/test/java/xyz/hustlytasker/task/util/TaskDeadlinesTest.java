@@ -33,6 +33,14 @@ class TaskDeadlinesTest {
                 TaskDeadlines.now(Clock.fixed(instant, ZoneId.of("America/New_York"))));
     }
 
+    // N81: a UTC stamp (Task.completedAt) read as Vietnam wall time, across midnight too.
+    @Test
+    void toZoneReadsAUtcStampAsVietnamWallTime() {
+        assertEquals(LocalDateTime.of(2026, 9, 10, 21, 0), TaskDeadlines.toZone(LocalDateTime.of(2026, 9, 10, 14, 0)));
+        assertEquals(LocalDateTime.of(2026, 9, 11, 0, 0), TaskDeadlines.toZone(LocalDateTime.of(2026, 9, 10, 17, 0)));
+        assertNull(TaskDeadlines.toZone(null));
+    }
+
     @Test
     void aDateOnlyDeadlineIsDueAtTheEndOfThatDay() {
         assertTrue(TaskDeadlines.isDateOnly(DATE_ONLY));

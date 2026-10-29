@@ -76,9 +76,16 @@ class ProductionAnalyticsIntegrationTest extends AbstractIntegrationTest {
                 .deadline(deadline).isArchived(false).version(0).build());
     }
 
+    /** N81: the trigger stamps "completedAt" in UTC; a fixture names the moment in Vietnam wall time and stores its UTC value. */
+    private static LocalDateTime utc(LocalDateTime vietnamWallTime) {
+        return vietnamWallTime.atZone(xyz.hustlytasker.task.util.TaskDeadlines.ZONE)
+                .withZoneSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime();
+    }
+
     /**
      * VX-E17: complete a task the way the app does (the status menu clears its deadline) and check the DB trigger kept
-     * the due date it had; then pin the completion time, which the trigger stamps as "now", to the moment under test.
+     * the due date it had; then pin the completion time, which the trigger stamps as "now" in UTC, to the moment under
+     * test ({@code when} is that UTC value).
      */
     private void completeAt(Task t, User admin, LocalDateTime when) throws Exception {
         LocalDateTime due = taskRepository.findById(t.getId()).orElseThrow().getDeadline();
@@ -116,9 +123,9 @@ class ProductionAnalyticsIntegrationTest extends AbstractIntegrationTest {
         LocalDateTime future = LocalDateTime.now().plusDays(5);
         // An: one on time, one late, one in internal review.
         Task onTime = task(ws, TaskStatusCatalog.IN_PROGRESS, an, campaign, sep10);
-        completeAt(onTime, admin, sep10.minusHours(3));
+        completeAt(onTime, admin, utc(sep10.minusHours(3)));
         Task late = task(ws, TaskStatusCatalog.IN_PROGRESS, an, campaign, sep10);
-        completeAt(late, admin, sep10.plusDays(1));
+        completeAt(late, admin, utc(sep10.plusDays(1)));
         task(ws, TaskStatusCatalog.REVIEW_A3, an, brand, future);
         // Minh: client review, and an open task past its due date.
         task(ws, TaskStatusCatalog.REVIEW_A5, minh, other, future);
@@ -175,6 +182,37 @@ class ProductionAnalyticsIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.tasks").value(3))
                 .andExpect(jsonPath("$.data.team.length()").value(1));
+    }
+
+    /**
+     * N81 (SQL audit 2026-10-29): the completion stamp is UTC and the due date is Vietnam wall time, so on time is decided
+     * in Vietnam time. Before the fix the raw UTC value was compared, which made every delivery up to 7 hours late look on
+     * time.
+     */
+    @Test
+    void onTimeComparesTheUtcCompletionStampInVietnamTime() throws Exception {
+        Profile profile = profileRepository.save(Profile.builder().name("PA_" + UUID.randomUUID()).build());
+        Workspace ws = workspaceRepository.save(Workspace.builder().name("PA_" + UUID.randomUUID())
+                .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
+        User admin = member(ws, WorkspaceRole.ADMIN, "Admin");
+        User editor = member(ws, WorkspaceRole.MEMBER, "Editor");
+        LocalDateTime sep10At18 = LocalDateTime.of(2026, 9, 10, 18, 0);
+        LocalDateTime sep10DateOnly = LocalDateTime.of(2026, 9, 10, 0, 0);
+
+        // Due 18:00 VN, done 14:00 UTC = 21:00 VN: late (counted on time before the fix).
+        completeAt(task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, sep10At18), admin, LocalDateTime.of(2026, 9, 10, 14, 0));
+        // Due 18:00 VN, done 11:00 UTC = 18:00 VN exactly: on time.
+        completeAt(task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, sep10At18), admin, LocalDateTime.of(2026, 9, 10, 11, 0));
+        // Due end of 10/09 VN, done 16:59:59 UTC = 23:59:59 VN: on time.
+        completeAt(task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, sep10DateOnly), admin, LocalDateTime.of(2026, 9, 10, 16, 59, 59));
+        // Due end of 10/09 VN, done 17:00 UTC = 00:00 VN on 11/09: late (counted on time before the fix).
+        completeAt(task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, sep10DateOnly), admin, LocalDateTime.of(2026, 9, 10, 17, 0));
+
+        String auth = "Bearer " + jwtUtil.generateAccessToken(admin.getId(), admin.getRole().name(), admin.getSessionVersion());
+        mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/production-analytics").header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.completedWithDueDate").value(4))
+                .andExpect(jsonPath("$.data.onTimeCompleted").value(2));
     }
 
     /**

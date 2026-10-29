@@ -107,8 +107,9 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
         List<Task> completedDue = completed.stream()
                 .filter(t -> t.getDeadlineAtCompletion() != null && t.getCompletedAt() != null).toList();
         // A date-only due date is met by the end of that day (TaskDeadlines.dueAt), not by its first second.
+        // N81: completedAt is stamped in UTC, the due date is Vietnam wall time — compare both in Vietnam time.
         int onTime = (int) completedDue.stream()
-                .filter(t -> !t.getCompletedAt().isAfter(TaskDeadlines.dueAt(t.getDeadlineAtCompletion())))
+                .filter(t -> !TaskDeadlines.toZone(t.getCompletedAt()).isAfter(TaskDeadlines.dueAt(t.getDeadlineAtCompletion())))
                 .count();
 
         return new ProductionAnalyticsResponse(
