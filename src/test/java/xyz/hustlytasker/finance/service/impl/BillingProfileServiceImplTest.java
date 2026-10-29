@@ -174,6 +174,65 @@ class BillingProfileServiceImplTest {
         verify(billingProfileRepository, never()).clearOtherDefaults(anyString(), anyString());
     }
 
+    /**
+     * OPEN_ITEMS N70 (e2e 2026-10-28) — Jackson dựng body bằng constructor rỗng rồi gọi setter, nên mặc định nào chỉ nằm
+     * trên builder không bao giờ được áp: POST đúng 4 trường bắt buộc từng ghi NULL vào {@code "isDefault"} (NOT NULL)
+     * ⇒ 400 "Dữ liệu vi phạm ràng buộc". Mặc định nay ở service, một chỗ duy nhất.
+     */
+    private static BillingProfileRequest onlyTheFourRequiredFields() {
+        BillingProfileRequest r = new BillingProfileRequest();
+        r.setProfileName("Minimal");
+        r.setBeneficiaryName("ABC Co");
+        r.setBankName("VCB");
+        r.setAccountNumber("00112233");
+        return r;
+    }
+
+    @Test
+    void createWithOnlyTheFourRequiredFields_defaultsIsDefaultFalseAndCurrencyDollar() {
+        BillingProfileResponse response = service.createBillingProfile(ADMIN_ID, WORKSPACE_ID, onlyTheFourRequiredFields());
+
+        assertEquals(Boolean.FALSE, response.getIsDefault());
+        assertEquals("$", response.getCurrency());
+        verify(billingProfileRepository).saveAndFlush(argThat(p -> Boolean.FALSE.equals(p.getIsDefault()) && "$".equals(p.getCurrency())));
+        verify(billingProfileRepository, never()).clearOtherDefaults(anyString(), anyString());
+    }
+
+    /** Đúng đường của POST: body JSON thiếu hai trường, dựng bằng Jackson thật (không qua builder). */
+    @Test
+    void createFromJsonWithOnlyTheFourRequiredFields_defaultsIsDefaultFalseAndCurrencyDollar() {
+        BillingProfileRequest fromJson = tools.jackson.databind.json.JsonMapper.builder().build().readValue(
+                "{\"profileName\":\"Minimal\",\"beneficiaryName\":\"ABC Co\",\"bankName\":\"ACB\",\"accountNumber\":\"9876543210\"}",
+                BillingProfileRequest.class);
+
+        BillingProfileResponse response = service.createBillingProfile(ADMIN_ID, WORKSPACE_ID, fromJson);
+
+        assertEquals(Boolean.FALSE, response.getIsDefault());
+        assertEquals("$", response.getCurrency());
+    }
+
+    @Test
+    void createWithBlankCurrency_fallsBackToDollar() {
+        BillingProfileRequest r = onlyTheFourRequiredFields();
+        r.setCurrency("  ");
+
+        assertEquals("$", service.createBillingProfile(ADMIN_ID, WORKSPACE_ID, r).getCurrency());
+    }
+
+    /** Update thiếu {@code currency}/{@code isDefault} giữ giá trị đang có — không ghi đè thành mặc định. */
+    @Test
+    void updateWithoutCurrencyOrIsDefault_keepsTheStoredValues() {
+        BillingProfile existing = BillingProfile.builder().id("bp-1").profileName("Old").beneficiaryName("Old")
+                .bankName("Old").accountNumber("Old").currency("VND").isDefault(true).profileId(PROFILE_ID).build();
+        when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.of(existing));
+
+        BillingProfileResponse response = service.updateBillingProfile(ADMIN_ID, WORKSPACE_ID, "bp-1", onlyTheFourRequiredFields());
+
+        assertEquals("VND", response.getCurrency());
+        assertEquals(Boolean.TRUE, response.getIsDefault());
+        assertEquals("Minimal", response.getProfileName());
+    }
+
     @Test
     void deleteBillingProfile_notFoundUnderProfile_throws() {
         when(billingProfileRepository.findByIdAndProfileId("bp-1", PROFILE_ID)).thenReturn(Optional.empty());

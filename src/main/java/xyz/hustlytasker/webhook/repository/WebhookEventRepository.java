@@ -1,6 +1,8 @@
 package xyz.hustlytasker.webhook.repository;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -39,6 +41,15 @@ public interface WebhookEventRepository extends JpaRepository<WebhookEvent, Stri
                        @Param("type") String type,
                        @Param("payload") String payload,
                        @Param("receivedAt") LocalDateTime receivedAt);
+
+    /**
+     * N72 (E2E_BILLING_FIX_CHECKLIST B4) — nạp dòng sổ và GIỮ khoá tới hết transaction: hai lượt áp cùng một sự kiện (sweep
+     * phát lại trong khi listener đầu còn chạy) xếp hàng, lượt sau đọc {@code processedAt} đã commit và dừng. Hiện chỉ
+     * {@code BillingWebhookServiceImpl.applyWebhook} dùng; Mux vẫn đi {@code findById}.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM WebhookEvent e WHERE e.id = :id")
+    java.util.Optional<WebhookEvent> findByIdForUpdate(@Param("id") String id);
 
     /**
      * Đóng dấu đã xử lý (#49). Điều kiện {@code processedAt IS NULL} biến nó thành CAS: hai luồng

@@ -96,6 +96,8 @@ class BillingIdorIntegrationTest extends AbstractIntegrationTest {
         }
         List<Function<String, MockHttpServletRequestBuilder>> endpoints2 = List.of(
                 pid -> post(base(pid) + "/cancel").with(csrf()),
+                // E2E_BILLING_FIX C5: Resume cùng khuôn cancel (OWNER, ngân sách checkout).
+                pid -> post(base(pid) + "/resume").with(csrf()),
                 pid -> post(base(pid) + "/redeem").with(csrf()).contentType("application/json")
                         .content(json(Map.of("code", "ABCDEFGH2345"))),
                 pid -> post(base(pid) + "/pool/members").with(csrf()).contentType("application/json")
@@ -129,6 +131,8 @@ class BillingIdorIntegrationTest extends AbstractIntegrationTest {
                     .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1102));
         }
         mockMvc.perform(post(base(foreign) + "/cancel").with(csrf()).header("Authorization", bearer(member)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1102));
+        mockMvc.perform(post(base(foreign) + "/resume").with(csrf()).header("Authorization", bearer(member)))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(1102));
         Assertions.assertEquals(SubscriptionStatus.ACTIVE, subscriptionRepository.findById(sub.getId()).orElseThrow().getStatus());
 

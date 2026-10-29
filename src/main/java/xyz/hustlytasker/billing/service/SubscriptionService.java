@@ -37,6 +37,12 @@ public interface SubscriptionService {
     /** D9: huỷ hiệu lực CUỐI KỲ — khách dùng nốt kỳ đã trả, rồi GRACE (D6). */
     SubscriptionResponse cancel(String userId, String profileId);
 
+    /**
+     * E2E_BILLING_FIX C5/C8 (bảng §0.1) — "Tiếp tục gói": gỡ lịch huỷ khi còn trong kỳ. Không thu tiền, không đổi ngày gia hạn.
+     * Thuê bao Paddle đã huỷ hẳn / đã hết hạn / không chờ huỷ ⇒ 1635.
+     */
+    SubscriptionResponse resume(String userId, String profileId);
+
     /** Q-A2-2: nhập gift/trial code. Một mã lỗi chung cho mọi lý do code hỏng (chặn dò). */
     SubscriptionResponse redeemCode(String userId, String profileId, String rawCode);
 

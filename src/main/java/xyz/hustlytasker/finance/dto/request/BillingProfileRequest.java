@@ -39,9 +39,13 @@ public class BillingProfileRequest {
     /** Undrawn trên class diagram nhưng ĐÃ đọc bởi {@code OpenPdfInvoiceRenderer} — xem checklist §0. */
     private String address;
 
-    @Builder.Default
-    private String currency = "$";
+    /**
+     * Tuỳ chọn. KHÔNG khai mặc định ở đây (OPEN_ITEMS N70): Jackson 3 dựng body qua {@code @AllArgsConstructor} (tên
+     * tham số) nên trường bị bỏ trống thành {@code null} bất kể {@code @Builder.Default}. Mặc định ({@code "$"} lúc tạo,
+     * giữ giá trị cũ lúc sửa) chỉ nằm ở {@code BillingProfileServiceImpl}.
+     */
+    private String currency;
 
-    @Builder.Default
-    private Boolean isDefault = false;
+    /** Tuỳ chọn — xem {@link #currency}: mặc định {@code false} lúc tạo, giữ giá trị cũ lúc sửa, áp ở service. */
+    private Boolean isDefault;
 }

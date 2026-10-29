@@ -82,7 +82,7 @@ public class BillingJanitor {
     /** Public để test Giai đoạn F gọi từng bước với `now` tiêm được (khuôn ReviewUploadJanitor). */
     public void reenqueueUnprocessedWebhooks(LocalDateTime now) {
         BillingProperties.Webhook config = properties.getWebhook();
-        LocalDateTime notAfter = now.minusHours(config.getReenqueueMinAgeHours());
+        LocalDateTime notAfter = now.minusMinutes(config.getReenqueueMinAgeMinutes());
         LocalDateTime notBefore = now.minusDays(config.getReenqueueMaxAgeDays());
         String provider = gateway.providerName();
 
@@ -97,8 +97,8 @@ public class BillingJanitor {
             }
         }
         if (republished > 0) {
-            log.info("F17 janitor (a): phát lại {} webhook {} chưa xử lý (cửa sổ {}h..{}d)",
-                    republished, provider, config.getReenqueueMinAgeHours(), config.getReenqueueMaxAgeDays());
+            log.info("F17 janitor (a): phát lại {} webhook {} chưa xử lý (cửa sổ {}m..{}d)",
+                    republished, provider, config.getReenqueueMinAgeMinutes(), config.getReenqueueMaxAgeDays());
         }
         List<WebhookEvent> deadLettered = webhookEventRepository.findPermanentlyUnprocessed(
                 provider, notBefore, PageRequest.of(0, config.getDeadLetterLogLimit()));

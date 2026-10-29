@@ -234,6 +234,52 @@ class PaddlePaymentGatewayTest {
                 .path("proration_billing_mode").asString());
     }
 
+    /**
+     * N73 (C7) — đổi gói khi Paddle đang giữ lịch huỷ: gỡ lịch huỷ trong CÙNG lượt PATCH ({@code scheduled_change: null}),
+     * và chọn proration SAU khi gỡ — xuống gói được {@code prorated_next_billing_period} như thường, không bị ép
+     * {@code do_not_bill}. Xác minh trên sandbox ở checklist D2.
+     */
+    @Test
+    void changePlanWhileACancelIsScheduledRevokesItInTheSamePatch() {
+        routes.put("GET /subscriptions/sub_1", new Response(200, """
+                {"data":{"id":"sub_1","status":"active",
+                 "scheduled_change":{"action":"cancel","effective_at":"2026-12-01T00:00:00Z"}},"meta":{}}"""));
+        routes.put("PATCH /subscriptions/sub_1", new Response(200, "{\"data\":{},\"meta\":{}}"));
+
+        gateway().changePlan("sub_1", PlanCode.STUDIO, BillingInterval.MONTH, 0, false);
+
+        JsonNode body = MAPPER.readTree(requestFor("PATCH", "/subscriptions/sub_1").body());
+        assertTrue(body.has("scheduled_change") && body.path("scheduled_change").isNull(), body.toString());
+        assertEquals("prorated_next_billing_period", body.path("proration_billing_mode").asString());
+    }
+
+    /** Lịch thay đổi KHÁC huỷ (vd tạm dừng) không bị gỡ — chỉ lịch huỷ mới mất nghĩa khi khách đổi gói. */
+    @Test
+    void changePlanKeepsAScheduledPause() {
+        routes.put("GET /subscriptions/sub_1", new Response(200, """
+                {"data":{"id":"sub_1","status":"active",
+                 "scheduled_change":{"action":"pause","effective_at":"2026-12-01T00:00:00Z"}},"meta":{}}"""));
+        routes.put("PATCH /subscriptions/sub_1", new Response(200, "{\"data\":{},\"meta\":{}}"));
+
+        gateway().changePlan("sub_1", PlanCode.STUDIO, BillingInterval.MONTH, 0, false);
+
+        JsonNode body = MAPPER.readTree(requestFor("PATCH", "/subscriptions/sub_1").body());
+        assertFalse(body.has("scheduled_change"), body.toString());
+        assertEquals("do_not_bill", body.path("proration_billing_mode").asString());
+    }
+
+    /** C5 — Resume = {@code PATCH /subscriptions/{id}} với {@code scheduled_change: null} (xác minh trên sandbox ở D1). */
+    @Test
+    void resumeRemovesTheScheduledChange() {
+        routes.put("PATCH /subscriptions/sub_1", new Response(200, "{\"data\":{},\"meta\":{}}"));
+
+        gateway().resumeSubscription("sub_1");
+
+        JsonNode body = MAPPER.readTree(requestFor("PATCH", "/subscriptions/sub_1").body());
+        assertTrue(body.has("scheduled_change") && body.path("scheduled_change").isNull(), body.toString());
+        assertEquals(1, body.size(), "chỉ gỡ lịch huỷ, không đụng items/proration");
+    }
+
     // ---- đối soát + portal ------------------------------------------------------------------------------
 
     @Test

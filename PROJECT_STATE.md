@@ -7948,3 +7948,38 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   GitNexus `detect_changes --scope all`: 2 file (`ci.yml`, `PROJECT_STATE.md`), 0 symbol.
 * Tăng tốc suite (container Postgres dùng chung + gom `@MockitoBean`) vẫn là việc riêng cỡ M, không làm ở đây.
 * **Kế tiếp:** chủ dự án commit + mở PR `feature/mcp` → `dev` (xem CI); sau đó OC **Giai đoạn G** — hỏi **Q-OC-22** (color retag) trước G1.
+
+## E2E billing fix · Giai đoạn A + B 2026-10-28 — N70 + N72 (chưa commit)
+
+* Nhánh `CD` (đã merge `origin/main` `5df5a0e`). Kế hoạch: [`E2E_BILLING_FIX_CHECKLIST.md`](E2E_BILLING_FIX_CHECKLIST.md); lỗi: `OPEN_ITEMS` N70–N73.
+* **A — N70 (hồ sơ nhận tiền thiếu `isDefault`/`currency` ⇒ 400).** Đính chính nguyên nhân: Jackson 3 (Boot 4, `-parameters`) dựng
+  `BillingProfileRequest` qua `@AllArgsConstructor` theo tên tham số ⇒ trường bỏ trống = `null`; constructor rỗng của Lombok THÌ CÓ áp
+  `@Builder.Default` (test bằng `new …()` xanh ngay lượt đỏ — phải đi qua `JsonMapper` thật mới tái hiện). Sửa: mặc định ở
+  `BillingProfileServiceImpl` (tạo `false`/`"$"`; sửa thiếu thì giữ cũ), bỏ `@Builder.Default`. Unit 15/15; e2e studio/agency/scale 116 PASS.
+* **B — N72 (webhook tới dồn).** Bốn test đỏ trước: bắn dồn ⇒ sự kiện kẹt; **huỷ song song webhook ⇒ request 500**; `subscription.updated`
+  cũ tới trễ kéo CANCELED về ACTIVE; sweep bỏ sót sự kiện 10 phút. Sửa: `PlanSubscriptionRepository.*ForUpdate` (PESSIMISTIC_WRITE) cho
+  webhook (`resolve`), 4 đường ghi người dùng (`loadOwnedForUpdate` — `loadOwned` CRITICAL nên không đụng), checkout/redeem, override
+  admin; `WebhookEventRepository.findByIdForUpdate` + `applyWebhook` `REQUIRES_NEW` ⇒ phát lại đôi áp một lần, va chạm sót nổi lên trong
+  listener ⇒ WARN; **V102** `lastEventOccurredAt` ⇒ `subscription.*` cũ hơn được ack không áp; sweep (a) cận trên 5 phút
+  (`BILLING_WEBHOOK_REENQUEUE_MIN_AGE_MINUTES`, biến `_HOURS` bỏ). Không cần ErrorCode 409: request nào cũng khoá nên không còn thua.
+  Phá thử: bỏ khoá dòng sổ ⇒ áp 2 lần, test bắt. 14 lớp billing + liên quan **157/157**; e2e webhook-security 19 PASS, log 0 OptimisticLock.
+* Còn nguyên: cron (a) vẫn mỗi giờ :35 (độ trễ xấu nhất của sự kiện kẹt ~1 giờ).
+* Số: migration kế **V103** · ErrorCode kế **1635** · `@Scheduled` không đổi.
+* **Kế tiếp:** Giai đoạn C (N71 + N73 + Resume).
+## E2E billing fix · Giai đoạn C 2026-10-28 — N71 + N73 + Resume (chưa commit) — DỪNG trước D
+
+* **N71** — checkout lại trên thuê bao CANCELED/EXPIRED có id Paddle ⇒ id cũ vào bảng mới `PlanSubscriptionGatewayHistory` (**V103**, PK =
+  id Paddle), gỡ khỏi bản ghi cùng `canceledAt` + `lastEventOccurredAt` (giữ `canceledAt` cũ thì thuê bao mới hiện "sắp huỷ" và lịch huỷ thật
+  về sau không ghi được), sự kiện `gateway_detached`; `resolve` từ chối mọi id trong lịch sử (sự kiện trễ của `sub_` cũ). Một tổ chức vẫn một bản ghi.
+* **Resume** `POST /api/v1/profiles/{id}/billing/resume` (OWNER, ngân sách checkout): Paddle-backed ⇒ `gateway.resumeSubscription` (PATCH
+  `scheduled_change: null`, chưa đo sandbox — D1), xoá `canceledAt`, `cancel_revoked`, không thu tiền; không qua Paddle ⇒ CANCELED → `fromStatus`
+  của lượt `canceled` gần nhất do NGƯỜI DÙNG huỷ (thử: trả `currentPeriodEnd` về null). Sai trạng thái ⇒ **1635**; mua khi đang chờ huỷ ⇒ **1636**.
+* **N73** — `PaddlePaymentGateway.changePlan` gỡ lịch huỷ (`scheduled_change: null`) trong cùng PATCH khi `action = cancel`, proration tính sau
+  khi gỡ; lịch tạm dừng giữ nguyên. Service xoá `canceledAt`, ghi `cancel_revoked`.
+* Test đỏ trước: 6 tích hợp + 2 Paddle ⇒ xanh. Billing + liên quan 16 lớp **170/170**. e2e thêm luồng `agency-cancel-resume` (19 bước) + bước
+  "sự kiện trễ của sub_ cũ" ở `scale-cancel-resubscribe`; **e2e trọn 14 luồng: 332 PASS · 0 FAIL** (mốc 306/7), log API 0 OptimisticLock/0 ERROR.
+* Mới ghi `OPEN_ITEMS` **N74** 🟢 (khách gỡ lịch huỷ trong portal Paddle ⇒ `canceledAt` còn nguyên — tự gỡ được bằng Resume; xác minh ở D6).
+* `detect_changes --scope all`: 27 file track · 116 symbol · không partial/truncated; nhãn **critical** = 149 luồng đi qua `PlanSubscription`
+  (thêm cột nullable) — thêm 2 file `deploy/*` của chủ dự án không thuộc đợt này. Full `mvnw test` chưa chạy (Giai đoạn E1).
+* Số: migration kế **V104** · ErrorCode kế **1637** · OPEN_ITEMS kế **N75**.
+* **Kế tiếp:** chủ dự án commit A/B/C; Giai đoạn D (sandbox Paddle D1–D6); E (full suite, FE report E4).
