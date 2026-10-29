@@ -8057,4 +8057,10 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   `FileCompleteRealSizeQuotaIntegrationTest` 8 ca (đỏ 6 ⇒ xanh 8); nhánh TOO_LARGE chưa test (cần object > 200 MB). Module 114 lớp · 1149 test · 1 fail (N106 có sẵn).
   `detect_changes`: 6 file · 26 symbol · critical · không partial.
 * Số: migration kế **V107** · ErrorCode kế **1637** · OPEN_ITEMS kế **N107**.
-* **Kế tiếp:** G (full suite, e2e `--build`, `detect_changes`, gạch N78–N83, commit).
+* F đã commit `4ce5c79` (chủ dự án yêu cầu).
+* **G — đóng (2026-10-30):** full suite `clean test` một mình **374 lớp · 3468 test · 1 fail (N106) · 14 skip**; e2e `--build` 14 luồng **332 PASS · 0 FAIL**;
+  `detect_changes` so với `90f9a03`: 33 file · 35 symbol · critical, mọi symbol thuộc A–F, không partial. OPEN_ITEMS N78–N83 ghi commit. Nhóm 🔴 của đợt rà SQL
+  **xong**, nằm trên `review/payment` (7 commit, chưa push, chưa lên `main`). Khi deploy: V104–V106 chạy; KPI đúng hạn kỳ cũ giảm (N81, C7 = (i)).
+* Số: migration kế **V107** · ErrorCode kế **1637** · OPEN_ITEMS kế **N107**.
+* **Kế tiếp:** (1) chủ dự án push + PR `review/payment` → `main`; (2) N106 (chọn (a) `Clock.systemUTC()` hay (b) quy đổi ở 2 phép so); (3) N84–N104 theo mức ưu tiên;
+  (4) các việc go-live cũ (N77 R2, G8 Paddle, sandbox billing).
