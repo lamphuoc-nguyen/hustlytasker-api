@@ -233,6 +233,11 @@ public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleSe
                     .rawPayload(objectMapper.writeValueAsString(objectMapper.readTree(ledgerPayloadOf(p, event))))
                     .createdAt(LocalDateTime.now(clock))
                     .build());
+        } else if (completed) {
+            // N80 (D5): Paddle thu lại trên cùng txn_ ⇒ lần thử lại thành công lật dòng FAILED → COMPLETED. Một chiều: một
+            // payment_failed tới muộn không bao giờ đưa COMPLETED về FAILED (nhánh failed không ghi gì vào dòng đã có).
+            transactionRepository.markCompletedIfFailed(gateway.providerName(), p.dataId(),
+                    event.occurredAt() != null ? event.occurredAt() : LocalDateTime.now(clock));
         }
         if (sub.isEmpty()) {
             log.warn("F17: giao dịch {} {} không khớp thuê bao nào — đã ghi sổ tiền chờ đối chiếu tay",
@@ -240,6 +245,25 @@ public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleSe
             return true;
         }
         PlanSubscription s = sub.get();
+        // N80 (D2/D6, V105): Paddle không bảo đảm thứ tự. transaction.* chỉ đổi trạng thái khi xảy ra SAU mọi sự kiện đã áp —
+        // cả subscription.* (lastEventOccurredAt) lẫn transaction.* (lastPaymentEventOccurredAt). Bằng nhau cũng không đổi:
+        // trạng thái đã do một sự kiện cùng thời điểm áp. Sổ tiền ở trên đã ghi đủ, chỉ trạng thái + thư bị bỏ.
+        LocalDateTime occurredAt = event.occurredAt();
+        LocalDateTime newest = latest(s.getLastEventOccurredAt(), s.getLastPaymentEventOccurredAt());
+        if (occurredAt == null) {
+            log.warn("F17: {} ({}) không có occurred_at — coi như mới nhất, áp như cũ", event.type(), event.id());
+        } else if (newest != null && !occurredAt.isAfter(newest)) {
+            log.warn("F17: {} ({}) xảy ra lúc {} — không mới hơn sự kiện đã áp ({}) của {} ⇒ ack, ghi sổ, không đổi trạng thái",
+                    event.type(), event.id(), occurredAt, newest, s.getId());
+            if (completed) {
+                attachGatewayIds(s, p);
+                subscriptionRepository.save(s);
+            }
+            return true;
+        }
+        if (occurredAt != null) {
+            s.setLastPaymentEventOccurredAt(occurredAt);
+        }
         if (completed) {
             attachGatewayIds(s, p);
             if (s.getStatus() == SubscriptionStatus.PENDING || s.getStatus() == SubscriptionStatus.PAST_DUE
@@ -256,10 +280,22 @@ public class SubscriptionLifecycleServiceImpl implements SubscriptionLifecycleSe
                 subscriptionRepository.save(s);
             }
         } else {
+            // N80 (D6): thư chỉ gửi khi trạng thái thật sự chuyển sang PAST_DUE — subscription.past_due của cùng lượt dunning
+            // có thể đã chuyển và gửi thư trước.
+            boolean wasPastDue = s.getStatus() == SubscriptionStatus.PAST_DUE;
             transition(s, SubscriptionStatus.PAST_DUE, event, "payment_failed", null);
-            notifier.notifyPaymentFailed(s);
+            if (!wasPastDue) {
+                notifier.notifyPaymentFailed(s);
+            }
         }
         return true;
+    }
+
+    private static LocalDateTime latest(LocalDateTime a, LocalDateTime b) {
+        if (a == null) {
+            return b;
+        }
+        return b == null || a.isAfter(b) ? a : b;
     }
 
     // ---- subscription.* --------------------------------------------------------------------------------

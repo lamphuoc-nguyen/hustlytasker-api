@@ -161,6 +161,14 @@ public class PlanSubscription extends BaseEntity implements ProfileScopedEntity 
     private LocalDateTime lastEventOccurredAt;
 
     /**
+     * N80 ({@code V105}) — {@code occurred_at} của sự kiện {@code transaction.*} mới nhất đã ĐỔI trạng thái. {@code transaction.*}
+     * chỉ đổi trạng thái khi xảy ra sau cả mốc này lẫn {@link #lastEventOccurredAt}; {@code subscription.*} không đọc cột này.
+     * Null = chưa áp sự kiện {@code transaction.*} nào.
+     */
+    @Column(name = "\"lastPaymentEventOccurredAt\"")
+    private LocalDateTime lastPaymentEventOccurredAt;
+
+    /**
      * CAS cho chuyển trạng thái (§4) — cùng khuôn {@code Task.version} của F04. Từ N72 (B2) mọi đường ghi webhook + người
      * dùng nạp dòng bằng {@code SELECT … FOR UPDATE} ({@code PlanSubscriptionRepository.*ForUpdate}) nên chúng chờ nhau;
      * {@code @Version} còn là hàng rào thứ hai cho đường không khoá (cron).
