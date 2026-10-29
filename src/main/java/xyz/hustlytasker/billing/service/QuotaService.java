@@ -21,6 +21,10 @@ import xyz.hustlytasker.billing.dto.response.UsageResponse;
  * <p>Thứ tự khoá: caller lấy khoá dòng/khoá cây của mình TRƯỚC, khoá trần SAU CÙNG; sau khoá trần chỉ còn insert/update
  * dòng caller đã khoá hoặc vừa tạo. Ngược lại (khoá trần rồi mới khoá asset/thư mục) sẽ deadlock với đường copy, vốn khoá
  * asset nguồn trước rồi mới tới cổng dung lượng.
+ *
+ * <p>N83: cổng trần không tự rollback transaction của caller ({@code noRollbackFor = AppException}) — nó không ghi gì, nên lỗi
+ * trần chỉ là câu trả lời; caller tự quyết theo luật rollback của mình. Nếu không, lỗi ném từ proxy đánh dấu transaction
+ * rollback-only và {@code complete} của HQ / project file không commit được dòng {@code FAILED}.
  */
 public interface QuotaService {
 

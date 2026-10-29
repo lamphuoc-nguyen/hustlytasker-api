@@ -52,7 +52,7 @@ public class QuotaServiceImpl implements QuotaService {
     private final Clock clock;
 
     @Override
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanAddSeat(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.seatLimit() == null) {
@@ -65,7 +65,7 @@ public class QuotaServiceImpl implements QuotaService {
     }
 
     @Override
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertSeatsWithinLimit(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.seatLimit() == null) {
@@ -79,7 +79,7 @@ public class QuotaServiceImpl implements QuotaService {
     }
 
     @Override
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanStore(String profileId, long incomingBytes) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.storageLimitBytes() == null) {
@@ -90,7 +90,7 @@ public class QuotaServiceImpl implements QuotaService {
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = AppException.class)
     public void checkCanStore(String profileId, long incomingBytes) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.storageLimitBytes() == null) {
@@ -100,7 +100,7 @@ public class QuotaServiceImpl implements QuotaService {
     }
 
     @Override
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanIssueInvoice(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.invoicesPerMonth() == null) {
@@ -113,7 +113,7 @@ public class QuotaServiceImpl implements QuotaService {
     }
 
     @Override
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanAddPortalClient(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.portalClients() == null) {

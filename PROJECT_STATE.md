@@ -8049,4 +8049,12 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   ⇒ xanh. E6: copy 499 asset 1,5–2,3 s ⇒ không mục mới. E7 113 lớp · 1141 test · 1 fail có sẵn trên HEAD ⇒ **N106** 🟡 (`readyAt` giờ máy vs `completedAt` UTC từ V104,
   chỉ lệch khi JVM không UTC). `detect_changes`: 11 file · 44 symbol · critical (cổng dùng chung) · không partial.
 * Số: migration kế **V106** (F đã giữ) · ErrorCode kế **1637** · OPEN_ITEMS kế **N107**.
-* **Kế tiếp:** F (N83, V106) → G.
+* E đã commit `03df052` (chủ dự án yêu cầu).
+* **F — N83 (2026-10-30, chưa commit):** chủ dự án duyệt sửa 2 symbol CRITICAL (`TaskProjectFileServiceImpl.complete`, `QuotaServiceImpl.assertCanStore`). V106 thêm
+  `FAILED` vào CHECK của `TaskProjectFile`. HQ + project file `complete`: khoá dòng file (`…ForUpdate`) → `assertCanStore(kích thước thật)` dưới khoá trần → vượt ⇒ xoá
+  object + `FAILED`; `FAILED` ⇒ lỗi "chưa upload" (không hồi sinh khi PUT lại, N104). Phần ghi trong `TransactionTemplate`, lỗi từ chối ném SAU commit — `noRollbackFor`
+  bị loại vì lỗi của lời gọi transactional bên trong sẽ thành `UnexpectedRollbackException`; cổng trần thêm `noRollbackFor = AppException`. Test mới
+  `FileCompleteRealSizeQuotaIntegrationTest` 8 ca (đỏ 6 ⇒ xanh 8); nhánh TOO_LARGE chưa test (cần object > 200 MB). Module 114 lớp · 1149 test · 1 fail (N106 có sẵn).
+  `detect_changes`: 6 file · 26 symbol · critical · không partial.
+* Số: migration kế **V107** · ErrorCode kế **1637** · OPEN_ITEMS kế **N107**.
+* **Kế tiếp:** G (full suite, e2e `--build`, `detect_changes`, gạch N78–N83, commit).
