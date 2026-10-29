@@ -5,6 +5,20 @@
 > ⚠️ File `.md`, `.sh`, `.ps1` bị `.gitignore` bỏ qua — tài liệu này và script trong `deploy/backup/` chỉ nằm trên máy này
 > cho tới khi thêm dòng phủ định (§1.3).
 
+> **Đính chính 2026-10-29 (kiểm bằng git / VPS / code — đọc trước mọi mục bên dưới):**
+> - **Cutover dời khỏi 31/10** (chủ dự án 2026-10-29: không làm tuần này, **chưa có ngày mới**; giữ sync hằng tuần). Mọi ngày
+>   trong lịch §0.3 và tiêu đề §8/§9 ("Tuần 23–29/10", "Ngày 30/10", "Đêm cutover (31/10)", `neon-final-20261031`, "~14/11")
+>   là **ngày cũ; cutover dời, chưa có ngày mới** — giữ nguyên làm lịch sử, thay ngày khi chốt.
+> - Cảnh báo cron 🔴 §6b / §9 bước 1b **vẫn áp dụng cho BẤT KỲ cutover nào rơi vào thứ Bảy** (cron `0 19 * * 6`); ngày khác
+>   thì vẫn gỡ cron trước đóng băng như cũ.
+> - **Mô hình nhánh đã đổi:** nhánh làm việc → PR → `main`; merge vào `main` là CD tự deploy (§6c, sống từ 2026-10-14). Mô hình
+>   "`dev` = pre-prod, tag `rc`/`v1.0.0`" (§0.1 dòng Nhánh, §1.2, §1.4, §5, §8.1) **đã bỏ**; `origin/dev` đứng yên ở `24372e6`
+>   (2026-10-13). Tag duy nhất: `rc-2026-10-a`.
+> - **Staging đang TẮT** (volume giữ nguyên). Review Mux + R2 thật chạy trên `.com` từ 2026-10-13.
+> - **R2 bị Cloudflare chặn** (403 NotEntitled "Please enable R2") ⇒ backup DB đêm 26/10, 27/10, 28/10 **thất bại** — xem
+>   `OPEN_ITEMS.md` **N77**. §9 bước 4 (lưu bản lưu trữ cuối của Neon lên R2) và §4.5 / §8.2 restore thử **phụ thuộc** việc bật
+>   lại R2.
+
 ## 0. Tổng quan
 
 ### 0.1 Quyết định đã chốt (chủ dự án, 2026-10-12)
@@ -18,10 +32,10 @@
 | Sao lưu | Mỗi đêm `pg_dump` mã hoá `age` → **Cloudflare R2** (bản chính, 90 ngày) · **DigitalOcean Backups** hàng tuần (cả máy) · máy Windows tự kéo về khi bật (bản phụ; sau này mini PC) |
 | Mini PC | Chỉ để chứa bản sao lưu + host portfolio — không host production |
 | **Domain (2026-10-13)** | Hệ mới chạy trên **`hustlytasker.com`** (Mắt Bão, NS `ns1/ns2.matbao.com`) — **không** phải `.xyz`. Mọi `hustlytasker.xyz` trong tài liệu này đọc là `.com`. `.xyz` (DNS ở tài khoản Vercel **đang bị suspend**) chỉ còn để redirect sang `.com` nếu sửa được DNS. Phải đăng ký lại cho `.com`: Paddle live (duyệt domain — vài ngày), Google OAuth, Resend, webhook Mux/Paddle, CORS R2 |
-| Staging | `staging.hustlytasker.com` (đang chạy từ 13/10), khoá mật khẩu, mọi kênh gửi ra ngoài tắt |
+| Staging | `staging.hustlytasker.com` (~~đang chạy từ 13/10~~ **Đính chính 2026-10-29: đang TẮT**, volume giữ nguyên — §6b), khoá mật khẩu, mọi kênh gửi ra ngoài tắt |
 | D1 | Link thông báo: redirect ở web (đã làm, `FE/next.config.ts`) |
 | D2 | Image web: `FE/Dockerfile` (đã làm, đã build thử) |
-| Nhánh (2026-10-13) | **`dev` = pre-prod** (staging chạy image build từ `dev`), **`main` = production** (image prod build từ tag trên `main`). Luồng: `feature/*` → PR → `dev` → PR → `main`. Đợt này: `review-v2` → `dev` → `main` (§1.4) |
+| Nhánh (2026-10-13) | **`dev` = pre-prod** (staging chạy image build từ `dev`), **`main` = production** (image prod build từ tag trên `main`). Luồng: `feature/*` → PR → `dev` → PR → `main`. Đợt này: `review-v2` → `dev` → `main` (§1.4). **Đính chính 2026-10-29:** mô hình này đã bỏ — nay nhánh làm việc → PR → `main` + CD tự deploy (§6c); `origin/dev` đứng yên ở `24372e6` |
 
 ### 0.2 Chi phí
 
@@ -90,6 +104,8 @@ Gợi ý commit: `ops: staging stack, Caddy security headers, nightly encrypted 
 1. **Trước khi mở PR**, nâng timeout CI: `.github/workflows/ci.yml` job `Build & test` `timeout-minutes: 150` → `200`
    (lần gần nhất 116 phút; `review-v1` thêm 83 class test; local 2 h 37). Thêm `-DknownExploitedEnabled=false` vào lệnh OWASP
    (CISA trả 403).
+   > **Đính chính 2026-10-29:** nâng 150 → 200 không còn cần — N68 (tăng tốc CI) đã lên `main` (`358d4a5`), trọn bộ test
+   > ~9 phút; `ci.yml` một job `Build & test` ở `209db0f`.
 2. PR `review-v1` → `dev` ở **cả hai repo**, merge khi CI xanh. `dev` khi đó có thêm `018fd79` (link thông báo không
    `/dashboard`) — chính vì vậy cần redirect của web.
 3. **Đóng băng `dev`**: tới cutover chỉ merge bản sửa lỗi tìm ra khi review/test.
@@ -108,6 +124,9 @@ Luật trong `.gitignore` (dòng 98): *"Script THẬT SỰ cần commit thì th�
 Không thêm thì `deploy/backup/*.sh|*.ps1` và tài liệu này chỉ sống trên máy này — mất máy là mất.
 
 ### 1.4 Mô hình nhánh: `dev` = pre-prod, `main` = production
+
+> **Đính chính 2026-10-29:** mục này là lịch sử. Mô hình đang dùng: nhánh làm việc → PR → `main`, merge là CD tự deploy
+> (§6c). `origin/dev` đứng yên ở `24372e6` (2026-10-13); không còn PR `dev` → `main`, không tag `v1.0.0`.
 
 **Vì sao phải sửa `main` trước (repo API):** `main` chỉ có `70c5033` "Initial commit" (03/08, một file `.gitignore`) còn
 `dev` mọc từ gốc riêng `07f9b43` (05/08) — hai lịch sử **không có tổ tiên chung**, GitHub không tạo được PR `dev` → `main`.
@@ -440,7 +459,9 @@ bộ — hai schema khác nhau), nên `.com` là **bản thử**: ghi được, 
 `/opt/hustlytasker/sync/neon-sync.sh` (giống `deploy.sh`). Diff hai bản trước đêm cutover. **Đo 2026-10-28:** bản trên VPS (sha256 `8c674700…`, 13/10 15:03 UTC) lệch bản repo (`d84d0a10…`) **chỉ ở khối chú thích cron** (hằng đêm → hằng tuần) — không lệch chức năng. ⚠️ Chép TỪ MÁY WINDOWS thì file sang VPS mang CRLF (`core.autocrlf=true`) và bash Linux sẽ lỗi — lấy bằng `git` ngay trên VPS, hoặc `dos2unix neon-sync.sh` sau khi chép, rồi `bash -n` kiểm.
 
 
-Còn mở: role Neon chỉ-đọc `sync_reader` + `sync/sync.env` + cron; `backup.env` trỏ sang stack prod (sudo).
+~~Còn mở: role Neon chỉ-đọc `sync_reader` + `sync/sync.env` + cron; `backup.env` trỏ sang stack prod (sudo).~~
+> **Đính chính 2026-10-29:** đã xong — cron sync đã chạy 17/10 và 24/10 (UTC) xanh; `backup.env` đã trỏ sang stack prod
+> (commit `8440e30`; backup chạy hằng đêm cho tới khi R2 bị chặn 26/10 — N77). ⇒ §9 bước 11 coi như đã làm.
 
 ---
 
@@ -550,6 +571,9 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 - [x] ~~**24/10: hạ TTL** bản ghi A `hustlytasker.xyz`~~ — **KHÔNG LÀM ĐƯỢC và KHÔNG CẦN.** DNS `.xyz` nằm ở tài khoản Vercel **đang bị suspend** (§0.1), không sửa được bản ghi nào; mà `.com` thì đã trỏ về VPS mới từ 13/10 và đang chạy. **Đêm cutover không đổi DNS gì cả** — xem §9 bước 8.
 - [ ] PR `dev` → `main` ở cả hai repo (CI xanh) → merge → tag `v1.0.0` trên `main` → image **production** build từ tag đó:
       API + web build với Paddle production (§5, §1.4 bước 4).
+      > **Đính chính 2026-10-29:** với CD (§6c) mục này đổi thành: ghi lại **sha `main` đang deploy** (image `sha-<7>` của
+      > api + web) lúc đêm cutover làm mốc phát hành/rollback; không PR `dev` → `main`, không tag `v1.0.0`. Web production
+      > = đổi Variables web rồi Run workflow CD (§6c dòng cuối).
 - [ ] `.env` production trên VPS mới (`/opt/hustlytasker/.env`, `chmod 600`) từ `env.example`: khoá **mới** (Postgres, JWT,
       `TOKEN_ENCRYPTION_KEY`), R2/Mux/Resend/Paddle **live**, mock = false (trừ `WHATSAPP_MOCK` nếu chưa có khoá Meta),
       `BILLING_ENFORCEMENT_START` rỗng. Sao lưu `.env` mã hoá (`age`) lên R2 — mất `.env` = mất `TOKEN_ENCRYPTION_KEY`.
@@ -577,7 +601,7 @@ sẽ ra ngoài đêm cutover (liên quan G3, §8.3).
 |---|---|
 | **G3** — email trùng | Hệ cũ còn gửi thư; khi hệ mới chạy prod, thư nhắc/giao task có thể đi hai lần trong đêm chuyển. Tắt nguồn gửi của hệ cũ đúng lúc đóng băng |
 | Thư lúc boot | Từ log §7 bước 5: nếu boot đầu tiên gửi hàng loạt thư (deadline quá hạn…), quyết định chấp nhận / tạm tắt scheduler đó. **Lần tập 3 (13/10, boot 05:45:56 → 06:07:46 UTC, đủ một vòng mọi job theo giờ):** 0 `[DEV EMAIL - NOT SENT]`, 0 `Notification` mới, 0 `Task` bị chạm, 0 ERROR (ngoài thông báo billing-mock). Đo lại ở lần tập cuối — cuối tháng có thể nhiều deadline hơn |
-| Kế hoạch review code + E2E | Plan Phase 2 + §8.3 — chưa bắt đầu |
+| Kế hoạch review code + E2E | Plan Phase 2 + §8.3 — ~~chưa bắt đầu~~ **Đính chính 2026-10-29:** đã làm — các đợt review đã merge vào `main` (PR #38/#39 review-v2/v3, #58, #61, #66 review/payment); bộ e2e 14 luồng chạy 2026-10-28: 332 PASS / 0 FAIL (`E2E_BILLING_FIX_CHECKLIST.md` E1). Còn mở: D1–D6 (sandbox của chủ dự án) |
 | **Digest DAILY gửi lại thông báo CŨ** (rà 2026-10-28) | `findUndeliveredForDigest` **không có cửa sổ thời gian**: nhặt MỌI `Notification` có `emailSentAt IS NULL`, chưa lưu trữ, cũ nhất trước, 50 dòng/lượt, cho người đặt `emailDigestMode` = `HOURLY`/`DAILY` (mặc định `REALTIME`). Hàng nghìn thông báo của hệ cũ mang sang sẽ được kể lại. Lần tập 3 đo "0 thư lúc boot" trong cửa sổ 05:45–06:07 UTC — **có** lượt HOURLY (06:05) nhưng **không** có lượt DAILY (chỉ chạy 01:05 UTC = **08:05 VN**) ⇒ con số 0 không phủ người nhận DAILY. Lượt DAILY đầu tiên sau cutover: **08:05 VN Chủ nhật 1/11**. Đo trước: câu đếm dưới bảng. Nếu muốn chặn: ngay sau restore, đánh dấu thông báo cũ là chỉ-trong-app (đúng cơ chế `IN_APP_ONLY` mà code đã dùng — nhật ký vẫn ghi trung thực NOT_SENT, chuông trong app không đổi). Nhắc hạn chót (C3) và nhắc task đứng yên (T5) **không** gây đợt thư: cả hai TẮT mặc định cho mọi workspace từ V70 |
 | **Tắt HẲN hệ cũ lúc đóng băng, không chỉ trang bảo trì** (G3, rà 2026-10-28) | Mọi email của hệ cũ đi từ server action + 8 cron (`send-digest`, `check-deadline` mỗi giờ; `billing-sweep`, `review-janitor`, `hard-delete-*`… mỗi ngày — `agency_manager/vercel.json`). Trang bảo trì ở nginx chặn người dùng nhưng **không** chặn một cron gọi thẳng vào container. Sau cutover cron cũ còn sống thì: thư nhắc trùng với hệ mới, và `review-janitor` có thể xoá asset Mux mà `.com` đang dùng (chung environment Mux, §6b). ⇒ Trên VPS cũ: `docker stop` container app **và** gỡ mọi `crontab`/`systemd timer` gọi `/api/cron/*`. Làm vậy thì G3 mục 1 (`notify.ts`) tự đóng — không còn process nào để gửi |
 
@@ -605,6 +629,9 @@ WHERE "emailSentAt" IS NULL;
 ## 9. Đêm cutover (31/10) — tóm tắt, chi tiết ở `NEON_DATA_MIGRATION_RUNBOOK.md`
 
 1. Trên VPS mới: `docker compose ... down -v` **staging** (giải phóng 80/443 và RAM).
+   > **Đính chính 2026-10-29:** staging đã tắt từ 13/10 (§6b: "staging **tắt** (volume giữ nguyên)"), nên bước này thường
+   > không còn gì để làm. `-v` **mâu thuẫn** với §6b (giữ volume) — khuyên dùng `down` **không** `-v`, trừ khi chủ dự án
+   > quyết xoá dữ liệu staging.
 1b. **Gỡ cron sync — việc ĐẦU TIÊN của đêm, trước cả khi đóng băng** (31/10 là thứ Bảy: cron `0 19 * * 6` sẽ bắn
     02:00 VN 1/11, tức sau khi hệ mới đã nhận ghi thật — xem 🔴 ở §6b):
     ```bash
@@ -624,7 +651,8 @@ WHERE "emailSentAt" IS NULL;
    Bước (2) cần **R2 hoạt động** — tới 28/10 R2 đang tắt vì chưa thanh toán.
 5. Khởi động **chỉ** `db` của stack prod (`/opt/hustlytasker`), restore có lọc (runbook Bước 5), xoá 2 thứ thừa, đếm số dòng.
 6. Thêm tạm `SPRING_FLYWAY_BASELINEONMIGRATE=true` + `SPRING_FLYWAY_BASELINEVERSION=1` vào `.env`, `up -d` cả stack
-   (Caddy cần DNS đã trỏ về máy mới mới xin được cert — xem bước 8), đợi Flyway xong, xoá hai dòng.
+   (Caddy cần DNS đã trỏ về máy mới mới xin được cert — xem bước 8 · **Đính chính 2026-10-29:** cert Caddy cho
+   `hustlytasker.com` đã có từ 13/10, không đổi DNS gì — vế này không còn là điều kiện), đợi Flyway xong, xoá hai dòng.
    **Khối `.env` phải đổi khi mở `.com` thành production** (đọc trên VPS 2026-10-28, chỉ tên biến + cờ):
    `APP_SCHEDULING_ENABLED=false` → `true` · `APP_EMAIL_MOCK=true` → `false` · `SLACK_MOCK=true` → `false` ·
    `MEDIA_MOCK=true` → `false` (cần R2 đã thanh toán + đủ `MEDIA_R2_*`) · `WHATSAPP_MOCK=true` giữ nếu chưa có khoá Meta ·
@@ -649,8 +677,13 @@ WHERE "emailSentAt" IS NULL;
     đổi `updatedAt`. Thấy migration mới thêm trigger cho ba bảng này thì kiểm lại.
 8. ~~**Đổi bản ghi A** `hustlytasker.xyz`~~ — **BỎ (2026-10-28).** Hệ mới đã sống trên `hustlytasker.com` từ 13/10, cert Caddy đã có; không có bản ghi nào cần đổi. Và `.xyz` thì **không thể** trỏ đi đâu: DNS của nó ở tài khoản Vercel bị suspend (§0.1). ⇒ Người dùng `.xyz` phải được **báo bằng email** (§8.1) rằng hệ thống chuyển sang `hustlytasker.com`; `.xyz` chỉ còn phục vụ trang bảo trì ở VPS cũ cho tới khi xoá máy (§10). Hệ quả: **không còn đường rollback bằng DNS** — rollback = bật lại app cũ trên VPS cũ ở `.xyz` và nói người dùng quay về đó.
 9. Smoke test (runbook Bước 10) từ máy bạn và một mạng khác (4G).
-10. Mở lại: gỡ trang bảo trì của VPS cũ — **không** bật lại app cũ ghi vào Neon.
+10. ~~Mở lại: gỡ trang bảo trì của VPS cũ — **không** bật lại app cũ ghi vào Neon.~~
+    > **Đính chính 2026-10-29:** mâu thuẫn với bước 8 (quyết sau, 2026-10-28). Theo bước 8: **giữ** trang bảo trì của `.xyz`
+    > trên VPS cũ (báo người dùng chuyển sang `hustlytasker.com`) cho tới khi xoá máy (§10); "mở lại" = mở `.com` cho người
+    > dùng thật. **Không** bật lại app cũ ghi vào Neon.
 11. Đổi `backup.env` sang stack prod (`COMPOSE_DIR=/opt/hustlytasker`, `COMPOSE_FILE=docker-compose.yml`, `ENV_FILE=` rỗng).
+    > **Đính chính 2026-10-29:** đã làm (commit `8440e30`; backup chạy hằng đêm trên stack prod cho tới khi R2 bị chặn 26/10 —
+    > N77). Đêm cutover chỉ cần kiểm lại.
 12. **Khoá sync lại — việc CUỐI CÙNG của đêm**, sau khi smoke test xanh:
     ```bash
     date -u > /opt/hustlytasker/CUTOVER_DONE

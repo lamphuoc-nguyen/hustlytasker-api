@@ -7934,7 +7934,7 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * Số (đo lại trên đĩa): migration kế **V59** · ErrorCode kế **1422** · `@Scheduled` 18 · OPEN_ITEMS kế **N68** · dependency OC: `io.modelcontextprotocol.sdk:mcp` 2.0.1.
 * ~~**Kế tiếp:** chủ dự án chọn cách sửa **N67** (chặn mọi PR vào `dev`); sau đó OC **Giai đoạn G** — hỏi **Q-OC-22** (color retag) trước G1.~~ Chủ dự án chốt cách 1; đã sửa `ci.yml` (mục dưới).
 
-## N67 2026-09-28 — `ci.yml` trả về một job `Build & test` (chưa commit)
+## N67 2026-09-28 — `ci.yml` trả về một job `Build & test` (~~chưa commit~~ đính chính 2026-10-29: đã lên `main` — commit `209db0f`, qua PR #37)
 
 * Chủ dự án chốt **cách 1**. Chỉ đổi `.github/workflows/ci.yml` trên `feature/mcp`; không đổi branch protection, không đụng code Java.
 * Bỏ `unit-test` (`test`, trần 10 phút) và `integration-test` (`verify -Dsurefire.skip=true`, trần 20 phút) — cả hai bị huỷ mọi lần.
@@ -7947,9 +7947,11 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * Kiểm: YAML parse được, 3 job `Build & test` · `OWASP Dependency-Check` · `CodeQL Analysis`. Không có `actionlint` trên máy. Lượt thật = PR kế tiếp vào `dev`.
   GitNexus `detect_changes --scope all`: 2 file (`ci.yml`, `PROJECT_STATE.md`), 0 symbol.
 * Tăng tốc suite (container Postgres dùng chung + gom `@MockitoBean`) vẫn là việc riêng cỡ M, không làm ở đây.
-* **Kế tiếp:** chủ dự án commit + mở PR `feature/mcp` → `dev` (xem CI); sau đó OC **Giai đoạn G** — hỏi **Q-OC-22** (color retag) trước G1.
+* ~~**Kế tiếp:** chủ dự án commit + mở PR `feature/mcp` → `dev` (xem CI); sau đó OC **Giai đoạn G** — hỏi **Q-OC-22** (color retag) trước G1.~~
+  > **Đính chính 2026-10-29:** `feature/mcp` (gồm N67 `209db0f`, N64 `136a1bb`, BG7 A–H, OC F1) đã merge thẳng vào `main` qua **PR #37** (`972afe7`, 2026-10-08) — không qua `dev`;
+  > mô hình `dev` = pre-prod đã bỏ (`origin/dev` đứng yên ở `24372e6`). OC Giai đoạn G vẫn chờ **Q-OC-22** (chưa kiểm có tiến triển nào khác).
 
-## E2E billing fix · Giai đoạn A + B 2026-10-28 — N70 + N72 (chưa commit)
+## E2E billing fix · Giai đoạn A + B 2026-10-28 — N70 + N72 (~~chưa commit~~ đính chính 2026-10-29: đã lên `main` trong `fa87dac`, PR #66)
 
 * Nhánh `CD` (đã merge `origin/main` `5df5a0e`). Kế hoạch: [`E2E_BILLING_FIX_CHECKLIST.md`](E2E_BILLING_FIX_CHECKLIST.md); lỗi: `OPEN_ITEMS` N70–N73.
 * **A — N70 (hồ sơ nhận tiền thiếu `isDefault`/`currency` ⇒ 400).** Đính chính nguyên nhân: Jackson 3 (Boot 4, `-parameters`) dựng
@@ -7966,7 +7968,7 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * Còn nguyên: cron (a) vẫn mỗi giờ :35 (độ trễ xấu nhất của sự kiện kẹt ~1 giờ).
 * Số: migration kế **V103** · ErrorCode kế **1635** · `@Scheduled` không đổi.
 * **Kế tiếp:** Giai đoạn C (N71 + N73 + Resume).
-## E2E billing fix · Giai đoạn C 2026-10-28 — N71 + N73 + Resume (chưa commit) — DỪNG trước D
+## E2E billing fix · Giai đoạn C 2026-10-28 — N71 + N73 + Resume (~~chưa commit~~ đính chính 2026-10-29: đã lên `main` trong `fa87dac`, PR #66) — DỪNG trước D
 
 * **N71** — checkout lại trên thuê bao CANCELED/EXPIRED có id Paddle ⇒ id cũ vào bảng mới `PlanSubscriptionGatewayHistory` (**V103**, PK =
   id Paddle), gỡ khỏi bản ghi cùng `canceledAt` + `lastEventOccurredAt` (giữ `canceledAt` cũ thì thuê bao mới hiện "sắp huỷ" và lịch huỷ thật
@@ -7981,5 +7983,36 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * Mới ghi `OPEN_ITEMS` **N74** 🟢 (khách gỡ lịch huỷ trong portal Paddle ⇒ `canceledAt` còn nguyên — tự gỡ được bằng Resume; xác minh ở D6).
 * `detect_changes --scope all`: 27 file track · 116 symbol · không partial/truncated; nhãn **critical** = 149 luồng đi qua `PlanSubscription`
   (thêm cột nullable) — thêm 2 file `deploy/*` của chủ dự án không thuộc đợt này. Full `mvnw test` chưa chạy (Giai đoạn E1).
-* Số: migration kế **V104** · ErrorCode kế **1637** · OPEN_ITEMS kế **N75**.
-* **Kế tiếp:** chủ dự án commit A/B/C; Giai đoạn D (sandbox Paddle D1–D6); E (full suite, FE report E4).
+* Số: migration kế **V104** · ErrorCode kế **1637** · OPEN_ITEMS kế ~~**N75**~~ (đính chính 2026-10-29: **N78** — N75 đã dùng cho 405/415/400, N76 + N77 ghi hôm nay).
+* ~~**Kế tiếp:** chủ dự án commit A/B/C; Giai đoạn D (sandbox Paddle D1–D6); E (full suite, FE report E4).~~
+  > **Đính chính 2026-10-29:** A/B/C + N75 đã commit chung `fa87dac` và lên `main` qua **PR #66** (merge `589e0a4`, 2026-10-29). Giai đoạn E đã đóng 2026-10-29 (`E2E_BILLING_FIX_CHECKLIST.md`: E1 full suite 371 lớp · 3443 test · 0 fail · 14 skip; E4 làm thẳng ở web, PR #12). Còn mở: Giai đoạn D (sandbox Paddle D1–D6, việc chủ dự án) — xem mục cuối file.
+
+## Rà toàn bộ tài liệu 2026-10-29 — bù khoảng trống 28/9–28/10
+
+* Không code, không migration/ErrorCode/cron. Kiểm bằng `git` (`origin/main`), VPS và đọc code. File này không có mục nào giữa N67 (2026-09-28) và E2E billing A+B
+  (2026-10-28) ⇒ tóm tắt khoảng trống dưới đây theo các PR đã merge vào `main` (nội dung lấy từ `git log <merge>^1..<merge>`).
+* **MCP — PR #37** (`972afe7`, 08/10, `feature/mcp`, 24 commit): OC F1 BG6 white-label `dd11350` · BG7 A–H (`e77eebb` … `59d7e13`) · N64 `136a1bb` · N67 `209db0f` ·
+  cột task-list co giãn + Discussions (`e183dc1`) · link thông báo bỏ tiền tố `/dashboard`.
+* **QA review-v2/v3 — PR #38 + #39** (13/10): V60 stage dự án · V61 file dự án + handoff · V62 voice note · V63/V64 giá theo tiền tệ khách + tỷ giá sống, đồng là tiền tệ
+  (backfill giữ `updatedAt` `66d15af`) · status automation v2 · kỳ lương vòng A · N68 suite 2h37 → 9 phút (`358d4a5`) · sửa 2 test flaky.
+  **PR #58** (15/10): quyền theo phạm vi, folder độc lập, tài nguyên task; kỳ lương A2–E2 (V86 bỏ dữ liệu cũ, V87 setting Monthly rank). **PR #61** (17/10): folder theo
+  phạm vi workspace + gộp task được phép xem.
+* **CD — PR #56 (`CD` → `dev`) + PR #57 (`dev` → `main`)** (13/10): pipeline deploy, runbook, giờ sync, backup sang stack prod (`8440e30`).
+* **Khôi phục V83 — PR #60** (16/10, `a3934ea`): sửa deploy V83 kèm dữ liệu cũ đã lưu trữ.
+* **Invoice editor — PR #62 + #63** (19–20/10): bảng hoá đơn sửa được (V99); PDF Unicode Noto Sans + chuyển hoá đơn cũ (V100), dãn dòng theo font, đồng "1.500.000 đ" (N61).
+* **ux-core-flow — PR #64 + #65** (23/10, 28/10): thư/thông báo tiếng Anh (`44f2cb8`, chủ dự án 21/10) · dự án trong thùng rác rời Files/Calendar/báo cáo/danh sách task ·
+  khoá lương + lỗ vòng review (B1–B6) · dấu thành viên đã gỡ (D13) · chọn tiền tệ giá + lương editor khi tạo task (gồm tạo hàng loạt) · request khách được nhận mang nội dung
+  vào task · hộp request liệt kê bị từ chối · QA Session 5–6.
+* **review/payment — PR #66** (`589e0a4`, 29/10): E2E billing A–C (N70–N73 + Resume, V102/V103, 1635/1636) + N75 (405/415/400 thay 500) chung commit `fa87dac`; kèm `64b541a` "CD fix".
+* **Hạ tầng:** VPS mới 165.245.191.236, proxy **Caddy** (nginx là VPS `.xyz` cũ); hustlytasker.com chạy chế độ TRIAL (api `sha-589e0a4`, web `sha-d5c2810`); sync Neon → DB `.com`
+  hằng tuần `0 19 * * 6` (CN 02:00 VN), chạy OK 17/10 + 24/10 UTC; CD sống từ 2026-10-14 (merge vào `main` ⇒ tự deploy); staging tắt (giữ volume); Mux + R2 thật trên `.com` từ 13/10.
+  Nhánh: nhánh việc → PR → `main`; `origin/dev` đứng yên `24372e6`, mô hình `dev`/tag `rc` bỏ (tag duy nhất `rc-2026-10-a`). **Cutover G2:** chủ dự án 29/10 — không làm tuần này,
+  chưa có ngày mới, giữ sync tuần; mọi ngày "31/10", "30/10", "~14/11", `neon-final-20261031` trong tài liệu là ngày cũ.
+* **Hôm nay:** PR #66 merged (billing A–C + N75). Web PR #12 (Resume UI) + PR #13 (landing / pricing / refund / terms / privacy / `/checkout` công khai) LIVE trên hustlytasker.com
+  (đều 200, không banner trial, Terms ghi Paddle là Merchant of Record). Ghi mới `OPEN_ITEMS`: **N76** 🟡 `ProfileServiceImpl.deleteProfile` không chặn khi đóng vai ·
+  **N77** 🔴 R2 bị Cloudflare chặn (403 NotEntitled) ⇒ backup DB đêm 26–28/10 HỎNG, R2 trên `.com` lỗi (`.xyz` có thể dính — chưa kiểm). **G8** còn chặn: MX cho hustlytasker.com,
+  `OPERATOR_LEGAL_NAME` + `SUPPORT_PHONE` ở FE `lib/support.ts`, rồi nộp duyệt domain.
+* Đính chính tại chỗ ở trên: N67 · `feature/mcp` → PR #37 · E2E A/B/C → `fa87dac` · số OPEN_ITEMS. `OUTSTANDING_REPORT.md` viết lại bản 2026-10-29 (bản 2026-09-28 giữ trong `<details>`).
+* Số: migration kế **V104** · ErrorCode kế **1637** · OPEN_ITEMS kế **N78**.
+* **Kế tiếp:** (1) R2 — chủ dự án gỡ chặn Cloudflare (N77), kiểm backup đêm chạy lại; (2) G8 — MX, tên pháp nhân, SĐT, nộp duyệt; (3) sandbox billing D1–D6 (chủ dự án);
+  (4) chốt ngày cutover G2.
