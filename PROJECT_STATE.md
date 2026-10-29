@@ -8016,3 +8016,29 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
 * Số: migration kế **V104** · ErrorCode kế **1637** · OPEN_ITEMS kế **N78**.
 * **Kế tiếp:** (1) R2 — chủ dự án gỡ chặn Cloudflare (N77), kiểm backup đêm chạy lại; (2) G8 — MX, tên pháp nhân, SĐT, nộp duyệt; (3) sandbox billing D1–D6 (chủ dự án);
   (4) chốt ngày cutover G2.
+
+## Sửa nhóm 🔴 rà SQL 2026-10-29 — giai đoạn A · B · C (N78 · N79 · N81)
+
+* Theo `SQL_AUDIT_FIX_CHECKLIST.md` + `PROMPT_SQL_AUDIT_FIX.md`. Nhánh `review/payment` @ `90f9a03`, **chưa commit** (chủ dự án làm git). Index GitNexus
+  analyze lại (khớp `90f9a03`). Chủ dự án duyệt sửa 3 symbol rủi ro cao: `Client` CRITICAL, `loadForAction` HIGH (không sửa, thêm bản `ForUpdate`),
+  `ProductionAnalyticsServiceImpl.get` (impact mới ra LOW nhưng là cận dưới, 402 call site `get` không xác định được receiver).
+* **A — N78:** `Client.depositBalance` `updatable = false`. HQL `UPDATE … depositBalance` vẫn chạy (A4, không cần native). Test mới
+  `ClientDepositLostUpdateIntegrationTest` (2 ca, T2 `REQUIRES_NEW` giữa T1) đỏ 1000/100 ⇒ xanh 400/350.
+* **B — N79:** `ClientTaskRequestRepository.findByIdAndWorkspaceIdAndProfileIdForUpdate` (`PESSIMISTIC_WRITE`, đủ 3 điều kiện IDOR); `accept`/`reject`
+  dùng `loadForActionForUpdate`, guard ACCEPTED sau khoá ⇒ lượt thua 409/1187. Test mới `ClientRequestAcceptRaceIntegrationTest` (4 vòng/ca) đỏ 2 Task ⇒ xanh.
+* **C — N81:** V104 `task_stamp_completion()` đóng dấu `now() AT TIME ZONE 'UTC'`; `TaskDeadlines.toZone`; on-time so trong giờ VN. Fixture
+  `ProductionAnalyticsIntegrationTest` đổi sang UTC + ca mới (21:00 VN trễ, 18:00 VN biên, 23:59:59/00:00 với deadline chỉ ngày) đỏ 4 ⇒ xanh 2.
+  C2: server coi `completedAt` là UTC ở cả 4 nơi đọc; FE parse theo giờ máy ⇒ **N105** ⚪ (hiển thị).
+* **C7 — DỪNG chờ chủ dự án:** [`SQL_AUDIT_C7_ONTIME_IMPACT.md`](SQL_AUDIT_C7_ONTIME_IMPACT.md). Bản sync Neon (`cutover-sync-2026-10-28`) không có
+  `completedAt`/`deadlineAtCompletion`/`TaskStatusHistory`/`PayrollPeriod` ⇒ mọi task cũ ra NULL sau Flyway ⇒ bảng trước/sau RỖNG. Số thật chỉ có
+  trên DB prod VPS (task hoàn tất trên Spring kể từ lần sync gần nhất). SQL chỉ đọc đã viết, chưa chạy. N81 chưa được lên `main` trước khi chốt.
+* Kiểm: lượt xanh `client`/`crm`/`finance`/`portal` + `ProductionAnalyticsIntegrationTest` + `McpReadToolsIntegrationTest` + `TaskDeadlinesTest` +
+  `WorkspaceScopedRepositoryTest`: **74 lớp · 675 test · 0 fail**. `detect_changes --scope all`: 7 file track · 22 symbol · risk low · không partial/truncated.
+* Số: migration kế **V105** (D đã giữ) · ErrorCode kế **1637** · OPEN_ITEMS kế **N106**.
+* ☑ **C7 chốt 2026-10-29 = (i)** tính lại kỳ cũ theo cách mới; không mốc ngày, không chạy SQL prod ⇒ C xong code, N81 được lên `main` cùng commit C.
+* **D — N80 (2026-10-29, chưa commit):** V105 `PlanSubscription."lastPaymentEventOccurredAt"`; `applyTransaction` chỉ đổi trạng thái khi `occurred_at` mới hơn
+  max(`lastEventOccurredAt`, `lastPaymentEventOccurredAt`) (bằng nhau = không đổi; null = áp như cũ + WARN); sổ `markCompletedIfFailed` một chiều; thư thất bại chỉ
+  khi chuyển sang PAST_DUE. 6 ca mới trong `BillingLifecycleIntegrationTest` (đỏ 5/6, ca phát lại xanh sẵn) ⇒ billing 9 lớp · 135 test · 0 fail; e2e `--build`
+  5 luồng **153 PASS · 0 FAIL**. Ca sandbox gộp vào `E2E_BILLING_FIX_CHECKLIST` D7–D9 (chủ dự án). `detect_changes`: 12 file · 51 symbol · medium · không partial.
+* Số: migration kế **V106** (F đã giữ) · ErrorCode kế **1637** · OPEN_ITEMS kế **N106**.
+* **Kế tiếp:** E (N82) → F (N83, V106) → G.
