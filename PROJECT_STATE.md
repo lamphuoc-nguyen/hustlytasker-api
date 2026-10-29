@@ -8041,4 +8041,12 @@ Giai đoạn E đã commit `f40b01d`. Chi tiết + test ở [`OC_OPEN_CODE_CHECK
   khi chuyển sang PAST_DUE. 6 ca mới trong `BillingLifecycleIntegrationTest` (đỏ 5/6, ca phát lại xanh sẵn) ⇒ billing 9 lớp · 135 test · 0 fail; e2e `--build`
   5 luồng **153 PASS · 0 FAIL**. Ca sandbox gộp vào `E2E_BILLING_FIX_CHECKLIST` D7–D9 (chủ dự án). `detect_changes`: 12 file · 51 symbol · medium · không partial.
 * Số: migration kế **V106** (F đã giữ) · ErrorCode kế **1637** · OPEN_ITEMS kế **N106**.
-* **Kế tiếp:** E (N82) → F (N83, V106) → G.
+* **E — N82 (2026-10-29, chưa commit):** index GitNexus analyze lại trước khi làm. Chủ dự án duyệt sửa 3 symbol HIGH (`assertCanStore`, `assertCanIssueInvoice`,
+  `assertCanAddPortalClient`). `QuotaServiceImpl` khoá `pg_advisory_xact_lock(hashtextextended('quota:<loại>:<pool>', 0))` trước khi đếm (pool = id gói / id profile, chỉ khi
+  enforcement bật); `assert*` = `MANDATORY` (cả `assertSeatsWithinLimit`); `checkCanStore` không khoá cho kiểm sớm. Review upload lấy khoá trần SAU khoá asset đích (chống
+  deadlock với copy). ResourceFile bỏ 3 khoá riêng, copy R2 trước rồi mới khoá (chủ dự án chốt), vượt ⇒ xoá key cuối. `createClientShareLink` + 2 overload `default`
+  (trước đây chạy không transaction vì self-call) có `@Transactional`. Test mới `QuotaCountThenInsertRaceIntegrationTest` (giữ transaction lượt 1 mở, tất định) đỏ 4/4
+  ⇒ xanh. E6: copy 499 asset 1,5–2,3 s ⇒ không mục mới. E7 113 lớp · 1141 test · 1 fail có sẵn trên HEAD ⇒ **N106** 🟡 (`readyAt` giờ máy vs `completedAt` UTC từ V104,
+  chỉ lệch khi JVM không UTC). `detect_changes`: 11 file · 44 symbol · critical (cổng dùng chung) · không partial.
+* Số: migration kế **V106** (F đã giữ) · ErrorCode kế **1637** · OPEN_ITEMS kế **N107**.
+* **Kế tiếp:** F (N83, V106) → G.

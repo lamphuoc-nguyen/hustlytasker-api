@@ -20,7 +20,11 @@ import java.util.List;
  */
 public interface ShareLinkAdminService {
 
-    /** msg#21/#26-31 — tạo link mới cho {@code clientId}, sau khi qua {@code gateShareLinkAdmin}. */
+    /**
+     * msg#21/#26-31 — tạo link mới cho {@code clientId}, sau khi qua {@code gateShareLinkAdmin}. N82: lời gọi tới bản 4 tham số
+     * là self-call, không qua proxy — transaction phải mở ngay ở đây, nếu không cổng trần khách portal ({@code MANDATORY}) ném lỗi.
+     */
+    @org.springframework.transaction.annotation.Transactional
     default ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId) {
         return createClientShareLink(callerUserId, workspaceId, clientId, null);
     }

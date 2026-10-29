@@ -47,7 +47,10 @@ public interface InvoiceService {
     /**
      * msg#14-30 — cụm lõi: tạo Invoice + InvoiceItem, claim task, trừ cọc, gửi email. QA R1 VQ-01: {@code totalDue} lưu
      * là {@code subtotal − clientDepositDeducted} (số cọc THỰC trừ, chặn ở mức subtotal), trong cùng transaction trừ cọc.
+     * N82: lời gọi tới bản 4 tham số là self-call, không qua proxy — transaction phải mở ngay ở đây (cổng trần hoá đơn là
+     * {@code MANDATORY}; trước đó bản này chạy không transaction nào).
      */
+    @org.springframework.transaction.annotation.Transactional
     default InvoiceResponse createInvoiceRecord(String callerUserId, String workspaceId, CreateInvoiceRequest request) {
         return createInvoiceRecord(callerUserId, workspaceId, request, null);
     }

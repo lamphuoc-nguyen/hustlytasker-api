@@ -65,17 +65,13 @@ public class ResourceFileService implements ResourceFileLookup {
             if(!f.ws.equals(request.workspaceId)||!Objects.equals(f.task,taskId)||!f.name.equals(request.fileName.trim())||f.size!=request.sizeBytes||!f.type.equals(type))throw invalid();
             if(f.status.equals("FAILED"))throw new AppException(ErrorCode.TASK_RESOURCE_FILE_NOT_READY);
             if(f.status.equals("PENDING")) {
-                if(f.expires.isBefore(LocalDateTime.now(clock))) {
-                    db.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))","resource-quota:"+profile);
-                    quota.assertCanStore(profile,f.size);
-                }
+                if(f.expires.isBefore(LocalDateTime.now(clock)))quota.assertCanStore(profile,f.size);
                 db.update("UPDATE \"ResourceFile\" SET \"expiresAt\"=? WHERE id=?",LocalDateTime.now(clock).plus(UPLOAD_TTL),f.id);
                 f=load(f.id,false);
             }
             return ticket(f);
         }
-        // Reserve pending bytes too. The lock serializes this feature's uploads for one profile.
-        db.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))","resource-quota:"+profile);
+        // Reserve pending bytes too. The quota's own storage lock (N82) serializes every upload of the agency's pool.
         quota.assertCanStore(profile,request.sizeBytes);
         String id=UUID.randomUUID().toString(),finalKey="task-resources/"+profile+"/"+id+"/blob",stage="task-resource-staging/"+profile+"/"+id;
         String upload=request.sizeBytes>100L*1024*1024?r2.createMultipartUpload(stage,type):R2Storage.SINGLE_PART_UPLOAD_ID;
@@ -102,11 +98,14 @@ public class ResourceFileService implements ResourceFileLookup {
         }
         var stored=r2.headObject(f.staging).orElseThrow(()->new AppException(ErrorCode.TASK_RESOURCE_FILE_NOT_READY));
         if(stored.sizeBytes()!=f.size)throw invalid();
-        db.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))","resource-quota:"+f.profile);
-        quota.assertCanStore(f.profile,f.expires.isBefore(LocalDateTime.now(clock))?f.size:0);
+        long incoming=f.expires.isBefore(LocalDateTime.now(clock))?f.size:0;
+        quota.checkCanStore(f.profile,incoming); // No lock yet: skip a copy that cannot fit anyway.
         // Tickets only ever write staging. Retrying an old PUT cannot overwrite a READY resource.
         r2.copyObject(f.staging,f.key);
         if(r2.headObject(f.key).map(R2Storage.StoredObject::sizeBytes).orElse(-1L)!=f.size)throw invalid();
+        // N82: the agency's storage lock is taken only after the copy (up to 2 GB), so no other upload of the pool waits on it.
+        try {quota.assertCanStore(f.profile,incoming);}
+        catch(AppException e) {r2.deleteObject(f.key);throw e;}
         db.update("UPDATE \"ResourceFile\" SET status='READY',\"readyAt\"=? WHERE id=?",LocalDateTime.now(clock),id);
         return info(f);
     }
