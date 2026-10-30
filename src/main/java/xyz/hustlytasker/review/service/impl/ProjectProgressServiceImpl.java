@@ -15,6 +15,7 @@ import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
+import xyz.hustlytasker.task.util.TaskDeadlines;
 import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -70,7 +71,8 @@ public class ProjectProgressServiceImpl implements ProjectProgressService {
             if (task.getDeadline() == null) {
                 continue;
             }
-            java.time.LocalDate day = task.getDeadline().toLocalDate();
+            // V108: the deadline is a UTC moment; its day is the calendar day in the zone it was set in.
+            java.time.LocalDate day = TaskDeadlines.Value.of(task).date();
             if (first == null || day.isBefore(first)) {
                 first = day;
             }

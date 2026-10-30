@@ -13,6 +13,7 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.task.dto.request.AssignTaskRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskBatchRequest;
 import xyz.hustlytasker.task.dto.request.CreateTaskRequest;
+import xyz.hustlytasker.task.dto.request.DuplicateTaskRequest;
 import xyz.hustlytasker.task.dto.request.SaveHookGraphRequest;
 import xyz.hustlytasker.task.dto.request.UpdateTaskRequest;
 import xyz.hustlytasker.task.dto.request.UpdateTaskStatusRequest;
@@ -23,6 +24,7 @@ import xyz.hustlytasker.task.dto.response.TaskResponse;
 import xyz.hustlytasker.task.entity.TaskKind;
 import xyz.hustlytasker.task.service.TaskListFilter;
 import xyz.hustlytasker.task.service.TaskService;
+import xyz.hustlytasker.task.util.TaskDuplicateIdempotency;
 
 @RestController
 @RequiredArgsConstructor
@@ -31,6 +33,7 @@ public class TaskController {
 
     private final TaskService taskService;
     private final xyz.hustlytasker.common.fx.FxRateService fxRateService;
+    private final TaskDuplicateIdempotency duplicateIdempotency;
 
     /** The assignee filter's "nobody" choice. */
     private static final String UNASSIGNED = "UNASSIGNED";
@@ -46,6 +49,30 @@ public class TaskController {
             @Valid @RequestBody CreateTaskRequest request
     ) {
         TaskResponse response = taskService.createTask(userId, workspaceId, request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/api/v1/workspaces/{workspaceId}/tasks/{taskId}/duplicate")
+    @Operation(summary = "Nhân bản một Task (yêu cầu ADMIN+, như tạo task) — task mới cùng project/thư mục con/loại; "
+            + "include chọn nhóm được chép (mặc định: tất cả trừ assignee). Giá/thù lao được chép cần quyền Money (1615). "
+            + "idempotencyKey: gửi lại cùng key = trả lại task đã tạo")
+    public ResponseEntity<ApiResponse<TaskResponse>> duplicateTask(
+            @PathVariable String workspaceId,
+            @PathVariable String taskId,
+            @AuthenticationPrincipal(expression = "id") String userId,
+            @Valid @RequestBody(required = false) DuplicateTaskRequest request
+    ) {
+        DuplicateTaskRequest body = request != null ? request : new DuplicateTaskRequest();
+        String key = body.getIdempotencyKey();
+        if (key == null || key.isBlank()) {
+            return ResponseEntity.ok(ApiResponse.success(taskService.duplicateTask(userId, workspaceId, taskId, body)));
+        }
+        TaskResponse[] created = new TaskResponse[1];
+        TaskDuplicateIdempotency.Outcome outcome = duplicateIdempotency.once(userId, key, () -> {
+            created[0] = taskService.duplicateTask(userId, workspaceId, taskId, body);
+            return created[0].getId();
+        });
+        TaskResponse response = outcome.replayed() ? taskService.getTask(userId, outcome.id()) : created[0];
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

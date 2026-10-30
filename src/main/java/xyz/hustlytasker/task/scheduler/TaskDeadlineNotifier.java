@@ -44,7 +44,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class TaskDeadlineNotifier {
 
-    // English (owner 2026-10-04): statuses by their UI labels, the deadline in Vietnam time ("05 Oct 2026, 18:00").
+    // English (owner 2026-10-04): statuses by their UI labels. V108: the deadline in EACH recipient's own zone
+    // (User.timeZone, Vietnam when unset), labelled — "29 Oct 2026, 18:00 (GMT+7)" — or the date alone for an all-day one.
     static final String TITLE_OVERDUE = "Task overdue";
     static final String TITLE_REVIEW_OVERDUE = "Task overdue (in review)";
     static final String TITLE_REMINDER_EARLY = "Task due soon";
@@ -59,8 +60,9 @@ public class TaskDeadlineNotifier {
     // that do not mock it get null: everyone named is told, as before.
     private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
 
-    /** One person's notice. */
-    record Notice(String userId, NotificationType type, String title, String body, String actorId) {
+    /** One person's notice; {@code body} gets the deadline as that person reads it (StaffNoticeText#deadline). */
+    record Notice(String userId, NotificationType type, String title, java.util.function.UnaryOperator<String> body,
+                  String actorId) {
     }
 
     /**
@@ -70,7 +72,6 @@ public class TaskDeadlineNotifier {
     public void productionOverdue(Task task, String fromStatus) {
         boolean neverStarted = !TaskStatusCatalog.IN_PROGRESS.equals(fromStatus);
         String ws = workspaceName(task);
-        String due = StaffNoticeText.vietnamWallTime(task.getDeadline());
         String taskName = StaffNoticeText.quoted(task.getTitle());
         String overdue = TaskStatusNotices.staffLabel(TaskStatusCatalog.OVERDUE);
         User editor = user(task.getAssigneeId());
@@ -79,14 +80,14 @@ public class TaskDeadlineNotifier {
         List<Notice> notices = new ArrayList<>();
         if (task.getAssigneeId() != null) {
             notices.add(new Notice(task.getAssigneeId(), NotificationType.TASK_OVERDUE, TITLE_OVERDUE,
-                    neverStarted
+                    due -> neverStarted
                             ? "Your task " + taskName + " in " + ws + " passed its deadline (" + due
                               + ") before you pressed Start. The task moved to " + overdue + "."
                             : "Your task " + taskName + " in " + ws + " passed its deadline (" + due
                               + "). The task moved to " + overdue + ".",
                     null));
         }
-        String managerBody = neverStarted
+        java.util.function.UnaryOperator<String> managerBody = due -> neverStarted
                 ? editorName + " never pressed Start and " + taskName + " (" + ws + ") passed its deadline (" + due
                   + "). The task moved to " + overdue + "."
                 : editorName + " did not submit in time: " + taskName + " (" + ws + ") passed its deadline (" + due
@@ -100,7 +101,6 @@ public class TaskDeadlineNotifier {
     /** D2 — the status stays; only who is late is told (§9.6: a task waiting on the manager is the manager's delay). */
     public void reviewOverdue(Task task) {
         String ws = workspaceName(task);
-        String due = StaffNoticeText.vietnamWallTime(task.getDeadline());
         String taskName = StaffNoticeText.quoted(task.getTitle());
         String status = TaskStatusNotices.staffLabel(task.getStatus());
         User editor = user(task.getAssigneeId());
@@ -108,12 +108,12 @@ public class TaskDeadlineNotifier {
         List<Notice> notices = new ArrayList<>();
         if (task.getAssigneeId() != null && TaskStatusCatalog.WAITING_ON_EDITOR.contains(task.getStatus())) {
             notices.add(new Notice(task.getAssigneeId(), NotificationType.TASK_OVERDUE, TITLE_OVERDUE,
-                    "Your task " + taskName + " in " + ws + " passed its deadline (" + due
+                    due -> "Your task " + taskName + " in " + ws + " passed its deadline (" + due
                     + ") and is waiting for your fix (" + status + ").",
                     null));
         }
-        String managerBody = taskName
-                + (editor == null ? "" : " by " + nameOf(editor))
+        String by = editor == null ? "" : " by " + nameOf(editor);
+        java.util.function.UnaryOperator<String> managerBody = due -> taskName + by
                 + " in " + ws + " passed its deadline (" + due + ") while in " + status
                 + ". Its status and pay are unchanged.";
         for (String managerId : taskManagerResolver.managersOf(task)) {
@@ -129,8 +129,10 @@ public class TaskDeadlineNotifier {
             return;
         }
         boolean late = reminder == TaskDeadlines.Reminder.LATE;
-        String body = "Your task " + StaffNoticeText.quoted(task.getTitle()) + " in " + workspaceName(task)
-                + " is due " + StaffNoticeText.vietnamWallTime(task.getDeadline()) + (late ? " — less than 1 hour left." : ".");
+        String taskName = StaffNoticeText.quoted(task.getTitle());
+        String ws = workspaceName(task);
+        java.util.function.UnaryOperator<String> body = due -> "Your task " + taskName + " in " + ws
+                + " is due " + due + (late ? " — less than 1 hour left." : ".");
         send(task, List.of(new Notice(task.getAssigneeId(),
                         late ? NotificationType.TASK_DEADLINE_IMMINENT : NotificationType.TASK_DEADLINE_APPROACHING,
                         late ? TITLE_REMINDER_LATE : TITLE_REMINDER_EARLY, body, null)),
@@ -139,7 +141,10 @@ public class TaskDeadlineNotifier {
 
     /** One per person, first notice wins; each one on its own, failures logged (§11, §15). */
     private void send(Task task, List<Notice> notices, String rule) {
-        String metadata = "{\"deadlineRule\":\"" + rule + "\",\"deadline\":\"" + task.getDeadline() + "\"}";
+        // V108: the deadline as an instant ("2026-10-29T11:00:00Z"), like the API.
+        String metadata = "{\"deadlineRule\":\"" + rule + "\",\"deadline\":\"" + TaskDeadlines.instant(task.getDeadline())
+                + "\"}";
+        TaskDeadlines.Value deadline = TaskDeadlines.Value.of(task);
         Set<String> told = new HashSet<>();
         for (Notice notice : notices) {
             if (notice.userId() == null || !told.add(notice.userId())) {
@@ -157,7 +162,7 @@ public class TaskDeadlineNotifier {
                         .type(notice.type())
                         .taskId(task.getId())
                         .title(notice.title())
-                        .body(notice.body())
+                        .body(notice.body().apply(deadlineFor(deadline, notice.userId())))
                         .actorId(notice.actorId())
                         .metadata(metadata)
                         .build());
@@ -166,6 +171,16 @@ public class TaskDeadlineNotifier {
                         rule, notice.userId(), task.getId(), e);
             }
         }
+    }
+
+    /** The deadline as {@code userId} reads it: in their zone (User.timeZone), the date alone when all-day. */
+    private String deadlineFor(TaskDeadlines.Value deadline, String userId) {
+        if (deadline == null) {
+            return "";
+        }
+        User reader = user(userId);
+        return StaffNoticeText.deadline(deadline.instant(), deadline.allDay(), deadline.zone(),
+                StaffNoticeText.zoneOf(reader == null ? null : reader.getTimeZone()));
     }
 
     private String workspaceName(Task task) {

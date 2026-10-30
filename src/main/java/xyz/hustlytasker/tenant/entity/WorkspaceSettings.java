@@ -89,6 +89,14 @@ public class WorkspaceSettings implements WorkspaceScopedEntity {
     @Column(name = "\"lockStatusForEditors\"", nullable = false)
     private boolean lockStatusForEditors = false;
 
+    /**
+     * V107 (Start gate, owner decisions 2026-10-28) — "Require Start before editors see a task": a task's assigned editor
+     * gets it without its content until they press Start (task.util.StartGate). Separate from T4; off by default.
+     */
+    @Builder.Default
+    @Column(name = "\"requireStartToView\"", nullable = false)
+    private boolean requireStartToView = false;
+
     /** T5 — master switch for the idle reminders below; a sub-item only reminds while this is on too. */
     @Builder.Default
     @Column(name = "\"remindWhenIdle\"", nullable = false)
@@ -148,7 +156,7 @@ public class WorkspaceSettings implements WorkspaceScopedEntity {
 
     /**
      * V75 (spec 7.1, no retroactive effect) — when C3 ({@link #markOverdueAndRemind}) was last switched on, in the deadlines'
-     * frame (Vietnam wall time): a deadline that fell due before it passed while C3 was off, and is never flipped nor
+     * frame (UTC since V108; Vietnam wall time before): a deadline that fell due before it passed while C3 was off, and is never flipped nor
      * announced. Stamped by the settings service; null while C3 is off. Null with C3 on (a row written outside the service)
      * reads as "on since always" — see {@code TaskDeadlineSweepRepository}.
      */

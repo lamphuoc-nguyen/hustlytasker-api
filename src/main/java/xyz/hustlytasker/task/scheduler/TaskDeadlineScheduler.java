@@ -79,8 +79,9 @@ import java.util.function.BooleanSupplier;
  * inherits its source's marks (so the new month does not repeat a notice already sent), and the source is no longer
  * swept (so nothing later is sent twice).
  *
- * <p><b>Time zone.</b> Deadlines are Vietnam wall time; "now" is read in that zone ({@link TaskDeadlines#now}), whatever
- * the server's zone (production runs {@code TZ=UTC}).
+ * <p><b>Time zone.</b> Since V108 a deadline is a moment, stored as UTC (an all-day one as the end of its day in the zone
+ * it was set in); "now" is UTC ({@link TaskDeadlines#now}), whatever the server's zone. A London all-day deadline is due
+ * at 23:59:59 London time, a Vietnam one at 23:59:59 Vietnam time — each compared with the same UTC now.
  */
 @Slf4j
 @Component
@@ -118,7 +119,7 @@ public class TaskDeadlineScheduler {
     }
 
     /**
-     * One overdue pass as of {@code now} (Vietnam wall time, {@link TaskDeadlines#now}) — D1/E2, the C3-off skips, the
+     * One overdue pass as of {@code now} (UTC wall time, {@link TaskDeadlines#now} — the deadlines' frame since V108) — D1/E2, the C3-off skips, the
      * C3-off review marks, then D2. Public so tests can pin "now".
      */
     public void sweepOverdue(LocalDateTime now) {
@@ -153,12 +154,12 @@ public class TaskDeadlineScheduler {
     /** One reminder pass as of {@code now}. Public so tests can pin "now". */
     public void sweepReminders(LocalDateTime now) {
         Duration early = Duration.ofHours(deadlineApproachingHours);
-        // The raw column is pre-filtered, widened by the most a due instant can trail it (a date-only deadline is due at
-        // 23:59:59); TaskDeadlines picks the exact window. LATE first: it is the one that cannot wait.
+        // V108: the column is the due moment (UTC), so the windows are exact; TaskDeadlines re-checks each row. LATE first:
+        // it is the one that cannot wait.
         int sent = remind(TaskDeadlines.Reminder.LATE, Kind.REMIND_1H, now,
-                now.minus(TaskDeadlines.MAX_DUE_SHIFT), now.plus(TaskDeadlines.LATE_REMINDER), early);
+                now, now.plus(TaskDeadlines.LATE_REMINDER), early);
         sent += remind(TaskDeadlines.Reminder.EARLY, Kind.REMIND_24H, now,
-                now.plus(TaskDeadlines.LATE_REMINDER).minus(TaskDeadlines.MAX_DUE_SHIFT), now.plus(early), early);
+                now.plus(TaskDeadlines.LATE_REMINDER), now.plus(early), early);
         if (sent > 0) {
             log.info("[CRON deadline] {} deadline reminder(s) sent", sent);
         }
@@ -192,7 +193,7 @@ public class TaskDeadlineScheduler {
     private boolean markOverdue(Task task, LocalDateTime now) {
         if (!TaskDeadlines.deadlinePassed(task.getDeadline(), now)
                 || !TaskStatusCatalog.OVERDUE_ELIGIBLE.contains(task.getStatus())) {
-            return false; // e.g. a date-only deadline of today: due at 23:59:59, not yet
+            return false; // e.g. moved on, or the deadline changed since the finder read it
         }
         String from = task.getStatus();
         TaskStatusChange change = overdueChange(task);

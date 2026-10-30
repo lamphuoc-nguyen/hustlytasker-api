@@ -47,7 +47,10 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TaskDeadlineSchedulerTest {
 
+    /** V108: deadlines and "now" are UTC wall times. 15:00 UTC = 22:00 in Vietnam. */
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 5, 15, 0);
+    /** An all-day Vietnam deadline of today: 23:59:59 in Vietnam = 16:59:59 UTC — still ahead of NOW. */
+    private static final LocalDateTime END_OF_TODAY_VN = LocalDateTime.of(2026, 10, 5, 16, 59, 59);
 
     @Mock private TaskRepository taskRepository;
     @Mock private TaskDeadlineSweepRepository sweepRepository;
@@ -66,10 +69,10 @@ class TaskDeadlineSchedulerTest {
         when(sweepRepository.findProductionPastDeadline(any(), any(), anyBoolean())).thenReturn(List.of());
         when(sweepRepository.findReviewPastDeadline(any(), any(), anyBoolean())).thenReturn(List.of());
         when(sweepRepository.findReminderCandidates(any(), any(), any(), any())).thenReturn(List.of());
-        // Production's clock: the server zone is UTC (TZ=UTC), and NOW is the Vietnam wall time of that instant.
-        when(clock.instant()).thenReturn(NOW.atZone(TaskDeadlines.ZONE).toInstant());
-        when(clock.getZone()).thenReturn(ZoneId.of("UTC"));
-        when(clock.withZone(any())).thenAnswer(inv -> Clock.fixed(NOW.atZone(TaskDeadlines.ZONE).toInstant(), inv.getArgument(0)));
+        // A clock in Vietnam (a developer's machine): NOW is still read as UTC (TaskDeadlines.now).
+        when(clock.instant()).thenReturn(NOW.toInstant(java.time.ZoneOffset.UTC));
+        when(clock.getZone()).thenReturn(TaskDeadlines.ZONE);
+        when(clock.withZone(any())).thenAnswer(inv -> Clock.fixed(NOW.toInstant(java.time.ZoneOffset.UTC), inv.getArgument(0)));
     }
 
     private static Task task(String id, String status, LocalDateTime deadline) {
@@ -150,9 +153,9 @@ class TaskDeadlineSchedulerTest {
     }
 
     @Test
-    void aDateOnlyDeadlineOfTodayIsNotOverdueBeforeTheEndOfTheDay() {
-        Task t = task("t1", TaskStatusCatalog.IN_PROGRESS, LocalDate.of(2026, 10, 5).atStartOfDay());
-        production(true, t); // the SQL pre-filter (deadline < now) lets it through; the due instant does not
+    void anAllDayDeadlineOfTodayIsNotOverdueBeforeTheEndOfTheDay() {
+        Task t = task("t1", TaskStatusCatalog.IN_PROGRESS, END_OF_TODAY_VN);
+        production(true, t); // a stale finder row: the due instant is re-checked before any write
 
         scheduler.sweepOverdue(NOW);
 
@@ -230,7 +233,7 @@ class TaskDeadlineSchedulerTest {
 
     @Test
     void aReviewTaskDueLaterTodayIsNotAnnouncedYet() {
-        Task a3 = task("t1", TaskStatusCatalog.REVIEW_A3, LocalDate.of(2026, 10, 5).atStartOfDay());
+        Task a3 = task("t1", TaskStatusCatalog.REVIEW_A3, END_OF_TODAY_VN);
         when(sweepRepository.findReviewPastDeadline(any(), any(), eq(true))).thenReturn(List.of(a3));
 
         scheduler.sweepOverdue(NOW);
@@ -264,19 +267,19 @@ class TaskDeadlineSchedulerTest {
     }
 
     @Test
-    void theReminderQueriesCoverTheDueShiftOfADateOnlyDeadline() {
+    void theReminderQueriesAreTheExactWindows_theColumnIsTheDueMoment() {
         scheduler.sweepReminders(NOW);
 
         verify(sweepRepository).findReminderCandidates(TaskStatusCatalog.OVERDUE_ELIGIBLE,
-                NOW.minus(TaskDeadlines.MAX_DUE_SHIFT), NOW.plusHours(1), Kind.REMIND_1H);
+                NOW, NOW.plusHours(1), Kind.REMIND_1H);
         verify(sweepRepository).findReminderCandidates(TaskStatusCatalog.OVERDUE_ELIGIBLE,
-                NOW.plusHours(1).minus(TaskDeadlines.MAX_DUE_SHIFT), NOW.plusHours(24), Kind.REMIND_24H);
+                NOW.plusHours(1), NOW.plusHours(24), Kind.REMIND_24H);
     }
 
     @Test
     void aCandidateOutsideItsWindowIsNotClaimed() {
-        // The coarse 1h query returns a date-only deadline of today, due 23:59:59 — 9 hours away: not the late reminder.
-        Task t = task("t1", TaskStatusCatalog.IN_PROGRESS, LocalDate.of(2026, 10, 5).atStartOfDay());
+        // A stale 1h row: an all-day deadline of today, due 23:59:59 Vietnam — 2 hours away: not the late reminder.
+        Task t = task("t1", TaskStatusCatalog.IN_PROGRESS, END_OF_TODAY_VN);
         when(sweepRepository.findReminderCandidates(any(), any(), any(), eq(Kind.REMIND_1H))).thenReturn(List.of(t));
 
         scheduler.sweepReminders(NOW);
@@ -304,12 +307,12 @@ class TaskDeadlineSchedulerTest {
     }
 
     /**
-     * Deadlines are Vietnam wall time and production runs TZ=UTC: the scheduled entry points read "now" in Vietnam time
-     * (the clock above is a UTC clock whose instant is 15:00 in Vietnam = 08:00 UTC). A UTC "now" would pass 08:00 and
+     * V108: deadlines are UTC moments, and the scheduled entry points read "now" in UTC whatever the clock's zone (the clock
+     * above is a Vietnam clock whose instant is 15:00 UTC = 22:00 in Vietnam). A Vietnam "now" would pass 22:00 and
      * flip/announce everything 7 hours late.
      */
     @Test
-    void theScheduledRunsReadNowInVietnamTimeWhateverTheServerZone() {
+    void theScheduledRunsReadNowInUtcWhateverTheServerZone() {
         doAnswer(inv -> {
             inv.<Runnable>getArgument(1).run();
             return true;
@@ -320,7 +323,7 @@ class TaskDeadlineSchedulerTest {
 
         verify(sweepRepository).findProductionPastDeadline(TaskStatusCatalog.OVERDUE_ELIGIBLE, NOW, true);
         verify(sweepRepository).findReminderCandidates(TaskStatusCatalog.OVERDUE_ELIGIBLE,
-                NOW.minus(TaskDeadlines.MAX_DUE_SHIFT), NOW.plusHours(1), Kind.REMIND_1H);
+                NOW, NOW.plusHours(1), Kind.REMIND_1H);
     }
 
     @Test

@@ -107,8 +107,8 @@ class NotificationSchedulerIntegrationTest extends AbstractClockEmailServiceInte
     // are built from that same instant, and the two scheduled entry points are called as the scheduler would: the hourly
     // overdue sweep and the 5-minute reminder sweep (24h + 1h). Its own rules are pinned in TaskDeadlineSchedulerIntegrationTest.
 
-    /** The fixed clock's wall time — what {@code LocalDateTime.now(clock)} returns in the scheduler. */
-    private static final LocalDateTime CLOCK_NOW = LocalDateTime.of(2026, 8, 30, 12, 30);
+    /** The fixed clock's instant as a UTC wall time (12:30 in Vietnam) — what {@code TaskDeadlines.now(clock)} returns (V108). */
+    private static final LocalDateTime CLOCK_NOW = LocalDateTime.of(2026, 8, 30, 5, 30);
 
     /**
      * msg#5-6 — DEDUP: "sắp tới hạn" has no status transition to ride on, so without a once-guard every 5-minute run would

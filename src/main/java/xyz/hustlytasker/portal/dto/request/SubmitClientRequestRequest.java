@@ -8,7 +8,6 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-import java.time.LocalDateTime;
 
 /**
  * Body của {@code POST /api/v1/portal/share/{token}/requests} — F09 D1, cụm 4 (msg#34-44).
@@ -43,7 +42,20 @@ public class SubmitClientRequestRequest {
     @Size(max = 200)
     private String desiredType;
 
-    private LocalDateTime desiredDeadline;
+    /**
+     * V108 (deadline time zones) — same format as a task's {@code deadline}: ISO-8601 with an offset or Z; a value without an
+     * offset is the old format, read as Vietnam wall time ({@code T00:00:00} = the whole day). 400 when malformed.
+     */
+    private String desiredDeadline;
+
+    /** V108 — an all-day wish by its date ({@code yyyy-MM-dd}), instead of {@link #desiredDeadline}. */
+    private String desiredDeadlineDate;
+
+    /** V108 — true = the whole day. */
+    private Boolean desiredDeadlineAllDay;
+
+    /** V108 — IANA zone the client picked the deadline in; default Asia/Ho_Chi_Minh (a portal client has no profile). */
+    private String desiredDeadlineTimeZone;
 
     @Size(max = 5000)
     private String rawFootage;

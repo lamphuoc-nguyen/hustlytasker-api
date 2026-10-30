@@ -79,7 +79,9 @@ class TaskCreateMappingTest {
     private static final String ADMIN_ID = "admin-1";
     private static final String EDITOR_ID = "editor-1";
     private static final String MANAGER_ID = "manager-1";
-    private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 11, 3, 18, 30);
+    /** V108: what the wizard sends (an ISO moment with its offset) and what is stored (UTC). */
+    private static final String DEADLINE_SENT = "2026-11-03T18:30:00+07:00";
+    private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 11, 3, 11, 30);
 
     @Mock private TaskRepository taskRepository;
     @Mock private xyz.hustlytasker.common.fx.FxRateService fxRateService;
@@ -141,7 +143,7 @@ class TaskCreateMappingTest {
     /** Every field the wizard can send, each with its own value. */
     private static CreateTaskRequest single(String title) {
         return CreateTaskRequest.builder()
-                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE)
+                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE_SENT)
                 .type("Long form").kind(TaskKind.MEDIA).jobPriceUSD(new BigDecimal("120")).wageVND(new BigDecimal("900000"))
                 .exchangeRate(new BigDecimal("25000")).notesEn("<p>Cut to 30s</p>")
                 .collectFilesLink("https://collect.example.com/k1").links(links())
@@ -150,7 +152,7 @@ class TaskCreateMappingTest {
 
     private static CreateTaskBatchRequest.Row row(String title) {
         return CreateTaskBatchRequest.Row.builder()
-                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE)
+                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE_SENT)
                 .type("Long form").kind(TaskKind.MEDIA).jobPriceUSD(new BigDecimal("120")).wageVND(new BigDecimal("900000"))
                 .exchangeRate(new BigDecimal("25000")).notesEn("<p>Cut to 30s</p>")
                 .collectFilesLink("https://collect.example.com/k1").links(links())
@@ -165,6 +167,8 @@ class TaskCreateMappingTest {
         read.put("managerId", Task::getManagerId);
         read.put("assignedById", Task::getAssignedById);
         read.put("deadline", Task::getDeadline);
+        read.put("deadlineAllDay", Task::getDeadlineAllDay);
+        read.put("deadlineTimeZone", Task::getDeadlineTimeZone);
         read.put("type", Task::getType);
         read.put("kind", Task::getKind);
         read.put("status", Task::getStatus);
@@ -462,7 +466,7 @@ class TaskCreateMappingTest {
     /** Every wizard field, priced in currencies — none of jobPriceUSD/wageVND/value/exchangeRate. */
     private static CreateTaskRequest currencySingle(String title) {
         return CreateTaskRequest.builder()
-                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE)
+                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE_SENT)
                 .type("Long form").kind(TaskKind.MEDIA).notesEn("<p>Cut to 30s</p>")
                 .collectFilesLink("https://collect.example.com/k1").links(links())
                 .clientCurrency("AUD").clientPrice(new BigDecimal("100"))
@@ -472,7 +476,7 @@ class TaskCreateMappingTest {
 
     private static CreateTaskBatchRequest.Row currencyRow(String title) {
         return CreateTaskBatchRequest.Row.builder()
-                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE)
+                .title(title).clientId(42).assigneeId(EDITOR_ID).managerId(MANAGER_ID).deadline(DEADLINE_SENT)
                 .type("Long form").kind(TaskKind.MEDIA).notesEn("<p>Cut to 30s</p>")
                 .collectFilesLink("https://collect.example.com/k1").links(links())
                 .clientCurrency("AUD").clientPrice(new BigDecimal("100"))
@@ -712,5 +716,81 @@ class TaskCreateMappingTest {
         assertNull(t.getAssignedById());
         assertNotEquals(t.getManagerId(), t.getAssignedById());
         assertTrue(TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(t.getStatus()));
+    }
+
+    // ---- V108: deadline time zones ----------------------------------------------------------------------------------
+
+    private Task createWith(java.util.function.UnaryOperator<CreateTaskRequest.CreateTaskRequestBuilder> deadline) {
+        saved.clear();
+        taskService.createTask(ADMIN_ID, WORKSPACE_ID, deadline.apply(CreateTaskRequest.builder().title("TZ")
+                .clientId(42).managerId(MANAGER_ID)).build());
+        return saved.get(0);
+    }
+
+    @Test
+    void createWithZ_storesThatMomentInTheCallersZone() {
+        when(userRepository.findById(ADMIN_ID)).thenReturn(Optional.of(xyz.hustlytasker.user.entity.User.builder()
+                .id(ADMIN_ID).timeZone("Europe/London").build()));
+        Task t = createWith(b -> b.deadline("2026-10-29T11:00:00Z"));
+        assertEquals(LocalDateTime.of(2026, 10, 29, 11, 0), t.getDeadline());
+        assertEquals(Boolean.FALSE, t.getDeadlineAllDay());
+        assertEquals("Europe/London", t.getDeadlineTimeZone(), "no zone sent: the caller's own");
+    }
+
+    @Test
+    void createWithAnOffset_andANamedZone() {
+        Task t = createWith(b -> b.deadline("2026-10-29T18:00:00+07:00").deadlineTimeZone("Asia/Ho_Chi_Minh"));
+        assertEquals(LocalDateTime.of(2026, 10, 29, 11, 0), t.getDeadline());
+        assertEquals("Asia/Ho_Chi_Minh", t.getDeadlineTimeZone());
+    }
+
+    @Test
+    void createWithADateAllDayAndZone() {
+        Task t = createWith(b -> b.deadlineDate("2026-10-29").deadlineAllDay(true).deadlineTimeZone("Europe/London"));
+        assertEquals(LocalDateTime.of(2026, 10, 29, 23, 59, 59), t.getDeadline());
+        assertEquals(Boolean.TRUE, t.getDeadlineAllDay());
+        assertEquals("Europe/London", t.getDeadlineTimeZone());
+    }
+
+    @Test
+    void createWithALegacyZoneLessValue_isVietnamWallTime() {
+        when(userRepository.findById(ADMIN_ID)).thenReturn(Optional.of(xyz.hustlytasker.user.entity.User.builder()
+                .id(ADMIN_ID).timeZone("Europe/London").build()));
+        Task timed = createWith(b -> b.deadline("2026-10-29T18:00:00"));
+        assertEquals(LocalDateTime.of(2026, 10, 29, 11, 0), timed.getDeadline());
+        assertEquals("Asia/Ho_Chi_Minh", timed.getDeadlineTimeZone(), "legacy = Vietnam, whatever the caller's zone");
+        Task wholeDay = createWith(b -> b.deadline("2026-10-29T00:00:00"));
+        assertEquals(Boolean.TRUE, wholeDay.getDeadlineAllDay());
+        assertEquals(LocalDateTime.of(2026, 10, 29, 16, 59, 59), wholeDay.getDeadline());
+    }
+
+    @Test
+    void createWithABadZoneOrValueIs400_andNothingIsWritten() {
+        for (java.util.function.UnaryOperator<CreateTaskRequest.CreateTaskRequestBuilder> bad : List.<java.util.function.UnaryOperator<CreateTaskRequest.CreateTaskRequestBuilder>>of(
+                b -> b.deadline("2026-10-29T11:00:00Z").deadlineTimeZone("Mars/Olympus"),
+                b -> b.deadline("next friday"),
+                b -> b.deadlineDate("2026-10-29").deadlineAllDay(false))) {
+            saved.clear();
+            AppException e = assertThrows(AppException.class, () -> taskService.createTask(ADMIN_ID, WORKSPACE_ID,
+                    bad.apply(CreateTaskRequest.builder().title("TZ").clientId(42).managerId(MANAGER_ID)).build()));
+            assertEquals(ErrorCode.BAD_REQUEST, e.getErrorCode());
+            assertTrue(saved.isEmpty());
+        }
+    }
+
+    @Test
+    void aBatchRowWithABadZoneIsSkipped_orRefusesTheBatch() {
+        CreateTaskBatchRequest.Row bad = row("Bad");
+        bad.setDeadlineTimeZone("Not/AZone");
+        saved.clear();
+        taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID, CreateTaskBatchRequest.builder()
+                .rows(List.of(row("Good"), bad)).skipInvalid(true).build());
+        assertEquals(1, saved.size());
+        assertEquals(DEADLINE, saved.get(0).getDeadline());
+        saved.clear();
+        AppException e = assertThrows(AppException.class, () -> taskService.createTaskBatch(ADMIN_ID, WORKSPACE_ID,
+                CreateTaskBatchRequest.builder().rows(List.of(row("Good"), bad)).skipInvalid(false).build()));
+        assertEquals(ErrorCode.TASK_BATCH_ROW_INVALID, e.getErrorCode());
+        assertTrue(saved.isEmpty());
     }
 }

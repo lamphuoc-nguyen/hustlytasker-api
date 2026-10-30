@@ -87,7 +87,7 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
                 .filter(t -> inRange(t, from, to))
                 .toList();
 
-        // Deadlines are Vietnam wall time: "now" in that frame, not the server's (TaskDeadlines.now).
+        // Deadlines are UTC moments (V108): "now" in that frame (TaskDeadlines.now), whatever the server's zone.
         LocalDateTime now = TaskDeadlines.now(clock);
         boolean c3 = automationSwitches.c3(workspaceId);
         Map<String, Integer> pipeline = new LinkedHashMap<>();
@@ -106,10 +106,11 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
         // existed — is neither on time nor late: it's left out of the rate, never counted against it.
         List<Task> completedDue = completed.stream()
                 .filter(t -> t.getDeadlineAtCompletion() != null && t.getCompletedAt() != null).toList();
-        // A date-only due date is met by the end of that day (TaskDeadlines.dueAt), not by its first second.
-        // N81: completedAt is stamped in UTC, the due date is Vietnam wall time — compare both in Vietnam time.
+        // V108: both are UTC moments ("completedAt" stamped in UTC by the DB trigger since V104; the due date as stored —
+        // an all-day one is the end of its day). Before V108 the due date was Vietnam wall time: on time was judged 7 hours
+        // off.
         int onTime = (int) completedDue.stream()
-                .filter(t -> !TaskDeadlines.toZone(t.getCompletedAt()).isAfter(TaskDeadlines.dueAt(t.getDeadlineAtCompletion())))
+                .filter(t -> !t.getCompletedAt().isAfter(TaskDeadlines.dueAt(t.getDeadlineAtCompletion())))
                 .count();
 
         return new ProductionAnalyticsResponse(
@@ -170,13 +171,18 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
             return true;
         }
         // A completed task's due date was cleared on completion — the one it had then places it in the range.
-        LocalDateTime when = t.getDeadline() != null ? t.getDeadline()
-                : t.getDeadlineAtCompletion() != null ? t.getDeadlineAtCompletion()
-                : t.getCreatedAt();
-        if (when == null) {
+        LocalDateTime due = t.getDeadline() != null ? t.getDeadline() : t.getDeadlineAtCompletion();
+        LocalDate day;
+        if (due != null) {
+            // V108: a due date is a UTC moment — its day is the calendar day in the zone it was set in (the day an all-day
+            // deadline names).
+            day = TaskDeadlines.instant(due).atZone(TaskDeadlines.zoneOr(t.getDeadlineTimeZone(), TaskDeadlines.ZONE))
+                    .toLocalDate();
+        } else if (t.getCreatedAt() != null) {
+            day = t.getCreatedAt().toLocalDate(); // the creation stamp keeps its server-day reading
+        } else {
             return false;
         }
-        LocalDate day = when.toLocalDate();
         return (from == null || !day.isBefore(from)) && (to == null || !day.isAfter(to));
     }
 }

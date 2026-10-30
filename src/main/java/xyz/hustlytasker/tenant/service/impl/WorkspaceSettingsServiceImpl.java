@@ -4,7 +4,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.common.constant.AppConstants;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.common.audit.AuditPort;
@@ -43,10 +42,10 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     static final String AUDIT_TARGET_TYPE = "WorkspaceSettings";
 
     /**
-     * The frame deadlines are stored in (Vietnam wall time, TaskDeadlines.ZONE — tenant cannot see the task module): C3's
-     * "on since" stamp is compared with deadlines.
+     * The frame deadlines are stored in (V108: UTC, TaskDeadlines.STORAGE — tenant cannot see the task module): C3's
+     * "on since" stamp is compared with deadlines in SQL. Before V108 it was Vietnam wall time; V108 converted the stamps.
      */
-    static final ZoneId DEADLINE_ZONE = ZoneId.of(AppConstants.TIME_ZONE_DEFAULT);
+    static final ZoneId DEADLINE_ZONE = java.time.ZoneOffset.UTC;
 
     static final int MIN_IDLE_DAYS = 1;
     static final int MAX_IDLE_DAYS = 30;
@@ -83,6 +82,9 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
                     WorkspaceSettings::setAutoSubmitRevisedVersions, UpdateWorkspaceSettingsRequest::getAutoSubmitRevisedVersions),
             new Setting<Boolean>("T4", "lockStatusForEditors", WorkspaceSettings::isLockStatusForEditors,
                     WorkspaceSettings::setLockStatusForEditors, UpdateWorkspaceSettingsRequest::getLockStatusForEditors),
+            // V107 (Start gate, 2026-10-28) — Team permissions, next to T4; no switch code (not a status automation).
+            new Setting<Boolean>(null, "requireStartToView", WorkspaceSettings::isRequireStartToView,
+                    WorkspaceSettings::setRequireStartToView, UpdateWorkspaceSettingsRequest::getRequireStartToView),
             new Setting<Boolean>("T5", "remindWhenIdle", WorkspaceSettings::isRemindWhenIdle,
                     WorkspaceSettings::setRemindWhenIdle, UpdateWorkspaceSettingsRequest::getRemindWhenIdle),
             new Setting<Boolean>("T5", "idleManagerReviewEnabled", WorkspaceSettings::isIdleManagerReviewEnabled,
@@ -270,7 +272,7 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     /**
      * C3 (spec 7.1, no retroactive effect, V75): a deadline that fell due before C3 was switched on passed while it was
      * off — the sweep records the skip and never flips nor announces it, even before its hourly off-pass ran. Stamped
-     * when C3 goes off -> on, kept while it stays on, cleared when it goes off. In the deadlines' frame (Vietnam wall time).
+     * when C3 goes off -> on, kept while it stays on, cleared when it goes off. In the deadlines' frame (UTC since V108).
      */
     private void stampMarkOverdueAndRemindSince(WorkspaceSettings settings, boolean c3WasOn) {
         if (!settings.isMarkOverdueAndRemind()) {

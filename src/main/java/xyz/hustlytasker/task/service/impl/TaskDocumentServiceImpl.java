@@ -39,6 +39,8 @@ public class TaskDocumentServiceImpl implements TaskDocumentService {
     private final UserRepository userRepository;
     private final EntitlementsService entitlementsService;
     private final Clock clock;
+    // Start gate (V107): the task's content stays closed to its assigned editor until Start, while the workspace requires it.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     @Transactional(readOnly = true)
@@ -76,6 +78,7 @@ public class TaskDocumentServiceImpl implements TaskDocumentService {
         if (ctx.task().getKind() != TaskKind.DOCUMENT) {
             throw new AppException(ErrorCode.TASK_NOT_DOCUMENT);
         }
+        startGate.requireOpen(ctx, callerUserId);
         return ctx;
     }
 

@@ -114,9 +114,15 @@ public class TaskBulkServiceImpl implements TaskBulkService {
         // QA R3 VQ-05: value and wageVND are one wage — a request where they disagree is wrong for every row, so ONE 1601 for
         // the request (nothing written) instead of N failed rows. One of them alone sets both, row by row, in updateTask.
         xyz.hustlytasker.task.util.TaskWageFigure.of(request.getValue(), request.getWageVND());
+        // V108: a malformed deadline or zone is wrong for every row too — one 400 for the request, nothing written.
+        xyz.hustlytasker.task.util.TaskDeadlines.parse(request.getDeadline(), request.getDeadlineDate(),
+                request.getDeadlineAllDay(), request.getDeadlineTimeZone(), xyz.hustlytasker.task.util.TaskDeadlines.ZONE);
         return run("UPDATE", callerUserId, workspaceId, request.getItems(), item -> {
             UpdateTaskRequest.UpdateTaskRequestBuilder patch = UpdateTaskRequest.builder()
                     .deadline(request.getDeadline())
+                    .deadlineDate(request.getDeadlineDate())
+                    .deadlineAllDay(request.getDeadlineAllDay())
+                    .deadlineTimeZone(request.getDeadlineTimeZone())
                     .type(request.getType())
                     .value(request.getValue())
                     .jobPriceUSD(request.getJobPriceUSD())

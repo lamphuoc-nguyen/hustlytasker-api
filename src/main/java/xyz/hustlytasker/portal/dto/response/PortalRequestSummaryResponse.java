@@ -19,7 +19,10 @@ public record PortalRequestSummaryResponse(
         String title,
         String videoList,
         String desiredType,
-        LocalDateTime desiredDeadline,
+        /** V108 — the deadline the client asked for: the due moment, ISO-8601 with Z. */
+        java.time.Instant desiredDeadline,
+        boolean desiredDeadlineAllDay,
+        String desiredDeadlineTimeZone,
         Integer clientId,
         String workspaceId,
         ClientRequestStatus status,
@@ -34,7 +37,11 @@ public record PortalRequestSummaryResponse(
                 .title(r.getTitle())
                 .videoList(r.getVideoList())
                 .desiredType(r.getDesiredType())
-                .desiredDeadline(r.getDesiredDeadline())
+                .desiredDeadline(r.getDesiredDeadline() == null ? null
+                        : r.getDesiredDeadline().toInstant(java.time.ZoneOffset.UTC))
+                .desiredDeadlineAllDay(r.getDesiredDeadline() != null && Boolean.TRUE.equals(r.getDesiredDeadlineAllDay()))
+                .desiredDeadlineTimeZone(r.getDesiredDeadline() == null ? null
+                        : r.getDesiredDeadlineTimeZone() != null ? r.getDesiredDeadlineTimeZone() : "Asia/Ho_Chi_Minh")
                 .clientId(r.getClientId())
                 .workspaceId(r.getWorkspaceId())
                 .status(r.getStatus())

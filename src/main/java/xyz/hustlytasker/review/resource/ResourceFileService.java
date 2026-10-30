@@ -34,6 +34,8 @@ public class ResourceFileService implements ResourceFileLookup {
     private final ReviewFolderRepository folders;
     private final EditorFileScope scope;
     private final Clock clock;
+    // Start gate (V107): a task's resource file is its content — not downloadable by its assigned editor before Start.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     public record Initiate(String workspaceId,String fileName,String contentType,long sizeBytes) {}
     public record Ticket(String id,String putUrl,List<R2Storage.PresignedPart> parts,long partSizeBytes,String contentType,String status,LocalDateTime expiresAt) {}
@@ -130,7 +132,13 @@ public class ResourceFileService implements ResourceFileLookup {
     }
     private boolean canReadReference(String caller,FileRow f) {
         var ids=db.queryForList("SELECT DISTINCT \"taskId\" FROM \"TaskResourceItem\" WHERE \"resourceFileId\"=? AND \"workspaceId\"=?",String.class,f.id,f.ws);
-        for(String id:ids)try {taskGuard.loadTaskForCaller(caller,id,WorkspaceRole.MEMBER);return true;}catch(AppException ignored){}
+        boolean gated=false;
+        for(String id:ids)try {
+            var ctx=taskGuard.loadTaskForCaller(caller,id,WorkspaceRole.MEMBER);
+            if(!startGate.isLocked(ctx,caller))return true;
+            gated=true; // readable only through a task the caller has not started: the Start gate's answer, below
+        }catch(AppException ignored){}
+        if(gated)throw new AppException(xyz.hustlytasker.common.exception.ErrorCode.TASK_START_REQUIRED_TO_VIEW);
         return false;
     }
     @Override @Transactional(readOnly=true)

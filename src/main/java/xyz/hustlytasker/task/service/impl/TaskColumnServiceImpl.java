@@ -66,6 +66,8 @@ public class TaskColumnServiceImpl implements TaskColumnService {
     private final TaskColumnRepository columnRepository;
     private final TaskColumnValueRepository valueRepository;
     private final xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
+    // Start gate (V107): an editor's not-started task keeps its custom values to itself while the workspace requires Start.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     @Transactional(readOnly = true)
@@ -86,6 +88,15 @@ public class TaskColumnServiceImpl implements TaskColumnService {
                 .orElse(false);
         List<TaskColumnValue> values = valueRepository.findVisibleValues(
                 columns.stream().map(TaskColumn::getId).toList(), profileId, workspaceId, admin ? null : callerUserId);
+        if (!admin && !values.isEmpty() && startGate != null) {
+            // Start gate: the values of the caller's own tasks they have not started yet stay out (custom properties are
+            // task content). Only editors' rows can be gated; the tasks are read once for the whole page.
+            java.util.Set<String> locked = startGate.lockedIds(callerUserId, taskRepository.findAllById(
+                    values.stream().map(TaskColumnValue::getTaskId).distinct().toList()));
+            if (!locked.isEmpty()) {
+                values = values.stream().filter(v -> !locked.contains(v.getTaskId())).toList();
+            }
+        }
         return new TaskColumnsResponse(
                 columns.stream().map(TaskColumnServiceImpl::toView).toList(),
                 values.stream()

@@ -195,6 +195,17 @@ public final class McpArgs {
                 + " Format YYYY-MM-DDTHH:mm:ss without offset, on the same clock as the dates this server returns.");
     }
 
+    /**
+     * V108 (deadline time zones) — the deadline argument: ISO-8601 WITH an offset is a moment; a value without one is the
+     * legacy format, read as Vietnam wall time. Read by {@code TaskDeadlines.parse}, like the app's own requests.
+     */
+    public static Map<String, Object> deadline(String description) {
+        return Map.of("type", "string", "description", description
+                + " ISO-8601 with an offset: '2026-10-29T18:00:00+07:00' or '2026-10-29T11:00:00Z' (a moment). A value WITHOUT an"
+                + " offset ('2026-10-29T18:00:00') is read as Vietnam time (legacy), and 'T00:00:00' then means the whole day."
+                + " For an all-day deadline prefer deadlineDate.");
+    }
+
     public static Map<String, Object> bool(String description) {
         return Map.of("type", "boolean", "description", description);
     }

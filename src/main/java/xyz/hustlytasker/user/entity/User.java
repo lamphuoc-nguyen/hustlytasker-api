@@ -144,6 +144,14 @@ public class User extends BaseEntity {
     private String googleId;
 
     /**
+     * V108 (deadline time zones) — the person's IANA time zone ("Europe/London"), set from PATCH /users/me (the web sends
+     * the browser's zone). Null = Asia/Ho_Chi_Minh. Notices, e-mails and exports show deadlines to this person in it, and a
+     * deadline they set without naming a zone is read in it.
+     */
+    @Column(name = "\"timeZone\"", columnDefinition = "text")
+    private String timeZone;
+
+    /**
      * AF E0 (AF-13, D-AF-20) — một vị ngữ khoá cho MỌI cửa phát/nhận token ({@code JwtAuthenticationFilter} qua
      * {@code CustomUserDetails}, {@code login}, {@code refresh}, {@code loginWithOAuth2}, {@code impersonate}). Khoá có hai
      * dạng độc lập: role {@code LOCKED} (khoá thủ công, vĩnh viễn — admin hoặc script hệ cũ) và {@code lockedUntil} (khoá

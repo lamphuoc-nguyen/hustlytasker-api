@@ -416,6 +416,16 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                                  @Param("folderIds") java.util.Collection<String> folderIds,
                                                  @Param("cancelled") java.util.Collection<String> cancelled);
 
+    /**
+     * V108 (deadline time zones) — how the deadline written by {@link #casUpdateDetails} reads: all day or not, and the zone it
+     * was set in. Called right after that version-checked write, in the same transaction (the row is already this caller's
+     * version); no version step of its own. Kept out of the CAS so its long parameter list keeps its shape.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE Task t SET t.deadlineAllDay = :allDay, t.deadlineTimeZone = :timeZone WHERE t.id = :id")
+    int setDeadlineReading(@Param("id") String id, @Param("allDay") Boolean allDay, @Param("timeZone") String timeZone);
+
     // Sửa thông tin task (UpdateTaskRequest) — KHÔNG đụng status/assignee, 2 việc đó có CAS riêng ở
     // trên với guard riêng (D1/C1/C2). V76 (QA VQ-16): managerId — the picked Manager — is written HERE and only here after
     // create; the assignment CAS above (assign/unassign/claim/return) never name it, so they can't move it.

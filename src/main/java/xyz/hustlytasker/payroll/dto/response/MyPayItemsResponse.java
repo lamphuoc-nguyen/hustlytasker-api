@@ -83,7 +83,11 @@ public class MyPayItemsResponse {
         private BigDecimal valueVnd;
         /** An adjustment's reason; null for a task. */
         private String reason;
-        /** The live task's deadline (Vietnam wall time, as stored); null when none or the task is gone. */
-        private LocalDateTime deadline;
+        /** The live task's deadline — V108: the due moment, ISO-8601 with Z; null when none or the task is gone. */
+        private java.time.Instant deadline;
+        /** V108 — the deadline is the whole day {@code deadlineDate} in {@code deadlineTimeZone}. */
+        private boolean deadlineAllDay;
+        /** V108 — IANA zone the deadline was set in; null when there is none. */
+        private String deadlineTimeZone;
     }
 }

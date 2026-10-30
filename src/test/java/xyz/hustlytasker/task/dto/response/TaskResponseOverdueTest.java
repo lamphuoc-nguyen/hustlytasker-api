@@ -7,6 +7,7 @@ import xyz.hustlytasker.task.util.TaskStatusCatalog;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,9 +50,15 @@ class TaskResponseOverdueTest {
     }
 
     @Test
-    void aDateOnlyDeadlineOfTodayIsNotLateYet() {
-        Task today = task(TaskStatusCatalog.REVIEW_A2, LocalDate.of(2026, 10, 5).atStartOfDay());
+    void anAllDayDeadlineOfTodayIsNotLateYet() {
+        // V108: an all-day Vietnam deadline of 5 Oct is stored as 23:59:59 Vietnam = 16:59:59 UTC; NOW is 15:00 UTC.
+        Task today = task(TaskStatusCatalog.REVIEW_A2, LocalDate.of(2026, 10, 5).atTime(16, 59, 59));
+        today.setDeadlineAllDay(true);
+        today.setDeadlineTimeZone("Asia/Ho_Chi_Minh");
         assertFalse(TaskResponse.fromEntity(today, NOW, true).isOverdue());
+        assertTrue(TaskResponse.fromEntity(today, NOW, true).isDeadlineAllDay());
+        assertEquals(LocalDate.of(2026, 10, 5), TaskResponse.fromEntity(today, NOW, true).getDeadlineDate());
+        assertEquals(java.time.Instant.parse("2026-10-05T16:59:59Z"), TaskResponse.fromEntity(today, NOW, true).getDeadline());
         assertFalse(TaskResponse.fromEntity(today, NOW, true).isDeadlinePassed());
         assertTrue(TaskResponse.fromEntity(today, NOW.plusDays(1), true).isOverdue());
     }

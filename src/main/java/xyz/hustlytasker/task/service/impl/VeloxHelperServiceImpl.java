@@ -90,8 +90,13 @@ public class VeloxHelperServiceImpl implements VeloxHelperService {
 
     @Override
     @Transactional(readOnly = true)
-    public AssigneeSuggestionResponse suggestAssignee(String callerUserId, String workspaceId, LocalDateTime deadline) {
+    public AssigneeSuggestionResponse suggestAssignee(String callerUserId, String workspaceId, String deadline,
+                                                      String deadlineDate, Boolean deadlineAllDay, String deadlineTimeZone) {
         requireVeloxAdmin(callerUserId, workspaceId);
+        xyz.hustlytasker.task.util.TaskDeadlines.Value due = xyz.hustlytasker.task.util.TaskDeadlines.parse(deadline,
+                deadlineDate, deadlineAllDay, deadlineTimeZone, xyz.hustlytasker.task.util.TaskDeadlines.zoneOr(
+                        userRepository.findById(callerUserId).map(User::getTimeZone).orElse(null),
+                        xyz.hustlytasker.task.util.TaskDeadlines.ZONE));
         List<String> memberIds = workspaceMemberRepository
                 .findByWorkspaceIdAndRoleIn(workspaceId, List.of(WorkspaceRole.MEMBER))
                 .stream()
@@ -103,7 +108,7 @@ public class VeloxHelperServiceImpl implements VeloxHelperService {
 
         // Cùng mốc thời gian assignTask dùng để hỏi lịch bận: deadline của task sắp tạo, không có thì bây giờ. Round A2 (Q6):
         // không còn lọc rank D — assignTask không còn guard đó.
-        LocalDateTime at = deadline != null ? deadline : LocalDateTime.now(clock);
+        LocalDateTime at = xyz.hustlytasker.task.util.TaskDeadlines.availabilityTime(due, clock);
         List<User> candidates = userRepository.findAllById(memberIds).stream()
                 .filter(user -> user.getRole() != UserRole.LOCKED)
                 .filter(user -> availabilityCheckerService.isAvailable(workspaceId, user.getId(), at))

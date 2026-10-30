@@ -83,12 +83,37 @@ public class UserServiceImpl implements UserService {
         User user = userRepository.findById(callerUserId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        user.setNickname(blankToNull(request.getNickname()));
-        user.setPhoneNumber(blankToNull(request.getPhoneNumber()));
+        // V108: a body that names neither profile field (the web's automatic time-zone sync) leaves them as they are.
+        if (request.touchesProfile()) {
+            user.setNickname(blankToNull(request.getNickname()));
+            user.setPhoneNumber(blankToNull(request.getPhoneNumber()));
+        }
+        // V108 (deadline time zones): merged — null keeps, "" clears, an IANA id sets it (else 400).
+        if (request.getTimeZone() != null) {
+            user.setTimeZone(validTimeZone(request.getTimeZone()));
+        }
         User saved = userRepository.save(user);
 
         recordProfileUpdateAudit(callerUserId);
         return saved;
+    }
+
+    /** An IANA zone id as the JDK knows it ("Europe/London"), null for blank; anything else is 400. */
+    private static String validTimeZone(String timeZone) {
+        String trimmed = timeZone.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        try {
+            // Region ids only: "+07:00" or "GMT+7" are offsets, not zones — they do not follow daylight saving.
+            java.time.ZoneId zone = java.time.ZoneId.of(trimmed);
+            if (!(zone instanceof java.time.ZoneOffset) && java.time.ZoneId.getAvailableZoneIds().contains(zone.getId())) {
+                return zone.getId();
+            }
+        } catch (java.time.DateTimeException e) {
+            // falls through to the 400
+        }
+        throw new AppException(ErrorCode.BAD_REQUEST, "timeZone is not a known IANA time zone (e.g. Europe/London)");
     }
 
     @Override

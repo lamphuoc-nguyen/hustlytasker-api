@@ -58,6 +58,8 @@ public class TaskDocumentReviewServiceImpl implements TaskDocumentReviewService 
     private final TaskDocumentRevisionRepository revisionRepository;
     private final TaskDocumentCommentRepository commentRepository;
     private final Clock clock;
+    // Start gate (V107): the task's content stays closed to its assigned editor until Start, while the workspace requires it.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     @Transactional(readOnly = true)
@@ -237,6 +239,7 @@ public class TaskDocumentReviewServiceImpl implements TaskDocumentReviewService 
         if (ctx.task().getKind() != TaskKind.DOCUMENT) {
             throw new AppException(ErrorCode.TASK_NOT_DOCUMENT);
         }
+        startGate.requireOpen(ctx, callerUserId);
         workspace(ctx.task()).ifPresent(w -> entitlementsService.assertStaffAccessAllowed(w.getProfileId()));
         return ctx;
     }
@@ -248,6 +251,7 @@ public class TaskDocumentReviewServiceImpl implements TaskDocumentReviewService 
         if (ctx.task().getKind() != TaskKind.DOCUMENT) {
             throw new AppException(ErrorCode.TASK_NOT_DOCUMENT);
         }
+        startGate.requireOpen(ctx, callerUserId);
         Workspace workspace = workspace(ctx.task()).orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         if (workspace.getStatus() != WorkspaceStatus.ACTIVE) {
             throw new AppException(ErrorCode.WORKSPACE_NOT_ACTIVE);

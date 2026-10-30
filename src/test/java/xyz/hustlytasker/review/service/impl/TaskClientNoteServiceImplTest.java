@@ -30,7 +30,9 @@ class TaskClientNoteServiceImplTest {
 
     private final TaskAccessGuard guard = mock(TaskAccessGuard.class);
     private final TaskClientNoteRepository notes = mock(TaskClientNoteRepository.class);
-    private final TaskClientNoteServiceImpl service = new TaskClientNoteServiceImpl(guard, notes);
+    // Start gate (V107): a mock that never gates — the gate itself is pinned by StartGateTest / StartGateIntegrationTest.
+    private final xyz.hustlytasker.task.util.StartGate startGate = mock(xyz.hustlytasker.task.util.StartGate.class);
+    private final TaskClientNoteServiceImpl service = new TaskClientNoteServiceImpl(guard, notes, startGate);
 
     @Test
     void aReaderOfTheTaskGetsItsNotesNewestFirst() {

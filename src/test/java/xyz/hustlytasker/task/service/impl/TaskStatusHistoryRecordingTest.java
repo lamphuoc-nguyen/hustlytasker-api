@@ -85,6 +85,8 @@ class TaskStatusHistoryRecordingTest {
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
     @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
+    // V108: availability is asked in the bean clock's frame — the deadline's moment converted to its zone.
+    @Mock private java.time.Clock clock;
     @InjectMocks
     private TaskServiceImpl taskService;
 
@@ -108,10 +110,12 @@ class TaskStatusHistoryRecordingTest {
         // R3'/R4 (W1-B): thu hồi đi qua casUnassign (gỡ người nhận + xoá hạn chót trong một câu), không còn casAssign(null).
         when(taskRepository.casUnassign(anyString(), anyString(), any(), anyInt())).thenReturn(1);
         when(availabilityCheckerService.isAvailable(anyString(), anyString(), any())).thenReturn(true);
+        when(clock.getZone()).thenReturn(java.time.ZoneOffset.UTC);
+        when(clock.instant()).thenReturn(java.time.Instant.parse("2026-10-01T00:00:00Z"));
     }
 
     private static Task task(String status, String assigneeId, boolean archived) {
-        // A deadline keeps assignTask off its Clock fallback (not what these tests are about).
+        // A deadline keeps assignTask off its "now" fallback (not what these tests are about).
         return Task.builder().id(TASK_ID).title("Video A").workspaceId(WORKSPACE_ID).status(status)
                 .assigneeId(assigneeId).isArchived(archived).deadline(java.time.LocalDateTime.of(2026, 10, 10, 18, 0))
                 .version(3).build();

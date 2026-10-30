@@ -16,8 +16,8 @@ import java.time.LocalDateTime;
  * (list, search, detail) and the single-task write responses (a move, Start/Submit/Confirm fix, assign, edit...) pass
  * through here, so a workspace that switched C3 off sees no D2 flag — only the status Quá hạn, which is a status and not
  * the switch's doing — and a card does not show the flag after a drag only to lose it on the next read. One settings
- * read per call, and none when nothing on the page could be flagged anyway. "Now" is Vietnam wall time
- * ({@link TaskDeadlines#now}), the frame deadlines are stored in.
+ * read per call, and none when nothing on the page could be flagged anyway. "Now" is UTC
+ * ({@link TaskDeadlines#now}); the responses carry the deadline as an instant (V108).
  */
 @Component
 @RequiredArgsConstructor
@@ -54,7 +54,7 @@ public class TaskDeadlineFlags {
     }
 
     /** Would C3 change the answer? Only for a past-due task that is not already Quá hạn. */
-    private static boolean needsSwitch(String status, LocalDateTime deadline, LocalDateTime now) {
+    private static boolean needsSwitch(String status, java.time.Instant deadline, LocalDateTime now) {
         return !TaskStatusCatalog.OVERDUE.equals(status) && TaskDeadlines.deadlinePassed(deadline, now);
     }
 }

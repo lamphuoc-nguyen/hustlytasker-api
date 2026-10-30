@@ -6,7 +6,6 @@ import jakarta.validation.constraints.Size;
 import lombok.*;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 
 // Sửa thông tin task (title/deadline/giá/ghi chú...) — KHÔNG đổi status/assignee, 2 việc đó có
 // endpoint riêng (D1, C1/C2) với guard riêng. Mọi field null = giữ nguyên giá trị cũ (partial update).
@@ -21,7 +20,21 @@ public class UpdateTaskRequest {
     @Size(max = 500, message = "Title tối đa 500 ký tự")
     private String title;
 
-    private LocalDateTime deadline;
+    /**
+     * V108 (deadline time zones) — see API-CONTRACT (QA-OUTPUT/deadline-timezone): ISO-8601 with an offset or Z
+     * ({@code "2026-10-29T11:00:00Z"}, {@code "2026-10-29T18:00:00+07:00"}); a value WITHOUT an offset is the old format and
+     * is read the old way (Vietnam wall time, {@code T00:00:00} = the whole day). Read by {@code TaskDeadlines.parse}.
+     */
+    private String deadline;
+
+    /** V108 — an all-day deadline by its date ({@code "2026-10-29"}), instead of {@link #deadline}. */
+    private String deadlineDate;
+
+    /** V108 — true = the whole day; with {@link #deadlineDate} it may be omitted. */
+    private Boolean deadlineAllDay;
+
+    /** V108 — IANA zone the deadline is set in ("Europe/London"); default the caller's own zone (Vietnam when unset). */
+    private String deadlineTimeZone;
 
     // null ở trên nghĩa là "giữ nguyên" (partial update), nên xoá deadline cần cờ riêng: true = bỏ deadline, bỏ qua
     // field deadline. Thiếu cờ này nút "Clear" ở danh sách task và ở chi tiết task gửi null rồi deadline vẫn còn.
@@ -80,7 +93,7 @@ public class UpdateTaskRequest {
      * moves the task without a details write (one version step, not two). Keep in sync with the fields above.
      */
     public boolean touchesDetails() {
-        return title != null || deadline != null || clearDeadline != null || type != null || value != null
+        return title != null || deadline != null || deadlineDate != null || clearDeadline != null || type != null || value != null
                 || jobPriceUSD != null || wageVND != null || exchangeRate != null || references != null || resources != null || links != null
                 || notesVi != null || notesEn != null || fileLink != null || collectFilesLink != null || managerId != null;
     }

@@ -225,7 +225,7 @@ class TaskUpdateTest {
         givenTaskWithStatus(TaskStatusCatalog.COMPLETED);
 
         taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
-                .deadline(LocalDateTime.of(2026, 12, 31, 23, 59))
+                .deadline("2026-12-31T23:59:00Z")
                 .version(9)
                 .build());
 
@@ -247,7 +247,7 @@ class TaskUpdateTest {
         LocalDateTime requested = LocalDateTime.of(2026, 12, 31, 23, 59);
 
         taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
-                .deadline(requested)
+                .deadline(requested + "Z")
                 .version(9)
                 .build());
 
@@ -269,7 +269,7 @@ class TaskUpdateTest {
         LocalDateTime requested = LocalDateTime.of(2026, 12, 31, 23, 59);
 
         taskService.updateTask(ADMIN_ID, TASK_ID, UpdateTaskRequest.builder()
-                .deadline(requested)
+                .deadline(requested + "Z")
                 .version(9)
                 .build());
 
@@ -448,5 +448,62 @@ class TaskUpdateTest {
         BigDecimal[] money = moneyWritten();
         assertEquals(new BigDecimal("100"), money[0]);
         assertEquals(new BigDecimal("500000"), money[1]);
+    }
+
+    // ---- V108: deadline time zones ----------------------------------------------------------------------------------
+
+    private LocalDateTime patchDeadline(UpdateTaskRequest request) {
+        taskService.updateTask(ADMIN_ID, TASK_ID, request);
+        ArgumentCaptor<LocalDateTime> deadline = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(taskRepository).casUpdateDetails(anyString(), anyString(), deadline.capture(), anyString(),
+                any(), any(), any(), any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(), any(Integer.class));
+        return deadline.getValue();
+    }
+
+    @Test
+    void patchWithADateAllDayAndZone_writesTheEndOfThatLocalDayAndItsReading() {
+        givenTask();
+        LocalDateTime written = patchDeadline(UpdateTaskRequest.builder().deadlineDate("2026-10-29").deadlineAllDay(true)
+                .deadlineTimeZone("Europe/London").version(9).build());
+        assertEquals(LocalDateTime.of(2026, 10, 29, 23, 59, 59), written);
+        verify(taskRepository).setDeadlineReading(TASK_ID, true, "Europe/London");
+    }
+
+    @Test
+    void patchWithAnOffset_isThatMoment() {
+        givenTask();
+        LocalDateTime written = patchDeadline(UpdateTaskRequest.builder().deadline("2026-10-29T12:00:00+01:00")
+                .deadlineTimeZone("Europe/London").version(9).build());
+        assertEquals(LocalDateTime.of(2026, 10, 29, 11, 0), written);
+        verify(taskRepository).setDeadlineReading(TASK_ID, false, "Europe/London");
+    }
+
+    @Test
+    void patchWithALegacyZoneLessValue_isVietnamWallTime() {
+        givenTask();
+        LocalDateTime written = patchDeadline(UpdateTaskRequest.builder().deadline("2026-10-29T18:00:00").version(9).build());
+        assertEquals(LocalDateTime.of(2026, 10, 29, 11, 0), written);
+        verify(taskRepository).setDeadlineReading(TASK_ID, false, "Asia/Ho_Chi_Minh");
+    }
+
+    @Test
+    void patchWithoutADeadlineKeepsTheTasksOwnReading() {
+        givenTask();
+        LocalDateTime written = patchDeadline(UpdateTaskRequest.builder().title("Renamed").version(9).build());
+        assertEquals(EXISTING_DEADLINE, written);
+        verify(taskRepository).setDeadlineReading(TASK_ID, false, "Asia/Ho_Chi_Minh");
+    }
+
+    @Test
+    void patchWithABadZoneIs400AndWritesNothing() {
+        givenTask();
+        AppException e = assertThrows(AppException.class, () -> taskService.updateTask(ADMIN_ID, TASK_ID,
+                UpdateTaskRequest.builder().deadline("2026-10-29T11:00:00Z").deadlineTimeZone("Europe/Atlantis")
+                        .version(9).build()));
+        assertEquals(ErrorCode.BAD_REQUEST, e.getErrorCode());
+        verify(taskRepository, never()).casUpdateDetails(anyString(), anyString(), any(), anyString(), any(), any(), any(),
+                any(), any(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(),
+                any(Integer.class));
     }
 }

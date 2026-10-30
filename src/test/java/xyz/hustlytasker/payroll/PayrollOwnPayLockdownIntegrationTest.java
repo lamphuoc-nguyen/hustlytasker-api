@@ -284,7 +284,7 @@ class PayrollOwnPayLockdownIntegrationTest extends AbstractIntegrationTest {
         for (JsonNode item : items.get("items")) {
             Set<String> fields = new HashSet<>(objectMapper.convertValue(item, Map.class).keySet());
             assertEquals(Set.of("kind", "taskId", "title", "status", "bucket", "brandName", "projectName", "valueVnd", "reason",
-                    "deadline"), fields, item.toString());
+                    "deadline", "deadlineAllDay", "deadlineTimeZone"), fields, item.toString());
         }
         String raw = body(result);
         assertNoPay(raw, othersOf(a, a.editorA()));

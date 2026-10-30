@@ -89,6 +89,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     private final UploadSessionRepository uploadSessionRepository;
     private final TaskRepository taskRepository;
     private final TaskAccessGuard taskAccessGuard;
+    private final xyz.hustlytasker.task.util.StartGate startGate;
     private final RateLimitService rateLimitService;
     private final R2Storage r2Storage;
     private final ApplicationEventPublisher eventPublisher;
@@ -931,6 +932,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     @Transactional(readOnly = true)
     public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId, String assetId) {
         var context = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
+        // Start gate (V107): the task's latest cut is its content — 403 / 1550 for the assigned editor before Start.
+        startGate.requireOpen(context, userId);
 
         // Version tạo gần nhất trên mọi asset của task, không theo asset mới nhất — lý do ở javadoc findLatestLiveForTask.
         // VX-OUTPUTS-001: assetId (tùy chọn) thu phạm vi về ĐÚNG một output của task — mở "Opening clip A" phải ra chính nó,

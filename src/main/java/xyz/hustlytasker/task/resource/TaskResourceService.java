@@ -25,6 +25,8 @@ public class TaskResourceService {
     private final EntitlementsService entitlements;
     private final ResourceFileLookup storage;
     private final TaskRepository tasks;
+    // Start gate (V107): GET /tasks/{id}/resources is task content — closed to the assigned editor until Start.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     // URL is the existing wire/storage kind for typed content, including free text.
     // Consumers must only make actual http(s) URLs clickable; this service never fetches the value.
@@ -36,8 +38,9 @@ public class TaskResourceService {
 
     @Transactional(readOnly=true)
     public List<Item> list(String caller,String taskId) {
-        Task task=guard.loadTaskForCaller(caller,taskId,WorkspaceRole.MEMBER).task();
-        return visibleItems(caller,task);
+        var ctx=guard.loadTaskForCaller(caller,taskId,WorkspaceRole.MEMBER);
+        startGate.requireOpen(ctx,caller);
+        return visibleItems(caller,ctx.task());
     }
     private List<Item> visibleItems(String caller,Task task) {
         return rows(task).stream().map(r->response(caller,task,r)).toList();
@@ -67,6 +70,27 @@ public class TaskResourceService {
         if(inputs==null)return;
         if(inputs.size()>120)throw limit();
         for(var input:inputs)insert(caller,task,input);
+    }
+    /**
+     * "Duplicate task": called inside the copy's creation, after its INSERT is flushed — the source's items onto the copy, in
+     * the same slots and order. {@code urls} = the URL items (the links group), {@code files} = the FILE and library items:
+     * references to the SAME stored file / library item, never a new upload or a copied blob. A file or library item the
+     * caller can no longer open from the source (not ready, deleted, out of their sight) is left behind, as the source's own
+     * list shows it unavailable. The caller already read the source and passed the create's checks.
+     */
+    @Transactional
+    public void copyCreated(String caller,Task source,Task target,boolean urls,boolean files) {
+        if(!urls&&!files)return;
+        Set<String> slots=new LinkedHashSet<>();
+        for(var r:rows(source)) {
+            boolean url=r.kind.equals("URL");
+            if(url?!urls:!files)continue;
+            if(!url&&!response(caller,source,r).available())continue;
+            db.update("INSERT INTO \"TaskResourceItem\" (id,\"taskId\",\"workspaceId\",slot,kind,url,\"resourceFileId\",\"libraryAssetId\",\"libraryFolderId\",label,\"sortOrder\",\"createdById\") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                UUID.randomUUID().toString(),target.getId(),target.getWorkspaceId(),r.slot,r.kind,r.url,r.fileId,r.assetId,r.folderId,r.label,r.sortOrder,caller);
+            slots.add(r.slot.equals("SCRIPT")?"REFERENCES":r.slot);
+        }
+        if(!slots.isEmpty())tasks.enableProperties(target.getId(),slots.toArray(String[]::new));
     }
     /** Preflight every batch row before creating tasks or sending assignment notifications. */
     @Transactional(noRollbackFor=AppException.class)
@@ -170,7 +194,9 @@ public class TaskResourceService {
         response.setResourceItems(items);
     }
     public void fill(xyz.hustlytasker.task.dto.response.TaskListItemResponse response,String caller) {
-        var items=list(caller,response.getId());
+        // Not the endpoint's Start gate: a row the caller is gated for is never filled — its caller builds the locked row
+        // (StartGate.lockedListItem) instead, and the marketplace pool (no assignee) is never gated.
+        var items=visibleItems(caller,guard.loadTaskForCaller(caller,response.getId(),WorkspaceRole.MEMBER).task());
         response.setResourceItems(items);
         response.setRawFootageUrl(first(items,"RAW_FOOTAGE"));
         var raw=items.stream().filter(i->i.slot.equals("RAW_FOOTAGE")).toList();

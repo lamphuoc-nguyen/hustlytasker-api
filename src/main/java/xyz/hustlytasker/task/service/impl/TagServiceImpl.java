@@ -50,6 +50,8 @@ public class TagServiceImpl implements TagService {
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceAccessService workspaceAccessService;
     private final EntitlementsService entitlementsService;
+    // Start gate (V107): the task's content stays closed to its assigned editor until Start, while the workspace requires it.
+    private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
     public List<TagCategoryResponse> getTagsForUser(String userId, String workspaceId) {
@@ -203,7 +205,8 @@ public class TagServiceImpl implements TagService {
         // MEMBER — hệ cũ đã phải VÁ đúng chỗ này ("AUDIT R1 — HIGH fix #19",
         // `tag-actions.ts:184-196`): trước đó chỉ kiểm có session, nên bất kỳ ai đăng nhập cũng đọc
         // được tag của bất kỳ task nào chỉ bằng cách đoán id. Bản port bắt đầu từ trạng thái ĐÃ VÁ.
-        loadTaskWithAccess(userId, taskId, WorkspaceRole.MEMBER);
+        Task task = loadTaskWithAccess(userId, taskId, WorkspaceRole.MEMBER);
+        startGate.requireOpen(userId, task);
 
         List<String> tagIds = taskTagRepository.findByTaskId(taskId).stream()
                 .map(TaskTag::getTagCategoryId)

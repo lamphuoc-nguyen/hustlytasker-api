@@ -25,7 +25,17 @@ public class TaskResponse {
     private java.util.List<String> propertySet;
     private String propertySetOrigin;
     private String title;
-    private LocalDateTime deadline;
+    /**
+     * V108 (deadline time zones) — the due moment, ISO-8601 with Z ({@code "2026-10-29T11:00:00Z"}); null = no deadline.
+     * An all-day deadline is 23:59:59 of {@link #deadlineDate} in {@link #deadlineTimeZone}.
+     */
+    private java.time.Instant deadline;
+    /** V108 — the whole day {@link #deadlineDate} in {@link #deadlineTimeZone}; false when there is no deadline. */
+    private boolean deadlineAllDay;
+    /** V108 — IANA zone the deadline was set in ("Asia/Ho_Chi_Minh"); null when there is no deadline. */
+    private String deadlineTimeZone;
+    /** V108 — the deadline's calendar date in {@link #deadlineTimeZone} (THE date of an all-day deadline); null = none. */
+    private java.time.LocalDate deadlineDate;
     private BigDecimal value;
     private String status;
     /** Spec v2 §4 — {@link TaskStatusCatalog.StatusGroup} name of {@code status}; {@code null} for an unknown status. */
@@ -131,11 +141,17 @@ public class TaskResponse {
     private LocalDateTime clientReviewedAt;
     /** VX-R02 — the team opened client downloads for this task (only decides anything under the MANUAL policy). */
     private boolean clientDownloadGranted;
+    /**
+     * Start gate (V107, CONTRACT 2026-10-28) — true when the caller is the task's assigned editor, the workspace requires
+     * Start before editors see a task, and the task is not started yet: this payload then carries only identity, status,
+     * people, dates and version ({@code task.util.StartGate}); every content field is null/empty. False for everyone else.
+     */
+    private boolean contentLocked;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
     /**
-     * The flags as of now (Vietnam wall time, the deadlines' frame — {@link TaskDeadlines#now}), assuming switch C3 off
+     * The flags as of now (UTC, the deadlines' frame — {@link TaskDeadlines#now}), assuming switch C3 off
      * (its default since V70, owner decision 2026-10-04: only Quá hạn is flagged). Paths that know the workspace re-apply
      * them with the real switch ({@code TaskDeadlineFlags}); see {@link #fromEntity(Task, LocalDateTime, boolean)}.
      */
@@ -150,7 +166,10 @@ public class TaskResponse {
                 .propertySet(xyz.hustlytasker.task.util.TaskProperties.effective(task))
                 .propertySetOrigin(task.getPropertySetOrigin())
                 .title(task.getTitle())
-                .deadline(task.getDeadline())
+                .deadline(TaskDeadlines.instant(task.getDeadline()))
+                .deadlineAllDay(TaskDeadlines.Value.of(task) != null && TaskDeadlines.Value.of(task).allDay())
+                .deadlineTimeZone(TaskDeadlines.Value.of(task) == null ? null : TaskDeadlines.Value.of(task).timeZone())
+                .deadlineDate(TaskDeadlines.Value.of(task) == null ? null : TaskDeadlines.Value.of(task).date())
                 .value(task.getValue())
                 .status(task.getStatus())
                 .statusGroup(statusGroupOf(task.getStatus()))

@@ -129,6 +129,39 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
     }
 
     /**
+     * V108 (deadline time zones): the workbook is written in the REQUESTER's zone, named in the headers; the month filter
+     * counts in that zone; an all-day deadline is its date only.
+     */
+    @Test
+    void theWorkbookIsInTheRequestersZone_namedInTheHeaders() throws Exception {
+        Tenant t = tenant("bg5_tz", "Velox TZ");
+        seedSubscription(t.profile(), PlanCode.AGENCY);
+        billingProperties.setEnforcementStart(ENFORCED_SINCE);
+        User admin = t.admin();
+        admin.setTimeZone("Europe/London");
+        userRepository.save(admin);
+        // 2026-09-30T23:30Z = 01 Oct 00:30 in London (BST) ⇒ October for this requester.
+        task(t, "October in London", LocalDateTime.of(2026, 9, 30, 23, 30), null, null, null);
+        // 2026-09-30T22:30Z = 30 Sep 23:30 in London ⇒ September (in Vietnam it is already 1 Oct).
+        task(t, "September in London", LocalDateTime.of(2026, 9, 30, 22, 30), null, null, null);
+        // An all-day Vietnam deadline on 15 Sep: the date only, whatever the requester's zone.
+        Task allDay = task(t, "All day 15 Sep", LocalDateTime.of(2026, 9, 15, 16, 59, 59), null, null, null);
+        allDay.setDeadlineAllDay(true);
+        allDay.setDeadlineTimeZone("Asia/Ho_Chi_Minh");
+        taskRepository.save(allDay);
+
+        MvcResult result = export(admin, t.ws(), "2026-09").andExpect(status().isOk()).andReturn();
+        List<Row> rows = readSheet(result.getResponse().getContentAsByteArray(), "Tasks");
+        assertEquals("Deadline (Europe/London)", rows.get(0).getCellAsString(8).orElse(""));
+        assertEquals("Created (Europe/London)", rows.get(0).getCellAsString(13).orElse(""));
+        assertEquals(List.of("All day 15 Sep", "September in London"), titles(result));
+        assertEquals("15/09/2026", rows.get(1).getCellAsString(8).orElse(""));
+        assertEquals("30/09/2026 23:30", rows.get(2).getCellAsString(8).orElse(""));
+        List<Row> summary = readSheet(result.getResponse().getContentAsByteArray(), "Summary");
+        assertTrue(summary.stream().anyMatch(r -> "Exported At (Europe/London)".equals(r.getCellAsString(0).orElse(""))));
+    }
+
+    /**
      * Round B (kb-analytics, 2026-10-13; replaces "missing month is read from the workspace name, otherwise 1359"): a workspace
      * is no longer a month. With no parameter and no payroll period, the export holds every task of the workspace (Filter Basis
      * {@code workspace}) — the name "Velox 9/2026" is not read any more, and 1359 is never returned.

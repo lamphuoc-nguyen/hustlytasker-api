@@ -185,9 +185,8 @@ class ProductionAnalyticsIntegrationTest extends AbstractIntegrationTest {
     }
 
     /**
-     * N81 (SQL audit 2026-10-29): the completion stamp is UTC and the due date is Vietnam wall time, so on time is decided
-     * in Vietnam time. Before the fix the raw UTC value was compared, which made every delivery up to 7 hours late look on
-     * time.
+     * N81 (SQL audit 2026-10-29): the completion stamp is UTC. Since V108 the due date is a UTC moment too (an all-day one
+     * is the end of its day in its zone), so the two compare directly and a delivery up to 7 hours late never looks on time.
      */
     @Test
     void onTimeComparesTheUtcCompletionStampInVietnamTime() throws Exception {
@@ -196,8 +195,9 @@ class ProductionAnalyticsIntegrationTest extends AbstractIntegrationTest {
                 .profileId(profile.getId()).status(WorkspaceStatus.ACTIVE).build());
         User admin = member(ws, WorkspaceRole.ADMIN, "Admin");
         User editor = member(ws, WorkspaceRole.MEMBER, "Editor");
-        LocalDateTime sep10At18 = LocalDateTime.of(2026, 9, 10, 18, 0);
-        LocalDateTime sep10DateOnly = LocalDateTime.of(2026, 9, 10, 0, 0);
+        LocalDateTime sep10At18 = utc(LocalDateTime.of(2026, 9, 10, 18, 0));
+        LocalDateTime sep10DateOnly = xyz.hustlytasker.task.util.TaskDeadlines.endOfDay(
+                java.time.LocalDate.of(2026, 9, 10), xyz.hustlytasker.task.util.TaskDeadlines.ZONE);
 
         // Due 18:00 VN, done 14:00 UTC = 21:00 VN: late (counted on time before the fix).
         completeAt(task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, sep10At18), admin, LocalDateTime.of(2026, 9, 10, 14, 0));
@@ -233,7 +233,9 @@ class ProductionAnalyticsIntegrationTest extends AbstractIntegrationTest {
         task(ws, TaskStatusCatalog.OVERDUE, editor, null, past); // the status: always counted
         // Due "today" (date-only, 00:00:00): due at 23:59:59 tonight, so not late yet although its raw value has passed.
         // "Today" in the app's zone, not the JVM's: on a UTC runner after 17:00 the UTC date is already yesterday in VN.
-        task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, java.time.LocalDate.now(xyz.hustlytasker.task.util.TaskDeadlines.ZONE).atStartOfDay());
+        // V108: an all-day deadline is stored as the end of its day in its zone (UTC).
+        task(ws, TaskStatusCatalog.IN_PROGRESS, editor, null, xyz.hustlytasker.task.util.TaskDeadlines.endOfDay(
+                java.time.LocalDate.now(xyz.hustlytasker.task.util.TaskDeadlines.ZONE), xyz.hustlytasker.task.util.TaskDeadlines.ZONE));
         task(ws, TaskStatusCatalog.WAITING_FOR_ASSIGN, null, null, past); // the queue is never late
 
         String base = "/api/v1/workspaces/" + ws.getId() + "/production-analytics";
