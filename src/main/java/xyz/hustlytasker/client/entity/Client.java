@@ -82,9 +82,13 @@ public class Client implements xyz.hustlytasker.common.entity.ProfileScopedEntit
      * ({@code deductForInvoice}/{@code refund}), cả hai đều là một câu {@code UPDATE ... LEAST(...)} nguyên
      * tử ở {@code ClientRepository}, không phải read-then-write qua entity này — xem javadoc service đó vì
      * sao (race giữa hai invoice đồng thời cho cùng một khách).
+     *
+     * <p>N78 (đợt rà SQL 2026-10-29): {@code updatable = false} cưỡng chế luật trên. Không có nó, mọi
+     * {@code save(Client)} để sửa field khác ghi lại cả số dư đọc từ lúc nạp, đè lên một lượt trừ/hoàn cọc đã commit
+     * giữa chừng. Cột vẫn ghi được lúc INSERT; mọi thay đổi sau đó đi qua hai câu UPDATE của {@code ClientRepository}.
      */
     @Builder.Default
-    @Column(name = "\"depositBalance\"", nullable = false, precision = 65, scale = 30)
+    @Column(name = "\"depositBalance\"", nullable = false, updatable = false, precision = 65, scale = 30)
     private java.math.BigDecimal depositBalance = java.math.BigDecimal.ZERO;
 
     /**

@@ -725,7 +725,7 @@ class StatusAutomationAcceptanceIntegrationTest extends AbstractIntegrationTest 
         }
     }
 
-    /** V103: deadlines are UTC moments (TaskDeadlines.now), whatever the container's zone. */
+    /** V108: deadlines are UTC moments (TaskDeadlines.now), whatever the container's zone. */
     private static LocalDateTime vietnamNow() {
         return xyz.hustlytasker.task.util.TaskDeadlines.now(java.time.Clock.systemUTC());
     }

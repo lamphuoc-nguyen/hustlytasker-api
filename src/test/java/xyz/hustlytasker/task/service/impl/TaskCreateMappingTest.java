@@ -79,7 +79,7 @@ class TaskCreateMappingTest {
     private static final String ADMIN_ID = "admin-1";
     private static final String EDITOR_ID = "editor-1";
     private static final String MANAGER_ID = "manager-1";
-    /** V103: what the wizard sends (an ISO moment with its offset) and what is stored (UTC). */
+    /** V108: what the wizard sends (an ISO moment with its offset) and what is stored (UTC). */
     private static final String DEADLINE_SENT = "2026-11-03T18:30:00+07:00";
     private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 11, 3, 11, 30);
 
@@ -718,7 +718,7 @@ class TaskCreateMappingTest {
         assertTrue(TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(t.getStatus()));
     }
 
-    // ---- V103: deadline time zones ----------------------------------------------------------------------------------
+    // ---- V108: deadline time zones ----------------------------------------------------------------------------------
 
     private Task createWith(java.util.function.UnaryOperator<CreateTaskRequest.CreateTaskRequestBuilder> deadline) {
         saved.clear();

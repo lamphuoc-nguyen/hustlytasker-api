@@ -122,7 +122,7 @@ public record PortalSnapshotResponse(
             String title,
             PortalTaskStatus status,
             boolean needsYourAction,
-            /** V103 — the due moment, ISO-8601 with Z; an all-day one is the end of {@code deadlineDate} in its zone. */
+            /** V108 — the due moment, ISO-8601 with Z; an all-day one is the end of {@code deadlineDate} in its zone. */
             java.time.Instant deadline,
             boolean deadlineAllDay,
             String deadlineTimeZone,

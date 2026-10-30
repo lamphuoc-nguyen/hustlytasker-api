@@ -21,6 +21,8 @@ DUMP=$W/neon_sync.custom
 BLOB_PREFIX='https://umihqfq1tpwcul3m.public.blob.vercel-storage.com/'
 R2_PUBLIC='https://pub-3a1708b681d349f19f4e3e4b50883f37.r2.dev/legacy-blob/'
 EXPECT_EXCLUDED=56
+# Sàn số migration Flyway áp dụng từ baseline 1. Đo thật trong sync.log: 17/10 = 94 (tới v98), 24/10 = 96 (tới v100); origin/main 2026-10-28 có 98 file ⇒ 97. Số này chỉ tăng ⇒ để sàn thấp hơn thực tế là đủ.
+EXPECT_MIGRATIONS=90
 PG_IMAGE=postgres:18-alpine
 
 USE_DUMP=""
@@ -33,6 +35,16 @@ SYNC_HC_URL=""; NEON_SYNC_URL=""
 [ -f "$W/sync.env" ] && . "$W/sync.env"
 hc() { [ -n "$SYNC_HC_URL" ] && curl -fsS -m 10 --retry 3 "${SYNC_HC_URL}$1" >/dev/null || true; }
 log() { echo "$(date -u +%FT%TZ) $*"; }
+# Chốt chặn sau cutover: có $STACK/CUTOVER_DONE thì script TỪ CHỐI chạy — chốt thứ hai, độc lập với việc gỡ cron.
+# Phải đứng TRƯỚC mọi tác dụng phụ (trước `docker compose stop api` và `dropdb`). Đêm cutover, bước cuối:
+#   date -u > /opt/hustlytasker/CUTOVER_DONE
+# Muốn ghi đè DB prod lần nữa thì xoá file đó bằng tay — một việc có chủ ý, không phải một dòng cron bị bỏ quên.
+if [ -e "$STACK/CUTOVER_DONE" ]; then
+    log "REFUSING: cutover done ($(head -1 "$STACK/CUTOVER_DONE" 2>/dev/null)) — xoá $STACK/CUTOVER_DONE nếu thật sự muốn ghi đè DB prod"
+    hc /fail
+    exit 1
+fi
+
 cd "$STACK"
 cleanup_baseline() { sed -i '/^SPRING_FLYWAY_BASELINEONMIGRATE=/d; /^SPRING_FLYWAY_BASELINEVERSION=/d' "$STACK/.env"; }
 trap 'cleanup_baseline; log "SYNC FAILED (line $LINENO)"; hc /fail' ERR
@@ -90,7 +102,14 @@ printf 'SPRING_FLYWAY_BASELINEONMIGRATE=true\nSPRING_FLYWAY_BASELINEVERSION=1\n'
 docker compose up -d api
 for i in $(seq 1 120); do h=$(docker compose ps api --format '{{.Health}}'); [ "$h" = healthy ] && break; [ "$h" = unhealthy ] && break; sleep 5; done
 [ "$h" = healthy ] || { log "api not healthy after migrate (health=$h)"; docker compose logs --tail 80 api; false; }
-docker compose logs api 2>&1 | grep -oE "Successfully applied [0-9]+ migrations[^(]*" | tail -1 | sed "s/^/$(date -u +%FT%TZ) /"
+# "api healthy" một mình KHÔNG chứng minh Flyway đã chạy: viết sai tên biến baseline (BASELINE_ON_MIGRATE thay vì
+# BASELINEONMIGRATE) thì Spring lặng lẽ bỏ qua, app vẫn healthy, mà DB vẫn nguyên schema Neon. Phải đếm.
+applied=$(docker compose logs api 2>&1 | grep -oE "Successfully applied [0-9]+ migrations[^(]*" | tail -1)
+# `|| true`: grep không khớp + pipefail sẽ giết script trước khi kịp in lý do ở dòng dưới.
+applied_n=$(printf '%s' "$applied" | grep -oE '[0-9]+' | head -1 || true)
+[ -n "$applied_n" ] || { log "Flyway: log api không có 'Successfully applied' — baseline không chạy, DB còn là schema Neon"; false; }
+[ "$applied_n" -ge "$EXPECT_MIGRATIONS" ] || { log "Flyway applied=$applied_n, chờ >= $EXPECT_MIGRATIONS — chuỗi migration ngắn bất thường"; false; }
+log "$applied"
 cleanup_baseline
 
 # 5. §1.7 gốc ReviewFolder + VALIDATE + link ảnh Blob -> R2 (một transaction)

@@ -417,7 +417,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                                  @Param("cancelled") java.util.Collection<String> cancelled);
 
     /**
-     * V103 (deadline time zones) — how the deadline written by {@link #casUpdateDetails} reads: all day or not, and the zone it
+     * V108 (deadline time zones) — how the deadline written by {@link #casUpdateDetails} reads: all day or not, and the zone it
      * was set in. Called right after that version-checked write, in the same transaction (the row is already this caller's
      * version); no version step of its own. Kept out of the CAS so its long parameter list keeps its shape.
      */

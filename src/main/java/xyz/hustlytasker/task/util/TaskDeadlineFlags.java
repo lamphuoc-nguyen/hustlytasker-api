@@ -17,7 +17,7 @@ import java.time.LocalDateTime;
  * through here, so a workspace that switched C3 off sees no D2 flag — only the status Quá hạn, which is a status and not
  * the switch's doing — and a card does not show the flag after a drag only to lose it on the next read. One settings
  * read per call, and none when nothing on the page could be flagged anyway. "Now" is UTC
- * ({@link TaskDeadlines#now}); the responses carry the deadline as an instant (V103).
+ * ({@link TaskDeadlines#now}); the responses carry the deadline as an instant (V108).
  */
 @Component
 @RequiredArgsConstructor

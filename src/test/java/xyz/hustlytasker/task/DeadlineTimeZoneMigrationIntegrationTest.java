@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * V103 ({@code V103__deadline_absolute_moment.sql}, deadline time zones) on the real migration chain (Flyway + JDBC, no
+ * V108 ({@code V103__deadline_absolute_moment.sql}, deadline time zones) on the real migration chain (Flyway + JDBC, no
  * Spring context, pattern {@code InvoiceEditorMigrationIntegrationTest}): every Vietnam wall-time deadline becomes a UTC
  * moment — 00:00:00 = all day in Asia/Ho_Chi_Minh (end of that Vietnam day), any other time minus 7 hours — in the task,
  * its completion stamp, the sweep's marks (still matching their task), the C3 "on since" stamp and the client requests;
@@ -73,13 +73,13 @@ class DeadlineTimeZoneMigrationIntegrationTest {
             request(c, "r_none", null);
             exec(c, "SET session_replication_role = origin");
         }
-        flyway(postgres.getJdbcUrl(), "103").migrate();
+        flyway(postgres.getJdbcUrl(), "108").migrate();
     }
 
     @Test
     void taskDeadlinesBecomeUtcMoments_allDayAt0000_timedMinus7h() throws Exception {
         try (Connection c = connect()) {
-            assertEquals("103", one(c, "SELECT max(version::int)::text FROM flyway_schema_history WHERE success"));
+            assertEquals("108", one(c, "SELECT max(version::int)::text FROM flyway_schema_history WHERE success"));
             assertTask(c, "t_timed", "2026-10-29 11:00:00", null, false, "Asia/Ho_Chi_Minh");
             assertTask(c, "t_allday", "2026-10-29 16:59:59", null, true, "Asia/Ho_Chi_Minh");
             // A completed task: its due date at completion converts the same way, and keeps how it read.

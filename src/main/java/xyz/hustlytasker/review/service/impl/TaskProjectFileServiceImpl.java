@@ -3,7 +3,9 @@ package xyz.hustlytasker.review.service.impl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import xyz.hustlytasker.billing.service.EntitlementsService;
@@ -58,6 +60,7 @@ public class TaskProjectFileServiceImpl implements TaskProjectFileService {
     private static final Duration PUT_TTL = Duration.ofHours(2);
     private static final Duration GET_TTL = Duration.ofMinutes(10);
     private static final String READY = "READY";
+    private static final String FAILED = "FAILED";
     private static final String FALLBACK_CONTENT_TYPE = "application/octet-stream";
     private static final TypeReference<List<TaskProjectFilesResponse.Link>> LINKS_TYPE = new TypeReference<>() {
     };
@@ -70,6 +73,7 @@ public class TaskProjectFileServiceImpl implements TaskProjectFileService {
     private final TaskHandoffRepository handoffRepository;
     private final EntitlementsService entitlementsService;
     private final QuotaService quotaService;
+    private final PlatformTransactionManager transactionManager;
     private final R2Storage r2Storage;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -112,28 +116,70 @@ public class TaskProjectFileServiceImpl implements TaskProjectFileService {
                 contentType, LocalDateTime.now(clock).plus(PUT_TTL));
     }
 
+    /**
+     * N83: the plan's storage is checked again with the object's REAL size (initiate only had the declared one, and a PENDING row
+     * holds no room), under the quota's storage lock. Over the cap ⇒ the object is deleted and the row is FAILED (V106).
+     *
+     * <p>Not {@code @Transactional}: a refusal here WRITES (the FAILED row, or the removed too-large row) and must still be
+     * thrown, so the write commits in a {@link TransactionTemplate} first and the refusal is thrown after it. A
+     * {@code noRollbackFor} would turn any other error from an inner transactional call into an {@code UnexpectedRollbackException}.
+     */
     @Override
-    @Transactional
     public TaskProjectFilesResponse complete(String callerUserId, String taskId, String fileId) {
+        Completed done = new TransactionTemplate(transactionManager)
+                .execute(status -> completeInTransaction(callerUserId, taskId, fileId));
+        if (done.refusal() != null) {
+            throw done.refusal();
+        }
+        return done.files();
+    }
+
+    private record Completed(TaskProjectFilesResponse files, AppException refusal) {
+    }
+
+    private Completed completeInTransaction(String callerUserId, String taskId, String fileId) {
         Access access = write(callerUserId, taskId);
-        TaskProjectFile file = loadFile(access, fileId);
+        // Row lock first, quota lock after (QuotaService): a second complete of this file waits here and then sees READY.
+        TaskProjectFile file = fileRepository.findByIdAndProfileIdAndTaskIdForUpdate(fileId, access.profileId(), access.taskId())
+                .orElseThrow(() -> new AppException(ErrorCode.TASK_PROJECT_FILE_NOT_FOUND));
         if (!callerUserId.equals(file.getUploadedById())) {
             throw new AppException(ErrorCode.TASK_PROJECT_FILE_EDIT_DENIED);
+        }
+        if (FAILED.equals(file.getStatus())) {
+            // The PUT ticket outlives the refusal (N104): a re-PUT must not bring a refused file back.
+            throw new AppException(ErrorCode.TASK_PROJECT_FILE_NOT_UPLOADED);
         }
         if (!READY.equals(file.getStatus())) {
             R2Storage.StoredObject stored = r2Storage.headObject(file.getR2Key())
                     .orElseThrow(() -> new AppException(ErrorCode.TASK_PROJECT_FILE_NOT_UPLOADED));
             if (stored.sizeBytes() > MAX_FILE_BYTES) {
-                r2Storage.deleteObject(file.getR2Key());
+                deleteObjectQuietly(file);
                 fileRepository.delete(file);
-                throw new AppException(ErrorCode.TASK_PROJECT_FILE_TOO_LARGE);
+                return new Completed(null, new AppException(ErrorCode.TASK_PROJECT_FILE_TOO_LARGE));
+            }
+            try {
+                quotaService.assertCanStore(access.profileId(), stored.sizeBytes());
+            } catch (AppException e) {
+                deleteObjectQuietly(file);
+                file.setStatus(FAILED);
+                fileRepository.saveAndFlush(file);
+                return new Completed(null, e);
             }
             // The real size, not the one declared at initiate — that's what storage counts.
             file.setSizeBytes(stored.sizeBytes());
             file.setStatus(READY);
             fileRepository.saveAndFlush(file);
         }
-        return toResponse(access, callerUserId);
+        return new Completed(toResponse(access, callerUserId), null);
+    }
+
+    /** R2 refusing the delete (N77) must not hide the real error; the leftover object has no janitor yet (N104). */
+    private void deleteObjectQuietly(TaskProjectFile file) {
+        try {
+            r2Storage.deleteObject(file.getR2Key());
+        } catch (RuntimeException e) {
+            log.warn("task.project_file.r2_delete_failed fileId={} key={}", file.getId(), file.getR2Key(), e);
+        }
     }
 
     @Override
@@ -246,7 +292,7 @@ public class TaskProjectFileServiceImpl implements TaskProjectFileService {
     /** A member of the task's workspace (another workspace's task looks like a missing one). */
     private Access read(String callerUserId, String taskId) {
         TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
-        // Start gate (V102): the task's project files (list, upload, download, handoff) wait for its editor's Start.
+        // Start gate (V107): the task's project files (list, upload, download, handoff) wait for its editor's Start.
         startGate.requireOpen(ctx, callerUserId);
         Workspace workspace = workspaceRepository.findById(ctx.task().getWorkspaceId())
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));

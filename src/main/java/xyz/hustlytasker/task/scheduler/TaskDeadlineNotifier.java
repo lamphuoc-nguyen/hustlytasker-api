@@ -44,7 +44,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class TaskDeadlineNotifier {
 
-    // English (owner 2026-10-04): statuses by their UI labels. V103: the deadline in EACH recipient's own zone
+    // English (owner 2026-10-04): statuses by their UI labels. V108: the deadline in EACH recipient's own zone
     // (User.timeZone, Vietnam when unset), labelled — "29 Oct 2026, 18:00 (GMT+7)" — or the date alone for an all-day one.
     static final String TITLE_OVERDUE = "Task overdue";
     static final String TITLE_REVIEW_OVERDUE = "Task overdue (in review)";
@@ -141,7 +141,7 @@ public class TaskDeadlineNotifier {
 
     /** One per person, first notice wins; each one on its own, failures logged (§11, §15). */
     private void send(Task task, List<Notice> notices, String rule) {
-        // V103: the deadline as an instant ("2026-10-29T11:00:00Z"), like the API.
+        // V108: the deadline as an instant ("2026-10-29T11:00:00Z"), like the API.
         String metadata = "{\"deadlineRule\":\"" + rule + "\",\"deadline\":\"" + TaskDeadlines.instant(task.getDeadline())
                 + "\"}";
         TaskDeadlines.Value deadline = TaskDeadlines.Value.of(task);

@@ -196,7 +196,7 @@ public final class McpArgs {
     }
 
     /**
-     * V103 (deadline time zones) — the deadline argument: ISO-8601 WITH an offset is a moment; a value without one is the
+     * V108 (deadline time zones) — the deadline argument: ISO-8601 WITH an offset is a moment; a value without one is the
      * legacy format, read as Vietnam wall time. Read by {@code TaskDeadlines.parse}, like the app's own requests.
      */
     public static Map<String, Object> deadline(String description) {

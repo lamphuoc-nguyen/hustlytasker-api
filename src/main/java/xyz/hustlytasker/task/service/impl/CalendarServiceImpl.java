@@ -44,7 +44,7 @@ public class CalendarServiceImpl implements CalendarService {
     private final TaskRepository taskRepository;
     private final UserRepository userRepository;
     private final PayrollPeriodQuery payrollPeriodQuery;
-    // Start gate (V102): the caller's own not-started tasks while the workspace requires Start are flagged contentLocked.
+    // Start gate (V107): the caller's own not-started tasks while the workspace requires Start are flagged contentLocked.
     private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override
@@ -63,7 +63,7 @@ public class CalendarServiceImpl implements CalendarService {
         if (periodId != null && !periodId.isBlank() && !PayrollPeriodQuery.ALL_PERIODS.equalsIgnoreCase(periodId.trim())) {
             period = payrollPeriodQuery.reportScope(workspaceId, periodId).periodId();
         }
-        // V103: the window is days of the viewer's zone. The SQL bound is widened by a day each side (an all-day deadline is
+        // V108: the window is days of the viewer's zone. The SQL bound is widened by a day each side (an all-day deadline is
         // stored as the end of its day in ITS zone, up to ~26 hours from the viewer's), and the exact rule is applied below.
         java.time.ZoneId viewZone = timeZone != null && !timeZone.isBlank()
                 ? TaskDeadlines.requireZone(timeZone, "timeZone")

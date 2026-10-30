@@ -88,6 +88,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
     @Autowired ObjectMapper objectMapper;
     @Autowired JwtUtil jwtUtil;
     @Autowired BillingProperties properties;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired FakePaymentGateway fakeGateway;
     @Autowired BillingJanitor janitor;
     @Autowired xyz.hustlytasker.billing.repository.PlanRepository planRepository;
@@ -103,6 +104,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
     @Autowired PlanRedemptionCodeRepository codeRepository;
     @Autowired PlanCodeRedemptionRepository redemptionRepository;
     @Autowired WebhookEventRepository webhookEventRepository;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private String originalEnforcement;
 
@@ -695,7 +697,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
             grant(newUser("lc_override_u" + i, UserRole.USER), o.profile, ProfileRole.USER);
         }
         assertEquals(ErrorCode.BILLING_SEAT_CAP_EXCEEDED,
-                assertThrows(AppException.class, () -> quotaService.assertCanAddSeat(o.profile.getId())).getErrorCode());
+                assertThrows(AppException.class, () -> inTx(() -> quotaService.assertCanAddSeat(o.profile.getId()))).getErrorCode());
 
         // Note trống ⇒ 400 trước khi chạm DB (CHECK plan_subscription_override_needs_note là hàng rào thứ hai).
         mockMvc.perform(put("/api/v1/admin/billing/subscriptions/" + s.getId() + "/override").with(csrf())
@@ -720,7 +722,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data.hasOverride").value(true))
                 .andExpect(jsonPath("$.data.overrideSeats").value(20));
         assertEquals(20, entitlementsService.getEntitlements(o.profile.getId()).seatLimit(), "trần THAY THẾ, không 5+20");
-        quotaService.assertCanAddSeat(o.profile.getId());
+        inTx(() -> quotaService.assertCanAddSeat(o.profile.getId()));
         assertTrue(eventRepository.existsBySubscriptionIdAndType(s.getId(), "override_granted"));
 
         // Override hết hạn ⇒ trần quay về gói (lỗi tìm thấy ở EntitlementsCalculatorTest, sửa ở Giai đoạn F).
@@ -729,7 +731,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
         subscriptionRepository.save(withOverride);
         assertEquals(5, entitlementsService.getEntitlements(o.profile.getId()).seatLimit());
         assertEquals(ErrorCode.BILLING_SEAT_CAP_EXCEEDED,
-                assertThrows(AppException.class, () -> quotaService.assertCanAddSeat(o.profile.getId())).getErrorCode());
+                assertThrows(AppException.class, () -> inTx(() -> quotaService.assertCanAddSeat(o.profile.getId()))).getErrorCode());
 
         // Override còn hạn giữ thuê bao ĐÃ HẾT KỲ ở ACTIVE; gỡ override ⇒ GRACE ngay.
         withOverride = subscriptionRepository.findById(s.getId()).orElseThrow();
@@ -814,7 +816,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
         properties.setEnforcementStart("");
         entitlementsService.assertWriteAllowed(pid);
         entitlementsService.requireFeature(pid, "FINANCE_SUITE");
-        quotaService.assertCanAddSeat(pid);
+        inTx(() -> quotaService.assertCanAddSeat(pid));
         mockMvc.perform(get(base(o) + "/entitlements").header("Authorization", o.bearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("LOCKED"))
@@ -830,7 +832,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
         properties.setEnforcementStart(ENFORCED_SINCE);
         assertEquals(ErrorCode.BILLING_LOCKED, assertThrows(AppException.class, () -> entitlementsService.assertWriteAllowed(pid)).getErrorCode());
         assertEquals(ErrorCode.BILLING_LOCKED, assertThrows(AppException.class, () -> entitlementsService.requireFeature(pid, "VELOX")).getErrorCode());
-        assertEquals(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, assertThrows(AppException.class, () -> quotaService.assertCanAddSeat(pid)).getErrorCode(),
+        assertEquals(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, assertThrows(AppException.class, () -> inTx(() -> quotaService.assertCanAddSeat(pid))).getErrorCode(),
                 "LOCKED ⇒ trần 0 ghế");
         mockMvc.perform(get(base(o) + "/entitlements").header("Authorization", o.bearer))
                 .andExpect(jsonPath("$.data.enforced").value(true))
@@ -859,7 +861,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
         for (int i = 0; i < 7; i++) {
             grant(newUser("lc_downgrade_u" + i, UserRole.USER), o.profile, ProfileRole.USER);
         }
-        quotaService.assertCanAddSeat(o.profile.getId());
+        inTx(() -> quotaService.assertCanAddSeat(o.profile.getId()));
 
         mockMvc.perform(post(base(o) + "/change-plan").with(csrf()).header("Authorization", o.bearer)
                         .contentType("application/json").content(json(Map.of("planCode", "STUDIO", "billingInterval", "MONTH"))))
@@ -884,14 +886,14 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
         assertEquals(15, e.seatLimit(), "H24: còn hạn giữ quyền ⇒ vẫn trần AGENCY");
         assertEquals(PlanCode.AGENCY, e.planCode(), "quyền theo gói giữ lại, không theo gói cổng");
         assertEquals(EntitlementStatus.ACTIVE, e.status());
-        quotaService.assertCanAddSeat(o.profile.getId());  // còn hạn ⇒ vẫn thêm được ghế
+        inTx(() -> quotaService.assertCanAddSeat(o.profile.getId()));  // còn hạn ⇒ vẫn thêm được ghế
 
         // Cron cắt đúng mốc (KHÔNG chờ webhook — sẽ chẳng có webhook nào cho mốc này). Từ đây mới là trần STUDIO.
         janitor.expireByTime(s.getCurrentPeriodEnd().plusMinutes(1));
         Entitlements afterCut = entitlementsService.getEntitlements(o.profile.getId());
         assertEquals(5, afterCut.seatLimit(), "hết hạn giữ quyền ⇒ trần tụt về STUDIO");
         assertEquals(ErrorCode.BILLING_SEAT_CAP_EXCEEDED,
-                assertThrows(AppException.class, () -> quotaService.assertCanAddSeat(o.profile.getId())).getErrorCode());
+                assertThrows(AppException.class, () -> inTx(() -> quotaService.assertCanAddSeat(o.profile.getId()))).getErrorCode());
         assertEquals(8, profileAccessRepository.findByProfileId(o.profile.getId()).size(), "D6: vượt trần chỉ KHOÁ THÊM, không xoá ai");
         mockMvc.perform(get(base(o) + "/usage").header("Authorization", o.bearer))
                 .andExpect(jsonPath("$.data.seatsUsed").value(8))
@@ -903,7 +905,7 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.planCode").value("AGENCY"))
                 .andExpect(jsonPath("$.data.billingInterval").value("YEAR"));
-        quotaService.assertCanAddSeat(o.profile.getId());
+        inTx(() -> quotaService.assertCanAddSeat(o.profile.getId()));
         assertTrue(eventRepository.existsBySubscriptionIdAndType(s.getId(), "plan_upgraded"));
     }
 
@@ -1022,6 +1024,466 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
         assertFalse(eventRepository.existsBySubscriptionIdAndType(a.getId(), "payment_failed"));
         GatewayTransaction txn = transactionRepository.findByProviderAndProviderTransactionId(FakePaymentGateway.PROVIDER, txnId).orElseThrow();
         assertNull(txn.getSubscriptionId(), "không khớp ⇒ ghi sổ chờ đối chiếu tay, không gán cho nạn nhân");
+    }
+
+    // =====================================================================================================
+    // OPEN_ITEMS N72 (E2E_BILLING_FIX_CHECKLIST B): webhook tới dồn, sự kiện cũ tới trễ, phát lại đôi, va request người dùng
+    // =====================================================================================================
+
+    /**
+     * B6 — Paddle bắn created/activated/completed gần như cùng lúc. Trước B mỗi sự kiện chạy trong listener riêng, đọc cùng
+     * {@code @Version} rồi va nhau: kẻ thua ném OptimisticLock, nằm {@code processedAt = NULL} chờ sweep ≥ 1 giờ (e2e: 12/13).
+     * Năm thuê bao một lượt để cuộc đua chắc chắn xảy ra.
+     */
+    @Test
+    void aBurstOfEventsForOneSubscriptionIsAllProcessedWithoutWaitingForTheSweep() throws Exception {
+        List<String> subIds = new java.util.ArrayList<>();
+        List<String> eventIds = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            Owner o = owner("lc_burst" + i);
+            String subId = seedSubscription(o.profile, PlanCode.STUDIO, SubscriptionStatus.PENDING, null).getId();
+            subIds.add(subId);
+            String paddleId = "sub_pd_burst_" + subId;
+            LocalDateTime periodEnd = LocalDateTime.now().plusDays(30);
+            String created = "evt_" + UUID.randomUUID();
+            String activated = "evt_" + UUID.randomUUID();
+            String completed = "evt_" + UUID.randomUUID();
+            for (String body : List.of(
+                    subscriptionEvent(created, "subscription.created", paddleId, subId, "active", "STUDIO", periodEnd),
+                    subscriptionEvent(activated, "subscription.activated", paddleId, subId, "active", "STUDIO", periodEnd),
+                    transactionEvent(completed, "transaction.completed", "txn_burst_" + completed, paddleId, subId, "STUDIO",
+                            "990000", periodEnd))) {
+                mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
+                                .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body)))
+                        .andExpect(status().isOk());
+            }
+            eventIds.addAll(List.of(created, activated, completed));
+        }
+        for (String eventId : eventIds) {
+            awaitUntil("webhook " + eventId + " được xử lý ngay, không chờ sweep",
+                    () -> webhookEventRepository.findById(eventId).orElseThrow().getProcessedAt() != null);
+        }
+        for (String subId : subIds) {
+            PlanSubscription s = subscriptionRepository.findById(subId).orElseThrow();
+            assertEquals(SubscriptionStatus.ACTIVE, s.getStatus());
+            assertEquals("sub_pd_burst_" + subId, s.getPaddleSubscriptionId());
+        }
+    }
+
+    /**
+     * B3 — Paddle không bảo đảm thứ tự. Một {@code subscription.updated} (status {@code active}) xảy ra TRƯỚC lượt huỷ nhưng
+     * tới SAU không được kéo thuê bao đã huỷ về ACTIVE: so {@code occurred_at} với sự kiện {@code subscription.*} mới nhất đã áp.
+     */
+    @Test
+    void anOlderSubscriptionEventArrivingLateDoesNotOverwriteANewerOne() throws Exception {
+        Owner o = owner("lc_order");
+        PlanSubscription s = seedSubscription(o.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(9));
+        s.setPaddleSubscriptionId("sub_pd_order_" + s.getId());
+        subscriptionRepository.save(s);
+        LocalDateTime now = LocalDateTime.now();
+
+        String canceled = "evt_" + UUID.randomUUID();
+        deliver(at(subscriptionEvent(canceled, "subscription.canceled", s.getPaddleSubscriptionId(), null, "canceled", null, null), now));
+        awaitUntil("CANCELED", () -> statusOf(s.getId()) == SubscriptionStatus.CANCELED);
+
+        String stale = "evt_" + UUID.randomUUID();
+        deliver(at(subscriptionEvent(stale, "subscription.updated", s.getPaddleSubscriptionId(), null, "active", null,
+                LocalDateTime.now().plusDays(40)), now.minusMinutes(1)));
+        awaitUntil("sự kiện cũ được ack", () -> webhookEventRepository.findById(stale).orElseThrow().getProcessedAt() != null);
+
+        PlanSubscription after = subscriptionRepository.findById(s.getId()).orElseThrow();
+        assertEquals(SubscriptionStatus.CANCELED, after.getStatus(), "sự kiện cũ hơn không đè trạng thái của sự kiện mới hơn");
+        assertNotNull(after.getCanceledAt());
+        assertFalse(eventRepository.findBySubscriptionIdOrderByOccurredAtDesc(s.getId(), org.springframework.data.domain.PageRequest.of(0, 20))
+                .stream().anyMatch(e -> stale.equals(e.getWebhookEventId())), "sự kiện cũ không ghi sổ chuyển trạng thái");
+    }
+
+    /**
+     * B4 — sweep nay nhặt sự kiện chưa xử lý sau vài PHÚT (không còn 1 giờ), nên phát lại trùng (sweep đè lên listener đang
+     * chạy, hoặc hai lượt sweep) phải vô hại: mỗi sự kiện áp đúng một lần, sổ tiền một dòng, sổ chuyển trạng thái một dòng.
+     */
+    @Test
+    void theSweepPicksUpAMinutesOldEventAndADoubleRedeliveryAppliesItOnce() throws Exception {
+        Owner o = owner("lc_replay2");
+        String subId = seedSubscription(o.profile, PlanCode.STUDIO, SubscriptionStatus.PENDING, null).getId();
+        String paddleId = "sub_pd_replay2_" + subId;
+        LocalDateTime periodEnd = LocalDateTime.now().plusDays(30);
+        String txnEvent = "evt_" + UUID.randomUUID();
+        String subEvent = "evt_" + UUID.randomUUID();
+        LocalDateTime receivedAt = LocalDateTime.now().minusMinutes(10);
+        assertEquals(1, webhookEventRepository.insertIfAbsent(txnEvent, FakePaymentGateway.PROVIDER, "transaction.completed",
+                transactionEvent(txnEvent, "transaction.completed", "txn_replay2_" + txnEvent, paddleId, subId, "STUDIO", "990000", periodEnd),
+                receivedAt));
+        assertEquals(1, webhookEventRepository.insertIfAbsent(subEvent, FakePaymentGateway.PROVIDER, "subscription.updated",
+                subscriptionEvent(subEvent, "subscription.updated", paddleId, subId, "active", "STUDIO", periodEnd), receivedAt));
+
+        LocalDateTime now = LocalDateTime.now();
+        janitor.reenqueueUnprocessedWebhooks(now);
+        janitor.reenqueueUnprocessedWebhooks(now);
+        awaitUntil("sự kiện 10 phút tuổi được phát lại", () -> statusOf(subId) == SubscriptionStatus.ACTIVE);
+        awaitUntil("đóng dấu cả hai", () -> webhookEventRepository.findById(txnEvent).orElseThrow().getProcessedAt() != null
+                && webhookEventRepository.findById(subEvent).orElseThrow().getProcessedAt() != null);
+        settle();
+
+        assertEquals(1, transactionRepository.findByProfileIdOrderByOccurredAtDesc(o.profile.getId(),
+                org.springframework.data.domain.PageRequest.of(0, 10)).size(), "sổ tiền chống trùng");
+        List<SubscriptionEvent> events = eventRepository.findBySubscriptionIdOrderByOccurredAtDesc(subId,
+                org.springframework.data.domain.PageRequest.of(0, 20));
+        assertEquals(1, events.stream().filter(e -> subEvent.equals(e.getWebhookEventId())).count(), "subscription.* áp đúng một lần");
+        // 0 hoặc 1: nếu subscription.updated áp trước thì thuê bao đã ACTIVE, transaction.completed không chuyển trạng thái nữa.
+        assertTrue(events.stream().filter(e -> txnEvent.equals(e.getWebhookEventId())).count() <= 1, "transaction.* không áp hai lần");
+    }
+
+    /**
+     * B2b — request người dùng ghi CÙNG dòng thuê bao với webhook đang chạy. Trước B: một bên va {@code @Version}; nếu bên thua
+     * là request thì người dùng nhận 500. Nay cả hai nạp dòng bằng {@code SELECT … FOR UPDATE} ⇒ chờ nhau, không ai thua.
+     */
+    @Test
+    void aUserCancelRacingAWebhookNeverFailsAndBothApply() throws Exception {
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 6; i++) {
+                Owner o = owner("lc_race" + i);
+                PlanSubscription s = seedSubscription(o.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+                s.setPaddleSubscriptionId("sub_pd_race_" + s.getId());
+                subscriptionRepository.save(s);
+                String eventId = "evt_" + UUID.randomUUID();
+                String body = subscriptionEvent(eventId, "subscription.updated", s.getPaddleSubscriptionId(), null, "active", null,
+                        LocalDateTime.now().plusDays(50));
+                java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.Future<?> hook = pool.submit(() -> {
+                    go.await();
+                    return mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
+                            .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body))).andReturn();
+                });
+                java.util.concurrent.Future<MvcResult> cancel = pool.submit(() -> {
+                    go.await();
+                    return mockMvc.perform(post(base(o) + "/cancel").with(csrf()).header("Authorization", o.bearer)).andReturn();
+                });
+                go.countDown();
+                hook.get(15, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(200, cancel.get(15, java.util.concurrent.TimeUnit.SECONDS).getResponse().getStatus(),
+                        "lượt " + i + ": huỷ không được ăn 500 vì webhook chạy cùng lúc");
+                awaitUntil("webhook đua " + i, () -> webhookEventRepository.findById(eventId).orElseThrow().getProcessedAt() != null);
+                PlanSubscription after = subscriptionRepository.findById(s.getId()).orElseThrow();
+                assertNotNull(after.getCanceledAt(), "lượt " + i + ": ý định huỷ còn nguyên");
+                assertEquals(LocalDateTime.now().plusDays(50).toLocalDate(), after.getCurrentPeriodEnd().toLocalDate(),
+                        "lượt " + i + ": kỳ mới của webhook còn nguyên");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    // =====================================================================================================
+    // N71 + N73 + Resume (E2E_BILLING_FIX_CHECKLIST C, bảng §0.1)
+    // =====================================================================================================
+
+    private PlanSubscription seedPaddleSubscription(Owner o, SubscriptionStatus status, LocalDateTime periodEnd, String paddleId) {
+        PlanSubscription s = seedSubscription(o.profile, PlanCode.STUDIO, status, periodEnd);
+        s.setPaddleSubscriptionId(paddleId);
+        s.setPaddleCustomerId("ctm_test");
+        return subscriptionRepository.save(s);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions postBilling(Owner o, String path, Map<String, ?> body) throws Exception {
+        var req = post(base(o) + path).with(csrf()).header("Authorization", o.bearer);
+        if (body != null) {
+            req = req.contentType("application/json").content(json(body));
+        }
+        return mockMvc.perform(req);
+    }
+
+    private List<String> eventTypes(String subId) {
+        return eventRepository.findBySubscriptionIdOrderByOccurredAtDesc(subId, org.springframework.data.domain.PageRequest.of(0, 50))
+                .stream().map(SubscriptionEvent::getType).toList();
+    }
+
+    /** C5/C10 — huỷ cuối kỳ rồi "Tiếp tục gói": gỡ lịch huỷ, không thu tiền, kỳ sau gia hạn như cũ. */
+    @Test
+    void cancelAtPeriodEndThenResumeKeepsTheSubscriptionAndItRenewsNormally() throws Exception {
+        Owner o = owner("lc_resume");
+        LocalDateTime periodEnd = LocalDateTime.now().plusDays(12);
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, periodEnd, "sub_pd_resume_" + UUID.randomUUID());
+
+        postBilling(o, "/cancel", null).andExpect(status().isOk()).andExpect(jsonPath("$.data.canceledAt").isNotEmpty());
+        postBilling(o, "/resume", null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.data.canceledAt").isEmpty());
+        PlanSubscription resumed = subscriptionRepository.findById(s.getId()).orElseThrow();
+        assertNull(resumed.getCanceledAt());
+        assertEquals(periodEnd.truncatedTo(ChronoUnit.SECONDS), resumed.getCurrentPeriodEnd().truncatedTo(ChronoUnit.SECONDS),
+                "Resume không đổi ngày gia hạn");
+        assertTrue(eventTypes(s.getId()).contains("cancel_revoked"));
+
+        // C9: Paddle xác nhận (scheduled_change: null) rồi tự gia hạn kỳ sau.
+        String confirm = "evt_" + UUID.randomUUID();
+        deliver(subscriptionEvent(confirm, "subscription.updated", s.getPaddleSubscriptionId(), null, "active", null, periodEnd));
+        awaitUntil("xác nhận resume", () -> webhookEventRepository.findById(confirm).orElseThrow().getProcessedAt() != null);
+        String renew = "evt_" + UUID.randomUUID();
+        deliver(subscriptionEvent(renew, "subscription.updated", s.getPaddleSubscriptionId(), null, "active", null, periodEnd.plusMonths(1)));
+        awaitUntil("gia hạn", () -> webhookEventRepository.findById(renew).orElseThrow().getProcessedAt() != null);
+        PlanSubscription renewed = subscriptionRepository.findById(s.getId()).orElseThrow();
+        assertEquals(SubscriptionStatus.ACTIVE, renewed.getStatus());
+        assertNull(renewed.getCanceledAt());
+        assertEquals(periodEnd.plusMonths(1).toLocalDate(), renewed.getCurrentPeriodEnd().toLocalDate());
+    }
+
+    /** C5 — không có gì để tiếp tục (chưa huỷ / Paddle đã huỷ hẳn) ⇒ 1635. */
+    @Test
+    void resumeWithoutAPendingCancelOrAfterAHardCancelIs1635() throws Exception {
+        Owner o = owner("lc_resume_none");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(12), "sub_pd_rn_" + UUID.randomUUID());
+        postBilling(o, "/resume", null).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1635));
+
+        // Paddle huỷ NGAY (terminal phía Paddle) — dù còn trong kỳ, không Resume được: phải mua lại.
+        String canceled = "evt_" + UUID.randomUUID();
+        deliver(subscriptionEvent(canceled, "subscription.canceled", s.getPaddleSubscriptionId(), null, "canceled", null, null));
+        awaitUntil("CANCELED", () -> statusOf(s.getId()) == SubscriptionStatus.CANCELED);
+        postBilling(o, "/resume", null).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1635));
+    }
+
+    /** C6 — đang chờ huỷ mà bấm mua ⇒ 1636 (FE hiện "Tiếp tục gói"), không phải 1281 chung chung. */
+    @Test
+    void checkoutWhileACancelIsPendingPointsToResume1636() throws Exception {
+        Owner o = owner("lc_resume_co");
+        seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(12), "sub_pd_rc_" + UUID.randomUUID());
+        postBilling(o, "/checkout", Map.of("planCode", "STUDIO", "billingInterval", "MONTH", "extraSeats", 0))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1281));
+        postBilling(o, "/cancel", null).andExpect(status().isOk());
+        postBilling(o, "/checkout", Map.of("planCode", "STUDIO", "billingInterval", "MONTH", "extraSeats", 0))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1636));
+    }
+
+    /**
+     * N71 (C2–C4, C10) — huỷ HẲN rồi mua lại: Paddle tạo {@code sub_} MỚI mang {@code custom_data.subscriptionId} của bản ghi
+     * cũ. Trước C: bản ghi còn giữ id Paddle cũ ⇒ luật N47-2 từ chối ⇒ tiền vào sổ "chưa khớp", tổ chức vẫn khoá.
+     */
+    @Test
+    void afterAHardCancelACheckoutAgainAttachesTheNewPaddleSubscriptionAndIgnoresTheOldOnesLateEvents() throws Exception {
+        Owner o = owner("lc_resub");
+        String oldPaddle = "sub_pd_old_" + UUID.randomUUID();
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.EXPIRED, LocalDateTime.now().minusDays(40), oldPaddle);
+        s.setCanceledAt(LocalDateTime.now().minusDays(70));
+        subscriptionRepository.save(s);
+
+        MvcResult co = postBilling(o, "/checkout", Map.of("planCode", "AGENCY", "billingInterval", "MONTH", "extraSeats", 0))
+                .andExpect(status().isOk()).andReturn();
+        assertEquals(s.getId(), objectMapper.readTree(co.getResponse().getContentAsString()).path("data").path("subscriptionId").asString(),
+                "một tổ chức vẫn một bản ghi PlanSubscription");
+        PlanSubscription detached = subscriptionRepository.findById(s.getId()).orElseThrow();
+        assertNull(detached.getPaddleSubscriptionId(), "id Paddle cũ được gỡ khỏi bản ghi");
+        assertNull(detached.getCanceledAt(), "lịch huỷ thuộc thuê bao Paddle cũ");
+        assertEquals("ctm_test", detached.getPaddleCustomerId(), "customer giữ nguyên");
+        assertTrue(eventTypes(s.getId()).contains("gateway_detached"));
+
+        String newPaddle = "sub_pd_new_" + UUID.randomUUID();
+        LocalDateTime newEnd = LocalDateTime.now().plusMonths(1);
+        String activated = "evt_" + UUID.randomUUID();
+        deliver(subscriptionEvent(activated, "subscription.activated", newPaddle, s.getId(), "active", "AGENCY", newEnd));
+        String completed = "evt_" + UUID.randomUUID();
+        String txn = "txn_resub_" + completed;
+        deliver(transactionEvent(completed, "transaction.completed", txn, newPaddle, s.getId(), "AGENCY", "11900", newEnd));
+        awaitUntil("ACTIVE trên sub_ mới", () -> statusOf(s.getId()) == SubscriptionStatus.ACTIVE);
+        awaitUntil("giao dịch đã xử lý", () -> webhookEventRepository.findById(completed).orElseThrow().getProcessedAt() != null);
+        assertEquals(newPaddle, subscriptionRepository.findById(s.getId()).orElseThrow().getPaddleSubscriptionId());
+        assertEquals(s.getId(), transactionRepository.findByProviderAndProviderTransactionId(FakePaymentGateway.PROVIDER, txn)
+                .orElseThrow().getSubscriptionId(), "tiền khớp thuê bao, không nằm sổ chưa khớp");
+        assertEquals(EntitlementStatus.ACTIVE, entitlementsService.getEntitlements(o.profile.getId()).status());
+
+        // Sự kiện trễ của sub_ CŨ (mang custom_data của chính bản ghi này) không được gắn lại / huỷ thuê bao mới.
+        String late = "evt_" + UUID.randomUUID();
+        deliver(subscriptionEvent(late, "subscription.canceled", oldPaddle, s.getId(), "canceled", null, null));
+        awaitUntil("sự kiện trễ được ack", () -> webhookEventRepository.findById(late).orElseThrow().getProcessedAt() != null);
+        PlanSubscription after = subscriptionRepository.findById(s.getId()).orElseThrow();
+        assertEquals(SubscriptionStatus.ACTIVE, after.getStatus());
+        assertEquals(newPaddle, after.getPaddleSubscriptionId());
+        assertNull(after.getCanceledAt());
+    }
+
+    /** N73 (C7) — đổi gói khi đang chờ huỷ: tự gỡ lịch huỷ, rồi mới đổi gói. */
+    @Test
+    void changingPlanWhileACancelIsPendingRevokesTheCancel() throws Exception {
+        Owner o = owner("lc_n73");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(12), "sub_pd_n73_" + UUID.randomUUID());
+        postBilling(o, "/cancel", null).andExpect(status().isOk());
+
+        postBilling(o, "/change-plan", Map.of("planCode", "AGENCY", "billingInterval", "MONTH", "extraSeats", 0))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.canceledAt").isEmpty());
+        assertNull(subscriptionRepository.findById(s.getId()).orElseThrow().getCanceledAt());
+        List<String> types = eventTypes(s.getId());
+        assertTrue(types.contains("cancel_revoked"), types.toString());
+        assertTrue(types.contains("plan_upgraded"), types.toString());
+    }
+
+    /** C8 — thuê bao không qua Paddle (dùng thử): huỷ ⇒ CANCELED ngay (giữ nguyên); Resume ⇒ về TRIALING như trước. */
+    @Test
+    void anInternalCancelOfATrialCanBeResumedBackToTrialing() throws Exception {
+        Owner o = owner("lc_resume_trial");
+        postBilling(o, "/trial", Map.of("planCode", "STUDIO", "billingInterval", "MONTH")).andExpect(status().isOk());
+        String subId = subscriptionRepository.findByOwnerProfileId(o.profile.getId()).orElseThrow().getId();
+        LocalDateTime trialEnd = subscriptionRepository.findById(subId).orElseThrow().getTrialEndsAt();
+
+        postBilling(o, "/cancel", null).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELED"));
+        postBilling(o, "/resume", null).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("TRIALING"));
+        PlanSubscription s = subscriptionRepository.findById(subId).orElseThrow();
+        assertNull(s.getCanceledAt());
+        assertNull(s.getCurrentPeriodEnd(), "currentPeriodEnd lúc huỷ được gán từ trialEndsAt ⇒ trả về như trước");
+        assertEquals(trialEnd, s.getTrialEndsAt());
+        assertEquals(EntitlementStatus.ACTIVE, entitlementsService.getEntitlements(o.profile.getId()).status());
+        assertEquals(SubscriptionStatus.TRIALING, s.getStatus());
+
+        // Đã qua cuối kỳ (janitor chuyển EXPIRED) ⇒ hết đường Resume.
+        postBilling(o, "/cancel", null).andExpect(status().isOk());
+        PlanSubscription c = subscriptionRepository.findById(subId).orElseThrow();
+        c.setCurrentPeriodEnd(LocalDateTime.now().minusMinutes(1));
+        subscriptionRepository.save(c);
+        postBilling(o, "/resume", null).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1635));
+    }
+
+    // =====================================================================================================
+    // N80 (SQL_AUDIT_FIX_CHECKLIST D, Q-SQL-1 = (a)) — transaction.* chỉ đổi trạng thái khi mới hơn mọi sự kiện đã áp
+    // =====================================================================================================
+
+    /** D3 (1) — {@code payment_failed} của lần thử trước tới SAU {@code completed} cùng giao dịch: không kéo về PAST_DUE. */
+    @Test
+    void aFailedPaymentArrivingAfterTheCompletedOneOfTheSameTransactionChangesNothing() throws Exception {
+        Owner o = owner("lc_n80_late");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20), "sub_pd_n80late_" + UUID.randomUUID());
+        LocalDateTime t = LocalDateTime.now().minusHours(1);
+        String txn = "txn_n80late_" + UUID.randomUUID();
+
+        deliverTransaction("transaction.completed", txn, s, t.plusMinutes(5));
+        deliverTransaction("transaction.payment_failed", txn, s, t);
+
+        assertEquals(SubscriptionStatus.ACTIVE, statusOf(s.getId()), "lần thử hỏng cũ hơn không đè lần trả thành công");
+        assertEquals(0, paymentFailedNotices(o), "không gửi thư thất bại cho thuê bao đã trả tiền");
+        assertEquals(GatewayTransaction.STATUS_COMPLETED, ledgerStatus(txn));
+    }
+
+    /** D3 (2) — trượt thẻ thật ở kỳ gia hạn sau vẫn đẩy PAST_DUE + 1 thư; trả được sau đó thì về ACTIVE. */
+    @Test
+    void aRealRenewalFailureStillMovesToPastDueAndTheRecoveryReactivates() throws Exception {
+        Owner o = owner("lc_n80_renew");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(1), "sub_pd_n80renew_" + UUID.randomUUID());
+        LocalDateTime t0 = LocalDateTime.now().minusDays(31);
+        String renewal = "txn_n80renew_" + UUID.randomUUID();
+
+        deliverTransaction("transaction.completed", "txn_n80first_" + UUID.randomUUID(), s, t0);
+        deliverTransaction("transaction.payment_failed", renewal, s, t0.plusDays(30));
+        assertEquals(SubscriptionStatus.PAST_DUE, statusOf(s.getId()));
+        assertEquals(1, paymentFailedNotices(o));
+
+        deliverTransaction("transaction.completed", renewal, s, t0.plusDays(30).plusHours(2));
+        assertEquals(SubscriptionStatus.ACTIVE, statusOf(s.getId()));
+        assertEquals(1, paymentFailedNotices(o));
+        assertEquals(GatewayTransaction.STATUS_COMPLETED, ledgerStatus(renewal), "lần thử lại thành công lật dòng sổ FAILED → COMPLETED");
+    }
+
+    /** D3 (3) — {@code payment_failed} cũ hơn lượt huỷ không kéo thuê bao đã CANCELED sang PAST_DUE. */
+    @Test
+    void aFailedPaymentOlderThanTheCancelLeavesTheSubscriptionCanceled() throws Exception {
+        Owner o = owner("lc_n80_cancel");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(9), "sub_pd_n80cancel_" + UUID.randomUUID());
+        LocalDateTime t = LocalDateTime.now().minusHours(2);
+
+        String canceled = "evt_" + UUID.randomUUID();
+        deliver(at(subscriptionEvent(canceled, "subscription.canceled", s.getPaddleSubscriptionId(), null, "canceled", null, null), t.plusHours(1)));
+        awaitProcessed(canceled);
+        deliverTransaction("transaction.payment_failed", "txn_n80cancel_" + UUID.randomUUID(), s, t);
+
+        assertEquals(SubscriptionStatus.CANCELED, statusOf(s.getId()));
+        assertEquals(0, paymentFailedNotices(o));
+    }
+
+    /** D3 (4) — {@code subscription.past_due} rồi {@code transaction.payment_failed} của cùng lượt dunning: đúng một thư. */
+    @Test
+    void pastDueThenPaymentFailedOfTheSameDunningSendsOneNotice() throws Exception {
+        Owner o = owner("lc_n80_mail");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(3), "sub_pd_n80mail_" + UUID.randomUUID());
+        LocalDateTime t = LocalDateTime.now().minusMinutes(30);
+
+        String pastDue = "evt_" + UUID.randomUUID();
+        deliver(at(subscriptionEvent(pastDue, "subscription.past_due", s.getPaddleSubscriptionId(), null, "past_due", null, null), t));
+        awaitProcessed(pastDue);
+        deliverTransaction("transaction.payment_failed", "txn_n80mail_" + UUID.randomUUID(), s, t.plusSeconds(1));
+
+        assertEquals(SubscriptionStatus.PAST_DUE, statusOf(s.getId()));
+        assertEquals(1, paymentFailedNotices(o), "thư chỉ gửi khi trạng thái thật sự chuyển sang PAST_DUE");
+    }
+
+    /** D3 (5) — cùng {@code event_id} của {@code payment_failed} giao hai lần: áp một lần, một thư (dedupe N72). */
+    @Test
+    void theSamePaymentFailedEventDeliveredTwiceAppliesOnceAndSendsOneNotice() throws Exception {
+        Owner o = owner("lc_n80_replay");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(5), "sub_pd_n80replay_" + UUID.randomUUID());
+        String eventId = "evt_" + UUID.randomUUID();
+        String body = at(transactionEvent(eventId, "transaction.payment_failed", "txn_n80replay_" + eventId, s.getPaddleSubscriptionId(),
+                null, null, "990000", null), LocalDateTime.now().minusMinutes(5));
+
+        deliver(body);
+        deliver(body);
+        awaitProcessed(eventId);
+        settle();
+
+        assertEquals(SubscriptionStatus.PAST_DUE, statusOf(s.getId()));
+        assertEquals(1, paymentFailedNotices(o));
+        assertEquals(1, eventTypes(s.getId()).stream().filter("payment_failed"::equals).count());
+    }
+
+    /** D3 (6) — sổ tiền một chiều: FAILED rồi COMPLETED cùng {@code txn_} ⇒ COMPLETED; COMPLETED rồi FAILED tới muộn ⇒ vẫn COMPLETED. */
+    @Test
+    void theLedgerRowOfATransactionOnlyEverMovesFromFailedToCompleted() throws Exception {
+        Owner o = owner("lc_n80_ledger");
+        PlanSubscription s = seedPaddleSubscription(o, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(15), "sub_pd_n80ledger_" + UUID.randomUUID());
+        LocalDateTime t = LocalDateTime.now().minusHours(3);
+
+        String retried = "txn_n80retry_" + UUID.randomUUID();
+        deliverTransaction("transaction.payment_failed", retried, s, t);
+        deliverTransaction("transaction.completed", retried, s, t.plusHours(1));
+        assertEquals(GatewayTransaction.STATUS_COMPLETED, ledgerStatus(retried));
+
+        String paid = "txn_n80paid_" + UUID.randomUUID();
+        deliverTransaction("transaction.completed", paid, s, t.plusHours(2));
+        deliverTransaction("transaction.payment_failed", paid, s, t.plusMinutes(90));
+        assertEquals(GatewayTransaction.STATUS_COMPLETED, ledgerStatus(paid));
+        assertEquals(SubscriptionStatus.ACTIVE, statusOf(s.getId()));
+    }
+
+    /** Giao một sự kiện {@code transaction.*} đóng dấu {@code occurredAt} và chờ listener xử lý xong. */
+    private void deliverTransaction(String type, String txnId, PlanSubscription s, LocalDateTime occurredAt) throws Exception {
+        String eventId = "evt_" + UUID.randomUUID();
+        deliver(at(transactionEvent(eventId, type, txnId, s.getPaddleSubscriptionId(), null, null, "990000", null), occurredAt));
+        awaitProcessed(eventId);
+    }
+
+    private void awaitProcessed(String eventId) {
+        awaitUntil("xử lý " + eventId, () -> webhookEventRepository.findById(eventId)
+                .map(w -> w.getProcessedAt() != null).orElse(false));
+    }
+
+    private int paymentFailedNotices(Owner o) {
+        return jdbc.queryForObject("SELECT count(*) FROM \"Notification\" WHERE \"userId\" = ? AND type = 'BILLING_PAYMENT_FAILED'",
+                Integer.class, o.user.getId());
+    }
+
+    private String ledgerStatus(String txnId) {
+        return transactionRepository.findByProviderAndProviderTransactionId(FakePaymentGateway.PROVIDER, txnId).orElseThrow().getStatus();
+    }
+
+    private void deliver(String body) throws Exception {
+        mockMvc.perform(post("/api/v1/webhooks/paddle").content(body).contentType("application/json")
+                        .header(WebhookSignatureVerifier.HEADER, fakeGateway.sign(body)))
+                .andExpect(status().isOk());
+    }
+
+    /** Đặt lại {@code occurred_at} của một body sự kiện (hai helper bên dưới luôn đóng dấu "bây giờ"). */
+    private String at(String body, LocalDateTime occurredAt) {
+        tools.jackson.databind.node.ObjectNode root = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(body);
+        root.put("occurred_at", iso(occurredAt));
+        return objectMapper.writeValueAsString(root);
     }
 
     // =====================================================================================================
@@ -1158,5 +1620,10 @@ class BillingLifecycleIntegrationTest extends AbstractIntegrationTest {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
+    }
+
+    /** N82: {@code QuotaService.assert*} chỉ chạy trong transaction của caller ({@code MANDATORY}) — gọi thẳng từ test thì mở một. */
+    private void inTx(Runnable call) {
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(status -> call.run());
     }
 }

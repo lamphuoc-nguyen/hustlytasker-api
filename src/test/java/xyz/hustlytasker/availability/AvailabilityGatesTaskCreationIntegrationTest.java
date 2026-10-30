@@ -95,7 +95,7 @@ class AvailabilityGatesTaskCreationIntegrationTest extends AbstractIntegrationTe
 
     private String createTaskBody(String assigneeId, java.time.LocalDateTime deadline) {
         return "{\"title\":\"Task cần assignee rảnh\",\"assigneeId\":\"" + assigneeId
-                // V103: the moment with its offset in the clock's zone (a zone-less value would be read as Vietnam time).
+                // V108: the moment with its offset in the clock's zone (a zone-less value would be read as Vietnam time).
                 + "\",\"deadline\":\"" + deadline.atZone(ZoneId.systemDefault()).toOffsetDateTime() + "\"}";
     }
 

@@ -18,7 +18,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * The Start gate (V102, owner decisions 2026-10-28, QA-OUTPUT/start-gate/CONTRACT.md) — the ONE rule for "may this caller see
+ * The Start gate (V107, owner decisions 2026-10-28, QA-OUTPUT/start-gate/CONTRACT.md) — the ONE rule for "may this caller see
  * this task's content yet", reused by every task read path and every content sub-endpoint.
  *
  * <p>The caller is gated for task T when ALL hold:

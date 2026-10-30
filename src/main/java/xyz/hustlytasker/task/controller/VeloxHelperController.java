@@ -38,7 +38,7 @@ public class VeloxHelperController {
             + "yêu cầu ADMIN+, gói có VELOX)")
     public ResponseEntity<ApiResponse<AssigneeSuggestionResponse>> suggestAssignee(
             @PathVariable String workspaceId,
-            // V103: the deadline of the task about to be created, in the task API's format (ISO-8601 with an offset, Z, or the
+            // V108: the deadline of the task about to be created, in the task API's format (ISO-8601 with an offset, Z, or the
             // legacy zone-less Vietnam wall time; or deadlineDate for an all-day one) — 400 when malformed.
             @RequestParam(required = false) String deadline,
             @RequestParam(required = false) String deadlineDate,

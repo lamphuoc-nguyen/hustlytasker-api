@@ -68,7 +68,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         this.taskPeople = taskPeople;
     }
 
-    // Start gate (V102): a claimed task is the caller's own, not started yet — while the workspace requires Start, the claim
+    // Start gate (V107): a claimed task is the caller's own, not started yet — while the workspace requires Start, the claim
     // answers it without content like GET /tasks/{id} would. Optional for the same reason as taskPeople (unset = no gate).
     private xyz.hustlytasker.task.util.StartGate startGate;
 

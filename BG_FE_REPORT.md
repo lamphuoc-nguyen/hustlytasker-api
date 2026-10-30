@@ -1,8 +1,11 @@
 # Báo FE — BG3 · BG4 · BG5 (bán trên bảng giá, nay đã có code) — 2026-09-15
 
-Gộp từ [`BG_PRICING_TABLE_CHECKLIST.md`](BG_PRICING_TABLE_CHECKLIST.md) §5. Nhánh `feature/velox`, **chưa commit**. Cùng khuôn
+Gộp từ [`BG_PRICING_TABLE_CHECKLIST.md`](BG_PRICING_TABLE_CHECKLIST.md) §5. Nhánh `feature/velox`, **~~chưa commit~~ đã commit `2022e95` + `9aba14f`, đã lên `main` (kiểm 2026-10-29)**. Cùng khuôn
 [`AF_FE_REPORT.md`](AF_FE_REPORT.md). Mọi cổng gói dưới đây chỉ có hiệu lực khi `BILLING_ENFORCEMENT_START` được đặt — riêng
 **chất lượng video (BG3)** và **cửa sổ giữ dữ liệu (BG4)** đi theo gói **ngay cả trước mốc đó** (cam kết bảng giá, không phải khoá).
+
+> **Trạng thái FE 2026-10-29:** web `origin/main` **chưa có** nút tải XLSX backup task theo tháng (BG5, §3) — `git grep`
+> "monthly.xlsx" / "tasks/export" trên web `origin/main` = 0 kết quả. Các mục BG3/BG4 phía FE chưa kiểm.
 
 ## 0. Mã lỗi mới
 

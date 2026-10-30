@@ -10,7 +10,7 @@ import java.time.LocalDateTime;
  * the defaults. {@code reopenAfterClientFeedback} is the stored T2 value; {@code reopenAfterClientFeedbackEffective}
  * says whether T2 actually acts (it needs C2, {@code moveOnClientChanges}) — the screen greys T2 out when they differ.
  * {@code monthlyRankCountsAdjustments} (V87, payroll round E2): the Monthly rank adds each editor's adjustments of the
- * period before ranking (off by default). {@code requireStartToView} (V102, Start gate): a task's assigned editor sees its
+ * period before ranking (off by default). {@code requireStartToView} (V107, Start gate): a task's assigned editor sees its
  * content only after pressing Start (off by default).
  */
 public record WorkspaceSettingsResponse(

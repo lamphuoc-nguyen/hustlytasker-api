@@ -146,7 +146,8 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                 .map(Workspace::getProfileId)
                 .orElseThrow(() -> new AppException(ErrorCode.WORKSPACE_ACCESS_DENIED));
         entitlementsService.assertWriteAllowed(billingProfileId);
-        quotaService.assertCanStore(billingProfileId, request.getSizeBytes());
+        // N82: kiểm sớm, không khoá (giữ thứ tự lỗi cũ); kiểm thật dưới khoá trần ở ngay trước khi tạo version, bên dưới.
+        quotaService.checkCanStore(billingProfileId, request.getSizeBytes());
 
         ResolvedMedia media = resolveMedia(request.getMimeType());
         ReviewMediaKind mediaKind = media.kind();
@@ -202,6 +203,9 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
                     request.getTaskId(), request, userId, mediaKind);
         };
 
+        // N82: khoá trần dung lượng SAU khoá asset đích (lockLiveTargetAsset), cùng thứ tự với copy (asset nguồn rồi mới tới trần),
+        // nên một version mới song song lượt copy cùng asset không deadlock. Version PENDING dưới đây giữ chỗ tới hết transaction.
+        quotaService.assertCanStore(billingProfileId, request.getSizeBytes());
         ReviewVersion version = createVersion(target.asset(), request, media, userId);
         // r2Key cần versionId, mà versionId chỉ có sau khi insert — nên đây là hai bước, không phải
         // một. Ghi lại tường minh bằng saveAndFlush thay vì trông vào dirty-checking: bên dưới có
@@ -928,7 +932,7 @@ public class ReviewUploadServiceImpl implements ReviewUploadService {
     @Transactional(readOnly = true)
     public TaskReviewAssetResponse getReviewAssetForTask(String userId, String taskId, String assetId) {
         var context = taskAccessGuard.loadTaskForCaller(userId, taskId, WorkspaceRole.MEMBER);
-        // Start gate (V102): the task's latest cut is its content — 403 / 1550 for the assigned editor before Start.
+        // Start gate (V107): the task's latest cut is its content — 403 / 1550 for the assigned editor before Start.
         startGate.requireOpen(context, userId);
 
         // Version tạo gần nhất trên mọi asset của task, không theo asset mới nhất — lý do ở javadoc findLatestLiveForTask.

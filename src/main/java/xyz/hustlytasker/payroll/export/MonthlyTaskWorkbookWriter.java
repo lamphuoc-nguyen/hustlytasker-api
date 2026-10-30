@@ -28,7 +28,7 @@ public final class MonthlyTaskWorkbookWriter {
     static final List<String> HEADERS = headers(VN_LABEL);
 
     /**
-     * V103 (deadline time zones): the 15 headers with the zone the times are written in ({@code "VN"} for Vietnam, else the
+     * V108 (deadline time zones): the 15 headers with the zone the times are written in ({@code "VN"} for Vietnam, else the
      * IANA id, e.g. {@code "Deadline (Europe/London)"}) — the requester's own zone.
      */
     static List<String> headers(String zoneLabel) {

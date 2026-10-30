@@ -66,7 +66,7 @@ public class TaskColumnServiceImpl implements TaskColumnService {
     private final TaskColumnRepository columnRepository;
     private final TaskColumnValueRepository valueRepository;
     private final xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository workspaceMemberRepository;
-    // Start gate (V102): an editor's not-started task keeps its custom values to itself while the workspace requires Start.
+    // Start gate (V107): an editor's not-started task keeps its custom values to itself while the workspace requires Start.
     private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override

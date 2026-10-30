@@ -30,7 +30,7 @@ import static org.mockito.Mockito.when;
  */
 class TaskDeadlineFlagsTest {
 
-    /** A clock in Vietnam (a developer's machine). NOW is UTC — the frame deadlines are stored in since V103. */
+    /** A clock in Vietnam (a developer's machine). NOW is UTC — the frame deadlines are stored in since V108. */
     private static final ZoneId ZONE = TaskDeadlines.ZONE;
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 5, 15, 0);
 
@@ -91,7 +91,7 @@ class TaskDeadlineFlagsTest {
     }
 
     /**
-     * V103: the flag compares the stored UTC moment with the UTC now, whatever the clock's zone. An 18:00 Vietnam deadline
+     * V108: the flag compares the stored UTC moment with the UTC now, whatever the clock's zone. An 18:00 Vietnam deadline
      * (11:00 UTC) is past at 18:30 Vietnam; an all-day deadline is due at 23:59:59 of its day IN ITS OWN ZONE — a London one
      * is not late at 23:30 London (already the next morning in Vietnam), and is at 00:01.
      */

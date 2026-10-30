@@ -407,10 +407,10 @@ class UserProfileUpdateIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isTooManyRequests());
     }
 
-    // ─────────────────────────────────────────────────────────── V103 · time zone
+    // ─────────────────────────────────────────────────────────── V108 · time zone
 
     /**
-     * V103 (deadline time zones): the web sends the browser's zone alone — it is stored, read back by GET /me, and the
+     * V108 (deadline time zones): the web sends the browser's zone alone — it is stored, read back by GET /me, and the
      * nickname / phone number are NOT cleared by a body that does not name them (unlike the legacy overwrite above).
      */
     @Test

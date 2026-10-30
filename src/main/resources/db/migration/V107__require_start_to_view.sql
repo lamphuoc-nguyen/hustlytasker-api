@@ -13,7 +13,7 @@
 -- lock_timeout bounds the brief ACCESS EXCLUSIVE lock, as in V101.
 --
 -- Rollback (manual): ALTER TABLE "WorkspaceSettings" DROP COLUMN IF EXISTS "requireStartToView";
---                    DELETE FROM flyway_schema_history WHERE version = '102';
+--                    DELETE FROM flyway_schema_history WHERE version = '107';
 -- and deploy an API build from before this migration.
 
 SET LOCAL lock_timeout = '10s';

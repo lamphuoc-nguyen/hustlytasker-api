@@ -71,7 +71,7 @@ public class ProjectProgressServiceImpl implements ProjectProgressService {
             if (task.getDeadline() == null) {
                 continue;
             }
-            // V103: the deadline is a UTC moment; its day is the calendar day in the zone it was set in.
+            // V108: the deadline is a UTC moment; its day is the calendar day in the zone it was set in.
             java.time.LocalDate day = TaskDeadlines.Value.of(task).date();
             if (first == null || day.isBefore(first)) {
                 first = day;

@@ -152,7 +152,7 @@ public class TaskServiceImpl implements TaskService {
     private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
     // "Duplicate task": what a copy carries and its side tables. Only duplicateTask reaches it (null in @InjectMocks tests).
     private final TaskDuplicator taskDuplicator;
-    // Start gate (V102, CONTRACT 2026-10-28): the assigned editor of a not-started task gets it without content while the
+    // Start gate (V107, CONTRACT 2026-10-28): the assigned editor of a not-started task gets it without content while the
     // workspace requires Start — every read and single-task response built here. Null in @InjectMocks unit tests: no gate.
     private final xyz.hustlytasker.task.util.StartGate startGate;
 
@@ -399,7 +399,7 @@ public class TaskServiceImpl implements TaskService {
         }
 
         String title = request.getTitle() != null ? request.getTitle().trim() : task.getTitle();
-        // V103: the deadline is read once (TaskDeadlines.parse - 400 on a malformed value or zone), then written as its three
+        // V108: the deadline is read once (TaskDeadlines.parse - 400 on a malformed value or zone), then written as its three
         // fields; a request without one keeps the task's own three.
         TaskDeadlines.Value requestedDeadline = TaskDeadlines.parse(request.getDeadline(), request.getDeadlineDate(),
                 request.getDeadlineAllDay(), request.getDeadlineTimeZone(), callerZone(callerUserId));
@@ -453,7 +453,7 @@ public class TaskServiceImpl implements TaskService {
         if (updatedRows == 0) {
             throw new AppException(ErrorCode.TASK_VERSION_CONFLICT);
         }
-        // V103: how the deadline reads (all day, zone) - same transaction, right after the version-checked write above.
+        // V108: how the deadline reads (all day, zone) - same transaction, right after the version-checked write above.
         if (deadlineValue != null) {
             taskRepository.setDeadlineReading(taskId, deadlineValue.allDay(), deadlineValue.timeZone());
         }
@@ -607,7 +607,7 @@ public class TaskServiceImpl implements TaskService {
 
         List<String> taskIds = new ArrayList<>();
         List<TaskBatchResultResponse.SkippedRow> skipped = new ArrayList<>();
-        // V103: the zone of a row deadline sent with an offset or as a date but no deadlineTimeZone - the caller's own.
+        // V108: the zone of a row deadline sent with an offset or as a date but no deadlineTimeZone - the caller's own.
         java.time.ZoneId callerZone = callerZone(callerUserId);
 
         // QA VQ-16: every row is checked BEFORE the first one is written. A refused batch (skipInvalid false) used to have
@@ -1167,7 +1167,7 @@ public class TaskServiceImpl implements TaskService {
     }
 
     /**
-     * V103 - the caller's own zone ({@code User.timeZone}; Vietnam when unset or unknown): the zone of a deadline they send
+     * V108 - the caller's own zone ({@code User.timeZone}; Vietnam when unset or unknown): the zone of a deadline they send
      * with an offset or as a date without naming {@code deadlineTimeZone}.
      */
     private java.time.ZoneId callerZone(String callerUserId) {
@@ -1188,7 +1188,7 @@ public class TaskServiceImpl implements TaskService {
         if (row.getTitle() == null || row.getTitle().trim().isEmpty()) {
             return "Title is required";
         }
-        // V103: a malformed deadline or zone skips the row (or refuses the batch, 1134) instead of failing the whole call.
+        // V108: a malformed deadline or zone skips the row (or refuses the batch, 1134) instead of failing the whole call.
         TaskDeadlines.Value rowDeadline;
         try {
             rowDeadline = TaskDeadlines.parse(row.getDeadline(), row.getDeadlineDate(), row.getDeadlineAllDay(),

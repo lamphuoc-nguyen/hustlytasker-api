@@ -83,7 +83,7 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
     // UX core-flow D13: the person who handed out an action item is told it was done only while still an active member of
     // the task's folder (the mentions and the "assigned to you" notice already require a member row).
     private final xyz.hustlytasker.task.util.TaskPeople taskPeople;
-    // Start gate (V102): a task's comments and activity are its content — closed to its assigned editor until Start while
+    // Start gate (V107): a task's comments and activity are its content — closed to its assigned editor until Start while
     // the workspace requires it (403 / 1550), and its unread count is left out of their counts.
     private final xyz.hustlytasker.task.util.StartGate startGate;
 

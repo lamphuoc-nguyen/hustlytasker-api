@@ -47,7 +47,7 @@ public class ReviewAccessGuard {
      */
     public void requireAssetAccess(String userId, xyz.hustlytasker.review.entity.ReviewAsset asset) {
         requireVersionAccess(userId, asset.getWorkspaceId());
-        // Start gate (V102): a file of the caller's not-started task answers "press Start" (403 / 1550).
+        // Start gate (V107): a file of the caller's not-started task answers "press Start" (403 / 1550).
         editorFileScope.requireStarted(userId, asset.getWorkspaceId(), asset);
         if (!editorFileScope.canSee(userId, asset.getWorkspaceId(), asset)) {
             throw new AppException(ErrorCode.REVIEW_ACCESS_DENIED);

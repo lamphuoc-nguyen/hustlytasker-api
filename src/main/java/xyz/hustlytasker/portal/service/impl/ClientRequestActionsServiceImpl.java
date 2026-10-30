@@ -94,7 +94,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         // F17 E: duyệt yêu cầu tạo Task (ghi) + CLIENT_INTAKE là tính năng Agency+.
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         entitlementsService.requireFeature(workspace.getProfileId(), "CLIENT_INTAKE");
-        ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
+        ClientTaskRequest request = loadForActionForUpdate(workspaceId, workspace.getProfileId(), requestId);
 
         // msg#34 — guard chỉ chặn "đã ACCEPTED", KHÔNG chặn "đã REJECTED": một yêu cầu bị từ chối vẫn
         // duyệt được sau đó (checklist §1/§4 — hành vi thật của diagram, không phải lỗ hổng cần vá).
@@ -112,7 +112,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         TaskResponse task = taskService.createTask(callerUserId, workspaceId, CreateTaskRequest.builder()
                 .title(HtmlUtils.htmlUnescape(request.getTitle()))
                 .clientId(request.getClientId())
-                // V103: the wish's three deadline fields — the moment, all-day or not, and the zone the client picked it in.
+                // V108: the wish's three deadline fields — the moment, all-day or not, and the zone the client picked it in.
                 .deadline(request.getDesiredDeadline() == null ? null
                         : request.getDesiredDeadline().toInstant(java.time.ZoneOffset.UTC).toString())
                 .deadlineAllDay(request.getDesiredDeadline() == null ? null
@@ -158,7 +158,7 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
         // AF A2.3 (OPEN_ITEMS N44 (3)): từ chối yêu cầu là quyết định GHI lên request (status/note/reviewedBy) — accept đã
         // gate từ F17 E, reject thì chưa. Không gate CLIENT_INTAKE ở đây: từ chối không tiêu tính năng nào.
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
-        ClientTaskRequest request = loadForAction(workspaceId, workspace.getProfileId(), requestId);
+        ClientTaskRequest request = loadForActionForUpdate(workspaceId, workspace.getProfileId(), requestId);
 
         // msg#47 — cùng guard "đã ACCEPTED" như accept(), không phải "đã REJECTED" (§1/§4).
         if (request.getStatus() == ClientRequestStatus.ACCEPTED) {
@@ -192,6 +192,14 @@ public class ClientRequestActionsServiceImpl implements ClientRequestActionsServ
     // msg#32/#45 — id + workspaceId + profileId, không bao giờ findById một mình (IDOR chuẩn của dự án).
     private ClientTaskRequest loadForAction(String workspaceId, String profileId, String requestId) {
         return requestRepository.findByIdAndWorkspaceIdAndProfileId(requestId, workspaceId, profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_NOT_FOUND));
+    }
+
+    // N79 (đợt rà SQL 2026-10-29) — bản khoá dòng cho accept/reject. Lượt đến sau chờ khoá, rồi đọc trạng thái đã commit
+    // của lượt trước: đã ACCEPTED thì ném 1187 ở guard ngay sau đó, không tạo Task thứ hai. Khoá giữ suốt createTask (cùng
+    // transaction), chỉ một dòng request. Rate limit vẫn kiểm trước khoá. get() vẫn dùng loadForAction, không khoá.
+    private ClientTaskRequest loadForActionForUpdate(String workspaceId, String profileId, String requestId) {
+        return requestRepository.findByIdAndWorkspaceIdAndProfileIdForUpdate(requestId, workspaceId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.PORTAL_CLIENT_REQUEST_NOT_FOUND));
     }
 }

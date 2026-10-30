@@ -41,7 +41,7 @@ public final class StaffNoticeText {
     private static final DateTimeFormatter ZONED = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm '('O')'", Locale.ENGLISH);
 
     /**
-     * V103 (deadline time zones) — a person's zone ({@code User.timeZone}), leniently: null, blank or unknown reads as
+     * V108 (deadline time zones) — a person's zone ({@code User.timeZone}), leniently: null, blank or unknown reads as
      * {@link #VIETNAM}, the default every account had before.
      */
     public static ZoneId zoneOf(String userTimeZone) {
@@ -61,7 +61,7 @@ public final class StaffNoticeText {
     }
 
     /**
-     * V103 — a task deadline as ONE reader sees it. Timed: the due moment in the reader's zone, labelled
+     * V108 — a task deadline as ONE reader sees it. Timed: the due moment in the reader's zone, labelled
      * ({@code "29 Oct 2026, 18:00 (GMT+7)"}). All-day: the date only — the date the deadline was set for, in the zone it was
      * set in ({@code "29 Oct 2026"}); when that zone is not the reader's, it is named ({@code "29 Oct 2026 (Europe/London)"}),
      * since that day ends at another hour for the reader.

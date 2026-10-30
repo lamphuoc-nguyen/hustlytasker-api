@@ -12,7 +12,7 @@ public interface VeloxHelperService {
 
     LastTaskNoteResponse lastTaskNote(String callerUserId, String workspaceId, Integer clientId);
 
-    /** V103: the deadline fields as the task API takes them ({@code TaskDeadlines.parse}); all null = now. */
+    /** V108: the deadline fields as the task API takes them ({@code TaskDeadlines.parse}); all null = now. */
     AssigneeSuggestionResponse suggestAssignee(String callerUserId, String workspaceId, String deadline, String deadlineDate,
                                                Boolean deadlineAllDay, String deadlineTimeZone);
 }

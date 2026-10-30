@@ -66,7 +66,7 @@ public class ClientTaskRequestServiceImpl implements ClientTaskRequestService {
             throw new AppException(ErrorCode.PORTAL_REQUEST_SCOPE_INVALID);
         }
 
-        // V103: the wished deadline is read like a task's (400 on a malformed value or zone), before anything is written.
+        // V108: the wished deadline is read like a task's (400 on a malformed value or zone), before anything is written.
         TaskDeadlines.Value desired = TaskDeadlines.parse(request.getDesiredDeadline(), request.getDesiredDeadlineDate(),
                 request.getDesiredDeadlineAllDay(), request.getDesiredDeadlineTimeZone(), TaskDeadlines.ZONE);
 

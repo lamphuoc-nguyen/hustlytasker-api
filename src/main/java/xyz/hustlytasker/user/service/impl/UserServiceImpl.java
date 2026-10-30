@@ -83,12 +83,12 @@ public class UserServiceImpl implements UserService {
         User user = userRepository.findById(callerUserId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        // V103: a body that names neither profile field (the web's automatic time-zone sync) leaves them as they are.
+        // V108: a body that names neither profile field (the web's automatic time-zone sync) leaves them as they are.
         if (request.touchesProfile()) {
             user.setNickname(blankToNull(request.getNickname()));
             user.setPhoneNumber(blankToNull(request.getPhoneNumber()));
         }
-        // V103 (deadline time zones): merged — null keeps, "" clears, an IANA id sets it (else 400).
+        // V108 (deadline time zones): merged — null keeps, "" clears, an IANA id sets it (else 400).
         if (request.getTimeZone() != null) {
             user.setTimeZone(validTimeZone(request.getTimeZone()));
         }

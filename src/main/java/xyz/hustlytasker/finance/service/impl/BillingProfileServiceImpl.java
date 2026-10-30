@@ -38,6 +38,9 @@ import java.util.List;
 @RequiredArgsConstructor
 public class BillingProfileServiceImpl implements BillingProfileService {
 
+    /** Mặc định của cột {@code currency} — cùng giá trị {@code @Builder.Default} trên entity {@code BillingProfile}. */
+    private static final String DEFAULT_CURRENCY = "$";
+
     private final WorkspaceAccessService workspaceAccessService;
     private final FinanceProfileResolver financeProfileResolver;
     private final BillingProfileRepository billingProfileRepository;
@@ -77,8 +80,9 @@ public class BillingProfileServiceImpl implements BillingProfileService {
                 .accountNumber(request.getAccountNumber())
                 .swiftCode(request.getSwiftCode())
                 .address(request.getAddress())
-                .currency(request.getCurrency())
-                .isDefault(request.getIsDefault())
+                // OPEN_ITEMS N70: hai trường tuỳ chọn — mặc định chỉ ở đây (request không khai mặc định nào).
+                .currency(isBlank(request.getCurrency()) ? DEFAULT_CURRENCY : request.getCurrency())
+                .isDefault(Boolean.TRUE.equals(request.getIsDefault()))
                 .profileId(profileId)
                 .build();
         BillingProfile saved = billingProfileRepository.saveAndFlush(profile);
@@ -106,8 +110,13 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         profile.setAccountNumber(request.getAccountNumber());
         profile.setSwiftCode(request.getSwiftCode());
         profile.setAddress(request.getAddress());
-        profile.setCurrency(request.getCurrency());
-        profile.setIsDefault(request.getIsDefault());
+        // OPEN_ITEMS N70: bỏ trống hai trường tuỳ chọn ⇒ giữ giá trị đang có, không ghi đè thành mặc định.
+        if (!isBlank(request.getCurrency())) {
+            profile.setCurrency(request.getCurrency());
+        }
+        if (request.getIsDefault() != null) {
+            profile.setIsDefault(request.getIsDefault());
+        }
         BillingProfile saved = billingProfileRepository.saveAndFlush(profile);
         demoteOtherDefaults(saved);
         recordAuditBestEffort(callerUserId, profileId, "finance.billing_profile_updated", saved.getId());
@@ -149,6 +158,10 @@ public class BillingProfileServiceImpl implements BillingProfileService {
         billingProfileRepository.flush();
         // P7 D11 — workspaceId null (bảng Profile-scoped), profileId nói dòng audit thuộc về ai.
         auditLogService.record(null, profileId, callerUserId, "finance.billing_profile_deleted", "BillingProfile", billingProfileId);
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
     }
 
     private BillingProfile loadScopedOrThrow(String billingProfileId, String profileId) {

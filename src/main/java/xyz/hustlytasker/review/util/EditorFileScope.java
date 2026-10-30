@@ -41,7 +41,7 @@ public class EditorFileScope {
     private final ReviewFolderRepository folderRepository;
     private final xyz.hustlytasker.task.repository.ProjectFolderRepository projectFolderRepository;
     private final TrashedProjectFolders trashedProjectFolders;
-    // Start gate (V102): an editor's task they have not started (while the workspace requires Start) opens nothing here -
+    // Start gate (V107): an editor's task they have not started (while the workspace requires Start) opens nothing here -
     // its folders and files stay shut until Start, and reaching one of its files directly answers 403 / 1550.
     private final xyz.hustlytasker.task.util.StartGate startGate;
 

@@ -116,7 +116,7 @@ class TaskDeadlineSchedulerIntegrationTest extends AbstractIntegrationTest {
                 .isArchived(false).version(0).build());
     }
 
-    /** V103 — an all-day deadline on {@code day} in {@code zone}, written as the API writes it. */
+    /** V108 — an all-day deadline on {@code day} in {@code zone}, written as the API writes it. */
     private Task newAllDayTask(Team team, LocalDate day, String zone) {
         Task task = Task.builder()
                 .title("All-day task " + UUID.randomUUID()).workspaceId(team.ws().getId())
@@ -140,14 +140,14 @@ class TaskDeadlineSchedulerIntegrationTest extends AbstractIntegrationTest {
     }
 
     /**
-     * The real "now" in the deadlines' frame: UTC since V103 (TaskDeadlines.now), whatever the container's zone.
+     * The real "now" in the deadlines' frame: UTC since V108 (TaskDeadlines.now), whatever the container's zone.
      */
     private static LocalDateTime wallNow() {
         return TaskDeadlines.now(Clock.systemDefaultZone());
     }
 
     /**
-     * The "now" of a test: this hour + 7 minutes (UTC). (Before V103 a 00:00 value was a date-only deadline; since V103 an
+     * The "now" of a test: this hour + 7 minutes (UTC). (Before V108 a 00:00 value was a date-only deadline; since V108 an
      * all-day deadline is its own flag — a test that wants one says so, {@link #newAllDayTask}.) At most 53 minutes ahead of the real clock, so "base - 1h" is in the real
      * past for the flag checks.
      */
@@ -229,7 +229,7 @@ class TaskDeadlineSchedulerIntegrationTest extends AbstractIntegrationTest {
         assertEquals(TaskStatusCatalog.IN_PROGRESS, reload(future).getStatus());
     }
 
-    /** An all-day deadline is due at the end of that day in its zone (V103: stored as that moment), not at its first second. */
+    /** An all-day deadline is due at the end of that day in its zone (V108: stored as that moment), not at its first second. */
     @Test
     void anAllDayDeadlineIsOnTimeUntilTheEndOfThatDay() {
         Team team = newTeam(true);
@@ -246,7 +246,7 @@ class TaskDeadlineSchedulerIntegrationTest extends AbstractIntegrationTest {
     }
 
     /**
-     * V103 — overdue across zones, through the real SQL finders: a London all-day deadline is NOT overdue at 23:30 London
+     * V108 — overdue across zones, through the real SQL finders: a London all-day deadline is NOT overdue at 23:30 London
      * time (already 06:30 the next morning in Vietnam), and is at 00:01.
      */
     @Test

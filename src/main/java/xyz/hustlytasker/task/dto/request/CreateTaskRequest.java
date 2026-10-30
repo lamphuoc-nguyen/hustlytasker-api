@@ -44,19 +44,19 @@ public class CreateTaskRequest {
     private String payrollPeriodId;
 
     /**
-     * V103 (deadline time zones) — see API-CONTRACT (QA-OUTPUT/deadline-timezone): ISO-8601 with an offset or Z
+     * V108 (deadline time zones) — see API-CONTRACT (QA-OUTPUT/deadline-timezone): ISO-8601 with an offset or Z
      * ({@code "2026-10-29T11:00:00Z"}, {@code "2026-10-29T18:00:00+07:00"}); a value WITHOUT an offset is the old format and
      * is read the old way (Vietnam wall time, {@code T00:00:00} = the whole day). Read by {@code TaskDeadlines.parse}.
      */
     private String deadline;
 
-    /** V103 — an all-day deadline by its date ({@code "2026-10-29"}), instead of {@link #deadline}. */
+    /** V108 — an all-day deadline by its date ({@code "2026-10-29"}), instead of {@link #deadline}. */
     private String deadlineDate;
 
-    /** V103 — true = the whole day; with {@link #deadlineDate} it may be omitted. */
+    /** V108 — true = the whole day; with {@link #deadlineDate} it may be omitted. */
     private Boolean deadlineAllDay;
 
-    /** V103 — IANA zone the deadline is set in ("Europe/London"); default the caller's own zone (Vietnam when unset). */
+    /** V108 — IANA zone the deadline is set in ("Europe/London"); default the caller's own zone (Vietnam when unset). */
     private String deadlineTimeZone;
 
     private String type;

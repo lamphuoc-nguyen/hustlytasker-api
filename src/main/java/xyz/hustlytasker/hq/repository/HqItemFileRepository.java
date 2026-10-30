@@ -1,5 +1,7 @@
 package xyz.hustlytasker.hq.repository;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -20,6 +22,11 @@ public interface HqItemFileRepository extends JpaRepository<HqItemFile, String> 
                                                                          String status);
 
     Optional<HqItemFile> findByIdAndProfileId(String id, String profileId);
+
+    /** N83 — cùng lý do với {@code TaskProjectFileRepository#findByIdAndProfileIdAndTaskIdForUpdate}. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM HqItemFile f WHERE f.id = :id AND f.profileId = :profileId")
+    Optional<HqItemFile> findByIdAndProfileIdForUpdate(@Param("id") String id, @Param("profileId") String profileId);
 
     long countByProfileIdAndItemIdAndStatus(String profileId, String itemId, String status);
 

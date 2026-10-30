@@ -14,7 +14,7 @@ public interface CalendarService {
      * OFF, or a location outside the grant ⇒ 1615. OWN = the caller's own tasks only. At most
      * {@link CalendarTasksResponse#MAX_ITEMS}, with {@code truncated} set when more matched.
      *
-     * <p>V103: {@code from}/{@code to} are days of {@code timeZone} (IANA; null = the caller's own zone, Vietnam when unset;
+     * <p>V108: {@code from}/{@code to} are days of {@code timeZone} (IANA; null = the caller's own zone, Vietnam when unset;
      * unknown = 400). A timed deadline is in the window when its moment falls inside those days; an all-day one when the date
      * it was set for (in its own zone) does.
      */

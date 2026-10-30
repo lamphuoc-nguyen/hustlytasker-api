@@ -63,7 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Start gate (V102, QA BUG-START-001, QA-OUTPUT/start-gate/CONTRACT.md) end to end on Postgres: the switch
+ * Start gate (V107, QA BUG-START-001, QA-OUTPUT/start-gate/CONTRACT.md) end to end on Postgres: the switch
  * {@code requireStartToView}, who is gated (the task's assigned editor, not started, no management access), the locked
  * payload of every task read (REST and MCP), 403 / 1550 on every content endpoint of the task, and the Start that opens it
  * (once, recorded, idempotent on a repeat).

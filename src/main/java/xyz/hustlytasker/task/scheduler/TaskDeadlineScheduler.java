@@ -79,7 +79,7 @@ import java.util.function.BooleanSupplier;
  * inherits its source's marks (so the new month does not repeat a notice already sent), and the source is no longer
  * swept (so nothing later is sent twice).
  *
- * <p><b>Time zone.</b> Since V103 a deadline is a moment, stored as UTC (an all-day one as the end of its day in the zone
+ * <p><b>Time zone.</b> Since V108 a deadline is a moment, stored as UTC (an all-day one as the end of its day in the zone
  * it was set in); "now" is UTC ({@link TaskDeadlines#now}), whatever the server's zone. A London all-day deadline is due
  * at 23:59:59 London time, a Vietnam one at 23:59:59 Vietnam time — each compared with the same UTC now.
  */
@@ -119,7 +119,7 @@ public class TaskDeadlineScheduler {
     }
 
     /**
-     * One overdue pass as of {@code now} (UTC wall time, {@link TaskDeadlines#now} — the deadlines' frame since V103) — D1/E2, the C3-off skips, the
+     * One overdue pass as of {@code now} (UTC wall time, {@link TaskDeadlines#now} — the deadlines' frame since V108) — D1/E2, the C3-off skips, the
      * C3-off review marks, then D2. Public so tests can pin "now".
      */
     public void sweepOverdue(LocalDateTime now) {
@@ -154,7 +154,7 @@ public class TaskDeadlineScheduler {
     /** One reminder pass as of {@code now}. Public so tests can pin "now". */
     public void sweepReminders(LocalDateTime now) {
         Duration early = Duration.ofHours(deadlineApproachingHours);
-        // V103: the column is the due moment (UTC), so the windows are exact; TaskDeadlines re-checks each row. LATE first:
+        // V108: the column is the due moment (UTC), so the windows are exact; TaskDeadlines re-checks each row. LATE first:
         // it is the one that cannot wait.
         int sent = remind(TaskDeadlines.Reminder.LATE, Kind.REMIND_1H, now,
                 now, now.plus(TaskDeadlines.LATE_REMINDER), early);

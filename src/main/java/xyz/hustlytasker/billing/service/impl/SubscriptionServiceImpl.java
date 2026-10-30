@@ -18,6 +18,7 @@ import xyz.hustlytasker.billing.entity.PlanCode;
 import xyz.hustlytasker.billing.entity.PlanCodeRedemption;
 import xyz.hustlytasker.billing.entity.PlanRedemptionCode;
 import xyz.hustlytasker.billing.entity.PlanSubscription;
+import xyz.hustlytasker.billing.entity.PlanSubscriptionGatewayHistory;
 import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
 import xyz.hustlytasker.billing.entity.SubscriptionEvent;
 import xyz.hustlytasker.billing.entity.SubscriptionEventSource;
@@ -28,6 +29,7 @@ import xyz.hustlytasker.billing.gateway.PaymentGateway;
 import xyz.hustlytasker.billing.repository.PlanCodeRedemptionRepository;
 import xyz.hustlytasker.billing.repository.PlanRedemptionCodeRepository;
 import xyz.hustlytasker.billing.repository.PlanRepository;
+import xyz.hustlytasker.billing.repository.PlanSubscriptionGatewayHistoryRepository;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionMemberRepository;
 import xyz.hustlytasker.billing.repository.PlanSubscriptionRepository;
 import xyz.hustlytasker.billing.repository.SubscriptionEventRepository;
@@ -62,6 +64,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
 
     private final PlanRepository planRepository;
     private final PlanSubscriptionRepository subscriptionRepository;
+    private final PlanSubscriptionGatewayHistoryRepository gatewayHistoryRepository;
     private final PlanSubscriptionMemberRepository memberRepository;
     private final SubscriptionEventRepository eventRepository;
     private final PlanRedemptionCodeRepository codeRepository;
@@ -159,7 +162,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         assertSeatsWithinCap(plan, request.extraSeatsOrZero());
         LocalDateTime now = LocalDateTime.now(clock);
 
-        Optional<PlanSubscription> existing = subscriptionRepository.findByOwnerProfileId(profileId);
+        Optional<PlanSubscription> existing = subscriptionRepository.findByOwnerProfileIdForUpdate(profileId); // N72 B2b
         PlanSubscription s;
         if (existing.isEmpty()) {
             // Đang là thành viên pool của người khác thì không mua gói riêng được — rời pool trước.
@@ -174,7 +177,14 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         } else {
             s = existing.get();
             if (s.getPaddleSubscriptionId() != null && s.getStatus() == SubscriptionStatus.ACTIVE) {
-                throw new AppException(ErrorCode.BILLING_INVALID_PLAN_CHANGE); // dùng changePlan
+                // C6 (bảng §0.1): đang chờ huỷ cuối kỳ thì đường đúng là "Tiếp tục gói" (POST /resume), không phải mua chồng.
+                throw new AppException(s.getCanceledAt() != null
+                        ? ErrorCode.BILLING_CANCEL_PENDING_USE_RESUME
+                        : ErrorCode.BILLING_INVALID_PLAN_CHANGE); // dùng changePlan
+            }
+            if (s.getPaddleSubscriptionId() != null
+                    && (s.getStatus() == SubscriptionStatus.CANCELED || s.getStatus() == SubscriptionStatus.EXPIRED)) {
+                detachTerminatedGatewaySubscription(s, now);
             }
             // Đang thử / hết hạn / PENDING cũ / đã huỷ: checkout lại là hợp lệ — ghi ý định, status giữ nguyên
             // cho tới khi webhook về (TRIALING vẫn là TRIALING; PENDING vẫn PENDING).
@@ -201,11 +211,34 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         return new CheckoutResponse(s.getId(), session.checkoutUrl());
     }
 
+    /**
+     * N71 (C3, Q-E2E-1 = (a)) — khách đã huỷ HẲN (Paddle terminal: CANCELED, hoặc đã hết hạn) rồi mua lại: Paddle sẽ tạo
+     * thuê bao {@code sub_} MỚI mang {@code custom_data.subscriptionId} của chính bản ghi này. Giữ id cũ thì luật N47-2
+     * ({@code SubscriptionLifecycleServiceImpl.resolve}) từ chối mọi sự kiện của id mới ⇒ tiền vào sổ chưa khớp, tổ chức vẫn
+     * khoá. Nên: chuyển id cũ vào {@code PlanSubscriptionGatewayHistory} (sự kiện trễ của nó bị từ chối vĩnh viễn) rồi gỡ.
+     *
+     * <p>Cùng lượt gỡ: {@code canceledAt} (lịch huỷ của thuê bao CŨ — giữ lại thì thuê bao mới hiện "sắp huỷ" và lịch huỷ
+     * thật của nó về sau không ghi được, vì webhook chỉ ghi khi {@code canceledAt} trống) và {@code lastEventOccurredAt}
+     * (thứ tự sự kiện tính theo từng thuê bao Paddle). {@code paddleCustomerId} giữ nguyên: {@code findOrCreateCustomer} tra
+     * theo email nên khách quay lại dùng lại {@code ctm_} cũ.
+     */
+    private void detachTerminatedGatewaySubscription(PlanSubscription s, LocalDateTime now) {
+        String old = s.getPaddleSubscriptionId();
+        gatewayHistoryRepository.save(PlanSubscriptionGatewayHistory.builder()
+                .paddleSubscriptionId(old).subscriptionId(s.getId()).detachedAt(now)
+                .reason(PlanSubscriptionGatewayHistory.REASON_RESUBSCRIBE).build());
+        s.setPaddleSubscriptionId(null);
+        s.setCanceledAt(null);
+        s.setLastEventOccurredAt(null);
+        recordEvent(s, "gateway_detached", s.getStatus(), s.getStatus(), SubscriptionEventSource.USER, "paddle=" + old, now);
+        log.info("F17 N71: {} mua lại sau khi huỷ hẳn — gỡ Paddle {} khỏi bản ghi (lưu lịch sử)", s.getId(), old);
+    }
+
     @Override
     @Transactional
     public SubscriptionResponse changePlan(String userId, String profileId, CheckoutRequest request) {
         profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
-        PlanSubscription s = loadOwned(profileId);
+        PlanSubscription s = loadOwnedForUpdate(profileId);
         if (s.getPaddleSubscriptionId() == null || s.getStatus() != SubscriptionStatus.ACTIVE) {
             throw new AppException(ErrorCode.BILLING_INVALID_PLAN_CHANGE);
         }
@@ -223,6 +256,13 @@ public class SubscriptionServiceImpl implements SubscriptionService {
             throw new AppException(ErrorCode.BILLING_GATEWAY_ERROR);
         }
         LocalDateTime now = LocalDateTime.now(clock);
+        if (s.getCanceledAt() != null) {
+            // N73 (C7): đổi gói khi đang chờ huỷ = khách muốn tiếp tục (chuẩn Stripe/Recurly). Adapter đã gỡ lịch huỷ bên cổng
+            // trong cùng lượt PATCH; bên mình xoá canceledAt và ghi cancel_revoked TRƯỚC sự kiện đổi gói.
+            s.setCanceledAt(null);
+            subscriptionRepository.save(s);
+            recordEvent(s, "cancel_revoked", s.getStatus(), s.getStatus(), SubscriptionEventSource.USER, "by=change_plan", now);
+        }
         if (upgrade) {
             // D9: lên gói ⇒ quyền mới NGAY; webhook subscription.updated sẽ xác nhận lại cùng giá trị.
             s.setPlanCode(target.getCode());
@@ -255,7 +295,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Transactional
     public SubscriptionResponse cancel(String userId, String profileId) {
         profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
-        PlanSubscription s = loadOwned(profileId);
+        PlanSubscription s = loadOwnedForUpdate(profileId);
         LocalDateTime now = LocalDateTime.now(clock);
         if (s.getPaddleSubscriptionId() != null) {
             try {
@@ -284,6 +324,68 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         return SubscriptionResponse.from(s);
     }
 
+    /**
+     * E2E_BILLING_FIX C5/C8 — bảng §0.1 của checklist. Hai loại huỷ, hai đường "Tiếp tục":
+     * <ul>
+     *   <li><b>Có id Paddle</b> (huỷ cuối kỳ: bên cổng {@code active} + {@code scheduled_change: cancel}, bên mình ACTIVE +
+     *       {@code canceledAt}): gỡ lịch huỷ bên cổng, xoá {@code canceledAt}. Không thu tiền, ngày gia hạn giữ nguyên — kỳ sau
+     *       Paddle tự trừ như cũ. Paddle đã CANCELED (huỷ ngay / hết dunning) là terminal ⇒ 1635, phải mua lại (N71).</li>
+     *   <li><b>Không qua Paddle</b> (dùng thử / gift code): {@code cancel} đã đặt CANCELED ngay (giữ nguyên — test ghim). Còn
+     *       CANCELED và chưa qua {@code currentPeriodEnd} ⇒ trả về đúng trạng thái trước lượt huỷ ({@code fromStatus} của sự
+     *       kiện {@code canceled} gần nhất, phải do NGƯỜI DÙNG huỷ — huỷ từ webhook là của một thuê bao Paddle đã gỡ).</li>
+     * </ul>
+     * Khoá dòng như mọi đường ghi (N72 B2b); dùng chung ngân sách 10/giờ với checkout ở controller.
+     */
+    @Override
+    @Transactional
+    public SubscriptionResponse resume(String userId, String profileId) {
+        profileAccessService.verifyAccessIgnoringLock(userId, profileId, ProfileRole.OWNER);
+        PlanSubscription s = loadOwnedForUpdate(profileId);
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (s.getCanceledAt() == null
+                || (s.getCurrentPeriodEnd() != null && !s.getCurrentPeriodEnd().isAfter(now))) {
+            throw new AppException(ErrorCode.BILLING_NOTHING_TO_RESUME);
+        }
+        SubscriptionStatus from = s.getStatus();
+        SubscriptionStatus to;
+        if (s.getPaddleSubscriptionId() != null) {
+            if (from != SubscriptionStatus.ACTIVE && from != SubscriptionStatus.TRIALING && from != SubscriptionStatus.PAST_DUE) {
+                throw new AppException(ErrorCode.BILLING_NOTHING_TO_RESUME);
+            }
+            try {
+                gateway.resumeSubscription(s.getPaddleSubscriptionId());
+            } catch (AppException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                log.error("F17: cổng {} lỗi khi tiếp tục {}", gateway.providerName(), s.getId(), e);
+                throw new AppException(ErrorCode.BILLING_GATEWAY_ERROR);
+            }
+            to = from;
+        } else {
+            if (from != SubscriptionStatus.CANCELED) {
+                throw new AppException(ErrorCode.BILLING_NOTHING_TO_RESUME);
+            }
+            SubscriptionEvent lastCancel = eventRepository.findFirstBySubscriptionIdAndTypeOrderByOccurredAtDesc(s.getId(), "canceled")
+                    .filter(e -> e.getSource() == SubscriptionEventSource.USER)
+                    .orElseThrow(() -> new AppException(ErrorCode.BILLING_NOTHING_TO_RESUME));
+            to = lastCancel.getFromStatus();
+            if (to != SubscriptionStatus.TRIALING && to != SubscriptionStatus.ACTIVE) {
+                throw new AppException(ErrorCode.BILLING_NOTHING_TO_RESUME);
+            }
+            // cancel() gán currentPeriodEnd = trialEndsAt khi nó trống (thử chưa từng có kỳ) — trả về như trước.
+            if (to == SubscriptionStatus.TRIALING && s.getCurrentPeriodEnd() != null
+                    && s.getCurrentPeriodEnd().equals(s.getTrialEndsAt())) {
+                s.setCurrentPeriodEnd(null);
+            }
+            s.setStatus(to);
+        }
+        s.setCanceledAt(null);
+        subscriptionRepository.save(s);
+        recordEvent(s, "cancel_revoked", from, to, SubscriptionEventSource.USER, null, now);
+        audit(profileId, userId, "billing.cancel_revoked", s.getId());
+        return SubscriptionResponse.from(s);
+    }
+
     // ---- code ----------------------------------------------------------------------------------------------
 
     @Override
@@ -301,7 +403,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         if (redemptionRepository.existsByCodeIdAndProfileId(rc.getId(), profileId)) {
             throw new AppException(ErrorCode.BILLING_CODE_ALREADY_REDEEMED);
         }
-        Optional<PlanSubscription> existing = subscriptionRepository.findByOwnerProfileId(profileId);
+        Optional<PlanSubscription> existing = subscriptionRepository.findByOwnerProfileIdForUpdate(profileId); // N72 B2b
         if (existing.isEmpty() && memberRepository.existsByProfileId(profileId)) {
             throw new AppException(ErrorCode.BILLING_SUBSCRIPTION_ALREADY_EXISTS);
         }
@@ -353,7 +455,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     public void addPoolMember(String userId, String ownerProfileId, String memberProfileId) {
         profileAccessService.verifyAccessIgnoringLock(userId, ownerProfileId, ProfileRole.OWNER);
         profileAccessService.verifyAccessIgnoringLock(userId, memberProfileId, ProfileRole.OWNER);
-        PlanSubscription s = loadOwned(ownerProfileId);
+        PlanSubscription s = loadOwnedForUpdate(ownerProfileId);
         Plan plan = loadPlan(s.getPlanCode());
         if (memberRepository.existsByProfileId(memberProfileId) || subscriptionRepository.findByOwnerProfileId(memberProfileId).isPresent()) {
             throw new AppException(ErrorCode.BILLING_PROFILE_ALREADY_IN_POOL);
@@ -373,7 +475,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Transactional
     public void removePoolMember(String userId, String ownerProfileId, String memberProfileId) {
         profileAccessService.verifyAccessIgnoringLock(userId, ownerProfileId, ProfileRole.OWNER);
-        PlanSubscription s = loadOwned(ownerProfileId);
+        PlanSubscription s = loadOwnedForUpdate(ownerProfileId);
         if (ownerProfileId.equals(memberProfileId)) {
             throw new AppException(ErrorCode.BAD_REQUEST); // chủ gói không tự rời pool của mình — huỷ gói thay vì thế
         }
@@ -387,6 +489,17 @@ public class SubscriptionServiceImpl implements SubscriptionService {
 
     private PlanSubscription loadOwned(String profileId) {
         return subscriptionRepository.findByOwnerProfileId(profileId)
+                .orElseThrow(() -> new AppException(ErrorCode.BILLING_SUBSCRIPTION_NOT_FOUND));
+    }
+
+    /**
+     * N72 (E2E_BILLING_FIX_CHECKLIST B2b) — đường GHI nạp thuê bao bằng {@code SELECT … FOR UPDATE}, cùng khoá với webhook
+     * ({@code SubscriptionLifecycleServiceImpl.resolve}). Trước đó request người dùng và webhook đang chạy cùng đọc một
+     * {@code @Version}; bên thua là request thì người dùng ăn 500 (đo: {@code aUserCancelRacingAWebhookNeverFailsAndBothApply}).
+     * Khoá giữ suốt lượt gọi cổng (≤ {@code apiTimeoutSeconds}) — webhook của chính thuê bao đó chờ, không thua.
+     */
+    private PlanSubscription loadOwnedForUpdate(String profileId) {
+        return subscriptionRepository.findByOwnerProfileIdForUpdate(profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.BILLING_SUBSCRIPTION_NOT_FOUND));
     }
 

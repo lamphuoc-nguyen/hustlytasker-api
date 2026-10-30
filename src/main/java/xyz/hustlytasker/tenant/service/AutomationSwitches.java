@@ -71,7 +71,7 @@ public interface AutomationSwitches {
         return of(workspaceId).t4();
     }
 
-    /** V102 Start gate — the assigned editor sees a task's content only after Start (task.util.StartGate reads it). */
+    /** V107 Start gate — the assigned editor sees a task's content only after Start (task.util.StartGate reads it). */
     default boolean requireStartToView(String workspaceId) {
         return of(workspaceId).requireStartToView();
     }
@@ -99,7 +99,7 @@ public interface AutomationSwitches {
                     IdleReminders idleReminders,
                     boolean requireStartToView) {
 
-        /** The shape before V102 (Start gate off) — kept for callers and tests that build switches by hand. */
+        /** The shape before V107 (Start gate off) — kept for callers and tests that build switches by hand. */
         public Switches(String workspaceId, boolean moveToReviewWhenReady, boolean moveOnClientChanges,
                         boolean markOverdueAndRemind, boolean advanceParentOnOutputsApproved,
                         boolean reopenAfterClientFeedback, LocalDateTime reopenAfterClientFeedbackSince,

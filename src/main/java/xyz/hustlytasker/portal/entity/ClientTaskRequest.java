@@ -82,7 +82,7 @@ public class ClientTaskRequest extends BaseEntity implements WorkspaceScopedEnti
     private String desiredType;
 
     /**
-     * V103 (deadline time zones) — the deadline the client asked for, as a UTC moment (same rules as {@code Task.deadline}:
+     * V108 (deadline time zones) — the deadline the client asked for, as a UTC moment (same rules as {@code Task.deadline}:
      * an all-day wish is 23:59:59 of that local day in {@link #desiredDeadlineTimeZone}). Copied into the task on accept.
      */
     @Column(name = "\"desiredDeadline\"")

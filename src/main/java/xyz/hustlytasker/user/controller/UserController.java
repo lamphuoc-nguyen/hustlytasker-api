@@ -63,7 +63,7 @@ public class UserController {
                     (paymentBankName / paymentAccountNum) chỉ ĐỌC được qua GET /me và được ghi cùng
                     lượt tải ảnh QR, không phải ở endpoint này.
 
-                    V103 (deadline time zones): timeZone (IANA id, e.g. "Europe/London") is MERGED —
+                    V108 (deadline time zones): timeZone (IANA id, e.g. "Europe/London") is MERGED —
                     absent/null keeps it, "" clears it (back to Asia/Ho_Chi_Minh), an unknown id is 400.
                     A body naming neither nickname nor phoneNumber (e.g. {"timeZone": "..."}, the web's
                     automatic zone sync) leaves both untouched.""")

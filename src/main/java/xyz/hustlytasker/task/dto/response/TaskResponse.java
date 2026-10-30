@@ -26,15 +26,15 @@ public class TaskResponse {
     private String propertySetOrigin;
     private String title;
     /**
-     * V103 (deadline time zones) — the due moment, ISO-8601 with Z ({@code "2026-10-29T11:00:00Z"}); null = no deadline.
+     * V108 (deadline time zones) — the due moment, ISO-8601 with Z ({@code "2026-10-29T11:00:00Z"}); null = no deadline.
      * An all-day deadline is 23:59:59 of {@link #deadlineDate} in {@link #deadlineTimeZone}.
      */
     private java.time.Instant deadline;
-    /** V103 — the whole day {@link #deadlineDate} in {@link #deadlineTimeZone}; false when there is no deadline. */
+    /** V108 — the whole day {@link #deadlineDate} in {@link #deadlineTimeZone}; false when there is no deadline. */
     private boolean deadlineAllDay;
-    /** V103 — IANA zone the deadline was set in ("Asia/Ho_Chi_Minh"); null when there is no deadline. */
+    /** V108 — IANA zone the deadline was set in ("Asia/Ho_Chi_Minh"); null when there is no deadline. */
     private String deadlineTimeZone;
-    /** V103 — the deadline's calendar date in {@link #deadlineTimeZone} (THE date of an all-day deadline); null = none. */
+    /** V108 — the deadline's calendar date in {@link #deadlineTimeZone} (THE date of an all-day deadline); null = none. */
     private java.time.LocalDate deadlineDate;
     private BigDecimal value;
     private String status;
@@ -142,7 +142,7 @@ public class TaskResponse {
     /** VX-R02 — the team opened client downloads for this task (only decides anything under the MANUAL policy). */
     private boolean clientDownloadGranted;
     /**
-     * Start gate (V102, CONTRACT 2026-10-28) — true when the caller is the task's assigned editor, the workspace requires
+     * Start gate (V107, CONTRACT 2026-10-28) — true when the caller is the task's assigned editor, the workspace requires
      * Start before editors see a task, and the task is not started yet: this payload then carries only identity, status,
      * people, dates and version ({@code task.util.StartGate}); every content field is null/empty. False for everyone else.
      */

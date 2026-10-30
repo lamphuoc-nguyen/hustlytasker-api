@@ -72,7 +72,7 @@ public class UpdateMyProfileRequest {
     private String phoneNumber;
 
     /**
-     * V103 (deadline time zones) — the person's IANA time zone ({@code "Europe/London"}); the web sends the browser's zone.
+     * V108 (deadline time zones) — the person's IANA time zone ({@code "Europe/London"}); the web sends the browser's zone.
      * Unlike the two fields above it is MERGED: absent/null keeps the stored zone, {@code ""} clears it (back to the
      * Asia/Ho_Chi_Minh default), an unknown id is 400. A body carrying only {@code timeZone} changes only the zone — it does
      * NOT clear the nickname and phone number (see {@link #touchesProfile()}).

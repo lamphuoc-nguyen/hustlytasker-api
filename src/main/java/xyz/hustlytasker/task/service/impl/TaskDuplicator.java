@@ -153,7 +153,7 @@ class TaskDuplicator {
                 .projectFolderId(source.getProjectFolderId())
                 .kind(source.getKind())
                 .type(s.type() ? source.getType() : null)
-                // V103: all three deadline fields — the moment (ISO-8601, Z), all-day or not, and the zone it was set in — so
+                // V108: all three deadline fields — the moment (ISO-8601, Z), all-day or not, and the zone it was set in — so
                 // the copy is due at the same moment and shows the same date / time to everyone.
                 .deadline(s.deadline() && source.getDeadline() != null
                         ? TaskDeadlines.instant(source.getDeadline()).toString() : null)

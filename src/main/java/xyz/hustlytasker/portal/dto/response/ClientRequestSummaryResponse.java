@@ -21,7 +21,7 @@ public record ClientRequestSummaryResponse(
         String title,
         String videoList,
         String desiredType,
-        /** V103 — the deadline the client asked for: the due moment, ISO-8601 with Z. */
+        /** V108 — the deadline the client asked for: the due moment, ISO-8601 with Z. */
         java.time.Instant desiredDeadline,
         boolean desiredDeadlineAllDay,
         String desiredDeadlineTimeZone,

@@ -59,7 +59,7 @@ final class TaskCreateMapper {
                   String clientCurrency, BigDecimal clientPrice, String editorCurrency, BigDecimal editorAmount) {
 
         /**
-         * V103: the deadline is read here ({@link TaskDeadlines#parse}, 400 on a malformed one); {@code callerZone} is the
+         * V108: the deadline is read here ({@link TaskDeadlines#parse}, 400 on a malformed one); {@code callerZone} is the
          * zone of a deadline sent with an offset or as a date but without {@code deadlineTimeZone} — the caller's own.
          */
         static Fields of(CreateTaskRequest r, java.time.ZoneId callerZone) {

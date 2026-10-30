@@ -2,6 +2,7 @@ package xyz.hustlytasker.billing.service.impl;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.billing.dto.response.UsageResponse;
 import xyz.hustlytasker.billing.entity.PlanSubscriptionMember;
@@ -34,6 +35,10 @@ import java.util.Set;
 public class QuotaServiceImpl implements QuotaService {
 
     private static final Set<ProfileRole> SEAT_ROLES = Set.of(ProfileRole.OWNER, ProfileRole.ADMIN, ProfileRole.USER);
+    private static final String SEAT = "seat";
+    private static final String STORAGE = "storage";
+    private static final String INVOICE = "invoice";
+    private static final String PORTAL_CLIENT = "portal-client";
 
     private final EntitlementsService entitlementsService;
     private final PlanSubscriptionMemberRepository memberRepository;
@@ -47,62 +52,75 @@ public class QuotaServiceImpl implements QuotaService {
     private final Clock clock;
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanAddSeat(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.seatLimit() == null) {
             return;
         }
-        if (seatsUsed(poolProfileIds(profileId)) + 1 > ent.seatLimit()) {
+        Pool pool = lock(SEAT, profileId);
+        if (seatsUsed(pool.profileIds()) + 1 > ent.seatLimit()) {
             throw new AppException(ErrorCode.BILLING_SEAT_CAP_EXCEEDED);
         }
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertSeatsWithinLimit(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.seatLimit() == null) {
             return;
         }
-        if (seatsUsed(poolProfileIds(profileId)) > ent.seatLimit()) {
+        // N82: cùng khoá ghế với assertCanAddSeat — một lời mời được nhận song song lượt gắn profile vào pool đếm sau lượt kia.
+        Pool pool = lock(SEAT, profileId);
+        if (seatsUsed(pool.profileIds()) > ent.seatLimit()) {
             throw new AppException(ErrorCode.BILLING_SEAT_CAP_EXCEEDED);
         }
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanStore(String profileId, long incomingBytes) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.storageLimitBytes() == null) {
             return;
         }
-        long used = storedBytes(poolProfileIds(profileId));
-        if (used + Math.max(0, incomingBytes) > ent.storageLimitBytes()) {
-            throw new AppException(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED);
-        }
+        Pool pool = lock(STORAGE, profileId);
+        requireRoomFor(storedBytes(pool.profileIds()), incomingBytes, ent);
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = AppException.class)
+    public void checkCanStore(String profileId, long incomingBytes) {
+        Entitlements ent = entitlementsService.getEntitlements(profileId);
+        if (!ent.enforced() || ent.storageLimitBytes() == null) {
+            return;
+        }
+        requireRoomFor(storedBytes(pool(profileId).profileIds()), incomingBytes, ent);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanIssueInvoice(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.invoicesPerMonth() == null) {
             return;
         }
-        if (invoicesThisMonth(poolProfileIds(profileId)) + 1 > ent.invoicesPerMonth()) {
+        Pool pool = lock(INVOICE, profileId);
+        if (invoicesThisMonth(pool.profileIds()) + 1 > ent.invoicesPerMonth()) {
             throw new AppException(ErrorCode.BILLING_INVOICE_QUOTA_EXCEEDED);
         }
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AppException.class)
     public void assertCanAddPortalClient(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
         if (!ent.enforced() || ent.portalClients() == null) {
             return;
         }
-        if (portalClientUsagePort.countActivePortalClients(poolProfileIds(profileId)) + 1 > ent.portalClients()) {
+        Pool pool = lock(PORTAL_CLIENT, profileId);
+        if (portalClientUsagePort.countActivePortalClients(pool.profileIds()) + 1 > ent.portalClients()) {
             throw new AppException(ErrorCode.BILLING_PORTAL_CLIENT_QUOTA_EXCEEDED);
         }
     }
@@ -111,7 +129,7 @@ public class QuotaServiceImpl implements QuotaService {
     @Transactional(readOnly = true)
     public UsageResponse getUsage(String profileId) {
         Entitlements ent = entitlementsService.getEntitlements(profileId);
-        List<String> pool = poolProfileIds(profileId);
+        List<String> pool = pool(profileId).profileIds();
         List<String> workspaces = workspaceIds(pool);
         return new UsageResponse(
                 seatsUsed(pool), ent.seatLimit(),
@@ -134,12 +152,34 @@ public class QuotaServiceImpl implements QuotaService {
                 + profileStorageUsagePorts.orderedStream().mapToLong(port -> port.liveBytes(pool)).sum();
     }
 
-    /** Mọi profile chung gói với {@code profileId} (gồm chính nó); không có gói ⇒ chỉ chính nó. */
-    private List<String> poolProfileIds(String profileId) {
+    /**
+     * N82: khoá trần {@code kind} của pool chứa {@code profileId} (xem javadoc {@link QuotaService}), rồi trả pool để đếm. Pool đọc
+     * TRƯỚC khoá chỉ để ra key; số đếm đọc SAU khoá. Key tách theo loại trần để upload không phải chờ một lượt lập hoá đơn.
+     */
+    private Pool lock(String kind, String profileId) {
+        Pool pool = pool(profileId);
+        memberRepository.acquireQuotaLock("quota:" + kind + ":" + pool.key());
+        return pool;
+    }
+
+    private static void requireRoomFor(long used, long incomingBytes, Entitlements ent) {
+        if (used + Math.max(0, incomingBytes) > ent.storageLimitBytes()) {
+            throw new AppException(ErrorCode.BILLING_STORAGE_CAP_EXCEEDED);
+        }
+    }
+
+    /**
+     * Mọi profile chung gói với {@code profileId} (gồm chính nó); không có gói ⇒ chỉ chính nó. {@code key} = id gói, hoặc id
+     * profile khi không có gói.
+     */
+    private Pool pool(String profileId) {
         return memberRepository.findByProfileId(profileId)
-                .map(m -> memberRepository.findBySubscriptionIdOrderByAddedAtAsc(m.getSubscriptionId())
-                        .stream().map(PlanSubscriptionMember::getProfileId).toList())
-                .orElse(List.of(profileId));
+                .map(m -> new Pool(m.getSubscriptionId(), memberRepository.findBySubscriptionIdOrderByAddedAtAsc(m.getSubscriptionId())
+                        .stream().map(PlanSubscriptionMember::getProfileId).toList()))
+                .orElseGet(() -> new Pool(profileId, List.of(profileId)));
+    }
+
+    private record Pool(String key, List<String> profileIds) {
     }
 
     /**

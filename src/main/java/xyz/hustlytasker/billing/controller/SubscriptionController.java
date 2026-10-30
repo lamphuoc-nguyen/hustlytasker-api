@@ -110,6 +110,17 @@ public class SubscriptionController {
         return ResponseEntity.ok(ApiResponse.success(subscriptionService.cancel(userId, profileId)));
     }
 
+    @PostMapping(BASE + "/resume")
+    @Operation(summary = "C5: tiếp tục gói đang chờ huỷ — gỡ lịch huỷ, không thu tiền, giữ ngày gia hạn (OWNER); 1635 nếu không có gì để tiếp tục")
+    public ResponseEntity<ApiResponse<SubscriptionResponse>> resume(
+            @PathVariable String profileId, @AuthenticationPrincipal(expression = "id") String userId) {
+        // Gọi ra cổng như cancel ⇒ cùng ngân sách 10/giờ.
+        if (!rateLimitService.isBillingCheckoutAllowed(userId)) {
+            throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        return ResponseEntity.ok(ApiResponse.success(subscriptionService.resume(userId, profileId)));
+    }
+
     @PostMapping(BASE + "/redeem")
     @Operation(summary = "Q-A2-2: nhập gift/trial code (OWNER, 5/giờ)")
     public ResponseEntity<ApiResponse<SubscriptionResponse>> redeem(

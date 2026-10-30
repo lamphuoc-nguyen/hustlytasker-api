@@ -412,7 +412,7 @@ class WorkspaceSettingsServiceImplTest {
         return LocalDateTime.ofInstant(NOW, ZoneId.systemDefault());
     }
 
-    /** C3's frame: the deadlines' — UTC since V103 (Vietnam wall time before). NOW = 08:00 UTC = 15:00 in Vietnam. */
+    /** C3's frame: the deadlines' — UTC since V108 (Vietnam wall time before). NOW = 08:00 UTC = 15:00 in Vietnam. */
     private static LocalDateTime nowInVietnam() {
         return LocalDateTime.of(2026, 10, 3, 8, 0);
     }

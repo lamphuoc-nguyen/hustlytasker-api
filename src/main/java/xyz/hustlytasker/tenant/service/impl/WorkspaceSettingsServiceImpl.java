@@ -42,8 +42,8 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     static final String AUDIT_TARGET_TYPE = "WorkspaceSettings";
 
     /**
-     * The frame deadlines are stored in (V103: UTC, TaskDeadlines.STORAGE — tenant cannot see the task module): C3's
-     * "on since" stamp is compared with deadlines in SQL. Before V103 it was Vietnam wall time; V103 converted the stamps.
+     * The frame deadlines are stored in (V108: UTC, TaskDeadlines.STORAGE — tenant cannot see the task module): C3's
+     * "on since" stamp is compared with deadlines in SQL. Before V108 it was Vietnam wall time; V108 converted the stamps.
      */
     static final ZoneId DEADLINE_ZONE = java.time.ZoneOffset.UTC;
 
@@ -82,7 +82,7 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
                     WorkspaceSettings::setAutoSubmitRevisedVersions, UpdateWorkspaceSettingsRequest::getAutoSubmitRevisedVersions),
             new Setting<Boolean>("T4", "lockStatusForEditors", WorkspaceSettings::isLockStatusForEditors,
                     WorkspaceSettings::setLockStatusForEditors, UpdateWorkspaceSettingsRequest::getLockStatusForEditors),
-            // V102 (Start gate, 2026-10-28) — Team permissions, next to T4; no switch code (not a status automation).
+            // V107 (Start gate, 2026-10-28) — Team permissions, next to T4; no switch code (not a status automation).
             new Setting<Boolean>(null, "requireStartToView", WorkspaceSettings::isRequireStartToView,
                     WorkspaceSettings::setRequireStartToView, UpdateWorkspaceSettingsRequest::getRequireStartToView),
             new Setting<Boolean>("T5", "remindWhenIdle", WorkspaceSettings::isRemindWhenIdle,
@@ -272,7 +272,7 @@ public class WorkspaceSettingsServiceImpl implements WorkspaceSettingsService {
     /**
      * C3 (spec 7.1, no retroactive effect, V75): a deadline that fell due before C3 was switched on passed while it was
      * off — the sweep records the skip and never flips nor announces it, even before its hourly off-pass ran. Stamped
-     * when C3 goes off -> on, kept while it stays on, cleared when it goes off. In the deadlines' frame (UTC since V103).
+     * when C3 goes off -> on, kept while it stays on, cleared when it goes off. In the deadlines' frame (UTC since V108).
      */
     private void stampMarkOverdueAndRemindSince(WorkspaceSettings settings, boolean c3WasOn) {
         if (!settings.isMarkOverdueAndRemind()) {

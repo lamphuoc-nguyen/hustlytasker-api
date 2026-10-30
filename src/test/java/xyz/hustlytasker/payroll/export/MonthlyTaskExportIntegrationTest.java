@@ -129,7 +129,7 @@ class MonthlyTaskExportIntegrationTest extends AbstractIntegrationTest {
     }
 
     /**
-     * V103 (deadline time zones): the workbook is written in the REQUESTER's zone, named in the headers; the month filter
+     * V108 (deadline time zones): the workbook is written in the REQUESTER's zone, named in the headers; the month filter
      * counts in that zone; an all-day deadline is its date only.
      */
     @Test

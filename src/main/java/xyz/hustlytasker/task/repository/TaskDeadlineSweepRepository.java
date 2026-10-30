@@ -26,7 +26,7 @@ import java.util.Map;
  *       workspace that never saved its settings runs on the default (C3 off since V70, owner decision 2026-10-04), the same
  *       rule as {@code AutomationSwitches}. LEFT, not INNER: the {@code :c3 = false} finder must still see those workspaces,
  *       so their D1 skip is recorded (C3_OFF + its SWITCH_OFF row) and binds after an admin turns C3 on.</li>
- *   <li><b>The finders compare the {@code deadline} column, which is the due moment</b> (V103: UTC, an all-day deadline
+ *   <li><b>The finders compare the {@code deadline} column, which is the due moment</b> (V108: UTC, an all-day deadline
  *       stored as the end of its day in its own zone), with the UTC "now" ({@code TaskDeadlines.now}); the caller re-checks
  *       with {@code TaskDeadlines} — one rule.</li>
  *   <li><b>A mark is claimed, never checked-then-inserted</b>: {@code INSERT ... ON CONFLICT DO NOTHING}, and only the caller
@@ -37,7 +37,7 @@ import java.util.Map;
  *       ({@code C3_OFF} for production, {@code C3_OFF_REVIEW} for the review group) is skipped by D1 and D2 after C3 comes
  *       back on. Only a new deadline value is a new event.</li>
  *   <li><b>C3 counts from when it was switched on</b> (V75 {@code "markOverdueAndRemindSince"}, UTC like the deadlines
- *       since V103): a deadline that fell due BEFORE C3 was last switched on passed while C3 was off, even when no hourly
+ *       since V108): a deadline that fell due BEFORE C3 was last switched on passed while C3 was off, even when no hourly
  *       off-pass ran in between to mark it (C3 turned on right after V70, or between two :00 runs). The finders read
  *       such a deadline as one of a C3-off workspace ({@link #C3_FOR_DEADLINE}): the off-pass records its skip and mark,
  *       and D1/D2 never act on it. A NULL stamp with C3 on (a row written outside the settings service) reads as "on since
@@ -82,7 +82,7 @@ public class TaskDeadlineSweepRepository {
             "JOIN \"Workspace\" w ON w.id = t.\"workspaceId\" AND w.status = 'ACTIVE' ";
     private static final String C3_ON = "COALESCE(s.\"markOverdueAndRemind\", false)";
     /**
-     * The due instant in SQL — {@code TaskDeadlines.dueAt}. V103: the stored value IS the due moment (UTC; an all-day
+     * The due instant in SQL — {@code TaskDeadlines.dueAt}. V108: the stored value IS the due moment (UTC; an all-day
      * deadline was stored as 23:59:59 of its day in its own zone), so the old "+23:59:59 at 00:00" shift is gone.
      */
     static final String DUE_AT = "t.deadline";

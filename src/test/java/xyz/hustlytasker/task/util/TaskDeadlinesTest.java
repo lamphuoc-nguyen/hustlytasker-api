@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Spec v2 §9.6 (W2) — the one due-instant rule shared by the cron, the reminders, the overdue flag and the analytics; and
- * V103 (deadline time zones) — the one reader of a deadline a client sends.
+ * V108 (deadline time zones) — the one reader of a deadline a client sends.
  */
 class TaskDeadlinesTest {
 
@@ -36,7 +36,7 @@ class TaskDeadlinesTest {
         return e;
     }
 
-    /** V103: deadlines are UTC moments; "now" is UTC whatever the clock's zone. */
+    /** V108: deadlines are UTC moments; "now" is UTC whatever the clock's zone. */
     @Test
     void nowIsUtcWhateverTheClocksZone() {
         Instant instant = Instant.parse("2026-10-05T11:00:00Z");
@@ -48,7 +48,7 @@ class TaskDeadlinesTest {
     @Test
     void theStoredValueIsTheDueMoment() {
         assertEquals(TIMED, TaskDeadlines.dueAt(TIMED));
-        // V103: 00:00 is a real time now — the all-day rule was applied when the deadline was written.
+        // V108: 00:00 is a real time now — the all-day rule was applied when the deadline was written.
         LocalDateTime midnight = LocalDate.of(2026, 10, 5).atStartOfDay();
         assertEquals(midnight, TaskDeadlines.dueAt(midnight));
     }

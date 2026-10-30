@@ -47,7 +47,7 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TaskDeadlineSchedulerTest {
 
-    /** V103: deadlines and "now" are UTC wall times. 15:00 UTC = 22:00 in Vietnam. */
+    /** V108: deadlines and "now" are UTC wall times. 15:00 UTC = 22:00 in Vietnam. */
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 5, 15, 0);
     /** An all-day Vietnam deadline of today: 23:59:59 in Vietnam = 16:59:59 UTC — still ahead of NOW. */
     private static final LocalDateTime END_OF_TODAY_VN = LocalDateTime.of(2026, 10, 5, 16, 59, 59);
@@ -307,7 +307,7 @@ class TaskDeadlineSchedulerTest {
     }
 
     /**
-     * V103: deadlines are UTC moments, and the scheduled entry points read "now" in UTC whatever the clock's zone (the clock
+     * V108: deadlines are UTC moments, and the scheduled entry points read "now" in UTC whatever the clock's zone (the clock
      * above is a Vietnam clock whose instant is 15:00 UTC = 22:00 in Vietnam). A Vietnam "now" would pass 22:00 and
      * flip/announce everything 7 hours late.
      */

@@ -144,7 +144,7 @@ public class User extends BaseEntity {
     private String googleId;
 
     /**
-     * V103 (deadline time zones) — the person's IANA time zone ("Europe/London"), set from PATCH /users/me (the web sends
+     * V108 (deadline time zones) — the person's IANA time zone ("Europe/London"), set from PATCH /users/me (the web sends
      * the browser's zone). Null = Asia/Ho_Chi_Minh. Notices, e-mails and exports show deadlines to this person in it, and a
      * deadline they set without naming a zone is read in it.
      */

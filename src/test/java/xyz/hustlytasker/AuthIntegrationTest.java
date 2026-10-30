@@ -7,6 +7,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpEntity;
@@ -55,6 +58,21 @@ public class AuthIntegrationTest extends AbstractIntegrationTest {
         ResponseEntity<Void> test500() {
             throw new RuntimeException("Cố tình gây lỗi để test 500 Exception Handler");
         }
+
+        /**
+         * N75: chỉ nhận POST JSON — để thử sai method (405) và sai Content-Type (415). Đặt dưới {@code /api/v1/webhooks/**}
+         * vì đó là đường vừa public vừa miễn CSRF (POST dưới /api/auth/** chỉ miễn CSRF cho đúng login/signup/... ⇒ 403).
+         */
+        @PostMapping(value = "/api/v1/webhooks/test-post-json", consumes = MediaType.APPLICATION_JSON_VALUE)
+        ResponseEntity<Void> postJson(@RequestBody java.util.Map<String, Object> body) {
+            return ResponseEntity.noContent().build();
+        }
+
+        /** N75: tham số query bắt buộc — để thử thiếu tham số (400). */
+        @GetMapping("/api/auth/test-required-param")
+        ResponseEntity<Void> requiredParam(@RequestParam String q) {
+            return ResponseEntity.noContent().build();
+        }
     }
 
     @Test
@@ -82,6 +100,56 @@ public class AuthIntegrationTest extends AbstractIntegrationTest {
             String body = ex.getResponseBodyAsString();
             assertTrue(body.contains("\"code\":404"));
             assertFalse(body.contains("\"traceId\":"));
+        }
+    }
+
+    /**
+     * N75: sai HTTP method từng rơi xuống backstop ⇒ 500 kèm traceId + một dòng ERROR đầy stacktrace (đo được ở
+     * {@code GET /api/v1/webhooks/paddle} trên site live). Lỗi của client: 405, header {@code Allow}, không traceId.
+     */
+    @Test
+    void testWrongMethodReturns405NotBackstop500() {
+        String url = "http://localhost:" + port + "/api/v1/webhooks/test-post-json";
+        try {
+            restTemplate.getForEntity(url, String.class);
+            fail("Expected HttpClientErrorException.MethodNotAllowed");
+        } catch (HttpClientErrorException.MethodNotAllowed ex) {
+            String body = ex.getResponseBodyAsString();
+            assertTrue(body.contains("\"code\":405"), body);
+            assertFalse(body.contains("\"traceId\":"), body);
+            assertNotNull(ex.getResponseHeaders());
+            assertTrue(ex.getResponseHeaders().getAllow().contains(HttpMethod.POST), "Allow phải nêu POST");
+        }
+    }
+
+    /** N75 (cùng lỗ): sai Content-Type cho endpoint nhận JSON ⇒ 415, không phải 500. */
+    @Test
+    void testWrongContentTypeReturns415NotBackstop500() {
+        String url = "http://localhost:" + port + "/api/v1/webhooks/test-post-json";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.TEXT_PLAIN);
+        try {
+            restTemplate.postForEntity(url, new HttpEntity<>("hello", headers), String.class);
+            fail("Expected HttpClientErrorException.UnsupportedMediaType");
+        } catch (HttpClientErrorException.UnsupportedMediaType ex) {
+            String body = ex.getResponseBodyAsString();
+            assertTrue(body.contains("\"code\":415"), body);
+            assertFalse(body.contains("\"traceId\":"), body);
+        }
+    }
+
+    /** N75 (cùng lỗ): thiếu tham số query bắt buộc ⇒ 400 nêu TÊN tham số, không phải 500. */
+    @Test
+    void testMissingRequiredParamReturns400NotBackstop500() {
+        String url = "http://localhost:" + port + "/api/auth/test-required-param";
+        try {
+            restTemplate.getForEntity(url, String.class);
+            fail("Expected HttpClientErrorException.BadRequest");
+        } catch (HttpClientErrorException.BadRequest ex) {
+            String body = ex.getResponseBodyAsString();
+            assertTrue(body.contains("\"code\":400"), body);
+            assertTrue(body.contains("'q'"), body);
+            assertFalse(body.contains("\"traceId\":"), body);
         }
     }
 

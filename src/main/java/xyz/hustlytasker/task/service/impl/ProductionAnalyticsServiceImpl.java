@@ -87,7 +87,7 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
                 .filter(t -> inRange(t, from, to))
                 .toList();
 
-        // Deadlines are UTC moments (V103): "now" in that frame (TaskDeadlines.now), whatever the server's zone.
+        // Deadlines are UTC moments (V108): "now" in that frame (TaskDeadlines.now), whatever the server's zone.
         LocalDateTime now = TaskDeadlines.now(clock);
         boolean c3 = automationSwitches.c3(workspaceId);
         Map<String, Integer> pipeline = new LinkedHashMap<>();
@@ -106,8 +106,8 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
         // existed — is neither on time nor late: it's left out of the rate, never counted against it.
         List<Task> completedDue = completed.stream()
                 .filter(t -> t.getDeadlineAtCompletion() != null && t.getCompletedAt() != null).toList();
-        // V103: both are UTC moments ("completedAt" from the DB trigger's localtimestamp under TZ=UTC; the due date as stored —
-        // an all-day one is the end of its day). Before V103 the due date was Vietnam wall time: on time was judged 7 hours
+        // V108: both are UTC moments ("completedAt" stamped in UTC by the DB trigger since V104; the due date as stored —
+        // an all-day one is the end of its day). Before V108 the due date was Vietnam wall time: on time was judged 7 hours
         // off.
         int onTime = (int) completedDue.stream()
                 .filter(t -> !t.getCompletedAt().isAfter(TaskDeadlines.dueAt(t.getDeadlineAtCompletion())))
@@ -174,7 +174,7 @@ public class ProductionAnalyticsServiceImpl implements ProductionAnalyticsServic
         LocalDateTime due = t.getDeadline() != null ? t.getDeadline() : t.getDeadlineAtCompletion();
         LocalDate day;
         if (due != null) {
-            // V103: a due date is a UTC moment — its day is the calendar day in the zone it was set in (the day an all-day
+            // V108: a due date is a UTC moment — its day is the calendar day in the zone it was set in (the day an all-day
             // deadline names).
             day = TaskDeadlines.instant(due).atZone(TaskDeadlines.zoneOr(t.getDeadlineTimeZone(), TaskDeadlines.ZONE))
                     .toLocalDate();

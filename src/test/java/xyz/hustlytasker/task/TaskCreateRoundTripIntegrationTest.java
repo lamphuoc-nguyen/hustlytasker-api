@@ -375,7 +375,7 @@ class TaskCreateRoundTripIntegrationTest extends AbstractIntegrationTest {
         assertEquals(sent.get("assigneeId"), t.get("assigneeId"));
         assertEquals(sent.get("managerId"), t.get("managerId"), "the picked Manager");
         assertEquals(ws.admin().getId(), t.get("assignedById"), "the assigner is the creator — not the Manager");
-        // V103: the wizard's legacy zone-less "T00:00:00" is the whole day in Vietnam: out as the end of that day, as a moment.
+        // V108: the wizard's legacy zone-less "T00:00:00" is the whole day in Vietnam: out as the end of that day, as a moment.
         LocalDateTime sentDay = LocalDateTime.parse((String) sent.get("deadline"));
         assertEquals(sentDay.toLocalDate().atTime(23, 59, 59).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant(),
                 java.time.Instant.parse((String) t.get("deadline")));

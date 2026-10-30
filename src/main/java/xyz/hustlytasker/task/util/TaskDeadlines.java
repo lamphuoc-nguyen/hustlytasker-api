@@ -22,12 +22,12 @@ import java.time.temporal.ChronoUnit;
  * reminders, the {@code overdue}/{@code deadlinePassed} flags on task responses and the production analytics overdue count
  * all go through here, so a task can never be "late" on one screen and "on time" on another.
  *
- * <p><b>Deadline time zones (V103, owner decision 2026-10-28: "absolute moment").</b> {@code Task.deadline} is the DUE
+ * <p><b>Deadline time zones (V108, owner decision 2026-10-28: "absolute moment").</b> {@code Task.deadline} is the DUE
  * MOMENT, stored as a UTC wall time in a plain {@code timestamp} column — the convention of every other moment of the
  * schema. Two more columns say how it was set: {@code deadlineAllDay} (the whole calendar day in the zone below; the stored
  * moment is then 23:59:59 of that local day) and {@code deadlineTimeZone} (IANA zone of whoever set it; null reads as
  * {@link #ZONE}). So the due instant IS the stored value — no "+23:59:59 for a date-only deadline" any more: that rule was
- * applied once, when the deadline was written ({@link #parse}) or converted (V103).
+ * applied once, when the deadline was written ({@link #parse}) or converted (V108).
  *
  * <p><b>"Now" is read in the same frame: {@link #now(Clock)} (UTC), never {@code LocalDateTime.now(clock)}</b> — the bean
  * clock follows the JVM zone, which is UTC in production but not on a developer's machine.
@@ -247,7 +247,7 @@ public final class TaskDeadlines {
      * The moment availability is asked about for an assignment: the deadline, or now when there is none — as the wall time
      * of {@code clock}, the frame {@code AvailabilityCheckerService.isAvailable} reads its argument in. An all-day deadline
      * is asked at the START of its day in its own zone (the old date-only value was 00:00 of that day), a timed one at its
-     * moment (before V103 the Vietnam wall time was read in the clock's zone: 7 hours off in production).
+     * moment (before V108 the Vietnam wall time was read in the clock's zone: 7 hours off in production).
      */
     public static LocalDateTime availabilityTime(Value deadline, Clock clock) {
         if (deadline == null) {

@@ -46,7 +46,7 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TaskDeadlineNotifierTest {
 
-    /** V103: stored as UTC — 18:00 in Vietnam, 12:00 in London (BST). */
+    /** V108: stored as UTC — 18:00 in Vietnam, 12:00 in London (BST). */
     private static final LocalDateTime DEADLINE = LocalDateTime.of(2026, 10, 5, 11, 0);
 
     @Mock private NotificationActionsService notificationActionsService;
@@ -86,7 +86,7 @@ class TaskDeadlineNotifierTest {
         assertEquals(NotificationType.TASK_OVERDUE, editor.type());
         assertEquals("t1", editor.taskId());
         assertTrue(editor.body().contains("before you pressed Start"), editor.body());
-        // 11-G4 (W5-A) + V103: the deadline in the recipient's zone (none set: Vietnam), English format, labelled.
+        // 11-G4 (W5-A) + V108: the deadline in the recipient's zone (none set: Vietnam), English format, labelled.
         assertTrue(editor.body().contains("05 Oct 2026, 18:00 (GMT+7)"), editor.body());
         assertNull(editor.actorId(), "nobody acted — the cron did");
         CreateNotificationParams manager = sent.get("owner-1");
@@ -173,7 +173,7 @@ class TaskDeadlineNotifierTest {
         verify(notificationActionsService).createInternal(argThat(p -> p != null && "boss".equals(p.userId())));
     }
 
-    /** V103: each recipient reads the deadline in their own zone (User.timeZone), labelled with its offset. */
+    /** V108: each recipient reads the deadline in their own zone (User.timeZone), labelled with its offset. */
     @Test
     void eachRecipientReadsTheDeadlineInTheirOwnZone() {
         when(taskManagerResolver.managersOf(any(Task.class))).thenReturn(List.of("boss-london"));
@@ -189,7 +189,7 @@ class TaskDeadlineNotifierTest {
                 sent.get("boss-london").metadata());
     }
 
-    /** V103: an all-day deadline is shown as its date only; the zone is named when it is not the reader's. */
+    /** V108: an all-day deadline is shown as its date only; the zone is named when it is not the reader's. */
     @Test
     void anAllDayDeadlineShowsItsDateOnly() {
         when(taskManagerResolver.managersOf(any(Task.class))).thenReturn(List.of("boss-london"));

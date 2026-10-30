@@ -450,7 +450,7 @@ class TaskUpdateTest {
         assertEquals(new BigDecimal("500000"), money[1]);
     }
 
-    // ---- V103: deadline time zones ----------------------------------------------------------------------------------
+    // ---- V108: deadline time zones ----------------------------------------------------------------------------------
 
     private LocalDateTime patchDeadline(UpdateTaskRequest request) {
         taskService.updateTask(ADMIN_ID, TASK_ID, request);

@@ -39,7 +39,7 @@ public class TaskDocumentServiceImpl implements TaskDocumentService {
     private final UserRepository userRepository;
     private final EntitlementsService entitlementsService;
     private final Clock clock;
-    // Start gate (V102): the task's content stays closed to its assigned editor until Start, while the workspace requires it.
+    // Start gate (V107): the task's content stays closed to its assigned editor until Start, while the workspace requires it.
     private final xyz.hustlytasker.task.util.StartGate startGate;
 
     @Override

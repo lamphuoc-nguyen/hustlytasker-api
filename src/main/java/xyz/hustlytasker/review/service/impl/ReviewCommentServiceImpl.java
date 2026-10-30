@@ -329,7 +329,8 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         Workspace workspace = accessGuard.requireActiveWorkspaceAccess(userId, request.getWorkspaceId(), WorkspaceRole.MEMBER);
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         // AF A1.8 (N29 = (a)): ảnh đính kèm cũng là byte trên R2 của gói — cùng cổng trần với initiateUpload (số khai; claim kiểm lại số thật).
-        quotaService.assertCanStore(workspace.getProfileId(), request.getSizeBytes());
+        // N82: chỉ kiểm sơ bộ, không khoá — initiate không ghi dòng nào; khoá trần nằm ở claim, nơi ảnh thật được gắn.
+        quotaService.checkCanStore(workspace.getProfileId(), request.getSizeBytes());
         if (!rateLimitService.isCommentAttachmentInitiateAllowed(userId)) {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }

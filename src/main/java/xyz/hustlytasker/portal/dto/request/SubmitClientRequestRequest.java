@@ -43,18 +43,18 @@ public class SubmitClientRequestRequest {
     private String desiredType;
 
     /**
-     * V103 (deadline time zones) — same format as a task's {@code deadline}: ISO-8601 with an offset or Z; a value without an
+     * V108 (deadline time zones) — same format as a task's {@code deadline}: ISO-8601 with an offset or Z; a value without an
      * offset is the old format, read as Vietnam wall time ({@code T00:00:00} = the whole day). 400 when malformed.
      */
     private String desiredDeadline;
 
-    /** V103 — an all-day wish by its date ({@code yyyy-MM-dd}), instead of {@link #desiredDeadline}. */
+    /** V108 — an all-day wish by its date ({@code yyyy-MM-dd}), instead of {@link #desiredDeadline}. */
     private String desiredDeadlineDate;
 
-    /** V103 — true = the whole day. */
+    /** V108 — true = the whole day. */
     private Boolean desiredDeadlineAllDay;
 
-    /** V103 — IANA zone the client picked the deadline in; default Asia/Ho_Chi_Minh (a portal client has no profile). */
+    /** V108 — IANA zone the client picked the deadline in; default Asia/Ho_Chi_Minh (a portal client has no profile). */
     private String desiredDeadlineTimeZone;
 
     @Size(max = 5000)

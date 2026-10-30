@@ -2,7 +2,9 @@ package xyz.hustlytasker.portal.repository;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -26,6 +28,17 @@ public interface ClientTaskRequestRepository extends JpaRepository<ClientTaskReq
     // F10 msg#32/#45 — id + workspaceId + profileId, không bao giờ findById một mình: cùng khuôn IDOR
     // đứng của TaskRepository/WorkspaceMemberRepository trong toàn dự án.
     Optional<ClientTaskRequest> findByIdAndWorkspaceIdAndProfileId(String id, String workspaceId, String profileId);
+
+    // N79 (đợt rà SQL 2026-10-29) — cùng ba điều kiện IDOR như trên, nhưng khoá dòng tới hết transaction: accept/reject
+    // kiểm "đã ACCEPTED" SAU khi có khoá, nên hai lượt song song không còn cùng thấy NEW rồi cùng tạo Task.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT r FROM ClientTaskRequest r
+             WHERE r.id = :id AND r.workspaceId = :workspaceId AND r.profileId = :profileId
+            """)
+    Optional<ClientTaskRequest> findByIdAndWorkspaceIdAndProfileIdForUpdate(@Param("id") String id,
+                                                                            @Param("workspaceId") String workspaceId,
+                                                                            @Param("profileId") String profileId);
 
     // Trang "Requests" của portal — mọi yêu cầu trong phạm vi một ClientShareLink (profile + workspace ACTIVE + client/brand
     // con), mới nhất trước. Top100 là trần của một trang xem lại, không phải phân trang: caller phải chặn tập rỗng trước

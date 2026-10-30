@@ -25,7 +25,7 @@ public class TaskResourceService {
     private final EntitlementsService entitlements;
     private final ResourceFileLookup storage;
     private final TaskRepository tasks;
-    // Start gate (V102): GET /tasks/{id}/resources is task content — closed to the assigned editor until Start.
+    // Start gate (V107): GET /tasks/{id}/resources is task content — closed to the assigned editor until Start.
     private final xyz.hustlytasker.task.util.StartGate startGate;
 
     // URL is the existing wire/storage kind for typed content, including free text.

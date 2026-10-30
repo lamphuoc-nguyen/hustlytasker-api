@@ -85,7 +85,7 @@ class TaskStatusHistoryRecordingTest {
     @org.mockito.Mock private xyz.hustlytasker.task.util.ClientLinkLookup clientLinkLookup;
 
     @org.mockito.Mock private xyz.hustlytasker.task.resource.TaskResourceService taskResources;
-    // V103: availability is asked in the bean clock's frame — the deadline's moment converted to its zone.
+    // V108: availability is asked in the bean clock's frame — the deadline's moment converted to its zone.
     @Mock private java.time.Clock clock;
     @InjectMocks
     private TaskServiceImpl taskService;

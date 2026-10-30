@@ -60,7 +60,7 @@ import java.util.stream.Collectors;
  * có kỳ / {@code periodId=all}: mọi task, {@code Filter Basis = workspace}.
  *
  * <p><b>Múi giờ:</b> prod chạy {@code TZ=UTC} (docker-compose) và {@code Clock.systemDefaultZone()} ⇒ mọi {@code LocalDateTime}
- * trong DB là UTC (đúng như Prisma của hệ cũ) — since V103 the task deadline too. Tháng và chuỗi hiển thị đổi sang múi của
+ * trong DB là UTC (đúng như Prisma của hệ cũ) — since V108 the task deadline too. Tháng và chuỗi hiển thị đổi sang múi của
  * NGƯỜI XUẤT ({@code User.timeZone}, {@code Asia/Ho_Chi_Minh} khi chưa đặt — như hệ cũ), named in the headers.
  */
 @Slf4j
@@ -113,7 +113,7 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
             throw new AppException(ErrorCode.BAD_REQUEST, "periodId và month không đi cùng nhau — chọn một");
         }
 
-        // V103 (deadline time zones): every time in the workbook is written in the REQUESTER's zone (User.timeZone, Vietnam
+        // V108 (deadline time zones): every time in the workbook is written in the REQUESTER's zone (User.timeZone, Vietnam
         // when unset), named in the headers ("Deadline (Europe/London)"; "(VN)" for Vietnam, as before).
         ZoneId zone = requesterZone(userId);
         Export export;
@@ -196,7 +196,7 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
         return selected.stream().map(t -> toRow(t, lookups, zone)).toList();
     }
 
-    /** V103 — the requester's zone (User.timeZone), Vietnam when unset or unknown. */
+    /** V108 — the requester's zone (User.timeZone), Vietnam when unset or unknown. */
     private ZoneId requesterZone(String userId) {
         String id = userRepository.findById(userId).map(User::getTimeZone).orElse(null);
         return TaskDeadlines.zoneOr(id, VN);
@@ -213,7 +213,7 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
     }
 
     /**
-     * V103 — a task's deadline for the sheet: an all-day one as its date only (the date it was set for, in its own zone), a
+     * V108 — a task's deadline for the sheet: an all-day one as its date only (the date it was set for, in its own zone), a
      * timed one as its moment in the requester's zone.
      */
     static String deadline(Task t, ZoneId zone) {
@@ -231,7 +231,7 @@ public class MonthlyTaskExportServiceImpl implements MonthlyTaskExportService {
 
     /**
      * {@code utc} là LocalDateTime lưu UTC; so tháng theo múi {@code zone} (the requester's; Vietnam = the legacy
-     * {@code matchesVietnamMonth}). V103: a deadline is a UTC moment too (before V103 it was Vietnam wall time, read here as
+     * {@code matchesVietnamMonth}). V108: a deadline is a UTC moment too (before V108 it was Vietnam wall time, read here as
      * UTC — 7 hours late).
      */
     static boolean inMonth(LocalDateTime utc, YearMonth target, ZoneId zone) {
