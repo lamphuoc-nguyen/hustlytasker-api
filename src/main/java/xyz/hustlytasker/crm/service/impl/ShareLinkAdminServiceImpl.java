@@ -9,6 +9,7 @@ import xyz.hustlytasker.client.entity.Client;
 import xyz.hustlytasker.client.repository.ClientRepository;
 import xyz.hustlytasker.crm.dto.request.ShareLinkAccessRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.crm.dto.response.ClientShareLinkResponse;
@@ -44,7 +45,12 @@ public class ShareLinkAdminServiceImpl implements ShareLinkAdminService {
     @org.springframework.beans.factory.annotation.Value("${app.review.client-portal-base-url:http://localhost:3000}")
     private String portalBaseUrl;
 
+    /**
+     * N82: một transaction cho cả kiểm trần lẫn tạo link — khoá trần khách portal giữ tới lúc link mới commit, nên lượt song
+     * song cho khách thứ hai đếm sau lượt này.
+     */
     @Override
+    @Transactional
     public ClientShareLinkResponse createClientShareLink(String callerUserId, String workspaceId, Integer clientId,
                                                          ShareLinkAccessRequest request) {
         String profileId = gateShareLinkAdmin(callerUserId, workspaceId);

@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 
 /**
@@ -43,6 +44,14 @@ public final class TaskDeadlines {
     /** The current wall time in {@link #ZONE} — the only "now" a deadline may be compared with. */
     public static LocalDateTime now(Clock clock) {
         return LocalDateTime.now(clock.withZone(ZONE));
+    }
+
+    /**
+     * N81 (SQL audit 2026-10-29) — a stamp the database wrote in UTC ({@code Task.completedAt}, the V104 trigger) read as
+     * wall time in {@link #ZONE}, so it can be compared with a deadline. {@code null} stays {@code null}.
+     */
+    public static LocalDateTime toZone(LocalDateTime utcStamp) {
+        return utcStamp == null ? null : utcStamp.atZone(ZoneOffset.UTC).withZoneSameInstant(ZONE).toLocalDateTime();
     }
 
     /** When a date-only deadline falls due. */

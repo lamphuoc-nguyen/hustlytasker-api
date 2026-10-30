@@ -3,6 +3,10 @@
 Gộp từ [`BG7_MCP_SERVER_CHECKLIST.md`](BG7_MCP_SERVER_CHECKLIST.md) §6 (G1) + hướng dẫn kết nối (G2). Nhánh `feature/mcp`, backend A–F4 đã
 commit (`5e28bd9`). Cùng khuôn [`BG_FE_REPORT.md`](BG_FE_REPORT.md).
 
+> **Trạng thái 2026-10-29:** backend BG7 A–H đã lên `main` (`59d7e13` là tổ tiên của `origin/main`). **Phía FE chưa có:**
+> web `origin/main` chưa có trang cài đặt "Kết nối AI (MCP)" và chưa gọi API `mcp-tokens` nào (`git grep` "mcp-tokens" /
+> "mcpToken" trên web `origin/main` = 0 kết quả, kiểm 2026-10-29). Báo cáo dưới đây vẫn là việc FE còn nợ.
+
 **Tóm tắt:** gói **Agency/Scale** có tính năng `MCP` (Studio không). Mỗi thành viên profile tự tạo **token cá nhân** rồi dán vào ứng dụng AI
 (Claude Code, Cursor, VS Code, claude.ai). AI đọc/ghi task qua `/api/mcp` với **đúng quyền của người đó** — không hơn app. FE cần **một trang
 mới** trong cài đặt profile: "Kết nối AI (MCP)". Không có trang nào khác đổi.

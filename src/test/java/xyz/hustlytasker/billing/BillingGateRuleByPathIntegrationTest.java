@@ -182,6 +182,7 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
     private static final String ENFORCED_SINCE = "2000-01-01T00:00:00";
 
     @Autowired BillingProperties properties;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired org.springframework.jdbc.core.JdbcTemplate invoiceDatesJdbc;
     @Autowired QuotaService quotaService;
     @Autowired SubscriptionService subscriptionService;
@@ -572,7 +573,7 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
                 "CAS ACCEPTED phải rollback cùng transaction khi guard ném");
         assertTrue(profileAccessRepository.findByUserIdAndProfileId(invitee.getId(), t.profile.getId()).isEmpty());
         // Người ĐÃ có ghế không tiêu thêm — owner tự nhận lời mời khác vẫn qua guard ghế.
-        assertBilling(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, "quota.assertCanAddSeat", () -> quotaService.assertCanAddSeat(t.profile.getId()));
+        assertBilling(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, "quota.assertCanAddSeat", () -> inTx(() -> quotaService.assertCanAddSeat(t.profile.getId())));
     }
 
     @Test
@@ -609,7 +610,7 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
         s = subscriptionRepository.findById(s.getId()).orElseThrow();
         s.setStatus(SubscriptionStatus.ACTIVE);
         subscriptionRepository.save(s);
-        quotaService.assertCanStore(t.profile.getId(), overTrial); // ACTIVE: cùng số byte nằm trong 250 GB
+        inTx(() -> quotaService.assertCanStore(t.profile.getId(), overTrial)); // ACTIVE: cùng số byte nằm trong 250 GB
     }
 
     @Test
@@ -1024,8 +1025,13 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
         assertNotBilling("tenant.changeMemberRole", () -> workspaceService.changeMemberRole(o, t.ws(), o, WorkspaceRole.ADMIN));
         assertNotBilling("tenant.toggleMarketplace", () -> workspaceService.toggleMarketplace(o, t.ws(), true));
         assertFalse(analyticsCallerGuard.callerIsClient(o, t.profile.getId()));
-        quotaService.assertCanAddSeat(t.profile.getId());
-        quotaService.assertCanStore(t.profile.getId(), Long.MAX_VALUE / 2);
+        inTx(() -> quotaService.assertCanAddSeat(t.profile.getId()));
+        inTx(() -> quotaService.assertCanStore(t.profile.getId(), Long.MAX_VALUE / 2));
+    }
+
+    /** N82: {@code QuotaService.assert*} chỉ chạy trong transaction của caller ({@code MANDATORY}) — gọi thẳng từ test thì mở một. */
+    private void inTx(Runnable call) {
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(status -> call.run());
     }
 
     // =====================================================================================================

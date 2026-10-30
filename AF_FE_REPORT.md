@@ -5,6 +5,11 @@
 > Backend nằm trên nhánh `feature/velox` (commit cuối `af1c8cb`, chưa push). Mọi mã lỗi bên dưới là `code` trong body
 > `ApiResponse` chuẩn; HTTP status ghi kèm khi khác 400.
 >
+> **Trạng thái FE 2026-10-29 (kiểm lướt bằng `git grep` trên web `origin/main`):** **đã có** — price-templates,
+> cross-team-access, `tasks/bulk`, payment-qr, xử lý `impersonator`. **Chưa có** — quản trị user hệ thống
+> (`/admin/users` lock / unlock / password-reset), pricing-rules + quote, ownership-transfer, assignee-suggestion,
+> last-task-note. Chỉ kiểm có/không lời gọi, chưa kiểm từng mã lỗi bên dưới.
+>
 > ⚠️ **Đổi số sau khi merge 2026-09-15 (so với "Báo FE" E6 trong checklist):** đóng vai một ADMIN hệ thống nay trả **403/1358**
 > `IMPERSONATE_TARGET_ADMIN`, không còn 400/1251; message của 1251 trở lại "Tài khoản này đang bị khóa, không thể đóng vai".
 > Nhánh payroll đặt các mã 1343–1346 cho bốn lỗi mới của mình — đã đổi thành **1355–1358** vì 1343–1346 thuộc AF D/E. FE nào dựng
