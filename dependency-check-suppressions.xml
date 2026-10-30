@@ -14,8 +14,11 @@
     <suppress>
         <notes><![CDATA[
         Unresolved upstream: swagger-ui bundles a hardcoded, outdated DOMPurify version
-        (currently 3.3.2) that has known XSS advisories. No fixed swagger-ui/springdoc
+        (currently 3.2.4 in swagger-ui 5.20.1) that has known XSS advisories. No fixed swagger-ui/springdoc
         release exists yet as of 2026-08.
+        2026-10-30: CVE-2026-116803 (CVSS 10, fixed in DOMPurify 3.4.17) - the newest swagger-ui (5.34.0)
+        still depends on dompurify ^3.4.16, so no upgrade clears it. Swagger UI is off in prod
+        (application-prod.yml springdoc.swagger-ui.enabled: false), so the bundle is never served there.
         ]]></notes>
         <packageUrl regex="true">^pkg:javascript/DOMPurify@.*$</packageUrl>
         <vulnerabilityName regex="true">.*DOMPurify.*</vulnerabilityName>
@@ -32,6 +35,7 @@
         <cve>CVE-2026-65902</cve>
         <cve>CVE-2026-65903</cve>
         <cve>CVE-2026-66010</cve>
+        <cve>CVE-2026-116803</cve>
     </suppress>
 
     <suppress>
