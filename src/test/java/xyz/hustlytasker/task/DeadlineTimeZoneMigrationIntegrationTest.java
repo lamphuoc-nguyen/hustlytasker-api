@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * V108 ({@code V103__deadline_absolute_moment.sql}, deadline time zones) on the real migration chain (Flyway + JDBC, no
+ * V108 ({@code V108__deadline_absolute_moment.sql}, deadline time zones) on the real migration chain (Flyway + JDBC, no
  * Spring context, pattern {@code InvoiceEditorMigrationIntegrationTest}): every Vietnam wall-time deadline becomes a UTC
  * moment — 00:00:00 = all day in Asia/Ho_Chi_Minh (end of that Vietnam day), any other time minus 7 hours — in the task,
  * its completion stamp, the sweep's marks (still matching their task), the C3 "on since" stamp and the client requests;
@@ -134,7 +134,7 @@ class DeadlineTimeZoneMigrationIntegrationTest {
     @Test
     void theScriptIsReplaySafe_nothingConvertsTwice() throws Exception {
         String script = new String(DeadlineTimeZoneMigrationIntegrationTest.class
-                .getResourceAsStream("/db/migration/V103__deadline_absolute_moment.sql").readAllBytes(), StandardCharsets.UTF_8);
+                .getResourceAsStream("/db/migration/V108__deadline_absolute_moment.sql").readAllBytes(), StandardCharsets.UTF_8);
         try (Connection c = connect(); Statement s = c.createStatement()) {
             s.execute(script);
             s.execute(script);
