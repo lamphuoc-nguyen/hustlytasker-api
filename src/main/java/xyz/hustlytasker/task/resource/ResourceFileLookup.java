@@ -6,5 +6,7 @@ public interface ResourceFileLookup {
     record LibraryInfo(String label, String url) {}
     FileInfo requireAttachable(String caller, String workspaceId, String taskId, String fileId);
     FileInfo fileInfo(String workspaceId, String fileId);
+    /** {@link #fileInfo} for a list's files, by id. A file that is gone or not ready is simply absent. */
+    java.util.Map<String, FileInfo> fileInfos(String workspaceId, java.util.Collection<String> fileIds);
     LibraryInfo library(String caller, String workspaceId, String kind, String targetId);
 }
