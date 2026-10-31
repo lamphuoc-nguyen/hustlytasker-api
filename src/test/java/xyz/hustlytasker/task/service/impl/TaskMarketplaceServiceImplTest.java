@@ -104,7 +104,7 @@ class TaskMarketplaceServiceImplTest {
     @Test
     void claimingAWaitingTaskSucceedsAndAssignsCallerAsSelfWithNoAssignedBy() {
         Task task = waitingTask();
-        when(taskAccessGuard.loadTaskForCaller(EDITOR_ID, TASK_ID, WorkspaceRole.MEMBER)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
+        when(taskAccessGuard.loadTaskToClaim(EDITOR_ID, TASK_ID)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
         when(taskAccessGuard.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(openWorkspace());
         when(taskRepository.casClaim(eq(TASK_ID), eq(EDITOR_ID), eq(TaskStatusCatalog.ASSIGNED),
                 eq(ClaimSource.MARKET), eq(FIXED_NOW), eq(3), eq(TaskStatusCatalog.WAITING_FOR_ASSIGN)))
@@ -138,7 +138,7 @@ class TaskMarketplaceServiceImplTest {
     @Test
     void claimSucceeding_callerBecomesOwner_framePasswordIsVisible() {
         Task task = waitingTask();
-        when(taskAccessGuard.loadTaskForCaller(EDITOR_ID, TASK_ID, WorkspaceRole.MEMBER)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
+        when(taskAccessGuard.loadTaskToClaim(EDITOR_ID, TASK_ID)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
         when(taskAccessGuard.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(openWorkspace());
         when(taskRepository.casClaim(anyString(), anyString(), anyString(), any(), any(), anyInt(), anyString())).thenReturn(1);
         Task claimed = Task.builder().id(TASK_ID).title("Video A").workspaceId(WORKSPACE_ID)
@@ -167,7 +167,7 @@ class TaskMarketplaceServiceImplTest {
     @Test
     void claimIsRejectedWhenMarketplaceIsClosed() {
         Task task = waitingTask();
-        when(taskAccessGuard.loadTaskForCaller(EDITOR_ID, TASK_ID, WorkspaceRole.MEMBER)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
+        when(taskAccessGuard.loadTaskToClaim(EDITOR_ID, TASK_ID)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
         Workspace closed = openWorkspace();
         closed.setMarketplaceOpen(false);
         when(taskAccessGuard.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(closed);
@@ -188,7 +188,7 @@ class TaskMarketplaceServiceImplTest {
     @Test
     void claimFailsWithAlreadyClaimedWhenCasReturnsZeroRows() {
         Task task = waitingTask();
-        when(taskAccessGuard.loadTaskForCaller(EDITOR_ID, TASK_ID, WorkspaceRole.MEMBER)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
+        when(taskAccessGuard.loadTaskToClaim(EDITOR_ID, TASK_ID)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
         when(taskAccessGuard.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(openWorkspace());
         when(taskRepository.casClaim(anyString(), anyString(), anyString(), any(), any(), anyInt(), anyString())).thenReturn(0);
 
@@ -200,7 +200,7 @@ class TaskMarketplaceServiceImplTest {
     @Test
     void claimCasCallCarriesAllFourConditionsAndNullAssignedById() {
         Task task = waitingTask();
-        when(taskAccessGuard.loadTaskForCaller(EDITOR_ID, TASK_ID, WorkspaceRole.MEMBER)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
+        when(taskAccessGuard.loadTaskToClaim(EDITOR_ID, TASK_ID)).thenReturn(ctx(task, WorkspaceRole.MEMBER));
         when(taskAccessGuard.loadActiveWorkspace(WORKSPACE_ID)).thenReturn(openWorkspace());
         when(taskRepository.casClaim(anyString(), anyString(), anyString(), any(), any(), anyInt(), anyString())).thenReturn(1);
         when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task));

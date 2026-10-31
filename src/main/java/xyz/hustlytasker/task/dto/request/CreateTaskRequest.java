@@ -13,7 +13,7 @@ import java.math.BigDecimal;
 // B1 (createTask, message #1-10). title bắt buộc (rỗng sau trim() -> "Title is required").
 // clientId/assigneeId đều optional ở tầng request, nhưng nếu có phải validate thuộc đúng
 // profile/workspace ở service (B1 bước 4) — clientId qua module client (A5), assigneeId qua
-// WorkspaceMember. status KHÔNG nằm trong request — service tự suy ra từ có/không assigneeId
+// WorkspaceMember hoặc thành viên Agency (V109: họ tự vào Workspace). status KHÔNG nằm trong request — service tự suy ra từ có/không assigneeId
 // (Phát hiện #3, checklist §2).
 @Getter
 @Setter

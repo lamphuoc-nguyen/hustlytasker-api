@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RestController;
 import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.task.dto.response.TaskListItemResponse;
 import xyz.hustlytasker.task.entity.TaskKind;
+import xyz.hustlytasker.task.service.ProfileTaskQuery;
 import xyz.hustlytasker.task.service.ProfileTaskService;
 import xyz.hustlytasker.task.service.TaskListFilter;
 import java.util.List;
@@ -31,13 +32,16 @@ public class ProfileTaskController {
             @RequestParam(required = false) List<String> assigneeIds,
             @RequestParam(required = false) List<TaskKind> kinds,
             @RequestParam(required = false) String periodId,
-            @RequestParam(required = false) String projectFolderId, Pageable pageable) {
+            @RequestParam(required = false) String projectFolderId,
+            @RequestParam(required = false) Boolean finished,
+            @RequestParam(required = false) String q, Pageable pageable) {
         Set<String> people = assigneeIds == null ? Set.of() : assigneeIds.stream()
                 .filter(id -> id != null && !id.isBlank() && !"UNASSIGNED".equals(id)).collect(Collectors.toSet());
         boolean unassigned = assigneeIds != null && assigneeIds.contains("UNASSIGNED");
         boolean withoutPeriod = periodId != null && "none".equalsIgnoreCase(periodId.trim());
         var filter = new TaskListFilter(people, unassigned, kinds == null ? null : Set.copyOf(kinds))
                 .withPeriod(withoutPeriod ? null : periodId, withoutPeriod).withProjectFolder(projectFolderId);
-        return ApiResponse.success(service.getTasks(userId, profileId, status, assigneeId, clientId, filter, pageable));
+        return ApiResponse.success(service.getTasks(userId, profileId,
+                new ProfileTaskQuery(status, assigneeId, clientId, filter, finished, q), pageable));
     }
 }

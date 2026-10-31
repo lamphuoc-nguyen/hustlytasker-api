@@ -11,6 +11,11 @@ public interface EmailService {
     // F03 C1/C2 bước 8: báo cho người mời biết lời mời đã được chấp nhận/từ chối.
     void sendWorkspaceInvitationRespondedEmail(String toEmail, String workspaceName, String targetUsername, boolean accepted);
 
+    /** An invitation into an agency (V109): the same mail as the folder one, in agency words. */
+    void sendAgencyInvitationEmail(String toEmail, String agencyName, String inviterUsername, String message);
+
+    void sendAgencyInvitationRespondedEmail(String toEmail, String agencyName, String targetUsername, boolean accepted);
+
     // F04 B1 bước 6: báo cho editor biết được giao task mới.
     void sendTaskAssignedEmail(String toEmail, String taskTitle, String workspaceName);
 

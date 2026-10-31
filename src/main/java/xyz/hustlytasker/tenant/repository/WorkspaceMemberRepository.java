@@ -37,6 +37,10 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
 
     long countByWorkspaceIdAndRole(String workspaceId, WorkspaceRole role);
 
+    /** The folder's marketplace switch: whether its unassigned tasks are a pool its editors may open. */
+    @Query("SELECT w.marketplaceOpen FROM Workspace w WHERE w.id = :workspaceId")
+    Boolean findMarketplaceOpen(@Param("workspaceId") String workspaceId);
+
     /**
      * OC D2 (OPEN_ITEMS N55, Q-OC-14 = a) — đối xứng cấp Workspace của {@code ProfileAccessRepository#acquireOwnersLock}; xem chú thích
      * ở đó. Key: {@code WorkspaceMemberGuard#ownersLockKey}.
@@ -156,6 +160,19 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
             ON CONFLICT ("userId", "workspaceId") DO UPDATE SET role = 'OWNER'
             """, nativeQuery = true)
     int upsertOwner(@Param("userId") String userId, @Param("workspaceId") String workspaceId, @Param("joinedAt") LocalDateTime joinedAt);
+
+    /**
+     * Agency invites (V109) — an agency member joins a folder because a task there was assigned to them. {@code ON CONFLICT DO
+     * NOTHING}: two assignments racing to add the same person must both succeed, and a member keeps their row and role untouched.
+     * Returns 1 when the row was added.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(value = """
+            INSERT INTO "WorkspaceMember" (id, "userId", "workspaceId", role, "joinedAt", "assignedOnly")
+            VALUES (gen_random_uuid()::text, :userId, :workspaceId, 'MEMBER', :joinedAt, true)
+            ON CONFLICT ("userId", "workspaceId") DO NOTHING
+            """, nativeQuery = true)
+    int insertAssignedOnly(@Param("userId") String userId, @Param("workspaceId") String workspaceId, @Param("joinedAt") LocalDateTime joinedAt);
 
     /** AF D3 — hạ chủ cũ trong một workspace; bulk để không trộn entity đã nạp với hàng native vừa ghi ở {@link #upsertOwner}. */
     @Modifying(flushAutomatically = true)

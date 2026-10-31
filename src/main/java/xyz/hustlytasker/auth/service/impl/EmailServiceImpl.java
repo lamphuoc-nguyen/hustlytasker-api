@@ -114,6 +114,28 @@ public class EmailServiceImpl implements EmailService {
 
     @Async
     @Override
+    public void sendAgencyInvitationEmail(String toEmail, String agencyName, String inviterUsername, String message) {
+        String subject = inviterUsername + " invited you to join " + agencyName + " - HustlyTasker";
+        StringBuilder html = new StringBuilder()
+                .append("<p><b>").append(escape(inviterUsername)).append("</b> invited you to join the agency <b>")
+                .append(escape(agencyName)).append("</b>. You'll see the tasks assigned to you.</p>");
+        if (message != null && !message.isBlank()) {
+            html.append("<p>Message: ").append(escape(message)).append("</p>");
+        }
+        send(toEmail, subject, html.toString(), "AGENCY_INVITATION");
+    }
+
+    @Async
+    @Override
+    public void sendAgencyInvitationRespondedEmail(String toEmail, String agencyName, String targetUsername, boolean accepted) {
+        String action = accepted ? "accepted" : "declined";
+        String subject = targetUsername + " " + action + " the invitation to join " + agencyName + " - HustlyTasker";
+        String html = "<p><b>" + escape(targetUsername) + "</b> " + action + " the invitation to join the agency <b>" + escape(agencyName) + "</b>.</p>";
+        send(toEmail, subject, html, "AGENCY_INVITATION_RESPONSE");
+    }
+
+    @Async
+    @Override
     public void sendWorkspaceInvitationRespondedEmail(String toEmail, String workspaceName, String targetUsername, boolean accepted) {
         String action = accepted ? "accepted" : "declined";
         String subject = targetUsername + " " + action + " the invitation to join " + workspaceName + " - HustlyTasker";

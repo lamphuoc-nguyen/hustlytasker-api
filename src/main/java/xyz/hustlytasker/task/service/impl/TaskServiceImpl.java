@@ -129,6 +129,8 @@ public class TaskServiceImpl implements TaskService {
     // moves made here. Unit tests built with @InjectMocks get null for any of these they do not mock — see the tests.
     private final xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
     private final xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
+    /** Who a task can be assigned to, beyond the folder's members. Null in @InjectMocks unit tests that do not mock it ⇒ members only. */
+    private final xyz.hustlytasker.tenant.service.FolderAssigneeService folderAssigneeService;
     private final xyz.hustlytasker.task.util.TaskStaffNotifier taskStaffNotifier;
     // Spec v2 §11 (W5-A): the notices + events of moments that also happen in the review module (completion, fix confirmed,
     // feedback closed, sent to the client) — one wording and one event for every path.
@@ -239,15 +241,17 @@ public class TaskServiceImpl implements TaskService {
         }
 
         if (request.getAssigneeId() != null) {
-            workspaceMemberRepository.findByUserIdAndWorkspaceId(request.getAssigneeId(), workspaceId)
-                    .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
-            
+            if (!isAssignable(request.getAssigneeId(), workspaceId, workspace.getProfileId())) {
+                throw new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE);
+            }
+
             LocalDateTime taskDate = availabilityTime(fields.deadline());
             if (!availabilityCheckerService.isAvailable(workspaceId, request.getAssigneeId(), taskDate)) {
                 // Xem giải thích ở nhánh cùng loại trong `assignTask` — `IllegalArgumentException`
                 // ở đây từng biến một lời từ chối nghiệp vụ thành 500.
                 throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
             }
+            addAssigneeToFolder(callerUserId, request.getAssigneeId(), workspace);
         }
 
         String creatorAsManager = fields.pickedManagerId() == null ? creatorAsManager(callerUserId, workspaceId) : null;
@@ -663,6 +667,10 @@ public class TaskServiceImpl implements TaskService {
             accepted.add(TaskCreateMapper.Fields.of(row, callerZone));
         }
 
+        // Agency invites (V109): every row passed, so the outsiders among the assignees join now, before the first task is written.
+        accepted.stream().map(TaskCreateMapper.Fields::assigneeId).filter(java.util.Objects::nonNull).distinct()
+                .forEach(assigneeId -> addAssigneeToFolder(callerUserId, assigneeId, workspace));
+
         // [ADD-11] a: a row without a picked Manager gets the creator — asked once for the whole batch.
         String creatorAsManager = accepted.stream().anyMatch(f -> f.pickedManagerId() == null)
                 ? creatorAsManager(callerUserId, workspaceId)
@@ -756,12 +764,68 @@ public class TaskServiceImpl implements TaskService {
                     ? Page.empty(pageable)
                     : taskRepository.findByWorkspaceIdWithFiltersAndClientIds(workspaceId, status, assigneeId, clientIds, pageable);
         }
+        return listRows(callerUserId, workspaceId, member.getRole(), tasks);
+    }
+
+    /**
+     * One folder's rows, as a list shows them to the caller. Everything per row is read once for the whole page: a list holds
+     * hundreds of rows, and Global View many such pages.
+     */
+    private Page<TaskListItemResponse> listRows(String callerUserId, String workspaceId, WorkspaceRole role, Page<Task> tasks) {
         // Video review R2 (SPEC.md §3.2): who sees which tasks is unchanged here; their money follows VIEW_MONEY.
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
         // Start gate: which rows are the caller's own not-started tasks while the workspace requires Start.
-        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, member.getRole());
-        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
-                listRow(callerUserId, task, money, gate)))));
+        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, role);
+        List<TaskListItemResponse> open = new ArrayList<>();
+        Page<TaskListItemResponse> rows = tasks.map(task -> {
+            // A locked row is a whitelist built from the entity: no resource items or tags are looked up for it.
+            if (gate != null && gate.locked(task)) {
+                return xyz.hustlytasker.task.util.StartGate.lockedListItem(task);
+            }
+            TaskListItemResponse row = TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money);
+            open.add(row);
+            return row;
+        });
+        taskResources.fillAll(callerUserId, workspaceId, open);
+        if (tableFields != null) {
+            Map<String, List<xyz.hustlytasker.task.dto.response.TagCategoryResponse>> tags =
+                    tableFields.tagsByTask(workspaceId, open.stream().map(TaskListItemResponse::getId).toList());
+            open.forEach(row -> row.setTags(tags.getOrDefault(row.getId(), List.of())));
+        }
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, rows)));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<TaskListItemResponse> getProfileTasks(String callerUserId, String profileId, Map<String, WorkspaceRole> roleByFolder,
+                                                      xyz.hustlytasker.task.service.ProfileTaskQuery query, Pageable pageable) {
+        List<String> managed = roleByFolder.entrySet().stream().filter(e -> isAdmin(e.getValue())).map(Map.Entry::getKey).toList();
+        List<String> own = roleByFolder.entrySet().stream().filter(e -> !isAdmin(e.getValue())).map(Map.Entry::getKey).toList();
+        List<Integer> clientIds = query.clientId() == null ? List.of(-1) : clientsOf(profileId, query.clientId());
+        if (roleByFolder.isEmpty() || clientIds.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        TaskListFilter filter = query.filter();
+        java.util.Set<String> assignees = new java.util.HashSet<>(filter.assigneeIds());
+        if (query.assigneeId() != null) {
+            assignees.add(query.assigneeId());
+        }
+        Page<Task> tasks = taskRepository.findForGlobalList(
+                managed.isEmpty() ? List.of("") : managed, own.isEmpty() ? List.of("") : own, callerUserId, query.status(),
+                query.finished() == null, Boolean.TRUE.equals(query.finished()), TaskStatusCatalog.COMPLETED,
+                query.clientId() == null, clientIds,
+                assignees.isEmpty() && !filter.unassigned(), assignees.isEmpty() ? List.of("") : assignees, filter.unassigned(),
+                filter.kinds().isEmpty(), filter.kinds().isEmpty() ? List.of(TaskKind.MEDIA) : filter.kinds(),
+                filter.anyPeriod(), filter.withoutPeriod(), filter.periodId() == null ? "" : filter.periodId(),
+                filter.anyProjectFolder(), filter.projectFolderId() == null ? "" : filter.projectFolderId(),
+                query.text().isEmpty(), "%" + escapeLike(query.text().toLowerCase(java.util.Locale.ROOT)) + "%",
+                pageable);
+        // Each row as its own folder builds it; the page keeps the query's order across folders.
+        Map<String, TaskListItemResponse> rows = new java.util.HashMap<>();
+        tasks.getContent().stream().collect(java.util.stream.Collectors.groupingBy(Task::getWorkspaceId)).forEach((folder, list) ->
+                listRows(callerUserId, folder, roleByFolder.get(folder), new org.springframework.data.domain.PageImpl<>(list))
+                        .forEach(row -> rows.put(row.getId(), row)));
+        return tasks.map(task -> rows.get(task.getId()));
     }
 
     /**
@@ -812,10 +876,7 @@ public class TaskServiceImpl implements TaskService {
         Page<Task> found = isAdmin
                 ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
                 : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
-        xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, member.getRole());
-        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
-                found.map(task -> listRow(callerUserId, task, money, gate)))));
+        return listRows(callerUserId, workspaceId, member.getRole(), found);
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -873,15 +934,6 @@ public class TaskServiceImpl implements TaskService {
         return taskPeople == null ? response : taskPeople.mark(response);
     }
 
-    /** One list row as the caller may see it: the Start gate's locked row, else money-masked with resources and tags. */
-    private TaskListItemResponse listRow(String callerUserId, Task task, xyz.hustlytasker.task.scope.MoneyVisibility money,
-                                         xyz.hustlytasker.task.util.StartGate.Viewer gate) {
-        if (gate != null && gate.locked(task)) {
-            return xyz.hustlytasker.task.util.StartGate.lockedListItem(task);
-        }
-        return resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money));
-    }
-
     /** The Start gate for one page of one workspace (the switch read at most once); null when unwired (unit tests). */
     private xyz.hustlytasker.task.util.StartGate.Viewer gateFor(String callerUserId, String workspaceId, WorkspaceRole role) {
         return startGate == null ? null : startGate.viewer(callerUserId, workspaceId, role);
@@ -922,9 +974,10 @@ public class TaskServiceImpl implements TaskService {
      */
     private List<Integer> clientScope(String workspaceId, Integer clientId) {
         String profileId = workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).orElse(null);
-        if (profileId == null) {
-            return List.of();
-        }
+        return profileId == null ? List.of() : clientsOf(profileId, clientId);
+    }
+
+    private List<Integer> clientsOf(String profileId, Integer clientId) {
         return clientRepository.findByIdAndProfileId(clientId, profileId)
                 .map(client -> {
                     List<Integer> ids = new ArrayList<>();
@@ -986,9 +1039,10 @@ public class TaskServiceImpl implements TaskService {
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         requireNotCancelled(task);
         requireNotCompleted(task);
-        workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
-                .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
-        
+        if (!isAssignable(assigneeId, task.getWorkspaceId(), workspace.getProfileId())) {
+            throw new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE);
+        }
+
         // Round A2 (owner Q6, 2026-10-12): rank grading is gone — no rank guard (its error code was retired in round E).
 
         LocalDateTime taskDate = availabilityTime(TaskDeadlines.Value.of(task));
@@ -998,6 +1052,8 @@ public class TaskServiceImpl implements TaskService {
             // máy chủ. Cùng khuôn guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE).
             throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
         }
+        // In this transaction: the version conflict below undoes the join with the assignment.
+        addAssigneeToFolder(callerUserId, assigneeId, workspace);
 
         String oldAssigneeId = task.getAssigneeId();
         // A4: so với version CLIENT gửi lên, không phải version vừa đọc vài dòng trên trong cùng
@@ -1183,6 +1239,18 @@ public class TaskServiceImpl implements TaskService {
         return TaskDeadlines.availabilityTime(deadline, clock);
     }
 
+    /** A member of the folder, or an active agency member, who joins it with the assignment (owner decision 2026-10-31). */
+    private boolean isAssignable(String userId, String workspaceId, String profileId) {
+        return workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId).isPresent()
+                || (folderAssigneeService != null && folderAssigneeService.canJoin(userId, profileId));
+    }
+
+    private void addAssigneeToFolder(String callerUserId, String assigneeId, Workspace workspace) {
+        if (folderAssigneeService != null) {
+            folderAssigneeService.addIfOutsider(callerUserId, assigneeId, workspace);
+        }
+    }
+
     private String validateRow(CreateTaskBatchRequest.Row row, String workspaceId, String profileId,
                                Map<String, java.util.Optional<String>> periodVerdicts, java.time.ZoneId callerZone) {
         if (row.getTitle() == null || row.getTitle().trim().isEmpty()) {
@@ -1244,7 +1312,7 @@ public class TaskServiceImpl implements TaskService {
             return folderRefusal.getMessage();
         }
         if (row.getAssigneeId() != null) {
-            if (workspaceMemberRepository.findByUserIdAndWorkspaceId(row.getAssigneeId(), workspaceId).isEmpty()) {
+            if (!isAssignable(row.getAssigneeId(), workspaceId, profileId)) {
                 return "Người được giao không thuộc Workspace này";
             }
             LocalDateTime taskDate = availabilityTime(rowDeadline);

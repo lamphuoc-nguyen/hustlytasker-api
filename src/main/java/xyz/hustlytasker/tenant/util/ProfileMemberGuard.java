@@ -31,6 +31,11 @@ public class ProfileMemberGuard {
         return "tenant:profile-owners:" + profileId;
     }
 
+    /** Key of {@code ProfileAccessRepository#acquireMemberLock}: one person in one agency (same namespace rule as above). */
+    public static String memberLockKey(String profileId, String userId) {
+        return "tenant:profile-member:" + profileId + ":" + userId;
+    }
+
     /**
      * Chặn caller thao tác lên thành viên có quyền CAO HƠN HẲN mình (điển hình: ADMIN đụng OWNER).
      *

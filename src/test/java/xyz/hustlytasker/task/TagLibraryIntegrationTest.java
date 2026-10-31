@@ -494,7 +494,7 @@ class TagLibraryIntegrationTest extends AbstractIntegrationTest {
 
         mockMvc.perform(get("/api/v1/tasks/" + taskOfA.getId() + "/tags")
                         .header("Authorization", bearerFor(outsider)))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 
     @Test

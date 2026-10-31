@@ -22,10 +22,17 @@ import xyz.hustlytasker.tenant.repository.WorkspaceInvitationRepository;
 class InvitationLazyExpiryWriter {
 
     private final WorkspaceInvitationRepository workspaceInvitationRepository;
+    private final xyz.hustlytasker.tenant.repository.ProfileInvitationRepository profileInvitationRepository;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void markExpiredIfStillPending(String invitationId) {
         // respondedAt=null có chủ đích: đây là hệ thống tự phát hiện hết hạn, không phải user response.
         workspaceInvitationRepository.casUpdateStatus(invitationId, InvitationStatus.PENDING, InvitationStatus.EXPIRED, null);
+    }
+
+    /** The same write for an agency invitation (V109). */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markAgencyInvitationExpiredIfStillPending(String invitationId) {
+        profileInvitationRepository.casUpdateStatus(invitationId, InvitationStatus.PENDING, InvitationStatus.EXPIRED, null);
     }
 }

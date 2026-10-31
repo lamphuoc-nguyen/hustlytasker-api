@@ -15,11 +15,13 @@ import xyz.hustlytasker.common.dto.response.ApiResponse;
 import xyz.hustlytasker.tenant.dto.request.ChangeProfileMemberRoleRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.CreateWorkspaceRequest;
+import xyz.hustlytasker.tenant.dto.request.InviteToAgencyRequest;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.SelectProfileRequest;
 import xyz.hustlytasker.tenant.dto.request.TransferProfileOwnershipRequest;
 import xyz.hustlytasker.tenant.dto.request.UpdateProfileSettingsRequest;
 import xyz.hustlytasker.tenant.dto.response.ProfileSettingsResponse;
+import xyz.hustlytasker.tenant.dto.response.InviteToAgencyResponse;
 import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileAccessRequestResponse;
 import xyz.hustlytasker.tenant.dto.response.ProfileMemberResponse;
@@ -32,6 +34,7 @@ import xyz.hustlytasker.tenant.dto.response.WorkspaceResponse;
 import xyz.hustlytasker.tenant.entity.InvitationStatus;
 import xyz.hustlytasker.tenant.service.CrossTeamAccessService;
 import xyz.hustlytasker.tenant.service.ProfileMembershipService;
+import xyz.hustlytasker.tenant.service.ProfileInvitationService;
 import xyz.hustlytasker.tenant.service.ProfileService;
 import xyz.hustlytasker.tenant.service.WorkspaceInvitationService;
 
@@ -45,6 +48,7 @@ public class ProfileController {
 
     private final ProfileService profileService;
     private final WorkspaceInvitationService workspaceInvitationService;
+    private final ProfileInvitationService profileInvitationService;
     private final CrossTeamAccessService crossTeamAccessService;
     private final ProfileMembershipService profileMembershipService;
     private final CookieUtil cookieUtil;
@@ -250,6 +254,37 @@ public class ProfileController {
     ) {
         List<WorkspaceInvitationResponse> response = workspaceInvitationService.getInvitationHistory(callerId, profileId, workspaceId, status);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/{profileId}/invitations")
+    @Operation(summary = "Mời 1 user vào Agency (không kèm Workspace) — OWNER/ADMIN của Profile. Đã trong Agency ⇒ 1637, là CLIENT ⇒ 1115")
+    public ResponseEntity<ApiResponse<InviteToAgencyResponse>> inviteToAgency(
+            @PathVariable String profileId,
+            @Valid @RequestBody InviteToAgencyRequest request,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(profileInvitationService.invite(userId, profileId, request)));
+    }
+
+    @GetMapping("/{profileId}/invitations")
+    @Operation(summary = "Lịch sử lời mời vào Agency (mọi status, filter optional) — OWNER/ADMIN của Profile")
+    public ResponseEntity<ApiResponse<List<WorkspaceInvitationResponse>>> getAgencyInvitations(
+            @PathVariable String profileId,
+            @RequestParam(required = false) InvitationStatus status,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(profileInvitationService.getInvitations(callerId, profileId, status)));
+    }
+
+    @PostMapping("/{profileId}/invitations/{invitationId}/revoke")
+    @Operation(summary = "Thu hồi lời mời vào Agency — OWNER/ADMIN của Profile, idempotent khi lời mời đã được xử lý")
+    public ResponseEntity<ApiResponse<Void>> revokeAgencyInvitation(
+            @PathVariable String profileId,
+            @PathVariable String invitationId,
+            @AuthenticationPrincipal(expression = "id") String callerId
+    ) {
+        profileInvitationService.revoke(callerId, profileId, invitationId);
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 
     @GetMapping("/{profileId}/members")

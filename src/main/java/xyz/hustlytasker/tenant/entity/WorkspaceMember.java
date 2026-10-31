@@ -34,4 +34,14 @@ public class WorkspaceMember implements WorkspaceScopedEntity {
     @Builder.Default
     @Column(name = "\"joinedAt\"", nullable = false, updatable = false)
     private LocalDateTime joinedAt = LocalDateTime.now();
+
+    /** In this folder because a task was assigned to them (V109), not because anyone invited them to it. A folder invite clears it. */
+    @Builder.Default
+    @Column(name = "\"assignedOnly\"", nullable = false)
+    private boolean assignedOnly = false;
+
+    /** An Editor who joined through an assignment sees only their own tasks here: no marketplace, no unassigned task. */
+    public boolean seesOnlyAssignedTasks() {
+        return assignedOnly && role == WorkspaceRole.MEMBER;
+    }
 }

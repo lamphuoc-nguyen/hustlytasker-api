@@ -124,6 +124,16 @@ public class ResourceFileService implements ResourceFileLookup {
     public FileInfo fileInfo(String ws,String id) {
         return db.query("SELECT * FROM \"ResourceFile\" WHERE id=? AND \"workspaceId\"=? AND status='READY'",this::map,id,ws).stream().findFirst().map(ResourceFileService::info).orElse(null);
     }
+    @Override @Transactional(readOnly=true)
+    public java.util.Map<String,FileInfo> fileInfos(String ws,java.util.Collection<String> ids) {
+        if(ids.isEmpty())return java.util.Map.of();
+        var files=new java.util.HashMap<String,FileInfo>();
+        db.query("SELECT * FROM \"ResourceFile\" WHERE \"workspaceId\"=? AND status='READY' AND id = ANY(?)",ps->{
+            ps.setString(1,ws);
+            ps.setArray(2,ps.getConnection().createArrayOf("text",ids.toArray()));
+        },this::map).forEach(f->files.put(f.id,info(f)));
+        return files;
+    }
     @Transactional(readOnly=true)
     public String download(String caller,String id) {
         var f=load(id,false);

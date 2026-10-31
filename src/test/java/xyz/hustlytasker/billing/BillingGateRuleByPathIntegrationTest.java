@@ -206,6 +206,7 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
     @Autowired ProfileService profileService;
     @Autowired WorkspaceService workspaceService;
     @Autowired WorkspaceInvitationService workspaceInvitationService;
+    @Autowired private xyz.hustlytasker.tenant.service.ProfileInvitationService profileInvitationService;
     // AF Giai đoạn A2 (2026-09-13)
     @Autowired AnalyticsService analyticsService;
     @Autowired LeaderboardService leaderboardService;
@@ -574,6 +575,26 @@ class BillingGateRuleByPathIntegrationTest extends AbstractIntegrationTest {
         assertTrue(profileAccessRepository.findByUserIdAndProfileId(invitee.getId(), t.profile.getId()).isEmpty());
         // Người ĐÃ có ghế không tiêu thêm — owner tự nhận lời mời khác vẫn qua guard ghế.
         assertBilling(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, "quota.assertCanAddSeat", () -> inTx(() -> quotaService.assertCanAddSeat(t.profile.getId())));
+    }
+
+    /** Agency invites (V109): the same rule as a folder invitation, inviting is free and the seat is spent on accept. */
+    @Test
+    void anAgencyInvitationSpendsItsSeatAtAcceptNotAtInvite() {
+        Tenant t = tenant("rp_agency_seat");
+        PlanSubscription s = seed(t.profile, PlanCode.STUDIO, SubscriptionStatus.ACTIVE, LocalDateTime.now().plusDays(20));
+        s.setOverrideSeats(1);
+        s.setOverrideNote("1 ghế để test");
+        subscriptionRepository.save(s);
+        User invitee = newUser("rp_agency_seat_invitee");
+
+        String[] invitationId = new String[1];
+        assertNotBilling("tenant.inviteToAgency", () -> invitationId[0] = profileInvitationService.invite(t.owner.getId(), t.profile.getId(),
+                xyz.hustlytasker.tenant.dto.request.InviteToAgencyRequest.builder().usernameOrEmail(invitee.getEmail()).build()).getInvitationId());
+        assertBilling(ErrorCode.BILLING_SEAT_CAP_EXCEEDED, "tenant.acceptAgencyInvitation × ghế", () ->
+                profileInvitationService.accept(invitee.getId(), invitationId[0]));
+        assertTrue(profileAccessRepository.findByUserIdAndProfileId(invitee.getId(), t.profile.getId()).isEmpty(),
+                "CAS ACCEPTED phải rollback cùng transaction khi guard ném");
+        assertEquals(1, profileInvitationService.getMyPendingInvitations(invitee.getId()).size(), "the invitation stays open");
     }
 
     @Test

@@ -142,15 +142,15 @@ public class WorkspaceServiceImpl implements WorkspaceService {
         // BG7 D1: quyền profile + profile ACTIVE + không LOCKED, một chỗ (đọc nhân viên, không nằm trong allowlist LOCKED).
         profileAccessService.verifyAccess(userId, profileId, ProfileRole.USER);
 
-        java.util.Map<String, WorkspaceRole> roleByWorkspace = new java.util.HashMap<>();
+        java.util.Map<String, WorkspaceMember> memberByWorkspace = new java.util.HashMap<>();
         workspaceMemberRepository.findByUserIdInProfileWithWorkspaceStatus(userId, profileId, WorkspaceStatus.ACTIVE)
-                .forEach(member -> roleByWorkspace.put(member.getWorkspaceId(), member.getRole()));
-        if (roleByWorkspace.isEmpty()) {
+                .forEach(member -> memberByWorkspace.put(member.getWorkspaceId(), member));
+        if (memberByWorkspace.isEmpty()) {
             return List.of();
         }
-        return workspaceRepository.findAllById(roleByWorkspace.keySet()).stream()
+        return workspaceRepository.findAllById(memberByWorkspace.keySet()).stream()
                 .sorted(Comparator.comparing(Workspace::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
-                .map(workspace -> MyWorkspaceResponse.of(workspace, roleByWorkspace.get(workspace.getId())))
+                .map(workspace -> MyWorkspaceResponse.of(workspace, memberByWorkspace.get(workspace.getId())))
                 .toList();
     }
 
@@ -512,8 +512,11 @@ public class WorkspaceServiceImpl implements WorkspaceService {
 
         Workspace workspace = loadActiveWorkspace(workspaceId);
 
+        // Agency invites (V109): for someone here through an assignment the marketplace does not exist.
+        boolean assignedOnly = workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId)
+                .filter(WorkspaceMember::seesOnlyAssignedTasks).isPresent();
         return MarketplaceStatusResponse.builder()
-                .marketplaceOpen(workspace.getMarketplaceOpen())
+                .marketplaceOpen(!assignedOnly && Boolean.TRUE.equals(workspace.getMarketplaceOpen()))
                 .build();
     }
 

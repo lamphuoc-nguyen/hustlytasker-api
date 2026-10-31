@@ -131,6 +131,49 @@ public interface TaskRepository extends JpaRepository<Task, String> {
                                @Param("projectFolderId") String projectFolderId,
                                Pageable pageable);
 
+    /**
+     * Global View: one agency's list across the folders the caller belongs to, in one query. {@code managedFolders} and
+     * {@code ownFolders} come from the caller's memberships: every task of a folder they manage, only their own in the others,
+     * and the people filters narrow only the former, as on a folder's list. {@code finished} matters unless {@code anyFinished}:
+     * true = completed tasks, false = the open ones. Cancelled tasks are archived, so they never appear. The collections are
+     * never empty (the service passes a sentinel), like {@link #findForTaskList}.
+     */
+    @CrossWorkspaceQuery("Global View lists one agency across several folders; the folder ids are the caller's own memberships, "
+            + "read by the service on every request (WorkspaceService.listMyWorkspaces), never ids from the request.")
+    @Query("SELECT t FROM Task t WHERE t.isArchived = false " +
+            "AND ((t.workspaceId IN :managedFolders " +
+            "      AND (:anyAssignee = true OR t.assigneeId IN :assigneeIds OR (:unassigned = true AND t.assigneeId IS NULL))) " +
+            "     OR (t.workspaceId IN :ownFolders AND t.assigneeId = :callerUserId)) " +
+            "AND (:status IS NULL OR t.status = :status) " +
+            "AND (:anyFinished = true OR (:finished = true AND t.status = :completed) OR (:finished = false AND t.status <> :completed)) " +
+            "AND (:anyClient = true OR t.clientId IN :clientIds) " +
+            "AND (:anyKind = true OR t.kind IN :kinds) " +
+            "AND (:anyPeriod = true OR (:withoutPeriod = true AND t.payrollPeriodId IS NULL) OR t.payrollPeriodId = :periodId) " +
+            "AND (:anyFolder = true OR t.projectFolderId = :projectFolderId) " +
+            "AND (:anyTitle = true OR lower(t.title) LIKE :titlePattern ESCAPE '\\') " + TRASHED_PROJECT_EXCLUDED)
+    Page<Task> findForGlobalList(@Param("managedFolders") Collection<String> managedFolders,
+                                 @Param("ownFolders") Collection<String> ownFolders,
+                                 @Param("callerUserId") String callerUserId,
+                                 @Param("status") String status,
+                                 @Param("anyFinished") boolean anyFinished,
+                                 @Param("finished") boolean finished,
+                                 @Param("completed") String completed,
+                                 @Param("anyClient") boolean anyClient,
+                                 @Param("clientIds") Collection<Integer> clientIds,
+                                 @Param("anyAssignee") boolean anyAssignee,
+                                 @Param("assigneeIds") Collection<String> assigneeIds,
+                                 @Param("unassigned") boolean unassigned,
+                                 @Param("anyKind") boolean anyKind,
+                                 @Param("kinds") Collection<TaskKind> kinds,
+                                 @Param("anyPeriod") boolean anyPeriod,
+                                 @Param("withoutPeriod") boolean withoutPeriod,
+                                 @Param("periodId") String periodId,
+                                 @Param("anyFolder") boolean anyFolder,
+                                 @Param("projectFolderId") String projectFolderId,
+                                 @Param("anyTitle") boolean anyTitle,
+                                 @Param("titlePattern") String titlePattern,
+                                 Pageable pageable);
+
     // D4 getCancelledTasks — KHÔNG lọc isArchived=false như trên, vì task đã huỷ luôn có
     // isArchived=true (bất biến E2) nên bị chính filter đó loại mất.
     Page<Task> findByWorkspaceIdAndStatus(String workspaceId, String status, Pageable pageable);
