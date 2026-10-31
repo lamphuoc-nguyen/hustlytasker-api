@@ -1,0 +1,17 @@
+# One-off, cutover night only (CUTOVER_2026_10_31_PLAN.md step 1): .com answers 503 with the maintenance page for everyone
+# but the owner's IPs, so nobody writes to data about to be replaced. Sorts before trial-mode.caddy, so this handle wins.
+# Lives in /opt/hustlytasker/caddy.d/ next to maintenance.html. Step 8 moves it to caddy.d.off/ and reloads.
+# `method GET`: file_server answers 405 to anything but GET and HEAD.
+
+@maintenance not remote_ip 1.55.69.205 118.69.70.166
+handle @maintenance {
+	header Cache-Control "no-store"
+	header Retry-After "3600"
+	header X-Robots-Tag "noindex, nofollow"
+	method GET
+	rewrite * /maintenance.html
+	root * /etc/caddy/caddy.d
+	file_server {
+		status 503
+	}
+}
