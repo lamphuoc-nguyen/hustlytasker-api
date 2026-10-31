@@ -56,7 +56,7 @@ class EmailServiceImplBrandTest {
         });
         resend.start();
         emailService = new EmailServiceImpl("re_test_key", FROM_EMAIL, "HustlyTasker", 10,
-                "http://127.0.0.1:" + resend.getAddress().getPort());
+                "http://127.0.0.1:" + resend.getAddress().getPort(), "https://app.example.com/");
     }
 
     @AfterEach
@@ -197,6 +197,24 @@ class EmailServiceImplBrandTest {
             decoded.append(new String(Base64.getDecoder().decode(word.group(1)), StandardCharsets.UTF_8));
         }
         assertThat(decoded.toString()).isEqualTo(name);
+    }
+
+    /** N110: mail to a member says where to go, and money reads as money. */
+    @Test
+    void memberMailLinksToTheWebAndFormatsMoney() {
+        emailService.sendWorkspaceInvitationEmail("user@example.com", "Folder", "Minh", null);
+        emailService.sendAgencyInvitationEmail("user@example.com", "Agency", "Minh", null);
+        emailService.sendTaskAssignedEmail("user@example.com", "Task", "Folder");
+        emailService.sendNotificationEmail("user@example.com", "Title", "Body", null);
+        emailService.sendTaskCompletedEmail("user@example.com", "Task", "Folder", new java.math.BigDecimal("150000.00"));
+        emailService.sendInvoiceCreatedEmail("client@example.com", "7", new java.math.BigDecimal("1500"), "USD", null);
+
+        assertThat(html(sent.get(0))).contains("href=\"https://app.example.com/dashboard/invitations\"");
+        assertThat(html(sent.get(1))).contains("href=\"https://app.example.com/dashboard/invitations\"");
+        assertThat(html(sent.get(2))).contains("href=\"https://app.example.com/dashboard/tasks\"");
+        assertThat(html(sent.get(3))).contains("href=\"https://app.example.com/dashboard/tasks\"");
+        assertThat(html(sent.get(4))).contains("150,000 VND");
+        assertThat(html(sent.get(5))).contains("USD 1,500.00");
     }
 
     /** Ca canh phạm vi Q-OC-20: thư hệ thống/nhân viên KHÔNG nhận brand, vẫn là HustlyTasker. */
