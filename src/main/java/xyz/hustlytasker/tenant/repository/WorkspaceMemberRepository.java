@@ -37,6 +37,10 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
 
     long countByWorkspaceIdAndRole(String workspaceId, WorkspaceRole role);
 
+    /** The folder's marketplace switch: whether its unassigned tasks are a pool its editors may open. */
+    @Query("SELECT w.marketplaceOpen FROM Workspace w WHERE w.id = :workspaceId")
+    Boolean findMarketplaceOpen(@Param("workspaceId") String workspaceId);
+
     /**
      * OC D2 (OPEN_ITEMS N55, Q-OC-14 = a) — đối xứng cấp Workspace của {@code ProfileAccessRepository#acquireOwnersLock}; xem chú thích
      * ở đó. Key: {@code WorkspaceMemberGuard#ownersLockKey}.

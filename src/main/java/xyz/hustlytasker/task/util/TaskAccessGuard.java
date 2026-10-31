@@ -13,6 +13,8 @@ import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.billing.service.EntitlementsService;
 
+import java.util.function.BooleanSupplier;
+
 import static xyz.hustlytasker.tenant.entity.WorkspaceStatus.ACTIVE;
 
 // F05 C: trước đây 2 guard này là private trong TaskServiceImpl. TaskMarketplaceServiceImpl (F05,
@@ -37,7 +39,18 @@ public class TaskAccessGuard {
     // Role không đủ thì MỚI trả TASK_ACCESS_DENIED: lúc ấy caller đã chứng minh mình ở trong workspace
     // nên biết task tồn tại là thông tin nghiệp vụ hợp lệ, không phải rò rỉ (đúng chuẩn F03-6).
     public TaskContext loadTaskForCaller(String callerUserId, String taskId, WorkspaceRole minRole) {
-        TaskContext ctx = resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole);
+        return staffAllowed(resolveContext(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole));
+    }
+
+    /**
+     * {@link #loadTaskForCaller} for a claim: a pool task stays in reach while the marketplace is closed, so claimTask can answer
+     * TASK_MARKETPLACE_CLOSED and refuse it. The list an editor clicked may be older than the switch.
+     */
+    public TaskContext loadTaskToClaim(String callerUserId, String taskId) {
+        return staffAllowed(resolve(taskRepository, workspaceMemberRepository, callerUserId, taskId, WorkspaceRole.MEMBER, true));
+    }
+
+    private TaskContext staffAllowed(TaskContext ctx) {
         // AF A3 (N44 (4), D-AF-4): guard này đọc WorkspaceMember thẳng (không qua WorkspaceAccessService) nên phải tự hỏi khoá
         // LOCKED — sau kiểm quyền/IDOR, trước mọi thứ khác. Workspace không có dòng (mock ở unit test) ⇒ bỏ qua, xem
         // WorkspaceAccessServiceImpl. Hai chỗ gọi resolveContext tĩnh (TaskServiceImpl, TaskSyncServiceImpl) tự hỏi khoá riêng.
@@ -63,6 +76,15 @@ public class TaskAccessGuard {
                                              String callerUserId,
                                              String taskId,
                                              WorkspaceRole minRole) {
+        return resolve(taskRepository, workspaceMemberRepository, callerUserId, taskId, minRole, false);
+    }
+
+    private static TaskContext resolve(TaskRepository taskRepository,
+                                       WorkspaceMemberRepository workspaceMemberRepository,
+                                       String callerUserId,
+                                       String taskId,
+                                       WorkspaceRole minRole,
+                                       boolean poolAlwaysOpen) {
         Task task = taskRepository.findById(taskId)
                 .orElseThrow(() -> new AppException(ErrorCode.TASK_NOT_FOUND));
 
@@ -78,25 +100,33 @@ public class TaskAccessGuard {
             throw new AppException(ErrorCode.TASK_ACCESS_DENIED);
         }
         boolean admin = isAdmin(member.getRole());
-        // Editor scope: a MEMBER sees the tasks assigned to them and the marketplace pool (unassigned, waiting to be
-        // claimed) — nothing else in the workspace, as on HustlyTasker. Another editor's task answers exactly like a
-        // task that doesn't exist, so its id can't be probed. Every task-scoped read and write funnels through here.
-        if (!admin && !isVisibleToMember(task, callerUserId, member)) {
+        // Editor scope: a MEMBER sees the tasks assigned to them and, while the marketplace is open, its pool (unassigned,
+        // waiting to be claimed) — nothing else in the workspace, as on HustlyTasker. Another editor's task answers exactly
+        // like a task that doesn't exist, so its id can't be probed. Every task-scoped read and write funnels through here.
+        if (!admin && !isVisibleToMember(task, callerUserId, member,
+                () -> poolAlwaysOpen || isMarketplaceOpen(workspaceMemberRepository, task.getWorkspaceId()))) {
             throw new AppException(ErrorCode.TASK_NOT_FOUND);
         }
         return new TaskContext(task, member.getRole(), admin);
     }
 
     /**
-     * What a non-admin may see: their own task, or one still in the marketplace pool. Agency invites (V109): someone in the folder
-     * through an assignment has no pool: their own tasks are all there is.
+     * What a non-admin may see: their own task, or one still in the marketplace pool while the marketplace is open. Agency invites
+     * (V109): someone in the folder through an assignment has no pool: their own tasks are all there is. {@code marketplaceOpen} is
+     * asked last, so a read of one's own task costs no query.
      */
-    public static boolean isVisibleToMember(Task task, String callerUserId, WorkspaceMember member) {
+    public static boolean isVisibleToMember(Task task, String callerUserId, WorkspaceMember member, BooleanSupplier marketplaceOpen) {
         if (callerUserId != null && callerUserId.equals(task.getAssigneeId())) {
             return true;
         }
         return !member.seesOnlyAssignedTasks()
-                && task.getAssigneeId() == null && TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(task.getStatus());
+                && task.getAssigneeId() == null && TaskStatusCatalog.WAITING_FOR_ASSIGN.equals(task.getStatus())
+                && marketplaceOpen.getAsBoolean();
+    }
+
+    /** Closed unless the folder says otherwise. */
+    public static boolean isMarketplaceOpen(WorkspaceMemberRepository workspaceMemberRepository, String workspaceId) {
+        return Boolean.TRUE.equals(workspaceMemberRepository.findMarketplaceOpen(workspaceId));
     }
 
     // Workspace phải còn ACTIVE mới cho ghi — verifyAccess/WorkspaceMember không bao giờ load Workspace

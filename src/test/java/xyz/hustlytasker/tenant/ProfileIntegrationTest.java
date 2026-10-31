@@ -139,17 +139,12 @@ public class ProfileIntegrationTest extends AbstractIntegrationTest {
      * phải {@code WorkspaceMember} không, và nó có cùng yêu cầu quyền với B1
      * ({@code GET /workspaces/{id}/marketplace}, đòi {@code WorkspaceRole.MEMBER}) không.
      *
-     * <p><b>Kết luận (không phải bug):</b> B3/B4 của {@code F02_PROFILE_WORKSPACE_CHECKLIST.md} đã
-     * chốt tường minh từ trước — endpoint này là roster-level view ở tầng Profile, bất kỳ
-     * {@code ProfileAccess} nào (kể cả role thấp nhất {@code CLIENT}) cũng thấy toàn bộ workspace
-     * ACTIVE của Profile, cùng khuôn với {@code getProfileMembers}. {@code ProfileAccess} và
-     * {@code WorkspaceMember} là 2 bảng độc lập (chỉ người tạo workspace tự động có
-     * {@code WorkspaceMember}) nên 2 đường này KHÔNG cùng yêu cầu quyền — nhưng đó là chủ đích của
-     * F02, không phải lỗ hổng phát sinh từ F05. Test này pin lại đúng hành vi đó, không phải bằng
-     * chứng cho một lỗi cần vá.
+     * <p>F02 B3/B4 made this a roster-level view any {@code ProfileAccess} could read. Owner's call on 2026-10-31, with invites into
+     * the agency: every folder's name is for the agency's owners and admins, anyone else gets the folders they are in. So someone
+     * outside the workspace reads neither it nor its {@code marketplaceOpen}, on this path or on B1.
      */
     @Test
-    void getProfileWorkspaces_exposesMarketplaceOpenEvenWithoutWorkspaceMembership_byDesignPerF02B3B4() throws Exception {
+    void getProfileWorkspaces_hidesAFolderFromAProfileMemberOutsideIt() throws Exception {
         User client = newUser("f8_client_" + UUID.randomUUID());
         Profile profile = profileRepository.save(Profile.builder().name("F8Profile_" + UUID.randomUUID()).build());
         // Role thấp nhất ở tầng Profile — B4/getProfileMembers đã chốt "bất kỳ role nào cũng xem roster".
@@ -168,10 +163,8 @@ public class ProfileIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/v1/workspaces/" + ws.getId() + "/marketplace").header("Authorization", bearerFor(client)))
                 .andExpect(status().isForbidden());
 
-        // Đường cũ F02 B3: chỉ đòi ProfileAccess (bất kỳ role) ⇒ 200, VÀ marketplaceOpen có mặt trong response.
         mockMvc.perform(get("/api/v1/profiles/" + profile.getId() + "/workspaces").header("Authorization", bearerFor(client)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].id").value(ws.getId()))
-                .andExpect(jsonPath("$.data[0].marketplaceOpen").value(true));
+                .andExpect(jsonPath("$.data").isEmpty());
     }
 }

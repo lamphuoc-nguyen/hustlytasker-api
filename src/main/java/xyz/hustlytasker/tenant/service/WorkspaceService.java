@@ -17,7 +17,7 @@ public interface WorkspaceService {
 
     /**
      * BG7 D1 — mọi workspace ACTIVE trong {@code profileId} mà {@code userId} là thành viên, kèm vai trò của họ, mới nhất trước.
-     * Khác {@code ProfileService.getProfileWorkspaces} (mọi workspace của profile) và {@link #getLanding} (chỉ một). Cần
+     * Khác {@code ProfileService.getProfileWorkspaces} (mọi workspace của profile với Owner/Admin của agency) và {@link #getLanding} (chỉ một). Cần
      * ProfileAccess từ USER trở lên, profile ACTIVE, không LOCKED.
      */
     List<MyWorkspaceResponse> listMyWorkspaces(String userId, String profileId);

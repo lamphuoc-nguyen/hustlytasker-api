@@ -50,6 +50,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -143,18 +144,24 @@ public class ProfileServiceImpl implements ProfileService {
     @Override
     public List<WorkspaceResponse> getProfileWorkspaces(String userId, String profileId) {
         // Không phân biệt "profile không tồn tại" và "không có quyền" — tránh chặn dò UUID (B4).
-        boolean hasAccess = profileAccessRepository.existsByUserIdAndProfileId(userId, profileId);
-        if (!hasAccess) {
-            throw new AppException(ErrorCode.PROFILE_NOT_FOUND);
-        }
+        ProfileRole role = profileAccessRepository.findByUserIdAndProfileId(userId, profileId)
+                .map(ProfileAccess::getRole)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_NOT_FOUND));
         // P6 C8 — call site không đi qua ProfileAccessService.verifyAccess (nó dùng mã PROFILE_NOT_FOUND
         // riêng để chặn dò UUID), nên gate status phải kiểm tại chỗ. Sau lần kiểm quyền ở trên, cùng lý
         // lẽ thứ tự đã ghi trong ProfileAccessServiceImpl.
         ensureProfileActive(profileId);
 
-        return workspaceRepository.findByProfileIdAndStatus(profileId, WorkspaceStatus.ACTIVE).stream()
-                .map(WorkspaceResponse::fromEntity)
-                .toList();
+        List<Workspace> active = workspaceRepository.findByProfileIdAndStatus(profileId, WorkspaceStatus.ACTIVE);
+        // Every folder's name is for the agency's owners and admins. Anyone else gets the folders they are in: an agency
+        // invite (V109) reaches people who work in one folder, or in none yet.
+        if (role.isAtLeast(ProfileRole.ADMIN)) {
+            return active.stream().map(WorkspaceResponse::fromEntity).toList();
+        }
+        Set<String> theirs = workspaceMemberRepository.findByUserIdInProfile(userId, profileId).stream()
+                .map(WorkspaceMember::getWorkspaceId)
+                .collect(Collectors.toSet());
+        return active.stream().filter(workspace -> theirs.contains(workspace.getId())).map(WorkspaceResponse::fromEntity).toList();
     }
 
     @Override

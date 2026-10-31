@@ -117,7 +117,7 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
-        TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskForCaller(callerUserId, taskId, WorkspaceRole.MEMBER);
+        TaskAccessGuard.TaskContext ctx = taskAccessGuard.loadTaskToClaim(callerUserId, taskId);
         Task task = ctx.task();
 
         // note 1: check marketplaceOpen TRONG transaction (đọc lại đây, không phải giá trị đã đọc

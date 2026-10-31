@@ -31,6 +31,7 @@ import xyz.hustlytasker.task.entity.Task;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import xyz.hustlytasker.tenant.entity.WorkspaceMember;
 import xyz.hustlytasker.tenant.repository.WorkspaceMemberRepository;
 import xyz.hustlytasker.user.entity.UserRole;
 import xyz.hustlytasker.user.repository.UserRepository;
@@ -341,6 +342,11 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         readStateRepository.saveAndFlush(state);
     }
 
+    private List<Task> visibleToMember(List<Task> tasks, String userId, WorkspaceMember member, String workspaceId) {
+        boolean marketplaceOpen = TaskAccessGuard.isMarketplaceOpen(workspaceMemberRepository, workspaceId);
+        return tasks.stream().filter(t -> TaskAccessGuard.isVisibleToMember(t, userId, member, () -> marketplaceOpen)).toList();
+    }
+
     @Override
     @Transactional(readOnly = true)
     public Map<String, Long> unreadCounts(String userId, String workspaceId, List<String> taskIds) {
@@ -358,11 +364,7 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         List<Task> asked = taskRepository.findAllById(taskIds).stream()
                 .filter(t -> workspaceId.equals(t.getWorkspaceId()))
                 .toList();
-        List<Task> roster = TaskAccessGuard.isAdmin(member.getRole())
-                ? asked
-                : asked.stream()
-                        .filter(t -> TaskAccessGuard.isVisibleToMember(t, userId, member))
-                        .toList();
+        List<Task> roster = TaskAccessGuard.isAdmin(member.getRole()) ? asked : visibleToMember(asked, userId, member, workspaceId);
         // Start gate: the caller's own not-started tasks (while the workspace requires Start) report no count at all.
         Set<String> locked = startGate.lockedIds(userId, member.getRole(),
                 roster.stream().filter(t -> taskIds.contains(t.getId())).toList());
