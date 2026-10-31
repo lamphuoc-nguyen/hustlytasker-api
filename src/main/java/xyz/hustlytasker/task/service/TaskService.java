@@ -65,6 +65,15 @@ public interface TaskService {
                                         Integer clientId, TaskListFilter filter, Pageable pageable);
 
     /**
+     * Global View: one agency's list across the caller's folders, in one query. {@code roleByFolder} is the caller's membership,
+     * read by the caller on this request: every task of a folder they manage, only their own in the others. Each row is built as
+     * its own folder builds it (money, Start gate, overdue flags, period name, removed-member marker).
+     */
+    Page<TaskListItemResponse> getProfileTasks(String callerUserId, String profileId,
+                                               java.util.Map<String, xyz.hustlytasker.tenant.entity.WorkspaceRole> roleByFolder,
+                                               ProfileTaskQuery query, Pageable pageable);
+
+    /**
      * BG7 D1 — tìm task trong workspace theo title (chứa {@code text}, không phân biệt hoa thường; {@code %} và {@code _} là chữ
      * thường, không phải wildcard). Cùng guard + che tiền như {@link #getTasks}; bỏ task lưu trữ. {@code text} trống ⇒ trang rỗng.
      */

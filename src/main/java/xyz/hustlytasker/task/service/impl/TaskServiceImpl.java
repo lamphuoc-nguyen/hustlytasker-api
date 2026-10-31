@@ -756,12 +756,68 @@ public class TaskServiceImpl implements TaskService {
                     ? Page.empty(pageable)
                     : taskRepository.findByWorkspaceIdWithFiltersAndClientIds(workspaceId, status, assigneeId, clientIds, pageable);
         }
+        return listRows(callerUserId, workspaceId, member.getRole(), tasks);
+    }
+
+    /**
+     * One folder's rows, as a list shows them to the caller. Everything per row is read once for the whole page: a list holds
+     * hundreds of rows, and Global View many such pages.
+     */
+    private Page<TaskListItemResponse> listRows(String callerUserId, String workspaceId, WorkspaceRole role, Page<Task> tasks) {
         // Video review R2 (SPEC.md §3.2): who sees which tasks is unchanged here; their money follows VIEW_MONEY.
         xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
         // Start gate: which rows are the caller's own not-started tasks while the workspace requires Start.
-        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, member.getRole());
-        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, tasks.map(task ->
-                listRow(callerUserId, task, money, gate)))));
+        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, role);
+        List<TaskListItemResponse> open = new ArrayList<>();
+        Page<TaskListItemResponse> rows = tasks.map(task -> {
+            // A locked row is a whitelist built from the entity: no resource items or tags are looked up for it.
+            if (gate != null && gate.locked(task)) {
+                return xyz.hustlytasker.task.util.StartGate.lockedListItem(task);
+            }
+            TaskListItemResponse row = TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money);
+            open.add(row);
+            return row;
+        });
+        taskResources.fillAll(callerUserId, workspaceId, open);
+        if (tableFields != null) {
+            Map<String, List<xyz.hustlytasker.task.dto.response.TagCategoryResponse>> tags =
+                    tableFields.tagsByTask(workspaceId, open.stream().map(TaskListItemResponse::getId).toList());
+            open.forEach(row -> row.setTags(tags.getOrDefault(row.getId(), List.of())));
+        }
+        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId, rows)));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<TaskListItemResponse> getProfileTasks(String callerUserId, String profileId, Map<String, WorkspaceRole> roleByFolder,
+                                                      xyz.hustlytasker.task.service.ProfileTaskQuery query, Pageable pageable) {
+        List<String> managed = roleByFolder.entrySet().stream().filter(e -> isAdmin(e.getValue())).map(Map.Entry::getKey).toList();
+        List<String> own = roleByFolder.entrySet().stream().filter(e -> !isAdmin(e.getValue())).map(Map.Entry::getKey).toList();
+        List<Integer> clientIds = query.clientId() == null ? List.of(-1) : clientsOf(profileId, query.clientId());
+        if (roleByFolder.isEmpty() || clientIds.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        TaskListFilter filter = query.filter();
+        java.util.Set<String> assignees = new java.util.HashSet<>(filter.assigneeIds());
+        if (query.assigneeId() != null) {
+            assignees.add(query.assigneeId());
+        }
+        Page<Task> tasks = taskRepository.findForGlobalList(
+                managed.isEmpty() ? List.of("") : managed, own.isEmpty() ? List.of("") : own, callerUserId, query.status(),
+                query.finished() == null, Boolean.TRUE.equals(query.finished()), TaskStatusCatalog.COMPLETED,
+                query.clientId() == null, clientIds,
+                assignees.isEmpty() && !filter.unassigned(), assignees.isEmpty() ? List.of("") : assignees, filter.unassigned(),
+                filter.kinds().isEmpty(), filter.kinds().isEmpty() ? List.of(TaskKind.MEDIA) : filter.kinds(),
+                filter.anyPeriod(), filter.withoutPeriod(), filter.periodId() == null ? "" : filter.periodId(),
+                filter.anyProjectFolder(), filter.projectFolderId() == null ? "" : filter.projectFolderId(),
+                query.text().isEmpty(), "%" + escapeLike(query.text().toLowerCase(java.util.Locale.ROOT)) + "%",
+                pageable);
+        // Each row as its own folder builds it; the page keeps the query's order across folders.
+        Map<String, TaskListItemResponse> rows = new java.util.HashMap<>();
+        tasks.getContent().stream().collect(java.util.stream.Collectors.groupingBy(Task::getWorkspaceId)).forEach((folder, list) ->
+                listRows(callerUserId, folder, roleByFolder.get(folder), new org.springframework.data.domain.PageImpl<>(list))
+                        .forEach(row -> rows.put(row.getId(), row)));
+        return tasks.map(task -> rows.get(task.getId()));
     }
 
     /**
@@ -812,10 +868,7 @@ public class TaskServiceImpl implements TaskService {
         Page<Task> found = isAdmin
                 ? taskRepository.searchByTitle(workspaceId, pattern, pageable)
                 : taskRepository.searchByTitleForAssignee(workspaceId, callerUserId, pattern, pageable);
-        xyz.hustlytasker.task.scope.MoneyVisibility money = moneyFor(callerUserId, workspaceId);
-        xyz.hustlytasker.task.util.StartGate.Viewer gate = gateFor(callerUserId, workspaceId, member.getRole());
-        return withRemovedMarkers(taskPayrollPeriods.withNames(workspaceId, taskDeadlineFlags.apply(workspaceId,
-                found.map(task -> listRow(callerUserId, task, money, gate)))));
+        return listRows(callerUserId, workspaceId, member.getRole(), found);
     }
 
     /** {@code \} trước, rồi {@code %} {@code _} — khớp {@code ESCAPE '\'} của {@code TaskRepository.searchByTitle}. */
@@ -873,15 +926,6 @@ public class TaskServiceImpl implements TaskService {
         return taskPeople == null ? response : taskPeople.mark(response);
     }
 
-    /** One list row as the caller may see it: the Start gate's locked row, else money-masked with resources and tags. */
-    private TaskListItemResponse listRow(String callerUserId, Task task, xyz.hustlytasker.task.scope.MoneyVisibility money,
-                                         xyz.hustlytasker.task.util.StartGate.Viewer gate) {
-        if (gate != null && gate.locked(task)) {
-            return xyz.hustlytasker.task.util.StartGate.lockedListItem(task);
-        }
-        return resourceListItem(callerUserId, TaskFieldMasker.mask(TaskListItemResponse.fromEntity(task), money));
-    }
-
     /** The Start gate for one page of one workspace (the switch read at most once); null when unwired (unit tests). */
     private xyz.hustlytasker.task.util.StartGate.Viewer gateFor(String callerUserId, String workspaceId, WorkspaceRole role) {
         return startGate == null ? null : startGate.viewer(callerUserId, workspaceId, role);
@@ -922,9 +966,10 @@ public class TaskServiceImpl implements TaskService {
      */
     private List<Integer> clientScope(String workspaceId, Integer clientId) {
         String profileId = workspaceRepository.findById(workspaceId).map(Workspace::getProfileId).orElse(null);
-        if (profileId == null) {
-            return List.of();
-        }
+        return profileId == null ? List.of() : clientsOf(profileId, clientId);
+    }
+
+    private List<Integer> clientsOf(String profileId, Integer clientId) {
         return clientRepository.findByIdAndProfileId(clientId, profileId)
                 .map(client -> {
                     List<Integer> ids = new ArrayList<>();

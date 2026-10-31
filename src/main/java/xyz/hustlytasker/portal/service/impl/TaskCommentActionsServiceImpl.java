@@ -354,9 +354,13 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         // task THẬT của workspace thay vì tin nguyên văn danh sách caller gửi lên (cùng kỷ luật IDOR
         // mọi nơi khác trong dự án áp dụng: không tin tham số caller tự khai). Editor scope: an editor's roster is
         // their own tasks.
+        // Only the asked tasks are read: this runs for every 100 rows of a list, and a folder can hold thousands.
+        List<Task> asked = taskRepository.findAllById(taskIds).stream()
+                .filter(t -> workspaceId.equals(t.getWorkspaceId()))
+                .toList();
         List<Task> roster = TaskAccessGuard.isAdmin(member.getRole())
-                ? taskRepository.findByWorkspaceId(workspaceId)
-                : taskRepository.findByWorkspaceId(workspaceId).stream()
+                ? asked
+                : asked.stream()
                         .filter(t -> TaskAccessGuard.isVisibleToMember(t, userId))
                         .toList();
         // Start gate: the caller's own not-started tasks (while the workspace requires Start) report no count at all.

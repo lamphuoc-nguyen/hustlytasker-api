@@ -47,11 +47,15 @@ public class TaskResourceService {
     }
     private List<Row> rows(Task t) {return db.query("SELECT * FROM \"TaskResourceItem\" WHERE \"taskId\"=? AND \"workspaceId\"=? ORDER BY slot,\"sortOrder\",\"createdAt\",id",this::row,t.getId(),t.getWorkspaceId());}
     private Item response(String caller,Task task,Row r) {
-        String url=r.url,label=r.label; boolean available=true; ResourceFileLookup.FileInfo file=null;
-        if (r.kind.equals("FILE")) {file=storage.fileInfo(task.getWorkspaceId(),r.fileId);available=file!=null;if(label==null&&file!=null)label=file.fileName();}
+        return item(r,r.kind.equals("FILE")?storage.fileInfo(task.getWorkspaceId(),r.fileId):null,
+            r.kind.startsWith("LIBRARY_")?storage.library(caller,task.getWorkspaceId(),r.kind,target(r)):null);
+    }
+    private static String target(Row r) {return r.kind.equals("LIBRARY_ASSET")?r.assetId:r.folderId;}
+    private static Item item(Row r,ResourceFileLookup.FileInfo file,ResourceFileLookup.LibraryInfo library) {
+        String url=r.url,label=r.label; boolean available=true;
+        if (r.kind.equals("FILE")) {available=file!=null;if(label==null&&file!=null)label=file.fileName();}
         if (r.kind.startsWith("LIBRARY_")) {
-            var target=storage.library(caller,task.getWorkspaceId(),r.kind,r.kind.equals("LIBRARY_ASSET")?r.assetId:r.folderId);
-            available=target!=null; url=target==null?null:target.url(); label=target==null?"Unavailable":target.label();
+            available=library!=null; url=library==null?null:library.url(); label=library==null?"Unavailable":library.label();
         }
         return new Item(r.id,r.taskId,r.slot,r.kind,url,r.fileId,r.assetId,r.folderId,label,r.sortOrder,file,available);
     }
@@ -196,7 +200,31 @@ public class TaskResourceService {
     public void fill(xyz.hustlytasker.task.dto.response.TaskListItemResponse response,String caller) {
         // Not the endpoint's Start gate: a row the caller is gated for is never filled — its caller builds the locked row
         // (StartGate.lockedListItem) instead, and the marketplace pool (no assignee) is never gated.
-        var items=visibleItems(caller,guard.loadTaskForCaller(caller,response.getId(),WorkspaceRole.MEMBER).task());
+        apply(response,visibleItems(caller,guard.loadTaskForCaller(caller,response.getId(),WorkspaceRole.MEMBER).task()));
+    }
+    /**
+     * {@link #fill(xyz.hustlytasker.task.dto.response.TaskListItemResponse,String)} for a list's rows of one folder: every item in
+     * one query, their files in one more, each library target once. A list has already decided which rows the caller may read and
+     * leaves out the rows their Start gate closes, so nothing is authorized again here, row by row.
+     */
+    @Transactional(readOnly=true)
+    public void fillAll(String caller,String workspaceId,List<xyz.hustlytasker.task.dto.response.TaskListItemResponse> responses) {
+        if(responses.isEmpty())return;
+        Object[] ids=responses.stream().map(xyz.hustlytasker.task.dto.response.TaskListItemResponse::getId).toArray();
+        Map<String,List<Row>> byTask=new HashMap<>();
+        db.query("SELECT * FROM \"TaskResourceItem\" WHERE \"workspaceId\"=? AND \"taskId\" = ANY(?) ORDER BY slot,\"sortOrder\",\"createdAt\",id",ps->{
+            ps.setString(1,workspaceId);
+            ps.setArray(2,ps.getConnection().createArrayOf("text",ids));
+        },this::row).forEach(r->byTask.computeIfAbsent(r.taskId,k->new ArrayList<>()).add(r));
+        var fileIds=byTask.values().stream().flatMap(List::stream).filter(r->r.kind.equals("FILE")).map(r->r.fileId).filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        var files=storage.fileInfos(workspaceId,fileIds);
+        Map<String,Optional<ResourceFileLookup.LibraryInfo>> libraries=new HashMap<>();
+        for(var response:responses) {
+            apply(response,byTask.getOrDefault(response.getId(),List.of()).stream().map(r->item(r,r.fileId==null?null:files.get(r.fileId),!r.kind.startsWith("LIBRARY_")?null:
+                libraries.computeIfAbsent(r.kind+":"+target(r),k->Optional.ofNullable(storage.library(caller,workspaceId,r.kind,target(r)))).orElse(null))).toList());
+        }
+    }
+    private static void apply(xyz.hustlytasker.task.dto.response.TaskListItemResponse response,List<Item> items) {
         response.setResourceItems(items);
         response.setRawFootageUrl(first(items,"RAW_FOOTAGE"));
         var raw=items.stream().filter(i->i.slot.equals("RAW_FOOTAGE")).toList();

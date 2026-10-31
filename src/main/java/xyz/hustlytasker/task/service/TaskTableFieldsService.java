@@ -11,7 +11,11 @@ import xyz.hustlytasker.task.dto.response.TagCategoryResponse;
 import xyz.hustlytasker.task.repository.TaskRepository;
 import xyz.hustlytasker.task.util.TaskAccessGuard;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Task-table tags: change one owned tag while preserving every other person's tags. */
@@ -30,6 +34,26 @@ public class TaskTableFieldsService {
         return db.query("SELECT c.id,c.name,c.\"createdAt\" FROM \"TagCategory\" c JOIN \"TaskTag\" t ON t.\"tagCategoryId\"=c.id WHERE t.\"taskId\"=? AND c.\"workspaceId\"=? ORDER BY c.\"createdAt\",c.id",
                 (r,n) -> TagCategoryResponse.builder().id(r.getString("id")).name(r.getString("name"))
                         .createdAt(r.getTimestamp("createdAt").toLocalDateTime()).build(), taskId, task.getWorkspaceId());
+    }
+
+    /**
+     * {@link #tags} for a list's rows of one folder, in one query: the list has already decided which tasks the caller may read.
+     * A task with no tag is simply absent.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, List<TagCategoryResponse>> tagsByTask(String workspaceId, Collection<String> taskIds) {
+        if (taskIds.isEmpty()) return Map.of();
+        Map<String, List<TagCategoryResponse>> byTask = new HashMap<>();
+        db.query("SELECT t.\"taskId\",c.id,c.name,c.\"createdAt\" FROM \"TagCategory\" c JOIN \"TaskTag\" t ON t.\"tagCategoryId\"=c.id WHERE t.\"taskId\" = ANY(?) AND c.\"workspaceId\"=? ORDER BY c.\"createdAt\",c.id",
+                ps -> {
+                    ps.setArray(1, ps.getConnection().createArrayOf("text", taskIds.toArray()));
+                    ps.setString(2, workspaceId);
+                }, rs -> {
+                    byTask.computeIfAbsent(rs.getString("taskId"), id -> new ArrayList<>()).add(TagCategoryResponse.builder()
+                            .id(rs.getString("id")).name(rs.getString("name"))
+                            .createdAt(rs.getTimestamp("createdAt").toLocalDateTime()).build());
+                });
+        return byTask;
     }
 
     @Transactional
