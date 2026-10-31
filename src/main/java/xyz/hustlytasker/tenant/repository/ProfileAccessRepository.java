@@ -53,6 +53,14 @@ public interface ProfileAccessRepository extends JpaRepository<ProfileAccess, St
     @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
     void acquireOwnersLock(@Param("key") String key);
 
+    /**
+     * Agency invites (V109) — one person's membership of one agency, for the length of the transaction. Assigning them to a folder
+     * and removing them from the agency hold it: without it the removal could delete their folder rows, then an assignment that had
+     * already read their access could add one back, and a person out of the agency would keep that folder for good.
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock(hashtext(:key))", nativeQuery = true)
+    void acquireMemberLock(@Param("key") String key);
+
     // F09 D1 (msg#42 notifyProfileAdminsOfRequest) — lọc role NGAY trong query, cùng lý do
     // WorkspaceMemberRepository.findByWorkspaceIdAndRoleIn của F05: không kéo cả roster về rồi lọc
     // trong Java trên một đường có thể bị anonymous token gọi lặp lại (rate-limited nhưng vẫn công khai).

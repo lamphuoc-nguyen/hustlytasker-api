@@ -15,6 +15,7 @@ public class WorkspaceMemberResponse {
     private String workspaceId;
     private WorkspaceRole role;
     private LocalDateTime joinedAt;
+    private boolean assignedOnly;
 
     public static WorkspaceMemberResponse fromEntity(WorkspaceMember member) {
         return WorkspaceMemberResponse.builder()
@@ -23,6 +24,7 @@ public class WorkspaceMemberResponse {
                 .workspaceId(member.getWorkspaceId())
                 .role(member.getRole())
                 .joinedAt(member.getJoinedAt())
+                .assignedOnly(member.seesOnlyAssignedTasks())
                 .build();
     }
 }

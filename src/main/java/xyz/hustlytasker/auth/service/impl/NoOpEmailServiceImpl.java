@@ -33,6 +33,18 @@ public class NoOpEmailServiceImpl implements EmailService {
     }
 
     @Override
+    public void sendAgencyInvitationEmail(String toEmail, String agencyName, String inviterUsername, String message) {
+        log.warn("[DEV EMAIL - NOT SENT] Agency invitation for {} => agency={}, inviter={}, message={}",
+                toEmail, agencyName, inviterUsername, message);
+    }
+
+    @Override
+    public void sendAgencyInvitationRespondedEmail(String toEmail, String agencyName, String targetUsername, boolean accepted) {
+        log.warn("[DEV EMAIL - NOT SENT] Agency invitation response for {} => agency={}, target={}, accepted={}",
+                toEmail, agencyName, targetUsername, accepted);
+    }
+
+    @Override
     public void sendWorkspaceInvitationRespondedEmail(String toEmail, String workspaceName, String targetUsername, boolean accepted) {
         log.warn("[DEV EMAIL - NOT SENT] Workspace invitation response for {} => workspace={}, target={}, accepted={}",
                 toEmail, workspaceName, targetUsername, accepted);

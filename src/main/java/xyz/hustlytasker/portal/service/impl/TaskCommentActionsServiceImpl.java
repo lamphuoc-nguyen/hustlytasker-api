@@ -357,7 +357,7 @@ public class TaskCommentActionsServiceImpl implements TaskCommentActionsService 
         List<Task> roster = TaskAccessGuard.isAdmin(member.getRole())
                 ? taskRepository.findByWorkspaceId(workspaceId)
                 : taskRepository.findByWorkspaceId(workspaceId).stream()
-                        .filter(t -> TaskAccessGuard.isVisibleToMember(t, userId))
+                        .filter(t -> TaskAccessGuard.isVisibleToMember(t, userId, member))
                         .toList();
         // Start gate: the caller's own not-started tasks (while the workspace requires Start) report no count at all.
         Set<String> locked = startGate.lockedIds(userId, member.getRole(),

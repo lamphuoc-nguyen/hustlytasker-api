@@ -129,6 +129,8 @@ public class TaskServiceImpl implements TaskService {
     // moves made here. Unit tests built with @InjectMocks get null for any of these they do not mock — see the tests.
     private final xyz.hustlytasker.tenant.service.AutomationSwitches automationSwitches;
     private final xyz.hustlytasker.task.util.TaskManagerResolver taskManagerResolver;
+    /** Who a task can be assigned to, beyond the folder's members. Null in @InjectMocks unit tests that do not mock it ⇒ members only. */
+    private final xyz.hustlytasker.tenant.service.FolderAssigneeService folderAssigneeService;
     private final xyz.hustlytasker.task.util.TaskStaffNotifier taskStaffNotifier;
     // Spec v2 §11 (W5-A): the notices + events of moments that also happen in the review module (completion, fix confirmed,
     // feedback closed, sent to the client) — one wording and one event for every path.
@@ -239,15 +241,17 @@ public class TaskServiceImpl implements TaskService {
         }
 
         if (request.getAssigneeId() != null) {
-            workspaceMemberRepository.findByUserIdAndWorkspaceId(request.getAssigneeId(), workspaceId)
-                    .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
-            
+            if (!isAssignable(request.getAssigneeId(), workspaceId, workspace.getProfileId())) {
+                throw new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE);
+            }
+
             LocalDateTime taskDate = availabilityTime(fields.deadline());
             if (!availabilityCheckerService.isAvailable(workspaceId, request.getAssigneeId(), taskDate)) {
                 // Xem giải thích ở nhánh cùng loại trong `assignTask` — `IllegalArgumentException`
                 // ở đây từng biến một lời từ chối nghiệp vụ thành 500.
                 throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
             }
+            addAssigneeToFolder(callerUserId, request.getAssigneeId(), workspace);
         }
 
         String creatorAsManager = fields.pickedManagerId() == null ? creatorAsManager(callerUserId, workspaceId) : null;
@@ -663,6 +667,10 @@ public class TaskServiceImpl implements TaskService {
             accepted.add(TaskCreateMapper.Fields.of(row, callerZone));
         }
 
+        // Agency invites (V109): every row passed, so the outsiders among the assignees join now, before the first task is written.
+        accepted.stream().map(TaskCreateMapper.Fields::assigneeId).filter(java.util.Objects::nonNull).distinct()
+                .forEach(assigneeId -> addAssigneeToFolder(callerUserId, assigneeId, workspace));
+
         // [ADD-11] a: a row without a picked Manager gets the creator — asked once for the whole batch.
         String creatorAsManager = accepted.stream().anyMatch(f -> f.pickedManagerId() == null)
                 ? creatorAsManager(callerUserId, workspaceId)
@@ -986,9 +994,10 @@ public class TaskServiceImpl implements TaskService {
         entitlementsService.assertWriteAllowed(workspace.getProfileId());
         requireNotCancelled(task);
         requireNotCompleted(task);
-        workspaceMemberRepository.findByUserIdAndWorkspaceId(assigneeId, task.getWorkspaceId())
-                .orElseThrow(() -> new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE));
-        
+        if (!isAssignable(assigneeId, task.getWorkspaceId(), workspace.getProfileId())) {
+            throw new AppException(ErrorCode.TASK_ASSIGNEE_NOT_IN_WORKSPACE);
+        }
+
         // Round A2 (owner Q6, 2026-10-12): rank grading is gone — no rank guard (its error code was retired in round E).
 
         LocalDateTime taskDate = availabilityTime(TaskDeadlines.Value.of(task));
@@ -998,6 +1007,8 @@ public class TaskServiceImpl implements TaskService {
             // máy chủ. Cùng khuôn guard ngay trên (TASK_ASSIGNEE_NOT_IN_WORKSPACE).
             throw new AppException(ErrorCode.TASK_ASSIGNEE_UNAVAILABLE);
         }
+        // In this transaction: the version conflict below undoes the join with the assignment.
+        addAssigneeToFolder(callerUserId, assigneeId, workspace);
 
         String oldAssigneeId = task.getAssigneeId();
         // A4: so với version CLIENT gửi lên, không phải version vừa đọc vài dòng trên trong cùng
@@ -1183,6 +1194,18 @@ public class TaskServiceImpl implements TaskService {
         return TaskDeadlines.availabilityTime(deadline, clock);
     }
 
+    /** A member of the folder, or an active agency member, who joins it with the assignment (owner decision 2026-10-31). */
+    private boolean isAssignable(String userId, String workspaceId, String profileId) {
+        return workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId).isPresent()
+                || (folderAssigneeService != null && folderAssigneeService.canJoin(userId, profileId));
+    }
+
+    private void addAssigneeToFolder(String callerUserId, String assigneeId, Workspace workspace) {
+        if (folderAssigneeService != null) {
+            folderAssigneeService.addIfOutsider(callerUserId, assigneeId, workspace);
+        }
+    }
+
     private String validateRow(CreateTaskBatchRequest.Row row, String workspaceId, String profileId,
                                Map<String, java.util.Optional<String>> periodVerdicts, java.time.ZoneId callerZone) {
         if (row.getTitle() == null || row.getTitle().trim().isEmpty()) {
@@ -1244,7 +1267,7 @@ public class TaskServiceImpl implements TaskService {
             return folderRefusal.getMessage();
         }
         if (row.getAssigneeId() != null) {
-            if (workspaceMemberRepository.findByUserIdAndWorkspaceId(row.getAssigneeId(), workspaceId).isEmpty()) {
+            if (!isAssignable(row.getAssigneeId(), workspaceId, profileId)) {
                 return "Người được giao không thuộc Workspace này";
             }
             LocalDateTime taskDate = availabilityTime(rowDeadline);

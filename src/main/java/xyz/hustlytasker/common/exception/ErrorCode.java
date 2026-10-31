@@ -89,6 +89,8 @@ public enum ErrorCode {
     // E4: caller đã được xác nhận ADMIN+ của Profile tồn tại thật (verifyAccess) — targetUserId không
     // có ProfileAccess chỉ là lỗi nghiệp vụ rõ ràng, không phải IDOR trên chính Profile (cùng lý do D1/D2).
     PROFILE_MEMBER_NOT_FOUND(1122, "Người dùng này không có quyền truy cập Profile", HttpStatus.NOT_FOUND),
+    // Agency invites (V109): the agency twin of WORKSPACE_ALREADY_MEMBER (1110).
+    PROFILE_ALREADY_MEMBER(1637, "Người dùng đã thuộc Agency này", HttpStatus.BAD_REQUEST),
 
     // Fix code review F02/F03 - tiếp số từ 1122.
     // F03-2: đối xứng với WORKSPACE_LAST_OWNER (1116) nhưng ở cấp Profile — chặn E4 xoá ProfileAccess

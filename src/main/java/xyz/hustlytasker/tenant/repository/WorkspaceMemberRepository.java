@@ -157,6 +157,19 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
             """, nativeQuery = true)
     int upsertOwner(@Param("userId") String userId, @Param("workspaceId") String workspaceId, @Param("joinedAt") LocalDateTime joinedAt);
 
+    /**
+     * Agency invites (V109) — an agency member joins a folder because a task there was assigned to them. {@code ON CONFLICT DO
+     * NOTHING}: two assignments racing to add the same person must both succeed, and a member keeps their row and role untouched.
+     * Returns 1 when the row was added.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(value = """
+            INSERT INTO "WorkspaceMember" (id, "userId", "workspaceId", role, "joinedAt", "assignedOnly")
+            VALUES (gen_random_uuid()::text, :userId, :workspaceId, 'MEMBER', :joinedAt, true)
+            ON CONFLICT ("userId", "workspaceId") DO NOTHING
+            """, nativeQuery = true)
+    int insertAssignedOnly(@Param("userId") String userId, @Param("workspaceId") String workspaceId, @Param("joinedAt") LocalDateTime joinedAt);
+
     /** AF D3 — hạ chủ cũ trong một workspace; bulk để không trộn entity đã nạp với hàng native vừa ghi ở {@link #upsertOwner}. */
     @Modifying(flushAutomatically = true)
     @Query("UPDATE WorkspaceMember m SET m.role = :role WHERE m.userId = :userId AND m.workspaceId = :workspaceId")

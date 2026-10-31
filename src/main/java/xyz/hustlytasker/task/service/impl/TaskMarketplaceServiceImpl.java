@@ -92,8 +92,9 @@ public class TaskMarketplaceServiceImpl implements TaskMarketplaceService {
         // AF A3 (N44 (4)): đường đọc này kiểm member thẳng (không qua WorkspaceAccessService) nên tự hỏi khoá LOCKED.
         entitlementsService.assertStaffAccessAllowed(workspace.getProfileId());
 
-        // C1 (message #14): marketplaceOpen=false ⇒ danh sách RỖNG, không phải lỗi.
-        if (!Boolean.TRUE.equals(workspace.getMarketplaceOpen())) {
+        // C1 (message #14): marketplaceOpen=false ⇒ danh sách RỖNG, không phải lỗi. Agency invites (V109): the same for someone
+        // in the folder through an assignment.
+        if (!Boolean.TRUE.equals(workspace.getMarketplaceOpen()) || member.seesOnlyAssignedTasks()) {
             return Page.empty(pageable);
         }
 

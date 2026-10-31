@@ -12,6 +12,7 @@ import xyz.hustlytasker.tenant.dto.request.ChangeMemberRoleRequest;
 import xyz.hustlytasker.tenant.dto.request.InviteToWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.RenameWorkspaceRequest;
 import xyz.hustlytasker.tenant.dto.request.ToggleMarketplaceRequest;
+import xyz.hustlytasker.tenant.dto.response.AssignableOutsiderResponse;
 import xyz.hustlytasker.tenant.dto.response.InviteToWorkspaceResponse;
 import xyz.hustlytasker.tenant.dto.response.LandingResponse;
 import xyz.hustlytasker.tenant.dto.response.MarketplaceStatusResponse;
@@ -30,6 +31,7 @@ public class WorkspaceController {
 
     private final WorkspaceService workspaceService;
     private final WorkspaceInvitationService workspaceInvitationService;
+    private final xyz.hustlytasker.tenant.service.FolderAssigneeService folderAssigneeService;
 
     @GetMapping("/landing")
     @Operation(summary = "Xác định Workspace landing của user trong 1 Profile (theo role cao nhất)")
@@ -49,6 +51,15 @@ public class WorkspaceController {
     ) {
         List<WorkspaceMemberResponse> response = workspaceService.getMembers(userId, workspaceId);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/{workspaceId}/assignable-outsiders")
+    @Operation(summary = "Thành viên Agency chưa ở trong Workspace này — giao task cho họ sẽ tự thêm họ vào Workspace với vai Editor. ADMIN+")
+    public ResponseEntity<ApiResponse<java.util.List<AssignableOutsiderResponse>>> getAssignableOutsiders(
+            @PathVariable String workspaceId,
+            @AuthenticationPrincipal(expression = "id") String userId
+    ) {
+        return ResponseEntity.ok(ApiResponse.success(folderAssigneeService.outsiders(userId, workspaceId)));
     }
 
     @PatchMapping("/{workspaceId}")

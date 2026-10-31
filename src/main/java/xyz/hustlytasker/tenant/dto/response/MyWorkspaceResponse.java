@@ -22,6 +22,15 @@ public class MyWorkspaceResponse {
     private Integer cycleYear;
     private LocalDateTime createdAt;
 
+    /** The caller's view of the folder: for someone who {@code seesOnlyAssignedTasks} the marketplace does not exist. */
+    public static MyWorkspaceResponse of(Workspace workspace, xyz.hustlytasker.tenant.entity.WorkspaceMember me) {
+        MyWorkspaceResponse response = of(workspace, me.getRole());
+        if (me.seesOnlyAssignedTasks()) {
+            response.setMarketplaceOpen(false);
+        }
+        return response;
+    }
+
     public static MyWorkspaceResponse of(Workspace workspace, WorkspaceRole myRole) {
         return MyWorkspaceResponse.builder()
                 .id(workspace.getId())

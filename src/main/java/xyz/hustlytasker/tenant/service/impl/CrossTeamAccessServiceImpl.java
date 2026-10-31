@@ -50,6 +50,7 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceMemberGuard workspaceMemberGuard;
     private final WorkspaceInvitationRepository workspaceInvitationRepository;
+    private final xyz.hustlytasker.tenant.repository.ProfileInvitationRepository profileInvitationRepository;
     private final UserRepository userRepository;
 
     @Override
@@ -158,6 +159,10 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
         // để outsider vẫn nhận đúng 1 lỗi generic như mọi endpoint khác (G6 IDOR test).
         profileAccessService.verifyAccess(callerId, profileId, ProfileRole.ADMIN);
 
+        // Agency invites (V109): held to commit, before their folder rows are read — an assignment adding them to a folder
+        // (FolderAssigneeServiceImpl) either finished first, so its row is deleted below, or finds them gone.
+        profileAccessRepository.acquireMemberLock(ProfileMemberGuard.memberLockKey(profileId, targetUserId));
+
         ProfileAccess callerAccess = profileAccessRepository.findByUserIdAndProfileId(callerId, profileId)
                 .orElseThrow(() -> new AppException(ErrorCode.PROFILE_ACCESS_DENIED));
         ProfileAccess access = profileAccessRepository.findByUserIdAndProfileId(targetUserId, profileId)
@@ -178,7 +183,8 @@ public class CrossTeamAccessServiceImpl implements CrossTeamAccessService {
 
         // AF D5 (OPEN_ITEMS N48 (1)): cùng transaction dọn luôn lời mời (mọi status, mọi workspace của profile) và request của người
         // bị gỡ — hệ cũ removeFromProfileAction xoá đúng hai thứ này. Để lại hàng lời mời ACCEPTED thì mời lại rồi accept va unique V1.
-        int invitationsRemoved = workspaceInvitationRepository.deleteByInvitedUserIdInProfile(targetUserId, profileId);
+        int invitationsRemoved = workspaceInvitationRepository.deleteByInvitedUserIdInProfile(targetUserId, profileId)
+                + profileInvitationRepository.deleteByInvitedUserIdAndProfileId(targetUserId, profileId);
         int requestsRemoved = profileAccessRequestRepository.deleteByUserIdAndTargetProfileId(targetUserId, profileId);
 
         // D-AF-16: xoá CÓ ĐIỀU KIỆN role vừa đọc, không delete(access) theo id. Guard ở trên đọc role trước khi có khoá hàng — một

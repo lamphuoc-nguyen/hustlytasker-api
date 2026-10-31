@@ -133,9 +133,14 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
             throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
         }
 
-        // Bước 7: đã là member -> idempotent, lỗi rõ ràng.
-        if (workspaceMemberRepository.existsByUserIdAndWorkspaceId(target.getId(), workspaceId)) {
-            throw new AppException(ErrorCode.WORKSPACE_ALREADY_MEMBER);
+        // Bước 7: đã là member -> idempotent, lỗi rõ ràng. Agency invites (V109): someone who is only here because of an
+        // assignment is not "already invited": inviting them to the folder is what makes them a full member of it.
+        Optional<WorkspaceMember> alreadyMember = workspaceMemberRepository.findByUserIdAndWorkspaceId(target.getId(), workspaceId);
+        if (alreadyMember.isPresent()) {
+            if (!alreadyMember.get().seesOnlyAssignedTasks()) {
+                throw new AppException(ErrorCode.WORKSPACE_ALREADY_MEMBER);
+            }
+            return makeFullMember(callerId, workspace, target, alreadyMember.get(), request);
         }
 
         // F03-3: đọc luôn ProfileAccess thay vì chỉ hỏi exists() — rule "CLIENT không được vào
@@ -157,6 +162,28 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
         }
 
         return response;
+    }
+
+    /** The person keeps their row (joinedAt, access grants) and becomes a member like any other. No PENDING: they are already here. */
+    private InviteToWorkspaceResponse makeFullMember(String callerId, Workspace workspace, User target, WorkspaceMember member,
+                                                     InviteToWorkspaceRequest request) {
+        member.setAssignedOnly(false);
+        member.setRole(request.getRole());
+        workspaceMemberRepository.save(member);
+
+        AUDIT_LOG.info("event=MEMBER_JOINED userId={} workspaceId={} invitedById={} role={} fromAssignedOnly=true",
+                target.getId(), workspace.getId(), callerId, request.getRole());
+        auditMembership(workspace, callerId, "member.added", "WorkspaceMember", target.getId());
+        notifyTarget(target, workspace, callerId,
+                "You were added to " + workspace.getName(),
+                "You were added straight to the folder " + workspace.getName() + ".",
+                request.getMessage());
+
+        return InviteToWorkspaceResponse.builder()
+                .directAdd(true)
+                .reinvite(false)
+                .memberId(member.getId())
+                .build();
     }
 
     private InviteToWorkspaceResponse directAdd(String callerId, Workspace workspace, User target, InviteToWorkspaceRequest request) {
@@ -406,8 +433,11 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
 
         // Bước 9.
         return AcceptInvitationResponse.builder()
+                .scope(xyz.hustlytasker.tenant.entity.InvitationScope.FOLDER)
                 .workspaceId(workspace.getId())
                 .workspaceName(workspace.getName())
+                .profileId(workspace.getProfileId())
+                .profileName(profileRepository.findById(workspace.getProfileId()).map(Profile::getName).orElse(null))
                 .build();
     }
 
@@ -464,8 +494,8 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
                 .map(Profile::getName).orElse(null);
         String invitedByName = invitation.getInvitedById() == null ? null
                 : userRepository.findById(invitation.getInvitedById()).map(WorkspaceInvitationServiceImpl::displayNameOf).orElse(null);
-        return WorkspaceInvitationResponse.forInvitee(invitation,
-                workspace == null ? null : workspace.getName(), profileName, invitedByName);
+        return WorkspaceInvitationResponse.forInvitee(invitation, workspace == null ? null : workspace.getName(),
+                workspace == null ? null : workspace.getProfileId(), profileName, invitedByName);
     }
 
     /** Someone's own name when they have set one, else their username. */
@@ -535,8 +565,13 @@ public class WorkspaceInvitationServiceImpl implements WorkspaceInvitationServic
     private void upsertWorkspaceMember(String userId, String workspaceId, WorkspaceRole role) {
         workspaceMemberRepository.findByUserIdAndWorkspaceId(userId, workspaceId).ifPresentOrElse(
                 existing -> {
-                    if (role.outranks(existing.getRole())) {
-                        existing.setRole(role);
+                    boolean raises = role.outranks(existing.getRole());
+                    // Accepting a folder invite makes a full member of someone who was here through an assignment (V109).
+                    if (raises || existing.isAssignedOnly()) {
+                        if (raises) {
+                            existing.setRole(role);
+                        }
+                        existing.setAssignedOnly(false);
                         workspaceMemberRepository.save(existing);
                     }
                 },
