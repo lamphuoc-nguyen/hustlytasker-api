@@ -127,6 +127,11 @@ public class SharesServiceImpl implements SharesService {
             LocalDateTime now = LocalDateTime.now(clock);
             List<ShareLink> live = liveClientLinks(task).stream().filter(link -> !expired(link, now)).toList();
             if (live.isEmpty()) {
+                // N112: a task sent on the old system holds its client link under another name.
+                live = shareLinkRepository.findByWorkspaceIdAndTaskIdAndRevokedAtIsNullOrderByCreatedAtDescIdDesc(
+                        task.getWorkspaceId(), task.getId()).stream().filter(link -> !expired(link, now)).toList();
+            }
+            if (live.isEmpty()) {
                 // With the client, but its link died (expired, or revoked by hand): "send first" would be wrong — it was
                 // sent. Say what happened; re-sending replaces the link.
                 throw new AppException(maySend ? ErrorCode.REVIEW_CLIENT_LINK_GONE : ErrorCode.REVIEW_CLIENT_LINK_NOT_ALLOWED);

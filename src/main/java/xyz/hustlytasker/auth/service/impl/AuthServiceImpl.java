@@ -497,7 +497,8 @@ public class AuthServiceImpl implements AuthService {
 
         emailVerificationTokenRepository.save(verificationToken);
 
-        String verifyUrl = baseUrl + "/api/auth/verify-email?token=" + rawToken;
+        // N109: the web page calls the API and shows the result; the API alone answers raw JSON.
+        String verifyUrl = baseUrl + "/verify-email?token=" + rawToken;
         emailService.sendVerificationEmail(email, verifyUrl);
     }
 

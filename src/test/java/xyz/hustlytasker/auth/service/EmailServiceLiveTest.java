@@ -61,7 +61,7 @@ class EmailServiceLiveTest {
 
         // Gọi thẳng impl (không qua Spring context) → @Async không áp dụng, mỗi send là đồng bộ và
         // EmailDeliveryException ném thẳng vào test thay vì rơi vào AsyncConfig.
-        emailService = new EmailServiceImpl(apiKey, fromEmail, senderName, PIN_TTL_MINUTES, RESEND_BASE_URL);
+        emailService = new EmailServiceImpl(apiKey, fromEmail, senderName, PIN_TTL_MINUTES, RESEND_BASE_URL, "");
 
         // Resend giới hạn 2 request/giây — giãn nhịp để không dính 429 (send() có retry, nhưng test
         // không nên dựa vào retry để xanh).
@@ -133,7 +133,7 @@ class EmailServiceLiveTest {
         // Đây là bài test cho chính cái bug đã tìm ra: trước đây key sai chỉ sinh một dòng log rồi
         // caller vẫn coi như gửi xong. 401 không nằm trong nhóm retry nên fail ngay, không chờ 3 lượt.
         EmailService broken = new EmailServiceImpl("re_invalid_key_for_test", fromEmail, senderName, PIN_TTL_MINUTES,
-                RESEND_BASE_URL);
+                RESEND_BASE_URL, "");
 
         assertThatThrownBy(() -> broken.sendPasswordChangedNotification(TO))
                 .isInstanceOf(EmailDeliveryException.class)

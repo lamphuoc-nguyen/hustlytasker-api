@@ -54,6 +54,8 @@ public class EmailServiceImpl implements EmailService {
     private final String fromEmail;
     /** Chỉ để câu chữ trong email PIN khớp với hạn thật — nguồn sự thật là {@code ReviewProperties.Share}. */
     private final int pinTtlMinutes;
+    /** N110: gốc của link trong thư gửi thành viên. Rỗng thì thư không có link. */
+    private final String webBaseUrl;
 
     public EmailServiceImpl(
             @Value("${resend.api-key}") String apiKey,
@@ -61,9 +63,11 @@ public class EmailServiceImpl implements EmailService {
             @Value("${resend.sender-name}") String senderName,
             @Value("${app.review.share.pin-ttl-minutes:10}") int pinTtlMinutes,
             // OC F1: cấu hình được chỉ để test bắt đúng JSON gửi đi (HttpServer của JDK); prod không đặt ⇒ Resend thật.
-            @Value("${resend.base-url:https://api.resend.com}") String baseUrl
+            @Value("${resend.base-url:https://api.resend.com}") String baseUrl,
+            @Value("${app.notification.web-base-url:}") String webBaseUrl
     ) {
         this.pinTtlMinutes = pinTtlMinutes;
+        this.webBaseUrl = webBaseUrl == null ? "" : webBaseUrl.replaceAll("/+$", "");
         this.restClient = RestClient.builder()
                 .baseUrl(baseUrl)
                 .defaultHeader("Authorization", "Bearer " + apiKey)
@@ -95,7 +99,7 @@ public class EmailServiceImpl implements EmailService {
     public void sendPasswordChangedNotification(String toEmail) {
         String subject = "Security alert: your password was changed - HustlyTasker";
         String html = "<p>Your account password was just changed. "
-                + "If you did not make this change, contact support right away.</p>";
+                + "If you did not make this change, contact support@hustlytasker.com right away.</p>";
         send(toEmail, subject, html, "PASSWORD_CHANGED");
     }
 
@@ -109,6 +113,7 @@ public class EmailServiceImpl implements EmailService {
         if (message != null && !message.isBlank()) {
             html.append("<p>Message: ").append(escape(message)).append("</p>");
         }
+        html.append(actionLink("/dashboard/invitations", "View invitation"));
         send(toEmail, subject, html.toString(), "WORKSPACE_INVITATION");
     }
 
@@ -122,6 +127,7 @@ public class EmailServiceImpl implements EmailService {
         if (message != null && !message.isBlank()) {
             html.append("<p>Message: ").append(escape(message)).append("</p>");
         }
+        html.append(actionLink("/dashboard/invitations", "View invitation"));
         send(toEmail, subject, html.toString(), "AGENCY_INVITATION");
     }
 
@@ -148,7 +154,8 @@ public class EmailServiceImpl implements EmailService {
     public void sendTaskAssignedEmail(String toEmail, String taskTitle, String workspaceName) {
         // English like the in-app notice of the same event (spec v2 §11, owner rule 2026-10-04 — W7).
         String subject = "New task assigned to you in " + workspaceName + " - HustlyTasker";
-        String html = "<p>You were assigned <b>" + escape(taskTitle) + "</b> in <b>" + escape(workspaceName) + "</b>.</p>";
+        String html = "<p>You were assigned <b>" + escape(taskTitle) + "</b> in <b>" + escape(workspaceName) + "</b>.</p>"
+                + actionLink("/dashboard/tasks", "Open your tasks");
         send(toEmail, subject, html, "TASK_ASSIGNED");
     }
 
@@ -157,7 +164,7 @@ public class EmailServiceImpl implements EmailService {
     public void sendTaskCompletedEmail(String toEmail, String taskTitle, String workspaceName, java.math.BigDecimal wageVND) {
         String subject = "Task completed and approved - HustlyTasker";
         String html = "<p>The task <b>" + escape(taskTitle) + "</b> in <b>" + escape(workspaceName) + "</b> was completed and approved.</p>"
-                + "<p>Wage recognised for this task: <b>" + (wageVND != null ? wageVND.toPlainString() : "0") + " VND</b>.</p>";
+                + "<p>Wage recognised for this task: <b>" + (wageVND != null ? String.format(java.util.Locale.US, "%,.0f", wageVND) : "0") + " VND</b>.</p>";
         send(toEmail, subject, html, "TASK_COMPLETED");
     }
 
@@ -191,6 +198,7 @@ public class EmailServiceImpl implements EmailService {
         String subject = title + " - HustlyTasker";
         String html = "<p><b>" + escape(title) + "</b></p>"
                 + "<p>" + escape(body) + "</p>"
+                + actionLink("/dashboard/tasks", "Open HustlyTasker")
                 + unsubscribeFooter(unsubscribeUrl);
         send(toEmail, subject, html, "NOTIFICATION");
     }
@@ -210,7 +218,7 @@ public class EmailServiceImpl implements EmailService {
         for (String line : lines) {
             html.append("<li>").append(escape(line)).append("</li>");
         }
-        html.append("</ul>").append(unsubscribeFooter(unsubscribeUrl));
+        html.append("</ul>").append(actionLink("/dashboard/tasks", "Open HustlyTasker")).append(unsubscribeFooter(unsubscribeUrl));
         send(toEmail, subject, html.toString(), "NOTIFICATION_DIGEST");
     }
 
@@ -219,14 +227,14 @@ public class EmailServiceImpl implements EmailService {
     public void sendInvoiceCreatedEmail(String toEmail, String invoiceNumber, java.math.BigDecimal totalDue,
                                         String currency, MailBrand brand) {
         String subject = "New invoice #" + invoiceNumber + subjectSuffix(brand);
-        String amount = totalDue == null ? "" : totalDue.toPlainString();
+        String amount = totalDue == null ? "" : String.format(java.util.Locale.US, "%,.2f", totalDue);
         // D-OC-4 (mọi chế độ): khách phải biết AI phát hành — trước OC F1 thư không có tên agency nào, nên "chúng tôi"
         // đọc thành HustlyTasker.
         String agency = brand != null && brand.hasAgencyName() ? escape(oneLine(brand.agencyName())) : null;
         String html = (agency == null
                 ? "<p>A new invoice was issued: <b>#" + escape(invoiceNumber) + "</b>.</p>"
                 : "<p><b>" + agency + "</b> issued a new invoice: <b>#" + escape(invoiceNumber) + "</b>.</p>")
-                + "<p>Total: <b>" + (currency == null ? "" : escape(currency)) + amount + "</b>.</p>"
+                + "<p>Total: <b>" + (currency == null ? "" : escape(currency) + " ") + amount + "</b>.</p>"
                 + "<p>Please contact " + (agency == null ? "us" : agency)
                 + " if you need more details or a PDF copy of the invoice.</p>";
         send(toEmail, subject, html, "INVOICE_CREATED", fromFor(brand));
@@ -376,6 +384,14 @@ public class EmailServiceImpl implements EmailService {
         }
         return "<hr><p style=\"font-size:12px;color:#666\">"
                 + "<a href=\"" + escape(unsubscribeUrl) + "\">Unsubscribe from notification emails</a></p>";
+    }
+
+    /** N110: nút mở web trong thư gửi thành viên. */
+    private String actionLink(String path, String label) {
+        if (webBaseUrl.isBlank()) {
+            return "";
+        }
+        return "<p><a href=\"" + escape(webBaseUrl + path) + "\">" + escape(label) + "</a></p>";
     }
 
     /**

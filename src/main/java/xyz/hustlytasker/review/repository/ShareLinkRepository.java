@@ -33,6 +33,9 @@ public interface ShareLinkRepository extends JpaRepository<ShareLink, String> {
      * decides). One by construction; a list so that a second one (an old row revived before un-revoking a task's link was
      * refused) can never turn every send of the task into a 500: the send keeps the newest and revokes the rest.
      */
+    /** N112: every live link of a task, whatever its name. Links from the old system carry no CLIENT_BOARD name. */
+    List<ShareLink> findByWorkspaceIdAndTaskIdAndRevokedAtIsNullOrderByCreatedAtDescIdDesc(String workspaceId, String taskId);
+
     List<ShareLink> findByWorkspaceIdAndTaskIdAndNameAndRevokedAtIsNullOrderByCreatedAtDescIdDesc(String workspaceId,
                                                                                                  String taskId,
                                                                                                  String name);
