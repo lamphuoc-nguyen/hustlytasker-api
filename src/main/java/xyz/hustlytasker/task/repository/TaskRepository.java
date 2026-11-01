@@ -30,6 +30,23 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     String TRASHED_PROJECT_EXCLUDED =
             "AND NOT EXISTS (SELECT 1 FROM Client trashed WHERE trashed.id = t.clientId AND trashed.status = 'SOFT_DELETED')";
 
+    interface ClientRevenue {
+        Integer getClientId();
+        BigDecimal getRevenueUSD();
+        BigDecimal getOpenRevenueUSD();
+    }
+
+    /** One scalar aggregation for the folder's brand table; never loads Task entities. */
+    @Query("SELECT t.clientId AS clientId, " +
+            "SUM(CASE WHEN t.status = :completed THEN t.jobPriceUSD ELSE 0 END) AS revenueUSD, " +
+            "SUM(CASE WHEN t.status <> :completed AND t.status NOT IN :cancelled THEN t.jobPriceUSD ELSE 0 END) AS openRevenueUSD " +
+            "FROM Task t WHERE t.workspaceId = :workspaceId AND t.isArchived = false " +
+            "AND t.clientId IS NOT NULL AND t.jobPriceUSD IS NOT NULL " +
+            TRASHED_PROJECT_EXCLUDED + " GROUP BY t.clientId")
+    List<ClientRevenue> aggregateClientRevenueByWorkspaceId(@Param("workspaceId") String workspaceId,
+                                                           @Param("completed") String completed,
+                                                           @Param("cancelled") Collection<String> cancelled);
+
     @CrossWorkspaceQuery("Returns property keys, not Task rows; custom columns are restricted to the authorized profile and project/parent by task_property_catalog.")
     @Query(value = "SELECT unnest(task_property_catalog(:profileId,:clientId))", nativeQuery = true)
     List<String> propertyCatalog(@Param("profileId") String profileId, @Param("clientId") Integer clientId);
