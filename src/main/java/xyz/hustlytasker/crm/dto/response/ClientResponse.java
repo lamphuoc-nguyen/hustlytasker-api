@@ -41,6 +41,9 @@ public class ClientResponse {
     private Integer inputQuality;
     private Integer paymentRating;
     private BigDecimal depositBalance;
+    /** Folder list only, and only when VIEW_MONEY covers this brand. */
+    private BigDecimal revenueUSD;
+    private BigDecimal openRevenueUSD;
     private Boolean acceptsRequests;
 
     /** VX-R08 — this brand's client links must carry a password before they open. */

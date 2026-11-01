@@ -103,7 +103,7 @@ class ClientServiceImplTest {
                 // W5 review fix: a moved client's personal-link access — pinned by ClientInviteIntegrationTest.
                 org.mockito.Mockito.mock(ClientInviteAccess.class),
                 mock(xyz.hustlytasker.crm.repository.ProjectWorkspaceBriefRepository.class),
-                mock(ProjectEditGuard.class), effectiveAccessService, workspaceClients);
+                mock(ProjectEditGuard.class), effectiveAccessService, workspaceClients, taskRepository);
         when(workspaceClients.visibleClientIds(WORKSPACE_ID, PROFILE_ID)).thenReturn(java.util.Set.of(1, 2, 3, 4));
         // Default caller: a workspace admin — no editor scope applies.
         when(workspaceMemberRepository.findByUserIdAndWorkspaceId(ADMIN_ID, WORKSPACE_ID)).thenReturn(Optional.of(
@@ -215,6 +215,48 @@ class ClientServiceImplTest {
     }
 
     // ---- createClient -------------------------------------------------------------------------------
+
+    @Test
+    void getClients_parentRevenueAddsOnlyChildrenCoveredByMoneyPermission() {
+        var permissions = new java.util.EnumMap<xyz.hustlytasker.tenant.access.AccessPermission,
+                xyz.hustlytasker.tenant.access.EffectivePermission>(xyz.hustlytasker.tenant.access.AccessPermission.class);
+        permissions.put(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY,
+                new xyz.hustlytasker.tenant.access.EffectivePermission(
+                        xyz.hustlytasker.tenant.access.ScopeSpec.projects(java.util.Set.of(1, 2)),
+                        xyz.hustlytasker.tenant.access.PermissionSource.ROLE_DEFAULT));
+        when(effectiveAccessService.effective(ADMIN_ID, WORKSPACE_ID)).thenReturn(
+                new xyz.hustlytasker.tenant.access.EffectiveAccess(ADMIN_ID, WORKSPACE_ID, WorkspaceRole.ADMIN,
+                        permissions, java.util.Set.of()));
+        when(clientRepository.findByProfileIdAndParentIdIsNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of(client(1, "Root", null)));
+        when(clientRepository.findByProfileIdAndParentIdIsNotNullAndStatus(PROFILE_ID, "ACTIVE"))
+                .thenReturn(List.of(client(2, "Allowed", 1), client(3, "Hidden", 1)));
+        var rootRevenue = revenue(1, "100", "10");
+        var childRevenue = revenue(2, "200", "20");
+        var hiddenRevenue = revenue(3, "9000", "900");
+        when(taskRepository.aggregateClientRevenueByWorkspaceId(eq(WORKSPACE_ID),
+                eq(xyz.hustlytasker.task.util.TaskStatusCatalog.COMPLETED),
+                eq(xyz.hustlytasker.task.util.TaskStatusCatalog.CANCELLED_ANY)))
+                .thenReturn(List.of(rootRevenue, childRevenue, hiddenRevenue));
+
+        var root = service.getClients(ADMIN_ID, WORKSPACE_ID).getFirst();
+        assertEquals(new BigDecimal("300"), root.getRevenueUSD());
+        assertEquals(new BigDecimal("30"), root.getOpenRevenueUSD());
+        var allowed = root.getSubsidiaries().stream().filter(c -> c.getId() == 2).findFirst().orElseThrow();
+        assertEquals(new BigDecimal("200"), allowed.getRevenueUSD());
+        assertEquals(new BigDecimal("20"), allowed.getOpenRevenueUSD());
+        var hidden = root.getSubsidiaries().stream().filter(c -> c.getId() == 3).findFirst().orElseThrow();
+        assertNull(hidden.getRevenueUSD());
+        assertNull(hidden.getOpenRevenueUSD());
+    }
+
+    private static xyz.hustlytasker.task.repository.TaskRepository.ClientRevenue revenue(int clientId, String completed, String open) {
+        var revenue = mock(xyz.hustlytasker.task.repository.TaskRepository.ClientRevenue.class);
+        when(revenue.getClientId()).thenReturn(clientId);
+        when(revenue.getRevenueUSD()).thenReturn(new BigDecimal(completed));
+        when(revenue.getOpenRevenueUSD()).thenReturn(new BigDecimal(open));
+        return revenue;
+    }
 
     @Test
     void getClients_adminDoesNotSeeUnfiledProfileProjects() {

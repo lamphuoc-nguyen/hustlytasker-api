@@ -29,6 +29,9 @@ import xyz.hustlytasker.crm.entity.Project;
 import xyz.hustlytasker.crm.repository.ProjectRepository;
 import xyz.hustlytasker.crm.service.ClientService;
 import xyz.hustlytasker.portal.audit.AuditLogService;
+import xyz.hustlytasker.task.repository.TaskRepository;
+import xyz.hustlytasker.task.util.TaskStatusCatalog;
+import xyz.hustlytasker.tenant.access.AccessPermission;
 import xyz.hustlytasker.tenant.entity.ProfileRole;
 import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.entity.WorkspaceRole;
@@ -37,6 +40,7 @@ import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 import xyz.hustlytasker.tenant.service.ProfileAccessService;
 import xyz.hustlytasker.tenant.service.WorkspaceAccessService;
 
+import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -124,6 +128,7 @@ public class ClientServiceImpl implements ClientService {
     private final ProjectEditGuard projectEditGuard;
     private final xyz.hustlytasker.tenant.access.EffectiveAccessService effectiveAccessService;
     private final xyz.hustlytasker.crm.repository.WorkspaceClientMembershipRepository workspaceClients;
+    private final TaskRepository taskRepository;
 
     @Override
     public List<ClientResponse> getClients(String callerUserId, String workspaceId) {
@@ -187,10 +192,37 @@ public class ClientServiceImpl implements ClientService {
                         LinkedHashMap::new,
                         Collectors.mapping(c -> toResponse(c, null, money.covers(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY, c.getId())), Collectors.toList())));
 
-        return roots.stream()
+        List<ClientResponse> responses = roots.stream()
                 .sorted(ROOT_ORDER)
                 .map(root -> toResponse(root, childrenByParent.getOrDefault(root.getId(), List.of()), money.covers(xyz.hustlytasker.tenant.access.AccessPermission.VIEW_MONEY, root.getId())))
                 .toList();
+
+        // Other CRM responses stay unset. No money permission on any returned row means no aggregate query.
+        if (!available && responses.stream()
+                .flatMap(root -> Stream.concat(Stream.of(root), root.getSubsidiaries().stream()))
+                .anyMatch(client -> money.covers(AccessPermission.VIEW_MONEY, client.getId()))) {
+            Map<Integer, TaskRepository.ClientRevenue> revenueByClient = taskRepository
+                    .aggregateClientRevenueByWorkspaceId(workspaceId, TaskStatusCatalog.COMPLETED, TaskStatusCatalog.CANCELLED_ANY)
+                    .stream().collect(Collectors.toMap(TaskRepository.ClientRevenue::getClientId, r -> r));
+            for (ClientResponse root : responses) {
+                BigDecimal completed = BigDecimal.ZERO;
+                BigDecimal open = BigDecimal.ZERO;
+                for (ClientResponse client : Stream.concat(Stream.of(root), root.getSubsidiaries().stream()).toList()) {
+                    if (!money.covers(AccessPermission.VIEW_MONEY, client.getId())) continue;
+                    var revenue = revenueByClient.get(client.getId());
+                    client.setRevenueUSD(revenue == null ? BigDecimal.ZERO : revenue.getRevenueUSD());
+                    client.setOpenRevenueUSD(revenue == null ? BigDecimal.ZERO : revenue.getOpenRevenueUSD());
+                    completed = completed.add(client.getRevenueUSD());
+                    open = open.add(client.getOpenRevenueUSD());
+                }
+                // A child's grant never reveals its parent's money. Hidden children never contribute to the parent.
+                if (money.covers(AccessPermission.VIEW_MONEY, root.getId())) {
+                    root.setRevenueUSD(completed);
+                    root.setOpenRevenueUSD(open);
+                }
+            }
+        }
+        return responses;
     }
 
     @Override
