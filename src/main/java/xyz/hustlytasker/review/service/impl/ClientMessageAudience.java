@@ -44,9 +44,10 @@ import java.util.Set;
  * <p><b>The client who acted</b> (Request changes / Approve, or the comments T2 sent on) is resolved from what the review
  * link knows: a guest session opened through a personal link is that contact, on all their channels; a typed-name guest is
  * reached by EMAIL only — a live contact's address follows that contact's email settings, a verified subscriber is mailed
- * as one, and otherwise the confirmation is the TRANSACTIONAL email of §11 / AC31 to the typed address, provided the
- * decision left a (pending) subscription of that address on the task's cuts — i.e. the address already got the decision's
- * PIN email — and it never unsubscribed ({@link GuestSubscriptionService#decisionConfirmationRecipient}, W5 review fix).
+ * as one, and otherwise the confirmation is the TRANSACTIONAL email of §11 / AC31 to the typed address, provided that
+ * address has a (pending) subscription on the task's cuts and never unsubscribed
+ * ({@link GuestSubscriptionService#decisionConfirmationRecipient}, W5 review fix). Decisions stopped creating those rows,
+ * so a guest who gave only a name hears nothing: only rows from before remain.
  * That one email is no consent to updates: new versions and completion still go to verified subscribers only (A11/A12).
  * A T2 commenter who never decided has no such row and is not written to (open point for the owner).
  */

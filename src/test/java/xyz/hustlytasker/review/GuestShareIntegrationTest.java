@@ -187,6 +187,34 @@ class GuestShareIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void aNameIsEnoughToBeSomeoneOnAPlainLink() throws Exception {
+        Workspace workspace = newWorkspace();
+        User creator = newUser();
+        ShareLink share = newShareLink(workspace, creator, "name-only-" + UUID.randomUUID());
+
+        mockMvc.perform(post(BASE + share.getSlug() + "/identity")
+                        .with(csrf()).with(fromIp("198.51.100." + (Math.abs(UUID.randomUUID().hashCode()) % 250 + 1)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "Khách"))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.guestToken").isNotEmpty())
+                .andExpect(jsonPath("$.data.name").value("Khách"));
+    }
+
+    @Test
+    void anAddressGivenAnywayStillHasToBeOne() throws Exception {
+        Workspace workspace = newWorkspace();
+        User creator = newUser();
+        ShareLink share = newShareLink(workspace, creator, "bad-email-" + UUID.randomUUID());
+
+        mockMvc.perform(post(BASE + share.getSlug() + "/identity")
+                        .with(csrf()).with(fromIp("198.51.100." + (Math.abs(UUID.randomUUID().hashCode()) % 250 + 1)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "Khách", "email", "not-an-address"))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void gateOnExpiredSlugReturnsExpired() throws Exception {
         Workspace workspace = newWorkspace();
         User creator = newUser();
@@ -527,7 +555,7 @@ class GuestShareIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void createIdentityRejectsMissingEmail() throws Exception {
+    void createIdentityRejectsMissingName() throws Exception {
         Workspace workspace = newWorkspace();
         User creator = newUser();
         ShareLink open = newShareLink(workspace, creator, "identity-bad-" + UUID.randomUUID());
@@ -535,7 +563,7 @@ class GuestShareIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(post(BASE + open.getSlug() + "/identity")
                         .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("name", "Khách"))))
+                        .content(objectMapper.writeValueAsString(Map.of("email", "khach@example.com"))))
                 .andExpect(status().isBadRequest());
     }
 

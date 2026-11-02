@@ -225,8 +225,9 @@ public class GuestShareController {
         // link chết/hết hạn/chưa unlock phải chặn ở đây bằng lỗi thật, không phải một GateResponse.
         ShareLink share = guestShareGateService.requireShare(slug, unlockToken);
         String userAgent = httpRequest.getHeader("User-Agent");
+        String email = request.getEmail() == null ? "" : request.getEmail().trim();
         GuestSessionService.IdentityResult result = guestSessionService.createGuestSession(
-                share.getId(), request.getName(), request.getEmail(), userAgent);
+                share.getId(), request.getName(), email, userAgent);
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(GuestIdentityResponse.builder()
                 .guestToken(result.rawToken())
                 .name(result.guestSession().getName())

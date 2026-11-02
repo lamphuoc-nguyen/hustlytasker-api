@@ -130,7 +130,11 @@ public class ShareContentResponse {
         private Integer durationMs;
         private Integer width;
         private Integer height;
-        private Integer commentCount;
+        /** Tốc độ khung hình Mux báo về, để bước từng frame đúng theo bản này; null tới khi READY và với ảnh/PDF. */
+        private Integer fpsNumerator;
+        private Integer fpsDenominator;
+        /** May this guest download this version now: the server's whole answer, a decision in the portal included. */
+        private boolean canDownload;
         private LocalDateTime readyAt;
 
         public static Version fromEntity(ReviewVersion v) {
@@ -144,7 +148,8 @@ public class ShareContentResponse {
                     .durationMs(v.getDurationMs())
                     .width(v.getWidth())
                     .height(v.getHeight())
-                    .commentCount(v.getCommentCount())
+                    .fpsNumerator(v.getFpsNumerator())
+                    .fpsDenominator(v.getFpsDenominator())
                     .readyAt(v.getReadyAt())
                     .build();
         }

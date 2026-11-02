@@ -6,7 +6,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.hustlytasker.clientchannel.api.ClientRecipientDirectory;
 import xyz.hustlytasker.common.exception.AppException;
 import xyz.hustlytasker.common.exception.ErrorCode;
 import xyz.hustlytasker.notification.entity.NotificationType;
@@ -29,7 +28,6 @@ import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewCommentRepository;
 import xyz.hustlytasker.review.repository.ReviewVersionRepository;
 import xyz.hustlytasker.review.service.GuestDecisionService;
-import xyz.hustlytasker.review.service.GuestSubscriptionService;
 import xyz.hustlytasker.review.service.TaskSyncService;
 import xyz.hustlytasker.review.util.GuestShareVersionResolver;
 import xyz.hustlytasker.review.util.GuestWriteContextResolver;
@@ -87,9 +85,6 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
     // Spec v2 §3/§11/§15: "editor + manager" (the assigner, else every OWNER/ADMIN), written after commit, once each.
     private final TaskManagerResolver taskManagerResolver;
     private final ReviewStaffNotifier staffNotifier;
-    private final GuestSubscriptionService guestSubscriptionService;
-    // W7: a personal-link session is a contact — its emails follow the contact's settings, never the /r/ PIN subscription.
-    private final ClientRecipientDirectory clientRecipientDirectory;
     private final GuestWriteContextResolver guestWriteContextResolver;
     private final GuestShareVersionResolver guestShareVersionResolver;
     private final ApplicationEventPublisher eventPublisher;
@@ -158,23 +153,6 @@ public class GuestDecisionServiceImpl implements GuestDecisionService {
         // bất biến 1 của javadoc interface; khách gõ một đoạn góp ý rồi bấm lại đúng nút cũ vẫn phải
         // thấy góp ý của mình được ghi nhận.
         ReviewComment note = persistDecisionNote(share, guest, version, request.getNote());
-
-        // msg#49 — NGOÀI khối if, cùng lý lẽ với persistDecisionNote ngay trên: cả hai nhánh đều là
-        // một quyết định của khách, và bản thân lời gọi đã tự chống trùng (UNIQUE (email, assetId) +
-        // ON CONFLICT DO NOTHING), nên bấm lại lần thứ hai không tạo dòng nào và cũng không phát thêm
-        // một lá thư PIN nào.
-        //
-        // Dòng sinh ra ở đây là PENDING, KHÔNG phải người nhận thư (A12). Nếu ai đó sau này "đơn giản
-        // hoá" bằng cách đóng dấu verifiedAt luôn tại đây thì cú bấm duyệt video biến thành sự đồng ý
-        // nhận thư mà khách chưa từng bấm — đúng thứ V10 được viết ra để ngăn.
-        //
-        // W7 fix: never for a session opened through a personal link (/r/i/{token}). That person is a client CONTACT: the
-        // agency decides how to reach them (the contact's channels, their email opt-out), and the page never offers them
-        // the PIN entry — the PIN email would land in an inbox the agency may have switched email off for, with a code
-        // nobody can use.
-        if (!clientRecipientDirectory.isPersonalLinkSession(guest.getId())) {
-            guestSubscriptionService.subscribeGuestOnDecision(share, asset.getId(), guest);
-        }
 
         if (!changed) {
             AUDIT_LOG.info("event=REVIEW_GUEST_DECISION_NOOP shareLinkId={} guestSessionId={} versionId={} state={}",

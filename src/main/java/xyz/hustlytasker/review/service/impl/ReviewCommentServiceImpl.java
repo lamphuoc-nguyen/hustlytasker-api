@@ -22,6 +22,7 @@ import xyz.hustlytasker.review.dto.response.CommentResponse;
 import xyz.hustlytasker.review.dto.response.InitiateCommentAttachmentResponse;
 import xyz.hustlytasker.review.entity.CommentAttachment;
 import xyz.hustlytasker.review.entity.CommentReaction;
+import xyz.hustlytasker.clientchannel.api.ClientRecipientDirectory;
 import xyz.hustlytasker.review.entity.GuestSession;
 import xyz.hustlytasker.review.entity.ReviewComment;
 import xyz.hustlytasker.review.entity.ReviewMediaKind;
@@ -118,6 +119,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     private final QuotaService quotaService;
     private final GuestShareGateService guestShareGateService;
     private final GuestSessionService guestSessionService;
+    private final ClientRecipientDirectory clientRecipientDirectory;
     private final GuestWriteContextResolver guestWriteContextResolver;
     private final GuestShareVersionResolver guestShareVersionResolver;
     // UX core-flow B3: a client's comment on the task's client link tells the editor and managers (in-app).
@@ -139,25 +141,29 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
     }
 
     /**
-     * Người đang xem, để tô {@code mine}/{@code reactedByMe}: nhân viên có {@code userId}, khách có {@code guestSessionId},
-     * khách ẩn danh (chưa có phiên) có cả hai null.
+     * Người đang xem, để tô {@code mine}/{@code reactedByMe}: nhân viên có {@code userId}, khách có các phiên của chính họ,
+     * khách ẩn danh (chưa có phiên) không có gì cả.
      */
-    private record Viewer(String reactorKey, String userId, String guestSessionId, String rawPathPrefix) {
+    private record Viewer(String reactorKey, String userId, Set<String> guestSessionIds, String rawPathPrefix) {
         static Viewer staff(String userId) {
-            return new Viewer(STAFF_REACTOR_PREFIX + userId, userId, null, ATTACHMENT_RAW_PATH_PREFIX);
+            return new Viewer(STAFF_REACTOR_PREFIX + userId, userId, Set.of(), ATTACHMENT_RAW_PATH_PREFIX);
         }
 
-        static Viewer guest(GuestSession guest, String slug) {
+        static Viewer guest(GuestSession guest, Set<String> ownSessions, String slug) {
             String prefix = String.format(GUEST_ATTACHMENT_RAW_PATH_TEMPLATE, slug);
             return guest == null
-                    ? new Viewer(null, null, null, prefix)
-                    : new Viewer(GUEST_REACTOR_PREFIX + guest.getId(), null, guest.getId(), prefix);
+                    ? new Viewer(null, null, Set.of(), prefix)
+                    : new Viewer(GUEST_REACTOR_PREFIX + guest.getId(), null, ownSessions, prefix);
         }
 
         boolean owns(ReviewComment c) {
             return (userId != null && userId.equals(c.getAuthorId()))
-                    || (guestSessionId != null && guestSessionId.equals(c.getGuestSessionId()));
+                    || (c.getGuestSessionId() != null && guestSessionIds.contains(c.getGuestSessionId()));
         }
+    }
+
+    private Viewer guestViewer(GuestSession guest, String slug) {
+        return Viewer.guest(guest, guest == null ? Set.of() : clientRecipientDirectory.sessionsOfSamePerson(guest.getId()), slug);
     }
 
     // ================================================================================ F07 C1c
@@ -444,7 +450,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         // Chỉ internal=false — mặt kia của ranh giới isInternal (Q-RV-3 = b). Cũ nhất trước: một cuộc trao đổi đọc xuôi.
         List<ReviewComment> comments = commentRepository
                 .findByVersionIdAndInternalFalseAndDeletedAtIsNullOrderByCreatedAtAsc(version.getId());
-        return toResponses(comments, Viewer.guest(guest, slug));
+        return toResponses(comments, guestViewer(guest, slug));
     }
 
     @Override
@@ -455,7 +461,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         applyEdit(ctx.comment(), request);
         AUDIT_LOG.info("event=REVIEW_GUEST_COMMENT_EDIT shareLinkId={} guestSessionId={} commentId={}",
                 ctx.share().getId(), ctx.guest().getId(), commentId);
-        return reload(commentId, Viewer.guest(ctx.guest(), slug));
+        return reload(commentId, guestViewer(ctx.guest(), slug));
     }
 
     @Override
@@ -483,7 +489,7 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
                     resolved ? "REVIEW_GUEST_COMMENT_RESOLVE" : "REVIEW_GUEST_COMMENT_REOPEN",
                     share.getId(), guest.getId(), commentId);
         }
-        return reload(commentId, Viewer.guest(guest, slug));
+        return reload(commentId, guestViewer(guest, slug));
     }
 
     @Override
@@ -620,7 +626,8 @@ public class ReviewCommentServiceImpl implements ReviewCommentService {
         }
         GuestSession guest = requireGuest(share, guestToken);
         GuestCommentContext ctx = loadPublicGuestComment(share, commentId, guest);
-        if (!guest.getId().equals(ctx.comment().getGuestSessionId())) {
+        String authorSession = ctx.comment().getGuestSessionId();
+        if (authorSession == null || !clientRecipientDirectory.sessionsOfSamePerson(guest.getId()).contains(authorSession)) {
             throw new AppException(ErrorCode.GUEST_COMMENT_NOT_OWNER);
         }
         return ctx;

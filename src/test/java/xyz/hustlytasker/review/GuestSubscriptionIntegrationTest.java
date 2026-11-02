@@ -18,6 +18,7 @@ import xyz.hustlytasker.clientchannel.api.ClientMessenger;
 import xyz.hustlytasker.clientchannel.api.ClientRecipient;
 import xyz.hustlytasker.review.entity.GuestDecision;
 import xyz.hustlytasker.review.entity.GuestEmailVerification;
+import xyz.hustlytasker.review.entity.GuestSession;
 import xyz.hustlytasker.review.entity.GuestSubscription;
 import xyz.hustlytasker.review.entity.ReviewAsset;
 import xyz.hustlytasker.review.entity.ReviewFolder;
@@ -27,6 +28,7 @@ import xyz.hustlytasker.review.entity.ReviewState;
 import xyz.hustlytasker.review.entity.ReviewVersion;
 import xyz.hustlytasker.review.entity.ShareLink;
 import xyz.hustlytasker.review.repository.GuestEmailVerificationRepository;
+import xyz.hustlytasker.review.repository.GuestSessionRepository;
 import xyz.hustlytasker.review.repository.GuestSubscriptionRepository;
 import xyz.hustlytasker.review.repository.ReviewAssetRepository;
 import xyz.hustlytasker.review.repository.ReviewFolderRepository;
@@ -102,6 +104,7 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
     @Autowired private GuestSubscriptionRepository subscriptionRepository;
     @Autowired private GuestEmailVerificationRepository verificationRepository;
     @Autowired private GuestSubscriptionService guestSubscriptionService;
+    @Autowired private GuestSessionRepository guestSessionRepository;
     @Autowired private ClientMessenger clientMessenger;
 
     private static final String BASE = "/api/v1/review/share/";
@@ -169,6 +172,18 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
                 .content(objectMapper.writeValueAsString(body));
     }
 
+    /**
+     * A subscription as open tabs may still hold one. Decisions stopped signing guests up, so the row comes from the
+     * service directly; what's tested from here on is that row's life, which the PIN endpoints still serve for a release.
+     */
+    private void decideAndSubscribe(Scene scene, String ip, String email, GuestDecision decision) throws Exception {
+        mockMvc.perform(decision(scene, ip, email, decision)).andExpect(status().isOk());
+        GuestSession guest = guestSessionRepository.findAll().stream()
+                .filter(s -> email.equals(s.getEmail()) && scene.share().getId().equals(s.getShareLinkId()))
+                .findFirst().orElseThrow();
+        guestSubscriptionService.subscribeGuestOnDecision(scene.share(), scene.asset().getId(), guest);
+    }
+
     private MockHttpServletRequestBuilder requestPin(Scene scene, String ip, String email) {
         return post(BASE + scene.share().getSlug() + "/subscribe/request-pin")
                 .with(csrf()).header("X-Forwarded-For", ip)
@@ -198,12 +213,24 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
     // ================================================================================ D1
 
     @Test
-    void aDecisionCreatesAPendingSubscriptionThatIsNotYetAllowedToReceiveMail() throws Exception {
+    void aDecisionSignsNobodyUpAndSendsNoCode() throws Exception {
         Scene scene = newScene();
         String email = guestEmail();
 
         mockMvc.perform(decision(scene, guestIp(), email, GuestDecision.APPROVE))
                 .andExpect(status().isOk());
+
+        assertTrue(subscriptionRepository.findByEmailAndAssetId(email, scene.asset().getId()).isEmpty(),
+                "contact details come from the team's invite, not from the review page");
+        verify(emailService, never()).sendGuestSubscriptionPin(eq(email), anyString(), any(), any());
+    }
+
+    @Test
+    void aSubscriptionStartsPendingAndIsNotYetAllowedToReceiveMail() throws Exception {
+        Scene scene = newScene();
+        String email = guestEmail();
+
+        decideAndSubscribe(scene, guestIp(), email, GuestDecision.APPROVE);
 
         GuestSubscription subscription = subscriptionOf(email, scene);
         // A12, cái mà cả V10 tồn tại vì nó: cú bấm duyệt KHÔNG được tự đóng dấu verifiedAt.
@@ -224,9 +251,9 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         String email = guestEmail();
         String ip = guestIp();
 
-        mockMvc.perform(decision(scene, ip, email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, ip, email, GuestDecision.APPROVE);
         // Bấm lại đúng nút cũ — nhánh no-op của C3. Vẫn đi qua msg#49.
-        mockMvc.perform(decision(scene, ip, email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, ip, email, GuestDecision.APPROVE);
 
         assertEquals(1, subscriptionRepository.findAll().stream()
                         .filter(s -> s.getAssetId().equals(scene.asset().getId())).count(),
@@ -243,7 +270,7 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         String email = guestEmail();
         String ip = guestIp();
 
-        mockMvc.perform(decision(scene, ip, email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, ip, email, GuestDecision.APPROVE);
         String pin = capturePin(email);
 
         mockMvc.perform(verifyPin(scene, ip, email, pin))
@@ -322,8 +349,8 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         String email = guestEmail();
         String ip = guestIp();
 
-        mockMvc.perform(decision(sceneA, ip, email, GuestDecision.APPROVE)).andExpect(status().isOk());
-        mockMvc.perform(decision(sceneB, ip, email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(sceneA, ip, email, GuestDecision.APPROVE);
+        decideAndSubscribe(sceneB, ip, email, GuestDecision.APPROVE);
 
         // Mã của link A.
         mockMvc.perform(requestPin(sceneA, ip, email)).andExpect(status().isOk());
@@ -345,15 +372,15 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         String unsubscribed = guestEmail();
 
         // 1. Người đã xác minh.
-        mockMvc.perform(decision(scene, guestIp(), verified, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, guestIp(), verified, GuestDecision.APPROVE);
         String ipVerified = guestIp();
         mockMvc.perform(verifyPin(scene, ipVerified, verified, capturePin(verified))).andExpect(status().isOk());
 
         // 2. Người mới bấm quyết định, chưa nhập mã.
-        mockMvc.perform(decision(scene, guestIp(), pending, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, guestIp(), pending, GuestDecision.APPROVE);
 
         // 3. Người đã xác minh RỒI tự huỷ.
-        mockMvc.perform(decision(scene, guestIp(), unsubscribed, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, guestIp(), unsubscribed, GuestDecision.APPROVE);
         mockMvc.perform(verifyPin(scene, guestIp(), unsubscribed, capturePin(unsubscribed))).andExpect(status().isOk());
         String token = subscriptionOf(unsubscribed, scene).getUnsubscribeToken();
         mockMvc.perform(post(BASE + "unsubscribe").with(csrf()).header("X-Forwarded-For", guestIp())
@@ -389,7 +416,7 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
     void theUnsubscribePreviewMasksTheAddressAndChangesNothing() throws Exception {
         Scene scene = newScene();
         String email = guestEmail();
-        mockMvc.perform(decision(scene, guestIp(), email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, guestIp(), email, GuestDecision.APPROVE);
         String token = subscriptionOf(email, scene).getUnsubscribeToken();
 
         mockMvc.perform(get(BASE + "unsubscribe").param("token", token).header("X-Forwarded-For", guestIp()))
@@ -407,7 +434,7 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
     void unsubscribingTwiceIsAQuietTwoHundredNotAnError() throws Exception {
         Scene scene = newScene();
         String email = guestEmail();
-        mockMvc.perform(decision(scene, guestIp(), email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, guestIp(), email, GuestDecision.APPROVE);
         String token = subscriptionOf(email, scene).getUnsubscribeToken();
 
         var body = objectMapper.writeValueAsString(java.util.Map.of("token", token));
@@ -480,7 +507,7 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         List<String> cuts = List.of(scene.asset().getId());
         assertTrue(guestSubscriptionService.decisionConfirmationRecipient(email, cuts, null).isEmpty(), "no row: nobody");
 
-        mockMvc.perform(decision(scene, guestIp(), email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, guestIp(), email, GuestDecision.APPROVE);
         GuestSubscription pending = subscriptionOf(email, scene);
         assertNull(pending.getVerifiedAt());
         assertTrue(guestSubscriptionService.subscribersOf(cuts, null).isEmpty(), "pending is no consent to updates (A12)");
@@ -520,7 +547,7 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         String email = guestEmail();
         String ip = guestIp();
 
-        mockMvc.perform(decision(scene, ip, email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, ip, email, GuestDecision.APPROVE);
         String token = subscriptionOf(email, scene).getUnsubscribeToken();
 
         Workspace ws = scene.workspace();
@@ -562,14 +589,14 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         String email = guestEmail();
         String ip = guestIp();
 
-        mockMvc.perform(decision(scene, ip, email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, ip, email, GuestDecision.APPROVE);
         String token = subscriptionOf(email, scene).getUnsubscribeToken();
         mockMvc.perform(post(BASE + "unsubscribe").with(csrf()).header("X-Forwarded-For", ip)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(java.util.Map.of("token", token))))
                 .andExpect(status().isOk());
 
-        mockMvc.perform(decision(scene, ip, email, GuestDecision.REQUEST_CHANGES)).andExpect(status().isOk());
+        decideAndSubscribe(scene, ip, email, GuestDecision.REQUEST_CHANGES);
 
         GuestSubscription after = subscriptionOf(email, scene);
         assertNotNull(after.getUnsubscribedAt(), "dòng đã huỷ phải giữ nguyên dấu huỷ");
@@ -626,7 +653,7 @@ class GuestSubscriptionIntegrationTest extends AbstractEmailServiceIntegrationTe
         MailBrand expected = new MailBrand(agencyName, true);
         String email = guestEmail();
 
-        mockMvc.perform(decision(scene, guestIp(), email, GuestDecision.APPROVE)).andExpect(status().isOk());
+        decideAndSubscribe(scene, guestIp(), email, GuestDecision.APPROVE);
         verify(emailService).sendGuestSubscriptionPin(eq(email), anyString(), any(), eq(expected));
 
         mockMvc.perform(verifyPin(scene, guestIp(), email, capturePin(email))).andExpect(status().isOk());
