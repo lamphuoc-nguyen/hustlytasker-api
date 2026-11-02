@@ -193,6 +193,19 @@ class GuestShareContentIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void contentSaysEachVersionsFrameRateSoThePlayerCanStepByFrame() throws Exception {
+        Scene scene = newScene(false, null);
+        scene.head().setFpsNumerator(30000);
+        scene.head().setFpsDenominator(1001);
+        versionRepository.save(scene.head());
+
+        mockMvc.perform(get(BASE + scene.share().getSlug() + "/content").header("X-Forwarded-For", guestIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.assets[0].versions[0].fpsNumerator").value(30000))
+                .andExpect(jsonPath("$.data.assets[0].versions[0].fpsDenominator").value(1001));
+    }
+
+    @Test
     void contentHidesDraftVersions() throws Exception {
         Scene scene = newScene(true, null);
         newVersion(scene.workspace(), scene.asset(), scene.staff(), 2,

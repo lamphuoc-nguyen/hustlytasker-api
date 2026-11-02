@@ -130,6 +130,9 @@ public class ShareContentResponse {
         private Integer durationMs;
         private Integer width;
         private Integer height;
+        /** Tốc độ khung hình Mux báo về, để bước từng frame đúng theo bản này; null tới khi READY và với ảnh/PDF. */
+        private Integer fpsNumerator;
+        private Integer fpsDenominator;
         private Integer commentCount;
         private LocalDateTime readyAt;
 
@@ -144,6 +147,8 @@ public class ShareContentResponse {
                     .durationMs(v.getDurationMs())
                     .width(v.getWidth())
                     .height(v.getHeight())
+                    .fpsNumerator(v.getFpsNumerator())
+                    .fpsDenominator(v.getFpsDenominator())
                     .commentCount(v.getCommentCount())
                     .readyAt(v.getReadyAt())
                     .build();
