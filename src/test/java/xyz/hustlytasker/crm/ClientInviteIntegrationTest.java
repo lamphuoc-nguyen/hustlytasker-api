@@ -512,6 +512,45 @@ class ClientInviteIntegrationTest extends AbstractEmailServiceSpyIntegrationTest
     }
 
     @Test
+    void personalLink_openedAgain_isTheSamePerson_soTheirCommentsStayTheirs() throws Exception {
+        Scene s = scene();
+        ShareLink link = sendToClient(s);
+        invite(s, s.admin(), s.anna(), s.bob()).andExpect(status().isOk());
+        String firstOpen = JsonPath.read(open(tokenOf(liveInvite(s, s.anna())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(), "$.data.guestToken");
+        String secondOpen = JsonPath.read(open(tokenOf(liveInvite(s, s.anna())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(), "$.data.guestToken");
+        String bob = JsonPath.read(open(tokenOf(liveInvite(s, s.bob())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(), "$.data.guestToken");
+        assertNotEquals(firstOpen, secondOpen, "each opening is a new session");
+        String base = "/api/v1/review/share/" + link.getSlug();
+        String versionId = assetRepository.findAll().stream().filter(a -> s.task().getId().equals(a.getTaskId()))
+                .findFirst().orElseThrow().getCurrentVersionId();
+        String created = mockMvc.perform(post(base + "/comments").with(csrf())
+                        .header("X-Guest-Token", firstOpen)
+                        .header("X-Forwarded-For", "198.51.100.78")
+                        .contentType("application/json")
+                        .content("{\"versionId\":\"" + versionId + "\",\"body\":\"Shorter intro\"}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String commentId = JsonPath.read(created, "$.data.id");
+
+        mockMvc.perform(get(base + "/versions/" + versionId + "/comments").header("X-Guest-Token", secondOpen))
+                .andExpect(jsonPath("$.data[0].mine").value(true));
+        mockMvc.perform(get(base + "/versions/" + versionId + "/comments").header("X-Guest-Token", bob))
+                .andExpect(jsonPath("$.data[0].mine").value(false));
+
+        var edit = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(base + "/comments/" + commentId);
+        mockMvc.perform(edit.with(csrf()).header("X-Guest-Token", secondOpen).header("X-Forwarded-For", "198.51.100.78")
+                        .contentType("application/json").content("{\"body\":\"Shorter intro, please\"}"))
+                .andExpect(status().isOk());
+        var bobsEdit = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(base + "/comments/" + commentId);
+        mockMvc.perform(bobsEdit.with(csrf()).header("X-Guest-Token", bob).header("X-Forwarded-For", "198.51.100.79")
+                        .contentType("application/json").content("{\"body\":\"Not mine\"}"))
+                .andExpect(status().is4xxClientError());
+    }
+
+    @Test
     void personalLink_contactWithoutEmail_andAPasswordLink_stillLandWithoutTypingAnything() throws Exception {
         Scene s = scene();
         ShareLink link = sendToClient(s);

@@ -23,14 +23,10 @@ import xyz.hustlytasker.review.entity.ShareLink;
 public interface GuestSubscriptionService {
 
     /**
-     * D1, msg#49 — gọi từ đường quyết định của khách. Tạo đăng ký <b>đang chờ</b> và phát PIN, đúng
-     * một lần cho mỗi {@code (email, assetId)}.
-     *
-     * <p>KHÔNG ném lỗi: đây là một tác dụng phụ của quyết định, không phải điều kiện để quyết định
-     * thành công. Hỏng ở đây thì khách vẫn phải nhận 200 cho cú bấm duyệt của họ.
-     *
-     * <p>W7: never called for a personal-link session (a client contact — GuestDecisionServiceImpl), and does nothing for
-     * an address that opted out of the agency's client emails (V74 {@code ClientEmailOptOut}): no row, no PIN.
+     * D1, msg#49 — a <b>pending</b> subscription and its PIN, once per {@code (email, assetId)}. Nothing calls this in
+     * production any more: a decision stopped signing guests up, because contact details now come from the team (the
+     * invite), never from the review page. It stays for the one release the PIN endpoints do, for tabs already open, and
+     * goes with them. W7: does nothing for an address that opted out of the agency's client emails (V74): no row, no PIN.
      */
     void subscribeGuestOnDecision(ShareLink share, String assetId, GuestSession guest);
 
@@ -68,8 +64,8 @@ public interface GuestSubscriptionService {
     /**
      * W5 review fix (spec §11 rows "Khách yêu cầu sửa" / "Khách duyệt", AC31) — the TRANSACTIONAL confirmation of a
      * typed-name guest's own decision on {@code /r/} ("we received your feedback", "your approval is recorded", the T2
-     * "your notes were sent to the team"): ONE email to the address they typed, which already got the PIN email of
-     * {@link #subscribeGuestOnDecision} — so it reaches no address the review link has not already written to. It needs
+     * "your notes were sent to the team"): ONE email to an address that already subscribed, so it reaches no address the
+     * review link has not already written to. It needs
      * a subscription row of that address on one of {@code assetIds} (pending or verified), whose unsubscribe link it
      * carries; and it is never sent once the address unsubscribed from any of them ("unsubscribed is unsubscribed").
      * This is not consent to updates: {@link #subscribersOf} (new versions, completion) still needs the verified PIN.

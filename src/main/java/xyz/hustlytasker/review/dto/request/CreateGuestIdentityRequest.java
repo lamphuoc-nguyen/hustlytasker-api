@@ -19,7 +19,7 @@ public class CreateGuestIdentityRequest {
     @NotBlank(message = "Tên không được để trống")
     private String name;
 
-    @NotBlank(message = "Email không được để trống")
+    /** Optional. A plain link asks for a name only: anyone the team wants to reach is a contact it invites. */
     @Email(message = "Email không hợp lệ")
     private String email;
 }

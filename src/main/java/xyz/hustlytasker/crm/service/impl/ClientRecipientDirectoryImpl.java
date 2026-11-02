@@ -9,6 +9,7 @@ import xyz.hustlytasker.clientchannel.api.ClientRecipient;
 import xyz.hustlytasker.clientchannel.api.ClientRecipientDirectory;
 import xyz.hustlytasker.crm.entity.ClientContact;
 import xyz.hustlytasker.crm.entity.ClientInvite;
+import xyz.hustlytasker.crm.entity.ClientInviteSession;
 import xyz.hustlytasker.crm.repository.ClientContactRepository;
 import xyz.hustlytasker.crm.repository.ClientInviteRepository;
 import xyz.hustlytasker.crm.repository.ClientInviteSessionRepository;
@@ -18,9 +19,11 @@ import xyz.hustlytasker.tenant.entity.Workspace;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -96,6 +99,17 @@ public class ClientRecipientDirectoryImpl implements ClientRecipientDirectory {
     @Transactional(readOnly = true)
     public boolean isPersonalLinkSession(String guestSessionId) {
         return guestSessionId != null && inviteSessionRepository.existsById(guestSessionId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<String> sessionsOfSamePerson(String guestSessionId) {
+        return inviteSessionRepository.findById(guestSessionId)
+                .map(session -> inviteSessionRepository
+                        .findByWorkspaceIdAndInviteId(session.getWorkspaceId(), session.getInviteId()).stream()
+                        .map(ClientInviteSession::getGuestSessionId)
+                        .collect(Collectors.toSet()))
+                .orElseGet(() -> Collections.singleton(guestSessionId));
     }
 
     @Override

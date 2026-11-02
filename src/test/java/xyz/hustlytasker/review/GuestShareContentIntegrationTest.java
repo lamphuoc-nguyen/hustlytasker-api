@@ -206,6 +206,34 @@ class GuestShareContentIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void contentCarriesNoCommentCount_thatTotalWouldCountInternalNotes() throws Exception {
+        Scene scene = newScene(false, null);
+
+        mockMvc.perform(get(BASE + scene.share().getSlug() + "/content").header("X-Forwarded-For", guestIp()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.assets[0].versions[0].commentCount").doesNotExist());
+    }
+
+    @Test
+    void contentSaysWhetherEachVersionCanBeDownloaded_theServersWholeAnswer() throws Exception {
+        Scene scene = newScene(false, null);
+        String content = BASE + scene.share().getSlug() + "/content";
+
+        mockMvc.perform(get(content).header("X-Forwarded-For", guestIp()))
+                .andExpect(jsonPath("$.data.assets[0].versions[0].canDownload").value(false));
+
+        scene.share().setAllowDownload(true);
+        shareLinkRepository.save(scene.share());
+        mockMvc.perform(get(content).header("X-Forwarded-For", guestIp()))
+                .andExpect(jsonPath("$.data.assets[0].versions[0].canDownload").value(false));
+
+        scene.head().setReviewState(ReviewState.APPROVED);
+        versionRepository.save(scene.head());
+        mockMvc.perform(get(content).header("X-Forwarded-For", guestIp()))
+                .andExpect(jsonPath("$.data.assets[0].versions[0].canDownload").value(true));
+    }
+
+    @Test
     void contentHidesDraftVersions() throws Exception {
         Scene scene = newScene(true, null);
         newVersion(scene.workspace(), scene.asset(), scene.staff(), 2,

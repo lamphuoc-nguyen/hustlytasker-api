@@ -21,6 +21,7 @@ import xyz.hustlytasker.review.repository.ShareLinkRepository;
 import xyz.hustlytasker.review.repository.ShareLinkUnlockRepository;
 import xyz.hustlytasker.review.service.ClientFeedbackReopenService;
 import xyz.hustlytasker.review.service.GuestShareGateService;
+import xyz.hustlytasker.review.util.ClientDownloadRule;
 import xyz.hustlytasker.review.util.GuestTokenGenerator;
 import xyz.hustlytasker.tenant.entity.WorkspaceStatus;
 import xyz.hustlytasker.tenant.repository.WorkspaceRepository;
@@ -63,6 +64,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
     private final Clock clock;
     private final AgencyBrandService agencyBrandService;
     private final ClientFeedbackReopenService clientFeedbackReopenService;
+    private final ClientDownloadRule clientDownloadRule;
 
     /**
      * <b>KHÔNG có {@code @Transactional} — cố ý</b> (F08-2, vòng review 5). Đây là đường phục vụ một
@@ -261,7 +263,7 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
             }
             return versionRepository.findByIdAndDeletedAtIsNull(asset.getCurrentVersionId())
                     .filter(v -> v.getReviewState() != ReviewState.DRAFT)
-                    .map(v -> List.of(ShareContentResponse.Version.fromEntity(v)))
+                    .map(v -> List.of(guestVersion(share, v)))
                     .orElseGet(List::of);
         }
         return versionRepository
@@ -269,8 +271,14 @@ public class GuestShareGateServiceImpl implements GuestShareGateService {
                         share.getWorkspaceId(), asset.getId())
                 .stream()
                 .filter(v -> v.getReviewState() != ReviewState.DRAFT)
-                .map(ShareContentResponse.Version::fromEntity)
+                .map(v -> guestVersion(share, v))
                 .toList();
+    }
+
+    private ShareContentResponse.Version guestVersion(ShareLink share, ReviewVersion version) {
+        ShareContentResponse.Version item = ShareContentResponse.Version.fromEntity(version);
+        item.setCanDownload(clientDownloadRule.forGuestVersion(share, version) == ClientDownloadRule.Outcome.ALLOWED);
+        return item;
     }
 
     // F08 A7 — namespaced lookup, cả unlock lẫn guest session (GuestSessionServiceImpl) đi cùng khuôn.

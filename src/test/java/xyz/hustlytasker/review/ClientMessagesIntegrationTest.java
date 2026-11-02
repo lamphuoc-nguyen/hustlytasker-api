@@ -357,9 +357,9 @@ class ClientMessagesIntegrationTest extends AbstractEmailServiceSpyIntegrationTe
     /**
      * 11-8 / 11-9 on {@code /r/}: Anna presses Request changes through her personal link — confirmed on all her channels; a
      * verified subscriber who requests changes under their typed address gets one email. W5 review fix (§11 client column,
-     * AC31 — this test asserted "nothing" before): a typed-name guest without a verified subscription who approves gets
-     * the ONE transactional confirmation of that approval, at the address their decision just sent the PIN to, with the
-     * pending subscription's unsubscribe link; an address that unsubscribed gets nothing at all.
+     * AC31 — this test asserted "nothing" before): a guest with a pending subscription (decisions stopped creating those,
+     * but rows from before remain) who approves gets the ONE transactional confirmation of that approval, with that
+     * subscription's unsubscribe link; an address that unsubscribed gets nothing at all.
      */
     @Test
     void reviewLinkDecisions_confirmTheClientWhoPressed_neverAnUnsubscribedAddress() throws Exception {
@@ -371,6 +371,7 @@ class ClientMessagesIntegrationTest extends AbstractEmailServiceSpyIntegrationTe
         String subscriber = "sub-" + UUID.randomUUID() + "@example.com";
         follow(s, subscriber, cut, true, false);
         String stranger = "stranger-" + UUID.randomUUID() + "@example.com";
+        follow(s, stranger, cut, false, false);
         String gone = "gone-" + UUID.randomUUID() + "@example.com";
         follow(s, gone, cut, false, true);
 
@@ -383,9 +384,10 @@ class ClientMessagesIntegrationTest extends AbstractEmailServiceSpyIntegrationTe
 
         decision(link, head, "APPROVE", null, stranger).andExpect(status().isOk());
         assertEquals(Set.of("EMAIL|" + stranger), keys(settled(s.task(), ClientMessageKind.APPROVAL_RECORDED, 1)),
-                "the typed address their approval subscribed (pending): its confirmation, once");
+                "an address already pending: its confirmation, once");
         GuestSubscription pending = guestSubscriptionRepository.findByEmailAndAssetId(stranger, cut.getId()).orElseThrow();
         assertNull(pending.getVerifiedAt(), "still no consent to updates: only the PIN verifies");
+        verify(emailService, never()).sendGuestSubscriptionPin(eq(stranger), anyString(), anyString(), any());
         verify(emailService).sendClientMessageEmail(eq(stranger), eq("Your approval of \"" + s.task().getTitle()
                         + "\" is recorded"), anyList(), any(), any(), any(),
                 argThat((String url) -> url != null && url.endsWith("/r/unsubscribe?token=" + pending.getUnsubscribeToken())),
@@ -453,10 +455,11 @@ class ClientMessagesIntegrationTest extends AbstractEmailServiceSpyIntegrationTe
                 any(), any());
         assertTrue(guestSubscriptionService.decisionConfirmationRecipient(optedOut, List.of(cut.getId()), null).isEmpty());
 
-        // The same typed-name approval by an address that did NOT opt out still gets its PIN (the /r/ rule is unchanged).
+        // Nor does anyone else get one: a decision signs nobody up, opted out or not.
         String stranger = "stranger-" + UUID.randomUUID() + "@example.com";
         decision(link, head, "APPROVE", null, stranger).andExpect(status().isOk());
-        verify(emailService).sendGuestSubscriptionPin(eq(stranger), anyString(), anyString(), any());
+        verify(emailService, never()).sendGuestSubscriptionPin(eq(stranger), anyString(), anyString(), any());
+        assertTrue(guestSubscriptionRepository.findByEmailAndAssetId(stranger, cut.getId()).isEmpty());
     }
 
     /** R1 / AC17: Request changes on a Completed task — the note is kept, nothing moves, the client still hears back. */
